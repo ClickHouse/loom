@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import aliases, authz, fail_closed, login, revocation, scim
 from server.auth.directory import ClassificationUnavailable
@@ -83,7 +84,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         assert (org, subject) == (ORG, OWNER)
         return list(state.spellings)
 
-    async def subject_aliases(org: str, subject: str, **_: Any) -> list[str]:
+    async def read_aliases(org: str, subject: str, ch: Any) -> list[str]:
+        assert (org, subject) == (ORG, OWNER)
         return list(state.spellings)
 
     async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
@@ -104,12 +106,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(copy_rule_standing, "directory", lambda: directory)
     monkeypatch.setattr(authz, "directory", lambda: directory)
     monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
-    monkeypatch.setattr(aliases, "subject_aliases", subject_aliases)
+    monkeypatch.setattr(aliases, "read_aliases", read_aliases)
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)
     monkeypatch.setattr(scim, "refuses_auth", refuses_auth)
     monkeypatch.setattr("server.auth.tenancy.ensure_held", held)
     monkeypatch.setattr(grant_cache, "invalidate", invalidate)
-    return state
+    # The spellings the gate keeps for a subject start and end empty.
+    aliases.invalidate_org(ORG)
+    yield state
+    aliases.invalidate_org(ORG)
 
 
 async def answer(**over: Any) -> str:
@@ -144,9 +149,33 @@ async def test_the_claims_carry_no_namespace_no_role_and_the_consent_time(world:
 async def test_a_grant_under_another_verified_spelling_admits(world: Any) -> None:
     world.granted_as = EMAIL
     assert await answer() == "ok"
-    # A spelling the directory does not tie to the owner holds nothing of hers.
+    # A spelling the directory no longer ties to the owner holds nothing of hers, though
+    # the gate's own read of her spellings was kept a moment ago.
     world.spellings = [OWNER]
+    assert await aliases.subject_aliases(ORG, OWNER) == [OWNER, EMAIL]
     assert await answer() == "owner_lost_access"
+    # And a spelling tied since that read admits at once.
+    world.spellings = [OWNER, EMAIL]
+    assert await aliases.subject_aliases(ORG, OWNER) == [OWNER]
+    assert await answer() == "ok"
+
+
+async def test_a_revocation_of_an_unverified_spelling_reaches_the_owner(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revocation is written under every spelling of its subject, an unverified email
+    and an email's lower case included (`aliases.spellings`), so the read by the owner's
+    verified spellings finds the row of her handle."""
+
+    async def rows(org: str, subject: str, ch: Any, *, verified: bool = True) -> list[Any]:
+        return [] if verified else [{"owner_email": OWNER, "contact_email": "al@example.com"}]
+
+    monkeypatch.setattr(aliases, "_rows", rows)
+    world.spellings = [OWNER]
+    written = await aliases.spellings(ORG, "Al@Example.com")
+    assert written == ["Al@Example.com", "al@example.com", OWNER]
+    world.cutoffs = dict.fromkeys(written)
+    assert await answer() == "owner_revoked"
 
 
 @pytest.mark.parametrize("restricted", [SOURCE, TEAM])
@@ -204,6 +233,8 @@ async def test_an_unread_grant_map_is_unverified_not_lost_access(world: Any) -> 
     [
         login.SignInUnavailable("the directory could not be read"),
         BackendUnavailableError("the provisioning state could not be read"),
+        # A server error the client raises as the driver gave it.
+        DatabaseError("Code: 60. Unknown table expression identifier"),
     ],
 )
 async def test_a_failed_read_is_unverified_and_names_no_cause(

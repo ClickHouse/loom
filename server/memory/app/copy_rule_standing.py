@@ -13,6 +13,8 @@ import logging
 from datetime import datetime
 from typing import Literal
 
+from clickhouse_connect.driver.exceptions import ClickHouseError
+
 from server.auth import aliases, authz, login, revocation
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthorizationClaims
@@ -47,7 +49,12 @@ async def standing(
         return "unverified"
     try:
         return await _decided(org, owner, source, destination, consented_at)
-    except (ClassificationUnavailable, login.SignInUnavailable, LoomServerError) as e:
+    except (
+        ClassificationUnavailable,
+        login.SignInUnavailable,
+        LoomServerError,
+        ClickHouseError,  # a server error, which the client raises as the driver gave it
+    ) as e:
         log.warning(
             "copy rule standing: a read failed (%s); the owner's access is unverified",
             type(e).__name__,
@@ -78,7 +85,9 @@ async def _decided(
         await authz.check_acted_for(claims, org)
     except authz.ActedForRefused:
         return "owner_revoked"
+    # Past this process's caches: the grant read asks for the owner's spellings again.
     grant_cache.invalidate(org, spellings)
+    aliases.invalidate(org, spellings)
     with own_write_reads():
         for namespace, role in ((source, Role.VIEWER), (destination, Role.WRITER)):
             reach = await authz.claims_reach(claims, org, namespace, role)
