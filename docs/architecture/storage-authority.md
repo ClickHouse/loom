@@ -1959,3 +1959,13 @@ synchronous standby, the fake embedder, concurrency 5, 30 s per op
 | Parts                     | new parts of `loom.memory` and `loom.memory_embeddings` while `memory.set` runs: at most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` a second each, per serving process and month of `created_at` written |
 | `memory.search` latency   | p99 at most 1.15 × the control's                                                                                                                                                                   |
 | Errors                    | no 5xx but explicit overload answers                                                                                                                                                               |
+| Delivery drain rate       | revisions `pg_delivery` publishes a second: below 116 fails; 116 to 347 passes below peak, recording (347 − rate) × 3,600, the backlog a peak hour adds; 347 or more keeps up at peak              |
+
+The delivery drain rate is read over 20,000 new keys' deliveries interleaved over 500
+namespaces, so each claim batch spans 500 namespaces, from the worker's first pass until the
+backlog reads zero, the waits between passes included, at the default `LOOM_PG_DELIVERY_*`
+settings on this release's publish path, with the harness alone on stores it does not
+saturate ([how it is measured](../benchmarks/results.md#delivery-drain-rate)). It is a
+drain, not an op mix: the concurrency and time per op do not apply, and it has no control,
+since its thresholds are absolute. They are a cell's write rate: a billion requests a day, a
+fifth of them writes, over 20 cells is 116 a second, and 347 at a peak of three times that.
