@@ -145,6 +145,14 @@ def test_a_commit_rev_parse_does_not_find_is_absent_whatever_it_prints(tmp_path)
     assert asyncio.run(gitrepo.holds_commit(gd, shas["blob"])) is False
 
 
+def test_a_bounded_read_that_failed_keeps_the_exit_and_stderr(tmp_path) -> None:
+    gd, _ = _repo(tmp_path)
+    read = gitrepo.run_bounded(gd, "cat-file", "-p", "f" * 40, max_bytes=1 << 10)
+    with pytest.raises(gitrepo.GitError) as failed:
+        asyncio.run(read)
+    assert failed.value.returncode not in (0, None) and failed.value.stderr
+
+
 def test_a_capped_read_git_never_answered_raises(tmp_path, monkeypatch) -> None:
     """`cat-file --batch` that dies before its reply is a failed read; a path the commit
     lacks is still None."""
