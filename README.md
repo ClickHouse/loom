@@ -224,9 +224,8 @@ image carries; the fake LLM gives no AI-generated answers.
 
 Open **Settings → Models & keys**, choose both providers and models, enter their
 keys, then click **Test & apply**. No Docker restart is needed; changing the embedding
-space rebuilds the existing index. The dashboard's embedding choices are hosted
-providers: to keep `local` and add an LLM, set the LLM lines in `~/.loom/.env` instead
-([Models and keys](docs/getting-started/models-and-keys.md#claude-for-the-llm)).
+space rebuilds the existing index. To keep `local` and add an LLM, change only the
+LLM: nothing is re-embedded.
 
 **One OpenAI API key can serve both roles.** Claude needs a separate embedding provider.
 OpenAI, Gemini and OpenAI-compatible embedding endpoints are supported. Your agent's
