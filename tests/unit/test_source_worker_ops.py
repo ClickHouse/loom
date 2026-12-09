@@ -1179,17 +1179,19 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
     # The worker's next claim starts the turn, and lists everything as asked.
     claimed = _claim()
     assert claimed.status == "claimed" and claimed.source.full
-    for gone in (
-        lambda: world.assign(paused=True),
-        lambda: world.write(dataclasses.replace(world.rows["notes"], active=False)),
+    # A paused source is refused by name, so its operator resumes it; a removed one is
+    # not found.
+    for gone, refusal in (
+        (lambda: world.assign(paused=True), (409, "SOURCE_PAUSED")),
+        (
+            lambda: world.write(dataclasses.replace(world.rows["notes"], active=False)),
+            (404, "SOURCE_NOT_FOUND"),
+        ),
     ):
         gone()
         with pytest.raises(LoomServerError) as refused:
             _sync_now()
-        assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
-            404,
-            "SOURCE_NOT_FOUND",
-        )
+        assert (refused.value.status_code, refused.value.to_detail()["code"]) == refusal
     assert world.state_writes == 1
 
 
