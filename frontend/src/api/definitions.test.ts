@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { declareAppliesTo, NotADefinition } from "./definitions";
+import { declareAppliesTo, listDefinitionDisputes, NotADefinition } from "./definitions";
 
 // What a definition applies to is written into its stored value: read with memory.get, the
 // `applies_to` key replaced, and written back with memory.set under the hash the claim was
@@ -57,6 +57,24 @@ function serve(stored: Record<string, unknown>) {
 
 beforeEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.unstubAllGlobals());
+
+describe("listDefinitionDisputes", () => {
+  // Fails when a read with no name sends the field: a server refuses an empty term.
+  it("sends term only when set", async () => {
+    const calls = serve({});
+    await listDefinitionDisputes(ID);
+    await listDefinitionDisputes(ID, { term: null });
+    await listDefinitionDisputes(ID, { term: "" });
+    await listDefinitionDisputes(ID, { term: "active user" });
+    const op = "memory.definitions.disputes";
+    expect(calls).toEqual([
+      [op, ID],
+      [op, ID],
+      [op, ID],
+      [op, { ...ID, term: "active user" }],
+    ]);
+  });
+});
 
 describe("declareAppliesTo", () => {
   it("replaces applies_to in the stored value and writes it back under the claim's hash", async () => {

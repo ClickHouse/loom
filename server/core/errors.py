@@ -246,7 +246,9 @@ class PreconditionFailedError(LoomServerError):
     "stage_differs"` when the stage's name is stored with other content: record the
     stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
     a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin."""
+    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
+    is the sentence `knowledge.vector_search_status` answers as `refusal`."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -550,21 +552,21 @@ class GrantBusyError(LoomServerError):
 
 class OverloadedError(LoomServerError):
     """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
-    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, the blacklist's
-    regex matchers, or a conversation delete or compaction stayed contended. The pool:
-    every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
-    statement found the server's or the ClickHouse user's memory, which every query
-    shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
-    the org's share of them stayed busy, and the write is refused rather than stored
-    unchecked; a conversation delete or compaction: writes to the thread's embeddings
-    kept landing; insights.query while its replica's probe has no answer from
-    ClickHouse; a document source a build without items cannot read, while such a build
-    may still serve; a source another write changed during an update's or a rotate's
-    probe; `knowledge.corrections.open` while a live replica lacks the corrections table
-    (`retry_after_s` 30) or while another open of the same inputs by the same opener
-    holds their claim, and a checkpoint, a close or a cancel of a correction likewise.
-    Safe to resend on an idempotent op, or when it came before the handler ran;
+    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory,
+    the document bucket's transfers or streams, an override's lock, the blacklist's regex
+    matchers, or a conversation delete or compaction stayed contended. The pool: every
+    pooled connection was busy past `ch_pool_wait_ms`, or no slot of the pool's share freed
+    within the statement's class deadline; ClickHouse's memory: a statement found the
+    server's or the ClickHouse user's memory, which every query shares, used up; the lock or
+    lease: a sibling held it past its wait; the matchers: the org's share of them stayed
+    busy, and the write is refused rather than stored unchecked; a conversation delete or
+    compaction: writes to the thread's embeddings kept landing; insights.query while its
+    replica's probe has no answer from ClickHouse; a document source a build without items
+    cannot read, while such a build may still serve; a source another write changed during
+    an update's or a rotate's probe; `knowledge.corrections.open` while a live replica lacks
+    the corrections table (`retry_after_s` 30) or while another open of the same inputs by
+    the same opener holds their claim, and a checkpoint, a close or a cancel of a correction
+    likewise. Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
     code = "OVERLOADED"

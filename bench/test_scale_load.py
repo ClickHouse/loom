@@ -10,6 +10,7 @@ import httpx
 
 from bench.scale_load import (
     _error_code,
+    _key_cte,
     _outcomes,
     _pct,
     _summary,
@@ -35,6 +36,14 @@ def test_the_zipf_ranks_reach_every_tenant() -> None:
     t = 10
     ranks = {math.floor(pow(t + 1, (n * 0.6180339887498949) % 1)) - 1 for n in range(5000)}
     assert ranks == set(range(t))
+
+
+def test_a_fixed_version_count_replaces_the_mix_by_key() -> None:
+    # Fails when `--versions` leaves some keys with the 1-to-4 mix, or changes the default.
+    mixed = _key_cte("single", 1, 1, 12, 0, 100, 1, 0)
+    fixed = _key_cte("single", 1, 1, 12, 0, 100, 1, 0, 10)
+    assert "arrayElement([4, 3, 2, 2, 1], 1 + n % 5) AS nversions" in mixed
+    assert "10 AS nversions" in fixed and "arrayElement([4, 3, 2, 2, 1]" not in fixed
 
 
 def test_a_percentile_is_nearest_rank() -> None:

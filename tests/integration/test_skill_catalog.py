@@ -60,6 +60,11 @@ MISSING = {
     "open_draft": None,
     "operations": [],
     "history": [],
+    # Filled by a read at a record time alone.
+    "recorded_at": None,
+    "since": "",
+    "superseded_at": None,
+    "coverage": None,
 }
 
 

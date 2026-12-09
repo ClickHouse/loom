@@ -515,6 +515,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
     await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # The stamp read of the withhold bound: the active assigned sources of a request's
+    # namespaces.
+    await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch

@@ -1789,19 +1789,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
      the ingest, or N re-extracts after a parser change and has not healed those files), and
      a brief N builds then whose build names `placement_pending` is not stored. On a
-     rebuild, that replica then serves the old brief for five minutes without building it; a
-     later read once placement runs builds it. Which files N holds during its re-extraction
-     is rule 4's. A build that cannot store its brief writes the old one again with
-     `rebuilt_for` set to its version, with the replaced row's `version` column plus one, so
-     any build stored later replaces it, and neither build tries that row again until a
-     higher version serves, whatever made the build fail; a row whose marker could not be
-     written is built again by the next read. A rebuild's `version` is its host's clock: on
-     a host whose clock runs behind the stale row's writer by more than the time since that
-     write, the stored rebuild loses to the row, and reads build again until the clock
-     passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as newer
-     rows N-1 serves as they are ([PR history](../features/code-index/history-and-prs.md)).
-     No gate holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     rebuild, that server process then serves the old brief for five minutes without
+     building it; a later read once placement runs builds it. Which files N holds during its
+     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
+     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
+     one, so any build stored later replaces it, and neither build tries that row again
+     until a higher version serves, whatever made the build fail, with one exception in N; a
+     row whose marker could not be written is built again by the next read. The exception: N
+     writes no marker for a build refused with `OVERLOADED`, and that server process does
+     not build it again for 30 seconds; N builds again a marker whose notes name
+     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1 keeps
+     honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its
+     host's clock: on a host whose clock runs behind the stale row's writer by more than the
+     time since that write, the stored rebuild loses to the row, and reads build again until
+     the clock passes it. Both builds read the same rows, so a rollback leaves rebuilt
+     briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
@@ -2567,6 +2572,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      which the scan does not list. N-1 reads neither table.
      `tests/unit/test_authority_copy.py` checks the erasure step and
      `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
+
+141. **A namespace's document vector search method** (`knowledge.vector_search_set`
+     and `knowledge.vector_search_status`, the `method` rows of
+     `loom.chunk_vector_state`, and the live settings
+     `knowledge_vector_index_max_namespaces_per_org` and
+     `knowledge_vector_index_min_chunks`; no migration): N-1 serves neither operation
+     and reads no setting of the two. A `method` row that says `hnsw` is the stored
+     value N-1 cannot honour: it writes chunks with no index row and erases without
+     the partition drop. So `knowledge.vector_search_set` refuses `hnsw` while a
+     process below the state table's migration (`VECTOR_INDEX_MIGRATION`) is live in
+     any deployment on the store, and a fleet it cannot read refuses too: no index is
+     chosen while N-1 serves. An index chosen before an N-1 process appears is not
+     verified, and no search reads it, while that process is live; once it is gone
+     the index is built again from an empty partition
+     ([the index build](clickhouse.md#the-index-row-is-written-first)).
+     `brute_force` is not gated: it only stops reads of an index. Before a rollback,
+     set `knowledge_vector_index_max_namespaces_per_org` to `0` and wait for
+     `loom.chunk_vectors` to hold no row
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach
+     that table. The `method` rows stay, unread by N-1, and each index is built from
+     an empty partition once N serves alone and the setting is raised.
+     `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
+     nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
+     and the mixed-version gate does not check this rule.
 
 ## What checks them
 

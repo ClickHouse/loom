@@ -173,8 +173,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     conflict resolver judges same-key rows, see below, and under `append_only` nothing is
     marked) and the hash-only audit row are awaited in one round trip. The entity-graph
     projection is scheduled beside the response (`memory/app/after_write.py`) and repaired
-    by `entity_extractor` if lost. A long value is also split into `memory_chunks`,
-    fail-open.
+    by `entity_extractor` if lost. The stated relations run after the supersession and a
+    revision's entity projection, whose dropped facts they close. A long value is also split
+    into `memory_chunks`, fail-open, while those steps run, since neither reads what the
+    other writes; a failure of those steps is raised once the chunk write has ended.
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after
@@ -1328,15 +1330,16 @@ the merge read it. When that key holds a live row the merge did not read, or ano
 cluster of the same pass took it, the summary takes a key of the cluster's own (the
 model's key and a hash of the merged ids); when that is taken too, the cluster is
 recorded as failed (`key_taken`), as it is when the summary cannot be embedded
-(`embed_failed`). A summary written over a merged row's key tombstones that row's
-verbatim chunks; a `high` summary never takes a merged row's key, so that row is
-tombstoned with its vectors. A failed fence on the summary's key is recorded
-(`fence_failed`) with the key. A merged row at the summary's key changed since the read
-fails the cluster (`held_since_read`). Any other merged row the merge cannot retire,
-changed, pinned, locked or redacted since the read, is left live beside the summary,
-recorded as a `merged_row_left_live` drop and a failure reason on the written run; under
-Postgres a merged row deleted, rewritten, redacted or erased before the commit leaves the
-cluster unmerged instead ([storage authority](storage-authority.md)). A redaction of a
+(`embed_failed`) or repeats a value a forget or an erasure refused (`forgotten`), such as a
+merged row's value when a delete removed that row after the read. A summary written over a
+merged row's key tombstones that row's verbatim chunks; a `high` summary never takes a
+merged row's key, so that row is tombstoned with its vectors. A failed fence on the
+summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
+changed since the read fails the cluster (`held_since_read`). Any other merged row the merge
+cannot retire, changed, pinned, locked or redacted since the read, is left live beside the
+summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
+under Postgres a merged row deleted, rewritten, redacted or erased before the commit leaves
+the cluster unmerged instead ([storage authority](storage-authority.md)). A redaction of a
 merged source after the merge does not reach the summary: redact it too. The summary's
 tags are the union of its sources'. A summary its writer tags `consolidated` and
 `src:<key>` for each source is downgraded or retired as its sources are deleted: a `src:`

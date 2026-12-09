@@ -98,7 +98,7 @@ Authentication, tokens and identity providers.
 | `LOOM_OIDC_ISSUER` | `str` | `''` |  | External IdP issuer URL; its `/.well-known/openid-configuration` must name the same issuer. |
 | `LOOM_OIDC_CLIENT_ID` | `str` | `''` |  | Client id registered at the IdP; also the audience each id_token must carry. |
 | `LOOM_OIDC_CLIENT_SECRET` | `str` | *(unset)* |  | Client secret sent to the IdP token endpoint when exchanging the sign-in code. |
-| `LOOM_OIDC_BACKCHANNEL_BASE_URL` | `str` | `''` |  | Origin used for server-side sign-in calls to the issuer, preserving its Host header. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged. |
+| `LOOM_OIDC_BACKCHANNEL_BASE_URL` | `str` | `''` |  | Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged. |
 | `LOOM_OIDC_JIT_PROVISION` | `bool` | `False` |  | JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains (comma-separated) restricts it; empty admits any verified email the IdP authenticates. |
 | `LOOM_OIDC_JIT_ORG` | `str` | `''` |  | Org that JIT-provisioned accounts are created in; required when `oidc_jit_provision` is on. |
 | `LOOM_OIDC_JIT_EMAIL_DOMAINS` | `str` | `''` |  | Comma-separated email domains JIT provisioning admits; empty admits any verified email. |
@@ -960,6 +960,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` | `int` | `30` | live | How many fused hits a rerank reads (the legs fetch at least this many). |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` | `int` | `800` | live | Characters of each hit a reranker reads: its context (title, description, breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024. |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a knowledge.search waits on its reranker before it keeps the fused order. |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `4` | live | Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index. |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
 
 ### Knowledge gaps
 
@@ -1092,6 +1094,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS` | `int` | `40` | live | Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-pass bound, so a mirror's size never takes their share. |
 | `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` | `int` | `40` | live | Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` | `int` | `604800` | live | Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS` | `int` | `129600` | live | Seconds after which the copies of a source assigned to a worker subject stop being served when its last turn with no error (`sync.verified_at`) is older. They are served again when a turn ends with no error, and nothing is deleted. The smaller of this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists everything once a day and misses one turn is still served. |
 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `int` | `50000` | live | Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. At most 200,000: each read of the stored copies grows with its square. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` | `int` | `86400` | live | Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
@@ -1731,7 +1734,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | `LOOM_NAMESPACE_GC_WORKER_ENABLED` | `bool` | `True` |  | namespace_gc: `kind = 'bench'` namespaces with live memory and no write for `namespace_gc_idle_hours` are purged by one list-scoped erasure saga per batch, at most `namespace_gc_sagas_per_pass` a pass, kept to loom tables. |
 | `LOOM_NAMESPACE_GC_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between namespace GC passes. |
 | `LOOM_NAMESPACE_GC_IDLE_HOURS` | `int` | `24` |  | Hours without a write before a bench namespace is purged. |
-| `LOOM_NAMESPACE_GC_BATCH` | `int` | `200` |  | Namespaces one erasure saga purges, oldest write first (at least 1). |
+| `LOOM_NAMESPACE_GC_BATCH` | `int` | `200` |  | Namespaces one erasure saga purges (at least 1). |
 | `LOOM_NAMESPACE_GC_SAGAS_PER_PASS` | `int` | `1` |  | Erasure sagas one GC pass submits (at least 1). |
 
 ### Timeouts, budgets and caches
@@ -2017,7 +2020,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_STATEMENT_TIMEOUT_MS` | `int` | `5000` |  | Milliseconds a Postgres statement may run, and a request may wait for a pooled connection, before it fails. |
 | `LOOM_PG_DURABILITY` | `'synchronous' \| 'local'` | `'synchronous'` |  | What an acknowledged write must survive: synchronous = a standby in another failure domain has flushed it (boot refuses a server with no synchronous standby); local = the primary's disk only (boot warns). |
 | `LOOM_PG_ADMISSION_ROUNDS` | `int` | `3` |  | Passes a writer that reads its heads again makes when a key's head keeps changing between its read and its commit. Past them a write request answers 503 ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for their next pass. |
-| `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` | `int` | `2000` |  | Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's generation, which an erasure of the scope holds while it runs) before answering a retryable 503, so a long erasure does not hold every pooled connection it blocks; also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock. |
+| `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` | `int` | `2000` |  | Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before answering a retryable 503, so a long erasure or forget does not hold every pooled connection it blocks. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock. |
 | `LOOM_PG_ADMISSION_DEADLINE_MS` | `int` | `3000` |  | Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. |
 | `LOOM_PG_ADMISSION_GAP_ROWS` | `int` | `200` |  | Revisions committed in a write's namespace during its check that its commit reads to clear them; a longer gap sends the write back to its check. |
 | `LOOM_PG_ADMISSION_RECENT_VECTORS` | `int` | `4096` |  | Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse. |

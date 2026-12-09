@@ -236,7 +236,7 @@ def test_the_sentence_names_no_kind_a_read_of_the_past_does_not_read() -> None:
     assert [k.kind for k in block.kinds] == list(KIND_LEVELS)
     assert block.summary == (
         "Memory as recorded at 2026-03-04 10:00:00 UTC in namespace team-a: complete from "
-        "2025-11-02. Graph: today only." + STANDING
+        "2025-11-02. Skills: exact. Guides: exact. Graph: today only." + STANDING
     )
 
 

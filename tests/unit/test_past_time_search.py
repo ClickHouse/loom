@@ -4,18 +4,22 @@ when the embedder fails or the history is behind, and the statements it builds."
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.app import past_time as reads
 from server.memory.app.search import past_time
 from server.memory.store import past_time_search as store
-from server.memory.store.past_time import ScopeQuery
+from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.rows import MemoryRow
 from server.observability import degradations
-from tests.unit.test_past_time_read import INSTANTS, KEY, _stub
+from tests.unit.test_past_time_read import INSTANTS, KEY, NOW, _bounds, _head, _row, _stub
 
 A, B, C = (("a", "-", "-", key) for key in ("alpha", "beta", "gamma"))
 
@@ -255,3 +259,188 @@ def test_the_words_leg_filters_its_score_one_level_above_the_alias() -> None:
     assert "AS score" not in outer and "WHERE score > 0" in outer
     assert "LIMIT 1 BY" in outer and "LIMIT {leg_limit:UInt32}" in outer
     assert "(length(e.content_excerpt)) AS score" in scored and "WHERE" not in scored
+
+
+# ------------------------------------------------------------------ the per-key cap
+
+VERSION = INSTANTS.record_ns - 1
+OTHER = ("a", "-", "-", "other")
+
+
+def _session_rows(dates: Sequence[datetime | None]) -> list[tuple[KeyId, MemoryRow]]:
+    """One row of the key `k` a session, in rank order, each valid from its date. A row
+    with no date carries the epoch an unset date reads as."""
+    kept: list[tuple[KeyId, MemoryRow]] = []
+    for n, valid_at in enumerate(dates, 1):
+        cols: dict[str, Any] = {"session_id": f"s{n}", "valid_at": valid_at}
+        if valid_at is None:
+            cols["created_at"] = datetime(1970, 1, 1)
+        kept.append((("a", "-", f"s{n}", "k"), _row(VERSION, **cols)))
+    return kept
+
+
+def _scores(kept: Sequence[tuple[KeyId, MemoryRow]]) -> dict[KeyId, float]:
+    return {key: 1.0 / (60 + rank) for rank, (key, _) in enumerate(kept, 1)}
+
+
+def _days(count: int) -> list[datetime | None]:
+    return [NOW - timedelta(days=30 - day) for day in range(1, count + 1)]
+
+
+def test_the_cap_keeps_a_keys_best_ranked_rows_and_seats_its_newest() -> None:
+    """Five sessions wrote one key and rank oldest first, with another key's row fourth.
+    The key keeps three rows: its two best-ranked, then its newest in the third's place
+    with that place's score and the three components that say so. Fails when the rows
+    the rule keeps are served in fused order alone: the key then holds five places."""
+    kept = _session_rows(_days(5))
+    kept.insert(3, (OTHER, _row(VERSION, memory_key="other")))
+    scores = _scores(kept)
+    s1, s2, s3, _other, _s4, s5 = (key for key, _ in kept)
+    seats = past_time.seats("ns", kept, scores, 3)
+    assert list(seats) == [s1, s2, s5, OTHER]
+    assert seats[s5].rank_score == scores[s3]
+    assert seats[s5].score_components == {
+        "newest_of_key": 1.0,
+        "newest_of_key_lift": scores[s3] - scores[s5],
+        "rank_score": scores[s3],
+    }
+    for key in (s1, s2, OTHER):
+        assert seats[key].rank_score == scores[key] and seats[key].score_components == {}
+
+
+def test_a_cap_of_zero_keeps_every_row() -> None:
+    kept = _session_rows(_days(5))
+    seats = past_time.seats("ns", kept, _scores(kept), 0)
+    assert list(seats) == [key for key, _ in kept]
+    assert all(seat.score_components == {} for seat in seats.values())
+
+
+def test_a_key_with_no_date_is_capped_by_rank_alone() -> None:
+    """No row of the key carries a date, so none is its newest: the three best-ranked
+    are kept, each with its own score."""
+    kept = _session_rows([None] * 5)
+    scores = _scores(kept)
+    seats = past_time.seats("ns", kept, scores, 3)
+    assert list(seats) == [key for key, _ in kept[:3]]
+    assert all(seat.rank_score == scores[key] for key, seat in seats.items())
+    assert all(seat.score_components == {} for seat in seats.values())
+
+
+def _sessions_held(
+    monkeypatch: pytest.MonkeyPatch, kept: Sequence[tuple[KeyId, MemoryRow]]
+) -> list[tuple[KeyId, int]]:
+    """A namespace whose history holds `kept`, which the vector leg returns in that
+    order; each version read with its text is appended to the list returned."""
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    rows = dict(kept)
+    read: list[tuple[KeyId, int]] = []
+
+    async def _versions_at(*_a: Any, **_k: Any) -> dict[KeyId, list[MemoryRow]]:
+        return {key: [row] for key, row in rows.items()}
+
+    async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
+        return {key: _bounds(VERSION) for key in rows}, {key: _head(VERSION) for key in rows}, None
+
+    async def _version_rows(
+        _org: str, _ns: str, versions: Sequence[tuple[KeyId, int]], **_k: Any
+    ) -> dict[tuple[KeyId, int], MemoryRow]:
+        read.extend(versions)
+        return {(key, version): rows[key] for key, version in versions}
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        if measure != "value_distance":
+            return []
+        return [Candidate(key, "abc", 0.1 * rank) for rank, key in enumerate(rows, 1)]
+
+    monkeypatch.setattr(reads.store, "versions_at", _versions_at)
+    monkeypatch.setattr(reads.store, "bounds_and_heads", _bounds_and_heads)
+    monkeypatch.setattr(reads.store, "version_rows", _version_rows)
+    monkeypatch.setattr(store, "candidates", _candidates)
+    return read
+
+
+async def test_a_row_the_cap_leaves_out_is_not_read_and_leaves_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five sessions wrote one key; another key ranks last. A search for three rows
+    serves the key's two best-ranked rows and its newest in the third's place. The two
+    rows the cap leaves out are not read with their text, get no receipt and are not in
+    the exposure row; the other key, past `top_k`, is not either. The count is of the
+    six candidates the rule kept. Fails when the cap is applied to the hits after the
+    guards: every row of the key is then read with its text."""
+    from server.memory.app import read_receipts
+    from server.settings import settings
+
+    kept = [*_session_rows(_days(5)), (OTHER, _row(VERSION, memory_key="other"))]
+    s1, s2, _s3, _s4, s5, _other = (key for key, _ in kept)
+    read = _sessions_held(monkeypatch, kept)
+    receipts: list[str] = []
+    exposed: list[str] = []
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", 3)
+    monkeypatch.setattr(read_receipts, "note_row", lambda row: receipts.append(row.session_id))
+    monkeypatch.setattr(
+        past_time, "_schedule_exposure", lambda _i, hits: exposed.extend(h.session_id for h in hits)
+    )
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="where is it", top_k=3)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    served = ["s1", "s2", "s5"]
+    assert [h.session_id for h in out.results] == served
+    assert sorted(read) == sorted((key, VERSION) for key in (s1, s2, s5))
+    assert receipts == served and exposed == served
+    newest = out.results[2]
+    assert newest.rank_score == pytest.approx(1 / 63)
+    assert newest.score_components["newest_of_key"] == 1.0
+    assert newest.score_components["rank_score"] == newest.rank_score
+    assert newest.score_components["newest_of_key_lift"] == pytest.approx(1 / 63 - 1 / 65)
+    assert [h.score_components for h in out.results[:2]] == [{}, {}]
+    assert out.candidates_total == 6
+    assert out.coverage is not None and out.coverage.complete is True
+
+
+async def test_a_query_that_counts_is_served_every_row_of_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An aggregational query reads every row of a key, as it does with no time field."""
+    from server.settings import settings
+
+    _sessions_held(monkeypatch, _session_rows(_days(5)))
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", 3)
+    asked = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="how many cities did I visit", top_k=5
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.session_id for h in out.results] == ["s1", "s2", "s3", "s4", "s5"]
+
+
+async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chooser is handed the candidates the rule kept, in rank order, each with the
+    version judged. The guards serve the first `limit` of the keys it returns, in its
+    order, read the text of those alone, and count every kept candidate."""
+    kept = _session_rows(_days(4))
+    read = _sessions_held(monkeypatch, kept)
+    handed: list[tuple[KeyId, MemoryRow]] = []
+
+    def choose(candidates: Sequence[tuple[KeyId, MemoryRow]]) -> list[KeyId]:
+        handed.extend(candidates)
+        return [key for key, _ in reversed(candidates)][:3]
+
+    served = ("active", "conflicted")
+    ranked = await reads.read_ranked(
+        "o",
+        "ns",
+        INSTANTS,
+        [(key, "abc") for key, _ in kept],
+        limit=2,
+        stated_dates_only=False,
+        rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
+        matches=lambda _row: True,
+        choose=choose,
+    )
+    assert handed == kept
+    assert list(ranked.served) == [kept[3][0], kept[2][0]]
+    assert sorted(read) == sorted((key, VERSION) for key in ranked.served)
+    assert ranked.pool == 4

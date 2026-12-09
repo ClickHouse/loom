@@ -267,7 +267,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - `init` is optional: the ingest pass clones a missing mirror in the background, for an
   operator-configured entry too, and logs the path it clones into (`loom doctor`'s
   `code_mirrors` line names an operator `git_dir` that is missing, so a mistyped path
-  is not a silent multi-GB clone). The mirror is a cache of the remote ClickHouse
+  is not a silent multi-GB clone; on a host with `LOOM_GIT_HISTORY=none` the line says
+  the host keeps no mirrors). The mirror is a cache of the remote ClickHouse
   records: every serving host clones the mirrors of indexed entries at boot
   (`LOOM_CODE_MIRROR_WARMUP`) and, every `LOOM_CODE_MIRROR_FETCH_INTERVAL_S`, fetches
   the refs the leader's pass recorded in ClickHouse that it lacks (no `ls-remote`, and
@@ -1083,9 +1084,23 @@ in the registry (the active rows of `loom.code_repos` whose `row_kind` is not `a
 platform admin would not add removed with `code.repo.remove`.
 
 `/v1/health` and `loom doctor` keep reporting `repo_jobs_unsandboxed` as a warning, with
-a message that names the setting. The dashboard reads that warning, not the setting, and
+a message that names the setting. The dashboard reads that report, not the setting, and
 offers no **Add repository** or **Add branch** while it stands: call `code.repo.add` and
 `code.repo.add_branch` directly.
+
+The report is `info`, not a warning, on a deployment where git is the only repository
+job a background worker runs and it reaches nothing directly:
+`LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` and `LOOM_CODE_GIT_PROXY_URL` are set, and
+every compiler-tier worker is switched off (`LOOM_CODE_SCIP_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_TS_DELTA_ENABLED`, `LOOM_CODE_SCIP_PY_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_GO_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`). No background job
+then installs dependencies, downloads modules or builds on the host, for an operator's
+repository or a local mirror either, and clone and fetch connect only to the operator's
+proxy. The switches stop the workers, not a command: `loom code scip-full`, run by
+hand, still runs an operator repository's build on the host as a plain process, and the
+report says so. The dashboard's banner lists warnings and errors, so it no longer shows
+the report there; `/v1/health` and `loom doctor` still list it, and the Repositories
+page still offers no add. Switching a compiler-tier worker on makes it a warning again.
 
 Each Go entry has its own module cache under `LOOM_CODE_SCIP_GO_MODCACHE`
 (`<root>/<org>/<namespace>`): `go` does not re-check the sums of modules already in its

@@ -184,7 +184,17 @@ remote, and any host can rebuild the mirror from it.
   answers `overlay_note: no_repo_entry`. Until the mirror is there the read answers
   `no_git_mirror: cloning <entry>` (or why it will not be cloned here) instead of a git
   error, and starts the clone if none is running. `LOOM_GIT_HISTORY=none` turns history
-  off on a host: those reads answer `no_git_history`.
+  off on a host: those reads answer `no_git_history`. A read that serves without the
+  mirror asks with `clone=False` and starts no clone: `code.recent_commits`, `code.read`,
+  a review brief built from the ledger or from a posted post-image, and the memory link
+  pass, which leaves an entry's first clone to the ingest pass. Its answer names the
+  state the clone is in (`cloning <entry>`, `<entry>: clone failed (…)`,
+  `<entry> not on this host yet`). The ancestry check of a memory's use guidance asks
+  `present_dir` and starts no git without the mirror: it reads as unknown. The
+  publication of the history bound tests the mirror directory alone (`dir_on_disk`),
+  whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
+  what it indexed, and a host without the directory starts no git and leaves the row to
+  a pass on a host that has it.
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and
@@ -335,8 +345,8 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar cut on
-their symbol spans (`lane_units.span_chunks`). A chunk id is
+Files without a tree fall back to whole-line windows; lanes without a grammar, and Ruby,
+cut on their symbol spans (`lane_units.span_chunks`, one chunk per method for Ruby). A chunk id is
 `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
 an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
 Identical chunks in one file get an ordinal suffix.
@@ -485,7 +495,9 @@ Git mirror and checks the blob's hash against each indexed file record.
 Only files indexed for text search qualify. Projected notebook cells and
 reference fixtures with omitted text are unavailable. The response gives
 inclusive line numbers for each window and marks unavailable ranges, including
-ranges that exceed the request’s source byte limit.
+ranges that exceed the request’s source byte limit. On a host without the
+mirror every indexed range is unavailable, and `degraded` names
+`git_mirror: source_unread` with the reason.
 
 Python SCIP identities use the same placeholder for callables of every
 arity. Definition and enclosing-body responses recover the parameter list
@@ -1071,7 +1083,7 @@ up reach for a changed class or module-level chunk (see Cost).
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
   values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
-  Swift, C#, Ruby, PHP). A unit of such a file has no function of its own file to
+  Swift, C#, PHP). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are

@@ -737,9 +737,10 @@ settings:
   # [restart]
   # oidc_client_id: ""
 
-  # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
-  # Empty uses the issuer directly; browser redirects and bot-trust key fetches are
-  # unchanged. [restart]
+  # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host
+  # and its scheme and host (with its port, when the issuer URL has one) as
+  # X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser
+  # redirects and bot-trust key fetches are unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
@@ -2979,6 +2980,16 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
+  # HNSW index off for the deployment: no search uses an index and the index worker
+  # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
+  # rollback to a build without the index. [live]
+  # knowledge_vector_index_max_namespaces_per_org: 4
+
+  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
+  # below it brute force is as fast. [live]
+  # knowledge_vector_index_min_chunks: 200000
+
   # --- knowledge gaps ---
 
   # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -3361,6 +3372,14 @@ settings:
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
   # Lowering it retires the copies of sources not verified within it. [live]
   # knowledge_source_worker_copy_max_age_seconds: 604800
+
+  # Seconds after which the copies of a source assigned to a worker subject stop being
+  # served when its last turn with no error (`sync.verified_at`) is older. They are
+  # served again when a turn ends with no error, and nothing is deleted. The smaller of
+  # this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above
+  # `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that
+  # lists everything once a day and misses one turn is still served. [live]
+  # knowledge_source_worker_copy_withhold_seconds: 129600
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
@@ -5181,7 +5200,7 @@ settings:
   # Hours without a write before a bench namespace is purged. [restart]
   # namespace_gc_idle_hours: 24
 
-  # Namespaces one erasure saga purges, oldest write first (at least 1). [restart]
+  # Namespaces one erasure saga purges (at least 1). [restart]
   # namespace_gc_batch: 200
 
   # Erasure sagas one GC pass submits (at least 1). [restart]
@@ -5862,12 +5881,11 @@ settings:
   # their next pass. [restart]
   # pg_admission_rounds: 3
 
-  # Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's
-  # generation, which an erasure of the scope holds while it runs) before answering a
-  # retryable 503, so a long erasure does not hold every pooled connection it blocks;
-  # also how long a read that judges a head once it settles (a write whose commit answer
-  # was lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock. [restart]
+  # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
+  # answering a retryable 503, so a long erasure or forget does not hold every pooled
+  # connection it blocks. It is also how long a read that judges a head once it settles
+  # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
+  # facts, by the sweep or the projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

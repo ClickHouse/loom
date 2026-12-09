@@ -2208,6 +2208,7 @@ test("a command runs the file whole where a pytest run names it with no selectio
     `timeout 500 .venv/bin/pytest -q ${FILE}`,
     `python -m pytest -q 2>&1 ${FILE} | tail -3`,
     `python -m pytest --ignore tests/other.py -n 8 ${FILE}`,
+    `if true; then\npytest ${FILE}\nfi`,
   ]) {
     assert.equal(runsWhole(command, FILE), true, command);
   }
@@ -2219,6 +2220,9 @@ test("a command runs the file whole where a pytest run names it with no selectio
     `python -m pytest ${FILE} 2>&1 -k parse`,
     `python -m pytest tests --ignore ${FILE}`,
     `python -m pytest tests --ignore=/work/app/${FILE}`,
+    `python -m pytest tests --ignore-glob ${FILE}`,
+    `(pytest ${FILE})`,
+    `if true; then pytest ${FILE}; fi`,
     `python -m pytest tests/test_app.py -q`,
     `python -m pytest tests/other/${FILE.split("/").pop()}`,
     `echo "pytest ${FILE}"`,

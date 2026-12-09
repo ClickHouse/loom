@@ -7,9 +7,11 @@ commit also appends the rows to `loom.memory_revisions`, numbered per namespace 
 namespace's generation, and records what they owe ClickHouse in
 `loom.memory_deliveries`. The transaction is short and does no other I/O.
 
-Lock order inside a commit: the policy scopes' advisory locks (shared, sorted), then
-the namespaces' generation rows by (org, scope), then heads by key, then deliveries
-by seq, then the idempotency key's row.
+Lock order inside a commit: the organizations' refusal locks, then the namespaces' and
+the users', sorted (shared, except a forget's user scope, which it takes exclusively),
+then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
+rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
+key's row.
 """
 
 from __future__ import annotations
@@ -72,6 +74,10 @@ AUDIT_ROW = 4
 DECISION_RECORD = 8  # a deleted decision's record to retire, once its delete is visible
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
+
+# A delivery still owed and not parked, on alias `d`: the predicate of the partial index
+# memory_deliveries_owed, which a read can use only when it spells this out.
+_OWED_DELIVERY = "NOT d.settled AND d.lease_until <> 'infinity'"
 
 # The lease token a delivery is written with: the committing writer's own.
 COMMIT_TOKEN = 1
@@ -315,12 +321,13 @@ def policy_scopes(org: str) -> list[tuple[str, str]]:
     return [("", "*"), (org, "*")]
 
 
-async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
-    """The generations an admission in (org, namespace) is judged at: the policy
-    scopes' current ones and the namespace's published watermark, the last seq
-    below which every revision's memory row and search document are in ClickHouse, a
-    parked revision's left out and a stub's document counted as in. What committed
-    after it is the gap the commit checks (`pg_admission`)."""
+async def capture(org: str, namespace: str) -> tuple[dict[tuple[str, str], int], int]:
+    """The generations an admission in (org, namespace) is judged at, and the
+    namespace's current generation from the same read. The generations are the policy
+    scopes' current ones and the namespace's published watermark, the last seq below
+    which every revision's memory row and search document are in ClickHouse, a parked
+    revision's left out and a stub's document counted as in. What committed after it is
+    the gap the commit checks (`pg_admission`)."""
     if pg.unstorable([org, namespace]):
         # Refused as the commit's `encode_row` would refuse it, before Postgres does.
         raise ValidationError(
@@ -331,20 +338,24 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     rows = await pg.fetch(
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
-        f" WHERE d.org = g.org AND d.namespace = g.scope AND d.targets & {SEARCHED} <> 0 "
-        " AND d.lease_until <> 'infinity') AS published "
+        " WHERE d.org = g.org AND d.namespace = g.scope "
+        f" AND {_OWED_DELIVERY} AND d.targets & {SEARCHED} <> 0) "
+        "AS published "
         "FROM loom.scope_generations g "
         "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
         [s[0] for s in scopes],
         [s[1] for s in scopes],
     )
-    got = {
-        (r["org"], r["scope"]): int(
-            r["generation"] if r["published"] is None else min(r["published"], r["generation"])
-        )
-        for r in rows
-    }
-    return {s: got.get(s, 0) for s in scopes}
+    generations = dict.fromkeys(scopes, 0)
+    current = 0
+    for r in rows:
+        scope = (r["org"], r["scope"])
+        seq = int(r["generation"])
+        published = r["published"]
+        generations[scope] = seq if published is None else min(int(published), seq)
+        if scope == (org, namespace):
+            current = seq
+    return generations, current
 
 
 def policy_part(generations: Mapping[tuple[str, str], int], org: str) -> dict[tuple[str, str], int]:
@@ -381,9 +392,9 @@ async def search_backlog(org: str, namespace: str, through: int, owed: int = SEA
         return False  # Postgres holds no such scope, so nothing of it is owed
     return bool(
         await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries "
-            "WHERE org = $1 AND namespace = $2 AND seq <= $3 AND targets & $4 <> 0 "
-            "AND lease_until <> 'infinity')",
+            "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
+            "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
+            f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0)",
             org,
             namespace,
             through,
@@ -444,12 +455,15 @@ async def unsearchable_through(
     scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
-        scoped = " AND d.namespace = ANY($3::text[])"
+        scoped = " AND g.scope = ANY($3::text[])"
+    # The namespace list filters scope_generations, so each listed namespace is one probe
+    # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     rows = await pg.fetch(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
-        "WHERE g.org = $1 AND g.scope IN ("
-        "  SELECT d.namespace FROM loom.memory_deliveries d WHERE d.org = $1 "
-        f"  AND d.targets & $2 <> 0 AND d.lease_until <> 'infinity'{scoped})",
+        f"WHERE g.org = $1{scoped} AND EXISTS ("
+        "  SELECT 1 FROM loom.memory_deliveries d "
+        "  WHERE d.org = g.org AND d.namespace = g.scope "
+        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)",
         *args,
     )
     return {r["scope"]: int(r["generation"]) for r in rows}
@@ -758,15 +772,15 @@ async def commit_versions(
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
+        # Before _BUMP, so the namespace's commits do not queue behind these reads; the
+        # refusal locks taken above order them (storage-authority.md, "The write path").
+        await _refuse_stale_rows(conn, stored, admission)
+        await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )
         last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
-        # Right after the generation lock, which an erasure of the scope holds while it
-        # runs, and before the head recheck: an erased memory is a 404, not a moved head.
-        await _refuse_stale_rows(conn, stored, admission)
         await _refuse_moved_sources(conn, scopes, admission)
-        await refusals.check_postgres(conn, stored)
         if admission is not None:
             moved = {
                 s: last[s] - per_scope[s]
@@ -1063,17 +1077,20 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
     journal order."""
     started = time.monotonic()
-    # Any delivery still owing a target; one out of attempts is parked here or comes back
-    # for its stub (`pg_delivery._last_attempt`).
-    where = "lease_until < now() AND NOT settled"
-    order = "lease_until"
     args: list[Any] = [
         limit,
         float(settings.pg_delivery_lease_seconds),
         settings.pg_delivery_max_attempts,
     ]
-    if scope is not None:
-        where += " AND org = $4 AND namespace = $5"
+    if scope is None:
+        # Any delivery still owing a target; one out of attempts is parked here or comes
+        # back for its stub (`pg_delivery._last_attempt`).
+        where = "d.lease_until < now() AND NOT d.settled"
+        order = "lease_until"
+    else:
+        # `lease_until < now()` already leaves parked rows out, but only the spelled-out
+        # predicate lets the planner read the namespace through memory_deliveries_owed.
+        where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
         order = "seq"
         args += list(scope)
     rows = await pg.fetch(
@@ -2280,8 +2297,8 @@ async def unpublished_keepers(
         f"{_meta('session_id', 'r')} AS session_id, {_meta('memory_key', 'r')} AS memory_key, "
         "r.memory_id::text AS memory_id "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        "WHERE d.org = $1 AND d.namespace = $2 AND d.targets & $6 <> 0 "
-        "AND d.lease_until <> 'infinity' "
+        "WHERE d.org = $1 AND d.namespace = $2 "
+        f"AND {_OWED_DELIVERY} AND d.targets & $6 <> 0 "
         f"AND r.user_id = $4 AND {_meta('agent', 'r')} = $3 AND r.content_sha256 = ANY($5::text[])"
         f"{scoped}",
         *args,
@@ -2496,8 +2513,8 @@ async def redact(
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)  # the namespace's commits queue behind this one
-        # The namespace's generation first, as a commit takes it, so no commit lands
-        # between the statements below; then the heads in key order.
+        # The namespace's generation first, so no commit lands between the statements
+        # below; then the heads in key order.
         await conn.execute(
             "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
             org,

@@ -758,7 +758,7 @@ declares the index for the active width.
 
 | Slot     | Says                                                                   | Written by                                                                                               |
 | -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `method` | `brute_force` or `hnsw`                                                | no statement of the server                                                                               |
+| `method` | `brute_force` or `hnsw`                                                | `knowledge.vector_search_set`                                                                            |
 | `reset`  | the index must be built again from an empty partition, with the reason | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
 | `build`  | what the index build did, and when its last fill statement started     | the index build (`knowledge_vector_index`)                                                               |
 
@@ -785,7 +785,9 @@ is `hnsw` computed at that read, so a write to a namespace with no method costs 
 dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
 reads the declared index's width then, and keeps it as long. The state is rows in
 ClickHouse; a process that loses its cache reads them again. A state that cannot be
-read means no index: the writer writes no index row. Two processes whose caches differ
+read means no index: the writer writes no index row. The process that took a
+`knowledge.vector_search_set` drops its copy of the org's state, so its next write and
+search read the rows. Two processes whose caches differ
 in age disagree about a changed method for at most 30 s, and a write that started under
 the older cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
 default). A chunk written in the 90 s after a method row changes can therefore lack its
@@ -794,6 +796,27 @@ rebuild declares the index for another width. So can a chunk written while its p
 could not read the state, and a chunk whose index row went in before a partition drop
 and whose chunk row after it. An index is whole only once those chunks have been copied
 into it.
+
+**Setting the method.** `knowledge.vector_search_set`
+(`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a
+namespace admin. For `hnsw` it first checks that the deployment can serve the index and
+refuses with one sentence, writing nothing, when it cannot: the option is turned off,
+a process below the state table's migration is live, a ClickHouse replica runs a
+release older than 26.4 or its release cannot be read, the namespace is an access
+mirror or a code store, it holds fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`
+(200,000 by default), chunks expire by a deployment or a namespace retention, the org
+already has `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4 by default) indexed
+namespaces, or the graphs of the deployment's ready indexes and the estimate for this
+one pass 80% of `vector_similarity_index_cache_size`. A fact that cannot be read
+refuses. It then writes a `reset` (reason `set`) and after it the `method` row, the
+order the stamp relies on, and the index build begins on its next pass. `hnsw` on a
+namespace whose build `failed` writes the reset alone, which starts the build again.
+`brute_force` is never refused and writes the `method` row alone. Two sets that run at
+once can each pass the org's cap; the build's own cache check still bounds what is
+served. `knowledge.vector_search_status` reads the same facts and asks the search's
+own plan whether a search that sets only its query reads the index now, for the rows
+that search asks its vector leg for
+([document vector search](../features/document-vector-search.md)).
 
 **A reset, not a row delete, is how an erasure reaches the index.** The
 `chunk_vectors.drop` step of a user erasure waits until no statement that copies chunks
@@ -973,8 +996,8 @@ partition, or waits while the reset is an erasure's with its drop to come. A `re
 row written after the method was turned off stands beside a method that is not `hnsw`
 until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
 row without reading the age of the `method` row, so the build relies on one rule of the
-method's writer: every `method` row that says `hnsw` is written after a `reset` of the
-namespace, never before its reset and never without one. The reset is then newer than
+method's writer, `knowledge.vector_search_set`: every `method` row that says `hnsw` is
+written after a `reset` of the namespace, never before its reset and never without one. The reset is then newer than
 the one any `ready` row names, and no pass between the two rows finds the method `hnsw`
 beside a row it would stamp. The rule covers two cases. A method set to `hnsw` again
 before the drop finds an index that lacks the chunks written while the method was off.
@@ -1023,6 +1046,19 @@ the method as `hnsw` may still read the index. Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
 erasure deleted the namespace's state.
+
+**Turning the index off for the deployment.**
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG=0` is the switch, a live setting.
+A process that has read it writes no index row and reads no index, whatever a `method`
+row says, and `hnsw` is refused. The index build then takes each namespace whose
+method is `hnsw` in two turns. The first writes a `building` row, which vouches for
+nothing, so a search in a process that has not read the setting yet stops reading the
+index within its cache period. The second, once that row is 90 s old and no fill
+statement can still commit, drops the namespace's partitions and writes `off`. The
+`method` rows stay. A process that had not read the setting can write an index row
+after the drop, so the hourly pass drops the partitions of these namespaces again
+while the setting is 0. With the setting above 0 again the build finds `off` beside
+`hnsw` and builds each index from an empty partition.
 
 **Times.** Every time in a `build` row's `detail` (`started_at`, `dropped_at`,
 `fill_started_at`, `ready_at`, `audited_at`) is written by ClickHouse from its own clock
@@ -1086,7 +1122,9 @@ a filter to the rows the graph returned, which gives a short page of the wrong r
 and a source prefix is a sort-key range, for which it scans the surviving ranges and
 does not open the graph. The set is closed by construction: a request is filtered when
 `search._filters` returns any predicate, and the keyed read below applies the leg's
-whole `WHERE`, so a filter added later is scanned until this read is taught it. A
+whole `WHERE`, so a filter added later is scanned until this read is taught it. The
+copies of an assigned source that are withheld are left out by such a filter, so a
+namespace that holds a withheld source is scanned while it does. A
 request that sends `brute_force` scans. So does one whose candidate count,
 `max(60, 8 × LIMIT)` for the vector statement's `LIMIT`, passes 1,000: above it
 ClickHouse scans the partition and does not say so. And so does one whose indexes'
@@ -1133,18 +1171,18 @@ token's org and the namespaces the gate admitted, both partition-key columns, an
 keyed read applies the leg's scope again on `chunks`: only its rows are returned. A
 wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
-| The namespace's method is `hnsw` and                             | Ranked by   | `vector_index_skipped` | `degraded` |
-| ---------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
-| the build is not `ready`, or is of another reset, model or width | brute force | `building`             | no         |
-| the indexes' rescoring estimates reach the bound                 | brute force | `merging`              | no         |
-| the request is filtered                                          | brute force | `filtered`             | no         |
-| the vector statement's `LIMIT` is over 125                       | brute force | `page_size`            | no         |
-| the request sent `brute_force`                                   | brute force | `requested`            | no         |
-| the stamp is stale or older than a beat below the migration      | brute force | `unverified`           | note       |
-| the search's read of the state or of the fleet fails             | brute force | `unverified`           | note       |
-| a statement failed or passed its limit, or the page is not whole | brute force | `failed`               | note       |
-| this process saw such a failure in the last 30 s                 | brute force | `failed`               | note       |
-| both statements returned a whole page                            | the index   | none                   | no         |
+| The namespace's method is `hnsw` and                              | Ranked by   | `vector_index_skipped` | `degraded` |
+| ----------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
+| the build is not `ready`, or is of another reset, model or width  | brute force | `building`             | no         |
+| the indexes' rescoring estimates reach the bound                  | brute force | `merging`              | no         |
+| the request is filtered, or a source of the namespace is withheld | brute force | `filtered`             | no         |
+| the vector statement's `LIMIT` is over 125                        | brute force | `page_size`            | no         |
+| the request sent `brute_force`                                    | brute force | `requested`            | no         |
+| the stamp is stale or older than a beat below the migration       | brute force | `unverified`           | note       |
+| the search's read of the state or of the fleet fails              | brute force | `unverified`           | note       |
+| a statement failed or passed its limit, or the page is not whole  | brute force | `failed`               | note       |
+| this process saw such a failure in the last 30 s                  | brute force | `failed`               | note       |
+| both statements returned a whole page                             | the index   | none                   | no         |
 
 When the state read a write shares (`vector_index_state.indexed_namespaces`) fails, no
 namespace is known to have an index: the search scans and names none in
@@ -1612,15 +1650,17 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
-The request pool is one of four gates in the client. Each of the other three keeps one
-kind of work from waiting behind requests, and requests from waiting behind it:
+The request pool is one of five gates in the client. The pool's share stands in front of it
+for work that fans out wider than the pool. Each of the other three keeps one kind of work
+from waiting behind requests, and requests from waiting behind it:
 
-| Gate         | Slots per process      | What waits on it                                                                           | When it is full                                 |
-| ------------ | ---------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------- |
-| Request pool | `LOOM_CH_POOL_MAXSIZE` | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`   |
-| Streams      | 4 (`STREAM_SLOTS`)     | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                    |
-| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)  | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                    |
-| Proofs       | 4 (`PROOF_SLOTS`)      | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline |
+| Gate         | Slots per process                                                 | What waits on it                                                                           | When it is full                                                   |
+| ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Request pool | `LOOM_CH_POOL_MAXSIZE`                                            | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`                     |
+| Pool share   | half of `LOOM_CH_POOL_MAXSIZE`, at least one; none when unbounded | a statement of the review brief's stored sections (`bulk_share()`), before its pool slot   | waits up to its class deadline (0: no ceiling), then the same 503 |
+| Streams      | 4 (`STREAM_SLOTS`)                                                | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                                      |
+| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)                                             | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                                      |
+| Proofs       | 4 (`PROOF_SLOTS`)                                                 | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline                   |
 
 The pool, the streams and the heartbeat share one connector with room for the three. A
 coordination session, in which a
@@ -1631,30 +1671,51 @@ full of slow reads, and a slow download holds no slot a proof needs. Requests th
 for a proof share one, so four is the most proofs a process runs at any request rate; a
 proof waits for its slot inside the deadlines of the requests that wait for it.
 
-Best-effort work a request adds beside its own reads, such as the code ops' `lead`
-block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
-kind's share of the pool and never wait for a pool slot: a statement past the share, or
-one that finds no slot free at once, raises `BusyError` before it is sent and the work
-reads as not done. Every claim caps the slots its caller's statements hold at once
-(`width`). For the `lead` block the share is an eighth of `LOOM_CH_POOL_MAXSIZE`, at
-least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one
-call's width half of it, at least one: at the default pool size
-(64) 8 slots and 4, so two calls fit; below 16 slots one call takes the whole share. A
-statement past its caller's width waits for one of that caller's slots. What is left of
-the lane's deadline caps each statement's bound (the class default or a
+Best-effort work a request adds beside its own reads, such as the code ops' `lead` block,
+runs in a lane of its own (`best_effort()`). Its statements hold at most their kind's pool
+slots and never wait for a pool slot: a statement past them, or one that finds no slot free
+at once, raises `BusyError` before it is sent and the work reads as not done. Every claim
+caps the slots its caller's statements hold at once (`width`). For the `lead` block the
+kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool
+is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one call's width half of it, at least one: at
+the default pool size (64) 8 slots and 4, so two calls fit; below 16 slots one call takes
+them all. A statement past its caller's width waits for one of that caller's slots. What is
+left of the lane's deadline caps each statement's bound (the class default or a
 `statement_timeout()`; an unbounded class gets what is left), on the server and in the
-client. A task that outlives the block, such as a load other requests join or a
-deferred write, runs outside the lane and its deadline (`shared_context()`). So do the
-fills awaited inline of three caches that would keep a refused read as every request's
-answer: the schema guard's ledger read and the code index's override-edge and
-constructor-edge probes (`shared_work()`). The tracker-link snapshot and the tracker
-source registry refresh outside the lane too: a refused refresh keeps nothing, but it
-would log a warning each time and leave its call on the previous snapshot. A cache that
-keeps only reads that answered, such as the code index's coverage positive control,
-fills inside the lane. The history policy gate a `lead` leg passes runs before the leg
-enters the lane, and the tracker binding gate its history leg's op runs reads outside it
-(`shared_work()`), so their statements hold ordinary pool slots and are never refused as
-best-effort work.
+client. A task that outlives the block, such as a load other requests join or a deferred
+write, runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
+inline of three caches that would keep a refused read as every request's answer: the schema
+guard's ledger read and the code index's override-edge and constructor-edge probes
+(`shared_work()`). A reconnect's vector probe runs outside the lane as well, since the
+statements waiting on that reconnect may hold every width slot of their caller. The
+tracker-link snapshot and the tracker source registry refresh outside the lane too: a
+refused refresh keeps nothing, but it would log a warning each time and leave its call on
+the previous snapshot. A cache that keeps only reads that answered, such as the code index's
+coverage positive control, fills inside the lane. The history policy gate a `lead` leg
+passes runs before the leg enters the lane, and the tracker binding gate its history leg's
+op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
+are never refused as best-effort work.
+
+The review brief's stored sections wait where `lead` is refused: their reads are the brief's
+answer, while `lead`'s are extras. They start more statements at once than a process's pool
+holds, so they run in the pool's share (`bulk_share()`): half the pool per process, at least
+one slot, and none while the pool gate is off or on a record database's client. A statement
+past the share waits for one of its slots up to its class deadline (`LOOM_CH_TIMEOUT_READ_S`
+for a read; 0 is no ceiling), and is then refused with 503 `OVERLOADED` as any refusal: each
+holder is bounded by its own deadlines, but the queue in front of a waiter grows with the
+briefs in flight on the process. With a share slot, a statement waits for its pool slot as
+any statement, and once more after 1 s when that wait runs out. Best-effort,
+coordination-session, heartbeat and shared-work statements take no share slot. The rest of
+the pool stays free for the process's other requests, less the brief's statements outside
+`build_brief`, which take ordinary pool slots, and the process-wide fills it awaits as
+shared work (`shared_work()`, `shared_context()`). A reconnect's vector probe runs as shared
+work too, since it can run inside a statement that holds a share slot. A statement of the
+stored sections can still be refused, degrading its section, when other work on the process
+holds more than half of the pool. The gauges `loom.ch.pool.share_in_use` and `share_waiters`
+count the share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its
+longest wait for a share slot, `out_ch_share_peak`, the most share slots it held at once,
+and `out_ch_refused`, its statements refused with `OVERLOADED`, best-effort ones included (a
+lower bound: the stream and heartbeat gates are not counted).
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
@@ -1834,8 +1895,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.
 - Vector tables are written as new versions.
-- Every statement carries a `log_comment` and a class deadline, and runs under a slot of
-  one of the client's four gates.
+- Every statement carries a `log_comment` and a class deadline, and runs under a slot of the
+  request pool, the streams, the heartbeat or the proof gate.
 - `memory_versions` receives every `memory` row, and the column lists match.
 - No table that holds memory content has a schema TTL.
 - Every `loom.*` table is in `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES` or

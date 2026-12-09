@@ -52,9 +52,13 @@ FINGERPRINTED: Mapping[str, str] = {
     "memory_versions": f"{_IDENTITY}, version",
 }
 
-PAGE_ROWS = 1000  # rows per ClickHouse page and Postgres batch: bounds the mover's memory
+# Rows per ClickHouse page and Postgres batch, which bounds the mover's memory.
+# not a setting: a bound on one command-line run, not on serving
+PAGE_ROWS = 1000
 VERIFY_TRIES = 3  # a scope failing verification this many times in a row stops the run
-TORN_WAIT_S = 30.0  # between tries of a torn read: a replica's fetch of the revision's part
+# Between tries of a torn read: a replica's fetch of the revision's part.
+# not a setting: a pause of one command-line run, not of serving
+TORN_WAIT_S = 30.0
 HEADROOM = 1.3  # the sizing estimate's margin over the bytes ClickHouse reports
 
 # A migrated revision's commit record: it was not committed through Postgres.
@@ -737,7 +741,9 @@ _INSERT_HEADS = (
 )
 
 
-MUTATION_WAIT_S = 600.0  # how long a copy waits for a mutation to finish on its server
+# How long a copy waits for a mutation to finish on its server.
+# not a setting: a wait of one command-line run, not of serving; a pass that gave up is rerun
+MUTATION_WAIT_S = 600.0
 # The usage fold's ALTER UPDATE where lightweight updates are off, as
 # `system.mutations.command` spells it: it sets only the recall counters, which no
 # fingerprint covers and no erasure removes content through, so it holds no pass back.
@@ -755,6 +761,7 @@ COUNTERS_ONLY = (
     rf"last_recalled_at = multiIf\({_WHEN} = toDateTime\(0\), last_recalled_at, "
     rf"last_recalled_at IS NULL, {_WHEN}, greatest\(last_recalled_at, {_WHEN}\)\) WHERE "
 )
+# not a setting: one run's pause between two reads of the pending mutations
 _MUTATION_POLL_S = 2.0
 
 
@@ -1022,6 +1029,7 @@ class Report:
 
 # The default deadline of a pass's fingerprint reads (`--fingerprint-timeout`). One read
 # covers a whole partition: 20 million rows take about 6 s at 4 threads.
+# not a setting: the default of the deadline `--fingerprint-timeout` sets
 FINGERPRINT_TIMEOUT_S = 3600.0
 
 
@@ -1131,7 +1139,9 @@ async def precopy(
     """One pre-copy pass: fingerprint every table, then copy and verify each scope that
     changed, then record the part sets read."""
     started = time.monotonic()
-    async with pg.connection() as lock:
+    # The session lock is held through the whole ClickHouse copy, so it is taken on a
+    # connection of its own: closing it frees the lock even if the unlock never runs.
+    async with pg.dedicated() as lock:
         if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
             raise Refused(_PASS_HELD)
         try:

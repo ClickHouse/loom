@@ -79,7 +79,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
-from server.knowledge.app import source_retirements, writes
+from server.knowledge.app import copy_freshness, source_retirements, writes
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
@@ -601,6 +601,9 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
+            # A turn that ended without an error verified the source: this process
+            # reads the new stamp on its next request and serves the copies again.
+            copy_freshness.forget(src.org, src.namespace)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)

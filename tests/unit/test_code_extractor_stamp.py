@@ -56,7 +56,7 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     ),
     "lang_text.py": "text-fallback language table, chunk-only; no extractor stage reads it",
     "lang_code_islands.py": (
-        "the island contract with the grammar as data — Go and Java client "
+        "the island contract with the grammar as data — Go, Java and Ruby client "
         "calls, annotations, format templates and literals; dispatched from ingest.py"
     ),
     "lang_go.py": (
@@ -93,6 +93,11 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     "lang_jsonnet.py": (
         "jsonnet bindings, members and imports — a lane module outside the "
         "stamp like lang_proto.py; rows arrive by a targeted backfill"
+    ),
+    "lang_ruby.py": (
+        "ruby classes, modules, methods, mixins, call sites, require candidates and SQL "
+        "islands — a lane module outside the stamp like lang_go.py; rows arrive by a "
+        "targeted backfill"
     ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "

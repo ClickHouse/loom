@@ -2,7 +2,11 @@
 namespace a repository's links live in, the indexed head, the paths a commit range kept,
 moved or deleted, and the definitions a file holds at a commit. Those are parsed from the
 file in the bare mirror, so they are the commit's own; the index only proposes
-candidates."""
+candidates.
+
+No git starts on a host without the mirror: a link pass asks `mirror_gap` before a
+repository's reads, a lesson read asks `mirror_here` or `mirrors.present_dir`, and
+`descends`, which a guidance read asks on every host, asks for itself."""
 
 from __future__ import annotations
 
@@ -114,13 +118,23 @@ async def kept_paths(org: str, namespace: str, base: str, head: str) -> dict[str
         return None
 
 
+async def mirror_gap(org: str, namespace: str) -> str:
+    """Why this host has no mirror of the namespace's repository to read, in
+    `mirrors.history_dir`'s words; '' when it has one. A link pass asks before a
+    repository's reads below, which run git on the mirror: without one it leaves the
+    repository alone and says why. It starts no clone: an entry's first clone is the
+    ingest pass's, which records its stage."""
+    return (await mirrors.history_dir(repo_for_namespace(org, namespace), clone=False))[1]
+
+
 async def descends(org: str, namespace: str, ancestor: str, descendant: str) -> bool:
     """Whether `descendant` has `ancestor` in its history; False also when git cannot
-    tell (a commit it does not know, an unreadable mirror)."""
-    cfg = repo_for_namespace(org, namespace)
-    if cfg is None or not ancestor or not descendant:
+    tell (a commit it does not know, an unreadable mirror) and on a host without the
+    mirror, where no git is started (a guidance read asks this on every host)."""
+    if not ancestor or not descendant:
         return False
-    return bool(await gitrepo.is_ancestor(cfg.git_dir, ancestor, descendant))
+    git_dir = await mirrors.present_dir(repo_for_namespace(org, namespace))
+    return bool(git_dir) and bool(await gitrepo.is_ancestor(git_dir, ancestor, descendant))
 
 
 async def commits_after(org: str, namespace: str, base: str, head: str) -> list[str]:

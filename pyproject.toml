@@ -152,9 +152,10 @@ code = [
   "tree-sitter-typescript>=0.23",
   "tree-sitter-javascript>=0.23",
   "tree-sitter-rust>=0.23",
-  # Go and Java (lane parsers + SQL islands)
+  # Go, Java and Ruby (lane parsers + SQL islands)
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
+  "tree-sitter-ruby>=0.23",
 ]
 # scripts/scip_harness only (protobuf parse of scip-clang output). Never a
 # server dep — the server ingests the normalized JSON delta.
@@ -228,6 +229,7 @@ markers = [
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
   "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
+  "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
 ]
 
 [tool.mypy]

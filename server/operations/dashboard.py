@@ -216,9 +216,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
-        "memory.apply": (
-            "the Memories page's bulk actions call the per-row ops (memory.pin, memory.delete)"
-        ),
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
@@ -275,6 +272,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.schema_checks.set": (
             "an admin attaches a check through the API or the CLI; the dashboard has no "
             "attach dialog yet"
+        ),
+        "knowledge.vector_search_set": (
+            "an admin sets the method through the API, the SDKs or the CLI; the "
+            "dashboard has no control for it yet"
+        ),
+        "knowledge.vector_search_status": (
+            "read through the API, the SDKs or the CLI; no dashboard page calls it yet"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

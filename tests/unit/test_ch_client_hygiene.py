@@ -22,7 +22,7 @@ import server.core.ch as ch_mod
 from server.core import ch_errors, ch_writes
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.settings import settings
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 
 _NET = "Network Error: Server disconnected"
 
@@ -33,9 +33,9 @@ class _Result:
 
 
 class _FakeAsync:
-    """One driver client. `plan` maps a statement prefix to a list of
-    behaviours consumed per call: an exception instance (raised), a float
-    (seconds to hang), or None (succeed)."""
+    """One driver client. `plan` maps a statement prefix to a list of behaviours consumed
+    per call: an exception instance (raised), a float (seconds to hang), an asyncio.Event
+    (hang until it is set), or None (succeed)."""
 
     def __init__(self, gen: int = 0, plan: dict[str, list[Any]] | None = None) -> None:
         self.gen = gen
@@ -50,6 +50,8 @@ class _FakeAsync:
                 step = steps.pop(0)
                 if isinstance(step, BaseException):
                     raise step
+                if isinstance(step, asyncio.Event):
+                    await step.wait()
                 if isinstance(step, (int, float)) and step > 0:
                     await asyncio.sleep(float(step))
                 return
@@ -404,10 +406,10 @@ async def test_slot_gate_fails_fast_with_503_and_counts_waiters(
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow 1"]
 
 
-async def test_best_effort_work_holds_its_share_and_never_waits(
+async def test_best_effort_work_holds_its_kinds_slots_and_never_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A best-effort statement (the code ops' lead block) past its kind's share is refused
+    """A best-effort statement (the code ops' lead block) past its kind's slots is refused
     at once with BusyError, before it is sent, while a request's own read still runs."""
     fake = _FakeAsync(plan={"SELECT slow": [0.3]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
@@ -562,9 +564,9 @@ async def test_work_shared_beyond_a_best_effort_block_runs_outside_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A deferred write or a held task a best-effort block starts outlives it, and a
-    process-wide cache it fills inline is every request's: none takes the block's share of
-    the pool or its deadline, while a `statement_timeout()` around the block (a claim's
-    bound) still reaches them."""
+    process-wide cache it fills inline is every request's: none takes the block's pool slots
+    or its deadline, while a `statement_timeout()` around the block (a claim's bound) still
+    reaches them."""
     from server.core.background import TaskSet, create_deferred_task
 
     async def _scope() -> tuple[Any, float]:
@@ -610,6 +612,429 @@ async def test_slot_gate_off_queues_instead_of_refusing(monkeypatch: pytest.Monk
     await c.query_all("SELECT 2")  # no gate: runs alongside
     await a
     assert ch_mod.pool_reading()["in_use"] == 0
+
+
+# ---------------------------------------------------------------- the pool's share
+
+
+class _CountingAsync(_FakeAsync):
+    """A driver that records the most statements it ran at once."""
+
+    def __init__(self, plan: dict[str, list[Any]] | None = None) -> None:
+        super().__init__(plan=plan)
+        self.running = 0
+        self.most = 0
+
+    async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            await super()._act(kind, key, settings)
+        finally:
+            self.running -= 1
+
+
+async def _in_share(c: Any, sql: str) -> Any:
+    with ch_mod.bulk_share():
+        return await c.query_all(sql)
+
+
+async def test_share_statements_past_the_share_wait_and_are_never_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fan-out wider than the pool waits for the share's slots instead of being refused
+    after `ch_pool_wait_ms`; the same fan-out outside the share is refused."""
+    gate = asyncio.Event()
+    fake = _CountingAsync(plan={"SELECT slow": [0.2] * 8 + [gate] * 4})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
+    refused = ch_mod.pool_reading()["overloaded_total"]
+    fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(8)))
+    out = await asyncio.wait_for(fan, timeout=5.0)
+    assert len(out) == 8
+    assert fake.most == 2  # half the pool
+    assert ch_mod.pool_reading()["overloaded_total"] == refused
+    r = ch_mod.pool_reading()
+    assert r["share_in_use"] == 0 and r["share_waiters"] == 0 and r["in_use"] == 0
+    outside = [asyncio.create_task(c.query_all(f"SELECT slow {i}")) for i in range(8)]
+    with pytest.raises(OverloadedError):
+        await asyncio.gather(*outside)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(*outside, return_exceptions=True), timeout=2.0)
+
+
+async def test_a_request_read_takes_a_slot_at_once_while_the_share_is_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 10})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(10)))
+    await asyncio.sleep(0.02)
+    assert ch_mod.pool_reading()["share_waiters"] == 8
+    await asyncio.wait_for(c.query_all("SELECT own"), timeout=1.0)  # while the share is full
+    held.set()
+    await asyncio.wait_for(fan, timeout=5.0)
+    sent = [key for k, key, _s in fake.calls if k == "query"]
+    assert sent[2] == "SELECT own"
+
+
+async def test_shared_work_inside_a_share_is_outside_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process-wide fill a share statement's request awaits, inline or in a task other
+    requests join, never queues behind that request's share."""
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 2})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(2)))
+    await asyncio.sleep(0.02)
+    assert ch_mod.pool_reading()["share_in_use"] == 2
+    with ch_mod.bulk_share():
+        with ch_mod.shared_work():
+            await c.query_all("SELECT inline fill")
+        joined = ch_mod.shared_context().run(asyncio.ensure_future, c.query_all("SELECT load"))
+        await joined
+        assert ch_mod.pool_reading()["share_in_use"] == 2  # both ran beside the holders
+        assert ch_mod._bulk_share_var.get()
+    held.set()
+    await fan
+
+
+async def test_a_refusal_counts_on_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import request_work
+
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=30, ch_timeout_read_s=5.0)
+    bag = request_work.RequestWork()
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(4))
+    with request_work.bind(bag):
+        holder = asyncio.create_task(c.query_all("SELECT slow"))
+        await asyncio.sleep(0.02)
+        with pytest.raises(OverloadedError):
+            await c.query_all("SELECT refused")
+        assert bag.ch_refused == 1
+        with ch_mod.best_effort(claim), pytest.raises(ch_mod.BusyError):
+            await c.query_all("SELECT lead")
+        held.set()
+        await holder
+    assert bag.ch_refused == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_share_holder_tries_its_pool_wait_once_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A share statement that finds the pool full of other requests' reads waits for it a
+    second time, as long, after the refusal's retry-after, and is refused, counted once,
+    only when that wait runs out too. The loop runs on an idle clock, so the waits are exact
+    and CPU load cannot stretch them."""
+    from server.core import request_work
+
+    first, second = asyncio.Event(), asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [first, first, second, second]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=700, ch_timeout_read_s=30.0)
+    loop = asyncio.get_running_loop()
+    waits: list[tuple[float, float]] = []  # when each of `c`'s pool waits started, how long
+    real_acquire = ch_mod._Waiting.acquire
+
+    async def _counted(waiting: Any, sem: asyncio.Semaphore, timeout_s: float) -> bool:
+        if sem is c._slots:  # not another client's, such as the schema guard's ledger read
+            waits.append((loop.time(), timeout_s))
+            if len(waits) == 2 and not first.is_set():
+                first.set()  # the first holders end before the second wait starts
+                await asyncio.gather(*holders)
+        return await real_acquire(waiting, sem, timeout_s)
+
+    refused = ch_mod.pool_reading()["overloaded_total"]
+    bag = request_work.RequestWork()
+    with idle_time(loop, ManualClock(t=loop.time())), request_work.bind(bag):
+        holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
+        await asyncio.sleep(0.02)
+        monkeypatch.setattr(ch_mod._Waiting, "acquire", _counted)
+        await asyncio.wait_for(_in_share(c, "SELECT after"), timeout=10.0)
+        (t0, w0), (t1, w1) = waits  # the pool wait, the retry-after, the same wait again
+        assert (w0, w1) == (0.7, 0.7) and t1 - t0 == pytest.approx(1.7)
+        await asyncio.gather(*holders)
+        assert ch_mod.pool_reading()["overloaded_total"] == refused
+        assert bag.ch_refused == 0
+        holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
+        await asyncio.sleep(0.02)
+        waits.clear()
+        with pytest.raises(OverloadedError):
+            await asyncio.wait_for(_in_share(c, "SELECT refused"), timeout=10.0)
+        (t0, w0), (t1, w1) = waits  # once more, not again and again
+        assert (w0, w1) == (0.7, 0.7) and t1 - t0 == pytest.approx(1.7)
+        second.set()
+        await asyncio.gather(*holders)
+    assert ch_mod.pool_reading()["overloaded_total"] == refused + 1
+    assert bag.ch_refused == 1
+    assert ch_mod.pool_reading()["share_in_use"] == 0
+
+
+def _reconnects_with(monkeypatch: pytest.MonkeyPatch, c: Any, probe: Any) -> None:
+    """Make `c` reconnect through the real `connect()`, onto a new fake driver each time,
+    with `probe` as its vector probe."""
+
+    async def _driver(_configuration: Any, *, connector_limit: int) -> _FakeAsync:
+        nf = _FakeAsync(gen=len(c.fakes))
+        c.fakes.append(nf)
+        return nf
+
+    async def _nothing(_client: Any) -> None:
+        return None
+
+    monkeypatch.delattr(c, "connect")  # back to the real CHClient.connect
+    monkeypatch.setattr(ch_mod, "_make_driver", _driver)
+    monkeypatch.setattr(ch_mod, "connection_kwargs", dict)
+    monkeypatch.setattr(ch_mod, "_turn_off_unsafe_condition_cache", _nothing)
+    monkeypatch.setattr(ch_mod, "_probe_vector_state", probe)
+
+
+async def test_a_reconnect_inside_a_full_share_completes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reconnect runs the vector probe inside a statement that holds a share slot: the
+    probe runs as shared work, so it never waits on a share its own caller holds."""
+
+    class _DropsBoth(_FakeAsync):
+        """Both statements fail only once both hold their share slots."""
+
+        async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
+            await asyncio.sleep(0.02)
+            raise OperationalError(_NET)
+
+    c = _client(monkeypatch, _DropsBoth(), ch_pool_maxsize=4, ch_pool_wait_ms=500)
+
+    async def _probe(client: Any) -> None:
+        assert c._share_slots.locked()  # both share slots are held by the probe's callers
+        await client.query_all("SELECT probe")
+
+    _reconnects_with(monkeypatch, c, _probe)
+    out = await asyncio.wait_for(
+        asyncio.gather(_in_share(c, "SELECT x 1"), _in_share(c, "SELECT x 2")), timeout=10.0
+    )
+    assert len(out) == 2 and c.generation == 1
+    assert [key for k, key, _s in c.fakes[1].calls if k == "query"][0] == "SELECT probe"
+    assert ch_mod.pool_reading()["share_in_use"] == 0
+
+
+async def test_a_reconnect_inside_a_best_effort_claim_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reconnect inside a best-effort statement runs the vector probe as shared work, so
+    the probe never waits on the claim's width slot its own caller holds."""
+
+    class _Drops(_FakeAsync):
+        async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
+            raise OperationalError(_NET)
+
+    c = _client(monkeypatch, _Drops(), ch_pool_maxsize=4, ch_pool_wait_ms=500)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(1))
+
+    async def _probe(client: Any) -> None:
+        assert claim.width.locked()  # the probe's caller holds the claim's only width slot
+        await client.query_all("SELECT probe")
+
+    _reconnects_with(monkeypatch, c, _probe)
+    with ch_mod.best_effort(claim):
+        await asyncio.wait_for(c.query_all("SELECT lead"), timeout=10.0)
+    assert c.generation == 1
+    assert [key for k, key, _s in c.fakes[1].calls if k == "query"] == [
+        "SELECT probe",
+        "SELECT lead",
+    ]
+    assert claim.slots.in_use == 0 and not claim.width.locked()
+
+
+async def test_a_share_wait_past_the_class_deadline_is_refused_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each share holder is bounded by its own deadlines, but the queue in front of a waiter
+    can outlast its deadline: the wait is refused there, counted as a pool refusal, and kept
+    as the request's longest share wait."""
+    from server.core import request_work
+
+    done = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [done, done]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=0.4)
+    refused = ch_mod.pool_reading()["overloaded_total"]
+    bag = request_work.RequestWork()
+    with ch_mod.statement_timeout(30.0):  # the statements ahead outlast the queued one
+        ahead = [asyncio.create_task(_in_share(c, "SELECT slow")) for _ in range(2)]
+    await asyncio.sleep(0.01)
+    with request_work.bind(bag):  # the queued statement's wait alone
+        t0 = time.perf_counter()
+        with pytest.raises(OverloadedError) as ei:
+            await asyncio.wait_for(_in_share(c, "SELECT queued"), timeout=10.0)
+        waited = time.perf_counter() - t0
+    done.set()
+    await asyncio.wait_for(asyncio.gather(*ahead), timeout=2.0)
+    assert waited >= 0.35
+    assert ei.value.code == "OVERLOADED"
+    assert ch_mod.pool_reading()["overloaded_total"] == refused + 1
+    assert bag.ch_refused == 1
+    assert bag.ch_share_wait_ms >= 350
+    assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT slow"]
+
+
+async def test_a_share_wait_has_no_ceiling_when_its_class_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [release]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=60, ch_timeout_read_s=0)
+    held = asyncio.create_task(_in_share(c, "SELECT slow"))
+    await asyncio.sleep(0.01)
+    queued = asyncio.create_task(_in_share(c, "SELECT queued"))
+    await asyncio.sleep(0.2)
+    assert not queued.done()  # still waiting for the share, past ch_pool_wait_ms
+    release.set()
+    await asyncio.wait_for(asyncio.gather(held, queued), timeout=2.0)
+    assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT queued"]
+
+
+async def test_a_pool_of_one_slot_has_a_share_of_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT a": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    first = asyncio.create_task(_in_share(c, "SELECT a"))
+    await asyncio.sleep(0.01)
+    second = asyncio.create_task(_in_share(c, "SELECT b"))
+    await asyncio.sleep(0.2)  # past ch_pool_wait_ms: the second waits on the share, unrefused
+    r = ch_mod.pool_reading()
+    assert (r["share_in_use"], r["share_waiters"]) == (1, 1)
+    held.set()
+    await asyncio.wait_for(asyncio.gather(first, second), timeout=2.0)
+    assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT a", "SELECT b"]
+
+
+async def test_an_unbounded_pool_has_no_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _CountingAsync(plan={"SELECT slow": [0.1] * 4})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=0, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    await asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(4)))
+    assert c._share_slots is None and fake.most == 4
+
+
+async def test_a_heartbeat_inside_a_share_takes_no_share_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
+    c._share_slots = asyncio.Semaphore(0)  # a share that never frees
+    with ch_mod.bulk_share(), ch_mod.heartbeat_slot():
+        await asyncio.wait_for(c.query_all("SELECT beat"), timeout=1.0)
+
+
+async def test_the_share_is_off_while_the_pool_gate_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ch_pool_wait_ms` is read at each wait, as the pool reads it: at 0 no statement waits
+    on the share either."""
+    fake = _CountingAsync(plan={"SELECT slow": [0.1] * 4})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 0)
+    await asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(4)))
+    assert fake.most == 4
+    assert ch_mod.pool_reading()["share_in_use"] == 0
+
+
+async def test_a_best_effort_statement_inside_a_share_skips_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 2})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=5.0)
+    fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(2)))
+    await asyncio.sleep(0.02)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(4))
+    with ch_mod.bulk_share(), ch_mod.best_effort(claim):
+        await asyncio.wait_for(c.query_all("SELECT lead"), timeout=1.0)
+        assert ch_mod.pool_reading()["share_in_use"] == 2  # it ran beside the holders
+    held.set()
+    await fan
+
+
+async def test_a_cancelled_share_statement_gives_its_slot_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling a share holder or a share waiter leaves the share as it found it."""
+    fake = _FakeAsync(plan={"SELECT slow": [asyncio.Event()]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    holder = asyncio.create_task(_in_share(c, "SELECT slow"))
+    await asyncio.sleep(0.02)
+    waiter = asyncio.create_task(_in_share(c, "SELECT waiting"))
+    await asyncio.sleep(0.02)
+    assert ch_mod.pool_reading()["share_waiters"] == 1
+    waiter.cancel()
+    holder.cancel()
+    for task in (waiter, holder):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    r = ch_mod.pool_reading()
+    assert r["share_in_use"] == 0 and r["share_waiters"] == 0 and r["in_use"] == 0
+    # a leaked slot would hold the second statement for its 30 s class deadline
+    await asyncio.wait_for(
+        asyncio.gather(_in_share(c, "SELECT a"), _in_share(c, "SELECT b")), timeout=1.0
+    )
+
+
+async def test_the_share_peak_is_the_requests_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import request_work
+
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT other": [held]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    other = asyncio.create_task(_in_share(c, "SELECT other"))  # another request's holder
+    await asyncio.sleep(0.01)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        await asyncio.wait_for(_in_share(c, "SELECT own"), timeout=1.0)
+    held.set()
+    await asyncio.wait_for(other, timeout=1.0)
+    assert bag.ch_share_peak == 1
+
+
+class _Meter:
+    """Keeps each observable gauge's callback by name."""
+
+    def __init__(self) -> None:
+        self.callbacks: dict[str, Any] = {}
+
+    def create_observable_gauge(self, name: str, callbacks: list[Any], **_: Any) -> None:
+        self.callbacks[name] = callbacks[0]
+
+
+async def test_share_waits_show_in_pool_reading_and_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import request_work
+    from server.observability import metrics_gauges
+
+    meter = _Meter()
+    metrics_gauges._register_process_gauges(meter)
+
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 6})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
+    seen: list[dict[str, int]] = []
+    waits: list[float] = []
+
+    async def _timed(i: int) -> None:
+        t0 = time.perf_counter()
+        await _in_share(c, f"SELECT slow {i}")
+        waits.append((time.perf_counter() - t0) * 1000.0)
+
+    async def _watch() -> None:
+        await asyncio.sleep(0.02)
+        seen.append(ch_mod.pool_reading())
+        for key in ("share_in_use", "share_waiters"):
+            [reading] = meter.callbacks[f"loom.ch.pool.{key}"](None)
+            seen[0][f"gauge_{key}"] = reading.value
+        held.set()
+
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        await asyncio.wait_for(asyncio.gather(_watch(), *(_timed(i) for i in range(6))), 5.0)
+    assert seen[0]["share_waiters"] == 4 and seen[0]["waiters"] == 0
+    assert seen[0]["share_in_use"] == 2
+    assert (seen[0]["gauge_share_in_use"], seen[0]["gauge_share_waiters"]) == (2, 4)
+    assert 0 < bag.ch_share_wait_ms <= max(waits) + 0.05  # the bag rounds to 0.1 ms
+    assert bag.ch_share_peak == 2 and bag.ch_share_in_use == 0
 
 
 # ---------------------------------------------------------- generations
