@@ -301,7 +301,7 @@ What would index the entry here, or read its mirror, refuses it:
 that is neither `local` nor `external` skips the entry: indexing it here would clone a
 repository meant for another instance. Add the key once every replica runs a build that
 reads it; an older build ignores it and clones the entry's remote
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 151).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 152).
 
 ## First index
 

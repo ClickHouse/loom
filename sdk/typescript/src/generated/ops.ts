@@ -2497,6 +2497,7 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  exclude_keys?: string[];
   read_scope?: "namespace" | "own_user" | "own_session";
   mode?: "startup" | "task" | "debug" | "handoff";
   include_knowledge?: boolean;
@@ -10997,6 +10998,7 @@ export interface MineEntry {
   joined_at?: string | null;
   is_new?: boolean;
   inherited?: boolean;
+  in_sessions?: boolean | null;
 }
 
 export interface NamespaceListMineOutput {

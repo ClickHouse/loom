@@ -248,3 +248,156 @@ async def test_sign_in_off_reads_the_single_users_rows(monkeypatch: pytest.Monke
     assert await membership.taken_up("acme", ["team-a", "local"], ch=ch) == ["local"]
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
     assert await membership.taken_up("acme", ["team-a", "local"], ch=_Down()) == []
+
+
+# ---- `in_sessions` on `namespace.list_mine` -------------------------------------------
+
+
+async def _listed(ch: object, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The rows `namespace.list_mine` answers the acting caller."""
+    monkeypatch.setattr(membership, "get_client", lambda: ch)
+    return (await membership.handle_namespace_list_mine(NamespaceListMineInput(org="acme"))).rows
+
+
+@needs_clickhouse
+async def test_in_sessions_equals_what_the_pack_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a row's `in_sessions` differs from its membership in `taken_up` of the
+    same names, as it does when the field is derived from `is_new`: a namespace the token
+    names is taken up while its grant is new, and an inherited row is never flagged new."""
+
+    async def _restricted(org: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr("server.identity.app.namespace_classification.restricted_set", _restricted)
+    ch = LocalCH(
+        *_tables(),
+        _grant("team-seen", "kim", by="op", at=100),
+        _visit("team-seen", "kim", at=200),
+        _grant("team-unseen", "kim", by="op", at=100),
+        # Named by the person's token and never opened: new, and taken up.
+        _grant("team-named", "kim", by="op", at=100),
+    )
+    names = ["team-named", "team-seen", "team-unseen"]
+    named = principal(namespaces=("team-named", "*"), subject="kim", service_account=False)
+    with acting_as(named):
+        _creator(monkeypatch, None)
+        rows = await _listed(ch, monkeypatch)
+        taken = await membership.taken_up("acme", names, ch=ch)
+    assert {r.namespace: (r.is_new, r.in_sessions) for r in rows} == {
+        "team-named": (True, True),
+        "team-seen": (False, True),
+        "team-unseen": (True, False),
+    }
+    assert {r.namespace for r in rows if r.in_sessions} == set(taken)
+    # A client token reads the three through its creator: what the creator opened is in its
+    # sessions, and the creator's own token naming a namespace takes up nothing for it.
+    with acting_as(_TOKEN):
+        _creator(monkeypatch, "kim")
+        rows = await _listed(ch, monkeypatch)
+        taken = await membership.taken_up("acme", names, ch=ch)
+    assert {r.namespace: (r.inherited, r.is_new, r.in_sessions) for r in rows} == {
+        "team-named": (True, False, False),
+        "team-seen": (True, False, True),
+        "team-unseen": (True, False, False),
+    }
+    assert {r.namespace for r in rows if r.in_sessions} == set(taken)
+
+
+@needs_clickhouse
+async def test_a_collection_row_answers_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a row that holds no memories for a session (a collection, a repository)
+    answers `true` or `false`: each is held by a grant the caller made."""
+    ch = LocalCH(
+        *_tables(),
+        _grant("col-research", "kim", by="kim", at=100),
+        _grant("code-acme-app", "kim", by="kim", at=100),
+        "INSERT INTO loom.namespaces (org, namespace, kind) VALUES "
+        "('acme', 'code-acme-app', 'code')",
+        _grant("team-own", "kim", by="kim", at=100),
+    )
+    with acting_as(_KIM):
+        _creator(monkeypatch, None)
+        rows = await _listed(ch, monkeypatch)
+    assert {r.namespace: (r.kind, r.in_sessions) for r in rows} == {
+        "col-research": ("collection", None),
+        "code-acme-app": ("code", None),
+        "team-own": ("memory", True),
+    }
+
+
+@needs_clickhouse
+async def test_a_pending_grant_answers_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a request that gives no access yet answers `true` or `false`."""
+    ch = LocalCH(
+        *_tables(),
+        _grant("team-asked", "kim", by="kim", at=100, status="pending"),
+        _grant("team-unseen", "kim", by="op", at=100),
+    )
+    with acting_as(_KIM):
+        _creator(monkeypatch, None)
+        rows = await _listed(ch, monkeypatch)
+    assert {r.namespace: (r.status, r.in_sessions) for r in rows} == {
+        "team-asked": ("pending", None),
+        "team-unseen": ("active", False),
+    }
+
+
+class _CountedRows(_Rows):
+    """Counts the reads, and fails each one past `good` when it is set."""
+
+    def __init__(self, rows: dict[str, list[dict[str, Any]]], good: int | None = None) -> None:
+        super().__init__(rows)
+        self.good = good
+        self.reads = 0
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.reads += 1
+        if self.good is not None and self.reads > self.good:
+            raise RuntimeError("clickhouse down")
+        return await super().query_all(sql, params)
+
+
+def _held(namespace: str, *, is_new: int = 0) -> dict[str, Any]:
+    """`_row` with the column `namespace.list_mine` reads beside it."""
+    return {**_row(namespace, is_new=is_new), "joined_at": None}
+
+
+async def test_a_failed_take_up_read_answers_null_and_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the list raises with the grant read of `taken_up`, a row answers `true`
+    or `false` for a state that was not read, or the answer carries no note."""
+    from server.observability import degradations
+
+    # The list's own read answers; the next one, the grant read of `taken_up`, fails.
+    ch = _CountedRows({"kim": [_held("team-a"), _held("team-b", is_new=1)]}, good=1)
+    _creator(monkeypatch, None)
+    degradations.begin()
+    with acting_as(_KIM):
+        rows = await _listed(ch, monkeypatch)
+    assert ch.reads == 2
+    assert {r.namespace: r.in_sessions for r in rows} == {"team-a": None, "team-b": None}
+    assert "namespace.list_mine: in_sessions_unread (RuntimeError)" in degradations.current()
+
+
+async def test_a_list_of_200_rows_makes_one_take_up_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `taken_up` is called more than once for a list, as once for each row
+    would be, or the grants are read more than twice (the list's read and that call's)."""
+    names = [f"team-{i:03d}" for i in range(200)]
+    asked: list[list[str]] = []
+    real = membership.taken_up
+
+    async def _counted(org: str, namespaces: Any, *, ch: Any = None) -> list[str]:
+        asked.append(list(namespaces))
+        return await real(org, namespaces, ch=ch)
+
+    monkeypatch.setattr(membership, "taken_up", _counted)
+    _creator(monkeypatch, None)
+    ch = _CountedRows({"kim": [_held(ns, is_new=i % 2) for i, ns in enumerate(names)]})
+    with acting_as(_KIM):
+        rows = await _listed(ch, monkeypatch)
+    assert asked == [names]
+    assert ch.reads == 2
+    assert {r.namespace: r.in_sessions for r in rows} == {
+        ns: i % 2 == 0 for i, ns in enumerate(names)
+    }

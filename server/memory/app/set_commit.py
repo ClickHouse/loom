@@ -59,7 +59,7 @@ from server.memory.store.pg_memory import (
     Admission,
     AdmissionMoved,
     PeerErased,
-    heads_unchanged,
+    write_recheck,
 )
 from server.memory.store.rows import identity_key
 from server.observability import degradations
@@ -258,6 +258,9 @@ class _SetWrite:
     memory_id: str = ""
     had_existing_row: bool = False
     restated: bool = False
+    # The key's head as read, under Postgres a deleted head too: what the commit holds
+    # the write to (`commit_set_rows`).
+    head: Any = None
     writer_actor: str = ""
     source_class: str = ""
     memory_row: dict[str, Any] = field(default_factory=dict)
@@ -316,12 +319,15 @@ async def commit_set_rows(
     """Commit a memory.set's rows to the Postgres authority, rechecking its head and,
     for a `semantic` write, the generations its verdict was reached at. When they
     moved, the commits in between are added to the verdict's peer rows and
-    VerdictStale sends the write back to its verdict."""
+    VerdictStale sends the write back to its verdict. What the head recheck holds the
+    write to: `pg_memory.write_recheck`."""
+    held = write_recheck(
+        w.head, rows[0], compare=bool(w.input.if_match_sha256), restates=w.restated
+    )
     admission = Admission(
         generations=dict(w.generations),
-        recheck=heads_unchanged(
-            {identity_key(w.memory_row): w.existing}, exact=bool(w.input.if_match_sha256)
-        ),
+        # One key: the memory.set's own.
+        recheck=lambda _key, head: held(head),
     )
     if semantic and w.peer_rows is not None:
         admission.gap_check = pg_admission.set_gap_check(
