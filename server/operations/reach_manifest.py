@@ -848,6 +848,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.demonstrate": ("sdk_method",),
     "memory.demote": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.digests": ("sdk_method",),
@@ -935,6 +936,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.promote": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.proposal_decide": (
@@ -1100,6 +1102,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.history_coverage": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.inventory": (

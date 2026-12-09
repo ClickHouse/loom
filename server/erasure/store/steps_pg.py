@@ -124,7 +124,7 @@ async def _erase_once(
 ) -> tuple[int, list[float]]:
     # A large scope takes longer than a request's statement budget, on the client's
     # timeout as on the server's: its own connection, with neither. The scope's writes wait.
-    async with pg.dedicated() as conn, conn.transaction():
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
         from server.erasure.store.consent import current_policy
 
         refusals = current_policy()
@@ -338,7 +338,7 @@ async def _erase_knowledge_once(
     org: str, namespaces: list[str] | None, user_id: str | None
 ) -> tuple[int, list[float]]:
     # A large scope outlasts a request's statement budget: its own connection, with none.
-    async with pg.dedicated() as conn, conn.transaction():
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
         # Idle in this transaction while each ClickHouse evidence read runs.
         await conn.execute(
             f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
@@ -574,7 +574,7 @@ async def delete_pg_idempotency(org: str) -> int:
             org,
         )
     # Its own connection, with no statement timeout: an org keeps a day of keys.
-    async with pg.dedicated() as conn:
+    async with pg.dedicated(session_class="long") as conn:
         n = await conn.fetchval(
             "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1 AND state <> 'running' "
             "AND created_at <= $2 RETURNING 1) SELECT count(*) FROM gone",
@@ -722,7 +722,7 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # namespace is refused (`pg_memory.MemoryErased`), so the scope's own rows are the
     # residue.
     census = pg_census(scope_type)
-    async with pg.dedicated() as conn:
+    async with pg.dedicated(session_class="long") as conn:
         for table in PG_IN_USE_TABLES:
             if "pg:" + table not in census:
                 continue

@@ -41,6 +41,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
+import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
 
 const HEADERS = [
   { label: "Fact" },
@@ -83,6 +84,8 @@ interface Read {
 /** The proposal under review and its read. */
 interface Review extends Read {
   proposal: MemoryProposal;
+  /** The proposal's own citation check, read by key; absent until that read answers. */
+  citations?: CitationRead;
 }
 
 /** A decision on the selected rows, as the list held them when its plan opened. */
@@ -155,17 +158,26 @@ export function ProposalsPanel() {
   // decision, or with no row behind it (the address opened it), the panel takes it.
   const focusPanel = useRef(false);
 
+  // Counts the reviews opened. A read lands only on the review of its own opening: a row
+  // closed and opened again is the same object, so the proposal does not tell them apart.
+  const openings = useRef(0);
   const openReview = async (proposal: MemoryProposal, fromAddress = false) => {
+    const opening = ++openings.current;
+    const land = (read: Partial<Review>) =>
+      setReview((current) => (current && openings.current === opening ? { ...current, ...read } : current));
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
     // What the review before this one read holds no accept here: this review's own panel
     // reports again when it is drawn.
     setChecksRead(null);
-    setReview({ proposal });
+    // The read by key that found a proposal for the address answered its own check.
+    setReview({ proposal, citations: fromAddress ? proposal.citation_check : undefined });
     setViewParam("key", proposal.memory_key);
-    const read = await readProposal(scope, proposal);
-    setReview((current) => (current?.proposal === proposal ? { proposal, ...read } : current));
+    // A list row's check is its page's, so a row that cites reads its own beside its text.
+    if (!fromAddress && proposal.citation_check)
+      void readCitations(scope, proposal).then((citations) => land({ citations }));
+    land(await readProposal(scope, proposal));
   };
   const closeReview = () => {
     setReview(null);
@@ -397,6 +409,7 @@ export function ProposalsPanel() {
             proposal={review.proposal}
             reader={whoami?.subject ?? ""}
             opinion={opinions.get(review.proposal.memory_id)}
+            citations={review.citations}
           />
         )}
         {review?.error ? (
@@ -583,6 +596,7 @@ export function ProposalsPanel() {
                             <div className="text-sm line-clamp-2">{p.value_preview}</div>
                           )}
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
+                          <ProposalCitations check={p.citation_check} />
                           {canDecide && !inBatch.has(p.memory_id) && (
                             <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
                           )}
@@ -656,16 +670,19 @@ function copySource(proposal: MemoryProposal): string | null {
 
 /** What the reviewer weighs before the text: the key a decision names, the namespace and
  *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
- *  when, how the graded runs that used its key went, the advice on it and, for an
- *  administrator, the model's opinion. */
+ *  when, how the graded runs that used its key went, the advice on it, its citations as
+ *  the read by key counted them (`citations`) and, for an administrator, the model's
+ *  opinion. */
 function ProposalFacts({
   proposal,
   reader,
   opinion,
+  citations,
 }: {
   proposal: MemoryProposal;
   reader: string;
   opinion?: CuratorOpinion;
+  citations?: CitationRead;
 }) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
@@ -702,6 +719,7 @@ function ProposalFacts({
           <ProposalAdvice proposal={proposal} />
         </MetaRow>
       )}
+      <ReviewCitations listed={proposal.citation_check} read={citations} />
       {opinion && (
         <MetaRow label="Model opinion">
           {opinion.verdict.title}. {opinion.reason.title}.

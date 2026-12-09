@@ -25,6 +25,7 @@ import logging
 from collections.abc import Coroutine
 from typing import Any
 
+from server.core import pg
 from server.core.background import register_deferred_task
 
 log = logging.getLogger("server.memory.app.after_write")
@@ -44,7 +45,8 @@ def schedule(
     nobody is closed) when no loop is running. `scope` is the (org, namespace)
     the task writes, for `settle`. `detached` runs it with an empty context: a
     task that outlives its request and sends other requests' rows carries none
-    of the request's tag, deadline or identity."""
+    of the request's tag, deadline or identity. Either way it waits for Postgres
+    as background work does (`pg.leave_request`)."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -55,7 +57,7 @@ def schedule(
     for stale in [t for t in _TASKS if t.done() or t.get_loop() is not loop]:
         _TASKS.discard(stale)
         _SCOPES.pop(stale, None)
-    context = contextvars.Context() if detached else None
+    context = contextvars.Context() if detached else pg.leave_request(contextvars.copy_context())
     task = register_deferred_task(loop.create_task(coro, name=name, context=context))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
