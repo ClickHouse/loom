@@ -439,27 +439,113 @@ describe("SourceDetailsDialog", () => {
     expect(document.body.textContent).not.toContain("a_later_code");
   });
 
-  it("shows no Permissions row for a shared-credential source", async () => {
+  it("shows no Permissions row for a source with no state, or one the server answers no state of", async () => {
     for (const change of [
-      {},
-      // A shared credential whose copies the provider's permissions decide has no owner.
+      // Every reader of the place reads a shared source's copies: no listing decides anything.
+      { permission_evidence: "fresh" },
+      { access_rule: { ...CHECKED, reader_policy: "collection_wide" }, permission_evidence: "fresh" },
+      // A source no person owns, as a reader who is no administrator and an older server
+      // answer it: no state, so no row.
+      { access: "mirrored", access_rule: CHECKED, permission_evidence: "" },
       { access: "mirrored", access_rule: CHECKED },
       { access: "mirrored", access_rule: CHECKED, credential_mode: "crawl", items: OWNED.items },
-      // Nobody reads a connected source's copies here, so no listing vouches for anything.
-      { ...OWNED, access_rule: { ...CHECKED, reader_policy: "unavailable", reason: "auth_off" } },
-      { ...OWNED, access_rule: undefined },
-    ]) {
-      // A state the server never answers for these; the row must not show it either way.
-      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
-        ...DETAIL,
-        ...change,
+      // Nobody reads the copies here, so no listing vouches for anything.
+      {
+        access: "mirrored",
+        access_rule: { ...CHECKED, reader_policy: "unavailable", reason: "auth_off" },
         permission_evidence: "fresh",
-      });
+      },
+      {
+        ...OWNED,
+        access_rule: { ...CHECKED, reader_policy: "unavailable", reason: "auth_off" },
+        permission_evidence: "fresh",
+      },
+      { ...OWNED, access_rule: undefined, permission_evidence: "fresh" },
+    ]) {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, ...change });
       collection();
       await screen.findByText("Runbook");
       expect(screen.queryByText("Permissions")).toBeNull();
       expect(screen.queryByText("Current.")).toBeNull();
       cleanup();
     }
+  });
+
+  const UNOWNED_NOT_CURRENT =
+    "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. A sync that completes its listing makes them current.";
+
+  it("an administrator reads Not current on a crawl source", async () => {
+    // A crawl source as an administrator who is no operator reads it: its details are
+    // withheld, sync times included, and its state is answered.
+    const crawl = {
+      ...DETAIL,
+      credential_mode: "crawl",
+      access: "mirrored",
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+      access_rule: { ...CHECKED, later_matches: null },
+    };
+    for (const [code, lines] of [
+      ["stale", ["Not current", UNOWNED_NOT_CURRENT]],
+      ["fresh", ["Current."]],
+      ["unknown", ["Not known. Open the source again in a moment."]],
+      // A code this dashboard does not know never reads as current.
+      ["a_later_code", ["Not known. Open the source again in a moment."]],
+    ] as const) {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...crawl, permission_evidence: code });
+      collection();
+      await screen.findByText("The documents are not available to you.");
+      expect(rowLines("Permissions")).toEqual(lines);
+      expect(document.body.textContent).not.toContain("a_later_code");
+      // No person connected it.
+      expect(screen.queryByText("Connected by")).toBeNull();
+      cleanup();
+    }
+    // The same row for a source read with a shared credential.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      access_rule: CHECKED,
+      permission_evidence: "stale",
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Permissions")).toEqual(["Not current", UNOWNED_NOT_CURRENT]);
+  });
+
+  it("an administrator reads who connected a source", async () => {
+    const hidden = {
+      ...OWNED,
+      owned_by_caller: false,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...OWNED.sync, status: "", last_synced_at: "" },
+      access_rule: { ...CHECKED, later_matches: null },
+      permission_evidence: "",
+    };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...hidden, owner_subject: "bob" });
+    collection();
+    await screen.findByText("The documents are not available to you.");
+    expect(screen.getByText("Connected by").nextElementSibling).toHaveTextContent("bob");
+    // The owner's state and details stay the owner's.
+    expect(rowLines("Permissions")).toEqual(["Shown to the source's owner."]);
+    expect(screen.getAllByText("Not available to you")).toHaveLength(3);
+    cleanup();
+    // A reader who is no administrator is answered no owner, and reads no such row.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...hidden, owner_subject: "" });
+    collection();
+    await screen.findByText("The documents are not available to you.");
+    expect(screen.queryByText("Connected by")).toBeNull();
+    cleanup();
+    // The owner reads the row too, wherever the answer carries the field.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...OWNED, owner_subject: "alice" });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.getByText("Connected by").nextElementSibling).toHaveTextContent("alice");
   });
 });

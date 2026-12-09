@@ -880,13 +880,44 @@ describe("SourcesList", () => {
     expect(screen.queryByText(/Access checked for 0/)).toBeNull();
   });
 
-  it("shows another person's connected source as synced privately, not as never synced", async () => {
+  const CONNECTED_BY = "Connected by bob, who sees its sync state. Ask them to reconnect it if results are missing.";
+
+  it("an administrator reads who connected a source on its card", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    // The server names the owner to the place's administrators and withholds the rest.
     const hidden = { ...connectedSource("another-owner", "bob"), sync: { ...LISTED.sources[0]!.sync, status: "" } };
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
-    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
+    const row = (await screen.findByRole("button", { name: "another-owner" })).closest("li");
+    expect(row).toHaveTextContent(CONNECTED_BY);
+    expect(screen.queryByText("Sync state is not available to you")).toBeNull();
+    // Synced privately, not never synced.
     expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("a reader reads neither", async () => {
+    writer();
+    // The answer of a reader who is no administrator, and of an older server: no owner.
+    const hidden = {
+      ...connectedSource("another-owner", "bob"),
+      owner_subject: "",
+      sync: { ...LISTED.sources[0]!.sync, status: "" },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
+    expect(screen.queryByText(/Connected by/)).toBeNull();
+    expect(screen.queryByText("bob")).toBeNull();
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("keeps the worker line for a worker source whose answer names an owner", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const worker = { ...connectedSource("worker-pages", "bob"), kind: "mcp", credential_mode: "worker" };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [worker] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    expect(await screen.findByText("Sync state is not shown for worker sources")).toBeVisible();
+    expect(screen.queryByText(/Connected by/)).toBeNull();
   });
 
   it("keeps an owner's own actions when the server withholds the source's details", async () => {

@@ -2917,7 +2917,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
      followed, and the mixed-version gate does not check this rule.
 
-157. **Captured-memory provenance** (migration `166_captured_conflict_provenance.sql`): a
+157. **Captured-memory provenance** (migration `167_captured_conflict_provenance.sql`): a
      captured service-account token is issued only when every live replica advertises the
      resolver capability and its namespace uses `manual_review` as the general conflict
      policy. Captured writes check the live capability again, so a mixed rollout pauses them.

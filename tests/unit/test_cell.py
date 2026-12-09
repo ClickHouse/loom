@@ -521,7 +521,7 @@ def test_a_failed_read_keeps_the_last_rows_only_up_to_the_stale_bound(
     _cell_settings(monkeypatch)
     monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 60.0)
     clock = ManualClock()
-    monkeypatch.setattr(cell.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(cell, "_now", clock.monotonic)
     _serving_view(monkeypatch, read_at=clock.monotonic(), error="ConnectionError")
     assert cell.gate_reason() == ""  # judged fresh, and the verdict kept for this read
     clock.advance(59)

@@ -43,7 +43,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from server.core import cell, cell_router, deployment_config, readiness
+from server.core import cell, cell_router, deployment_config, org_registry, readiness
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
@@ -402,6 +402,8 @@ async def tick(ch: Any, *, leader: bool) -> None:
     if leader and live is not None:
         await deployment_config.publish(ch, live=live, published_by=_label)
         await _prune(ch)  # each table's sweep catches its own failure
+    if leader:
+        org_registry.sweep_readers()  # Postgres, in a task of its own
 
 
 async def publish_config(ch: Any) -> None:

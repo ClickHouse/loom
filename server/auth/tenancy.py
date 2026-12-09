@@ -6,10 +6,17 @@ anything is written: it checks the subject the token acts for (`authz.check_acte
 every deployment, then the cell (`ensure_held`, which passes every org with `LOOM_CELL`
 unset). Only callers with no verified principal (the sign-ups, the agent claim, JIT
 sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`, which runs after
-the gate's acted-for check. With `LOOM_CELL` set, `ensure_held` decides:
+the gate's acted-for check. A route that admits only an org the cell holds (`is_held`)
+and then writes for it calls `check_registry` too. With `LOOM_CELL` set, `ensure_held`
+decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;
+- the org registry (`server.core.org_registry`) refuses an org whose row is not
+  `active` (403 `ORG_SUSPENDED`), for every caller, a call with no principal included.
+  Once the registry is required, an org with no row (404 `ORG_NOT_FOUND`) is refused only
+  where this cell would serve, record or place it, so another cell's org still answers
+  `WRONG_CELL`;
 - an org the cell holds (a `loom.tenancy` row, or one this process has already seen
   held: a held org is never wrong to serve) passes with no further read;
 - in `recording` (the first cell before its attach finishes) the org is recorded by
@@ -33,12 +40,15 @@ import asyncio
 import functools
 import logging
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Coroutine
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from server.core import cell, cell_router
+from server.core import cell, cell_router, org_registry
 from server.core.cell import ORG_FREE
 from server.core.errors import (
     BackendUnavailableError,
+    OrgNotFoundError,
+    OrgSuspendedError,
     TenancyRefusedError,
     ValidationError,
     WrongCellError,
@@ -63,9 +73,15 @@ _elsewhere: dict[str, str] = {}
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
 _not_held: dict[str, float] = {}
-# The placement running in this process for each org: requests arriving together for a
-# new org share one router call.
+# Orgs an early read found with no row in the required registry, and when (monotonic):
+# for LOOM_TENANCY_MODE_CACHE_S a call naming one answers 404 with no early read, so the
+# callers of a deleted org cost one read a window, not one each. The map, refreshed as
+# often, still serves an org created since. Tombstones stay out of the map: they only grow.
+_absent: dict[str, float] = {}
+# The placement call, and the placement read, running in this process for each org:
+# requests arriving together for one org share one router call.
 _placing: dict[str, asyncio.Task[tuple[str, str]]] = {}
+_placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
 _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1"
 # Records the org only while the mode is `recording`; the mode row is read FOR SHARE, so
@@ -93,8 +109,7 @@ async def is_held(org: str, *, unread_raises: bool = False) -> bool:
         return True
     if org in _elsewhere:
         return False
-    read_at = _not_held.get(org)
-    if read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s:
+    if _read_lately(_not_held, org):
         return False
     from server.core import pg
 
@@ -109,11 +124,29 @@ async def is_held(org: str, *, unread_raises: bool = False) -> bool:
         _held.add(org)
         _not_held.pop(org, None)
     else:
-        _not_held.pop(org, None)  # re-read: it goes to the back, by its last read
-        if len(_not_held) >= _ORG_CACHE_MAX:
-            _not_held.pop(next(iter(_not_held)))
-        _not_held[org] = time.monotonic()
+        _note_read(_not_held, org)
     return held
+
+
+def _read_lately(reads: dict[str, float], org: str) -> bool:
+    """Whether `reads` noted `org` within the last LOOM_TENANCY_MODE_CACHE_S."""
+    read_at = reads.get(org)
+    return read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s
+
+
+def _note_read(reads: dict[str, float], org: str) -> None:
+    """Note `org` as read now; a re-read goes to the back, and past the bound the oldest
+    is forgotten."""
+    reads.pop(org, None)
+    if len(reads) >= _ORG_CACHE_MAX:
+        reads.pop(next(iter(reads)))
+    reads[org] = time.monotonic()
+
+
+async def check_registry(org: str) -> None:
+    """For a route that admits an org with `is_held`: refuse it as `ensure_held` refuses an
+    org this cell holds (403, 404, or 503 when the registry cannot be read)."""
+    await _require_admitted(org, await org_registry.lookup(org))
 
 
 def scoped_to(auth: AuthorizationClaims | None, org: str) -> bool:
@@ -153,11 +186,13 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
     """Pass when this cell holds `org`, recording or placing it as the mode allows.
     Raise `PermissionError` (403) first for a principal that may not act in the org,
-    `WrongCellError` (409) for another cell's org, `ValidationError` (422) for a new org
-    longer than `cell.ORG_MAX_BYTES`, `BackendUnavailableError` (503) when the cell
-    cannot tell, `TenancyRefusedError` (503, not retried) when the `loom.tenancy` guard
-    refuses its row because this process's sessions lost the marker. Nothing is written for
-    an org refused."""
+    `OrgSuspendedError` (403) for an org whose registry row is not active,
+    `OrgNotFoundError` (404) for one the required registry has no row for that this cell
+    holds or would record or place, `WrongCellError` (409) for another cell's org,
+    `ValidationError` (422) for a new org longer than `cell.ORG_MAX_BYTES`,
+    `BackendUnavailableError` (503) when the cell cannot tell, `TenancyRefusedError` (503,
+    not retried) when the `loom.tenancy` guard refuses its row because this process's
+    sessions lost the marker. Nothing is written for an org refused."""
     if not settings.cell or org is None or org in ORG_FREE:
         return
     # A principal that may not act in the org is refused first, as the gate would, so
@@ -167,10 +202,14 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
 
     if auth is not None and not may_act_in_org(auth, org):
         raise PermissionError("token is for another org")
-    if org in _held:
+    # An org with a row is judged by its state, held or not: a row that is not active is
+    # refused here. A cell's registry holds only the orgs placed on it, so an org with no
+    # row is refused below only where this cell would serve, record or place it.
+    found = await org_registry.lookup(org)
+    if found.suspended or org in _held:
+        await _require_admitted(org, found)
         return
-    if org in _elsewhere:
-        raise WrongCellError(org, cell=_elsewhere[org])
+    _refuse_remembered(org, found, auth)
     from server.core import pg
 
     try:
@@ -179,11 +218,13 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         raise _unread(org, e) from e
     if held:
         _held.add(org)
+        await _require_admitted(org, found)
         return
     if cell.mode() == "recording":
         # A new org past the limit is never recorded: every recorded org can be placed.
         if reason := cell.org_name_refusal(org):
             raise ValidationError(reason)
+        await _require_admitted(org, found)
         # A restore to before attach's step 3 whose `loom cell restore` was skipped reads
         # `recording` too: the directory, which says `serving` then, tells the two apart.
         await _require_attaching(org)
@@ -208,12 +249,11 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         )
     if not scoped_to(auth, org):
         await _refuse_unscoped(org)
+    if found.missing:
+        await _refuse_unregistered(org, found)
     winner, deployment_id = await _place_once(org)
     if winner != settings.cell:
-        if len(_elsewhere) >= _ORG_CACHE_MAX:
-            _elsewhere.pop(next(iter(_elsewhere)))
-        _elsewhere[org] = winner
-        raise WrongCellError(org, cell=winner)
+        _wrong_cell(org, winner)
     if deployment_id != cell.deployment_id():
         # This cell's name, another deployment's stores: the directory's record of
         # the cell is not this process's. Nothing is written; the operator looks.
@@ -233,6 +273,54 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
             operation="tenancy",
         ) from e
     _held.add(org)
+
+
+def _refuse_remembered(
+    org: str, found: org_registry.RegistryAnswer, auth: AuthorizationClaims | None
+) -> None:
+    """Refuse with no read what this process learnt lately: an org placed on another cell
+    (409), or a token's own org an early read found with no row (404)."""
+    if org in _elsewhere:
+        raise WrongCellError(org, cell=_elsewhere[org])
+    if found.missing and scoped_to(auth, org) and _read_lately(_absent, org):
+        raise OrgNotFoundError(org)
+
+
+async def _require_admitted(org: str, found: org_registry.RegistryAnswer) -> None:
+    """Refuse an org the registry does not admit: 403 for a row that is not active, 404 for
+    no row in the required registry, after one early read (cells.md, "An org with no
+    row"); 503 when that read fails."""
+    if found.missing and org_registry.holds() and not _read_lately(_absent, org):
+        if not await cell.read_again():
+            raise BackendUnavailableError(
+                f"this cell could not read its org registry for org {org!r}",
+                operation="org_registry",
+            )
+        found = await org_registry.lookup(org)
+        if found.missing:
+            _note_read(_absent, org)
+    if found.suspended:
+        raise OrgSuspendedError(org, str(found.state))
+    if found.missing:
+        raise OrgNotFoundError(org)
+
+
+async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> None:
+    """For a token's own org with no row in the required registry: 409 for an org placed
+    on another cell, else `_require_admitted`. It reads the placement, which places
+    nothing, as the placement call would place the org."""
+    placed = await _shared(_placement_reads, org, _read_placement)
+    if placed is not None and placed != settings.cell:
+        _wrong_cell(org, placed)
+    await _require_admitted(org, found)
+
+
+def _wrong_cell(org: str, winner: str) -> NoReturn:
+    """Remember that the router placed `org` in cell `winner`, and refuse (409)."""
+    if len(_elsewhere) >= _ORG_CACHE_MAX:
+        _elsewhere.pop(next(iter(_elsewhere)))
+    _elsewhere[org] = winner
+    raise WrongCellError(org, cell=winner)
 
 
 # Why a first cell's directory answer records no new org, by `directory_answer`.
@@ -304,20 +392,26 @@ def _unread(org: str, e: Exception) -> BackendUnavailableError:
 
 
 async def _place_once(org: str) -> tuple[str, str]:
-    """`_place`, shared by the requests of this process waiting on the same org; one
+    return await _shared(_placing, org, _place)
+
+
+async def _shared[T](
+    calls: dict[str, asyncio.Task[T]], org: str, call: Callable[[str], Coroutine[Any, Any, T]]
+) -> T:
+    """`call(org)`, shared by the requests of this process waiting on the same org; one
     request cancelled leaves the call running for the others."""
-    task = _placing.get(org)
+    task = calls.get(org)
     if task is None:
         from server.core.background import create_deferred_task
 
-        task = create_deferred_task(_place(org), name="tenancy-placement")
-        _placing[org] = task
-        task.add_done_callback(functools.partial(_placed, org))
+        task = create_deferred_task(call(org), name="tenancy-router-call")
+        calls[org] = task
+        task.add_done_callback(functools.partial(_done, calls, org))
     return await asyncio.shield(task)
 
 
-def _placed(org: str, task: asyncio.Task[tuple[str, str]]) -> None:
-    _placing.pop(org, None)
+def _done(calls: dict[str, asyncio.Task[Any]], org: str, task: asyncio.Task[Any]) -> None:
+    calls.pop(org, None)
     if not task.cancelled():
         task.exception()  # retrieved: every waiter may have gone
 
@@ -326,28 +420,57 @@ async def _place(org: str) -> tuple[str, str]:
     """Ask the router to place `org` in this cell; the (cell, deployment id) that holds
     it. The router inserts the placement if absent and reads the winner back, so a
     retry is safe."""
-    url = cell_router.router_url()
+    body = {"org": org, "cell": settings.cell, "fingerprint": cell.as_value(cell.mine())}
+    answer = await _ask_router(org, "placement", "POST", "/cells/v1/placements", json=body)
+    winner, deployment_id = answer.get("cell"), answer.get("deployment_id")
+    if not isinstance(winner, str) or not winner or not isinstance(deployment_id, str):
+        raise BackendUnavailableError(
+            f"the router's placement answer for org {org!r} names no cell",
+            operation="placement",
+        )
+    return winner, deployment_id
+
+
+async def _read_placement(org: str) -> str | None:
+    """The cell the router's directory places `org` in, or None; it places nothing."""
+    path = f"/cells/v1/cells/{settings.cell}/placement"
+    answer = await _ask_router(org, "placement read", "GET", path, params={"org": org})
+    found = answer.get("cell")
+    if found is not None and (not isinstance(found, str) or not found):
+        raise BackendUnavailableError(
+            f"the router's placement read for org {org!r} names no cell", operation="placement"
+        )
+    return found
+
+
+async def _ask_router(
+    org: str, what: str, method: str, path: str, **httpx_kwargs: Any
+) -> dict[str, Any]:
+    """The router's JSON object for one call about `org` with this cell's credential.
+    Raise `ValidationError` (422) for its refusal of a new org past the length limit, and
+    `BackendUnavailableError` (503) when the router is unset, does not answer, refuses
+    (carrying its Retry-After) or answers no JSON object."""
     if missing := cell_router.unset():
         raise BackendUnavailableError(
-            f"this cell has no router to place a new org with ({', '.join(missing)} unset)",
+            f"this cell has no router for the {what} of org {org!r} ({', '.join(missing)} unset)",
             operation="placement",
         )
     import httpx
 
-    body = {"org": org, "cell": settings.cell, "fingerprint": cell.as_value(cell.mine())}
     limit = float(settings.cell_router_timeout_s)
     try:
         # The whole call, not each read: a router trickling its answer is cut off too.
         async with asyncio.timeout(limit), httpx.AsyncClient(timeout=limit) as c:
-            r = await c.post(
-                f"{url}/cells/v1/placements",
-                json=body,
+            r = await c.request(
+                method,
+                f"{cell_router.router_url()}{path}",
                 headers={"Authorization": f"Bearer {settings.cell_router_token}"},
+                **httpx_kwargs,
             )
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as e:
-        log.warning("placement of %s: router unreachable: %s", log_value(org), log_value(e))
+        log.warning("%s of %s: router unreachable: %s", what, log_value(org), log_value(e))
         raise BackendUnavailableError(
-            f"the router did not answer the placement of org {org!r}", operation="placement"
+            f"the router did not answer the {what} of org {org!r}", operation="placement"
         ) from e
     try:
         answer = r.json()
@@ -357,21 +480,19 @@ async def _place(org: str) -> tuple[str, str]:
         # A new org name past the router's limit: the caller's to fix, never retried.
         raise ValidationError(str(answer.get("error", "")))
     if r.status_code != 200:
-        log.warning("placement of %s: router answered %s", log_value(org), r.status_code)
+        log.warning("%s of %s: router answered %s", what, log_value(org), r.status_code)
         raise BackendUnavailableError(
-            f"the router refused the placement of org {org!r} ({r.status_code})",
+            f"the router refused the {what} of org {org!r} ({r.status_code})",
             operation="placement",
             retry_after_s=_retry_after(r.headers.get("retry-after")),
         )
-    unnamed = BackendUnavailableError(
-        f"the router's placement answer for org {org!r} names no cell", operation="placement"
-    )
     if not isinstance(answer, dict):
-        raise unnamed
-    winner, deployment_id = answer.get("cell"), answer.get("deployment_id")
-    if not isinstance(winner, str) or not winner or not isinstance(deployment_id, str):
-        raise unnamed
-    return winner, deployment_id
+        log.warning("%s of %s: router answered no JSON object", what, log_value(org))
+        raise BackendUnavailableError(
+            f"the router's {what} answer for org {org!r} is not a JSON object",
+            operation="placement",
+        )
+    return answer
 
 
 def _retry_after(value: str | None) -> int:

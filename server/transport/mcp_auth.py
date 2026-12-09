@@ -16,6 +16,7 @@ from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
+    ORG_REFUSED,
     LoomServerError,
     UnknownBranchError,
     WrongCellError,
@@ -570,9 +571,10 @@ async def _screen_tool_call(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
-    except WrongCellError as e:
-        # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
-        # 409 with no JSON-RPC frame and lose the batch's other answers.
+    except (WrongCellError, *ORG_REFUSED) as e:
+        # Another cell's org, or one the org registry refuses, as a tool result: escaping,
+        # it would answer a bare HTTP error with no JSON-RPC frame and lose the batch's
+        # other answers.
         from server.transport.mcp_refusals import refusal_result
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)

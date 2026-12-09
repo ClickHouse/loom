@@ -22,9 +22,18 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import httpx
 import pytest
 
+from tests.integration._authority_reports import (
+    ANSWER_WITHIN_S,
+    REPORTS,
+    answered,
+    differing,
+    refusal,
+    sets_ledgered,
+    timeless,
+)
 from tests.integration._eventually import eventually
 from tests.integration._publisher_wait import publisher_wait_s
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 if TYPE_CHECKING:
     from server.memory.store.pg_memory import Admission, Committed
@@ -7282,6 +7291,112 @@ async def test_a_finding_never_cites_a_row_the_authority_moved_past(
     assert after["coverage"]["complete"] is True
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "billing/owner"})
     assert got.json()["version"] == newer["version"]
+
+
+# The session cut: how long the reports are read, how long of that the sessions are
+# ended, and how often.
+_READ_S, _CUT_S, _CUT_EVERY_S = 3.0, 2.0, 0.1
+# Every client session of the test database but the test's own. The test's role is the
+# server's, so it may end the server's sessions.
+_END_SESSIONS = (
+    "SELECT count(*) FILTER (WHERE pg_terminate_backend(pid)) FROM pg_stat_activity "
+    "WHERE datname = current_database() AND backend_type = 'client backend' "
+    "AND pid <> pg_backend_pid()"
+)
+# The reports whose `coverage` says whether every rule ran.
+_COVERED = ("namespace.audit", "namespace.validate")
+
+
+def _unread(op: str, answer: dict[str, Any]) -> set[str]:
+    """What a report's answer names as not read: its `skipped` lines, the worklist's
+    kinds that are not listed, the inventory's incomplete sections and populations, or
+    the sections of `curator.status` that say why they are unavailable."""
+    if op == "namespace.worklist":
+        return {json.dumps(kind, sort_keys=True) for kind in answer["not_listed"]}
+    if op == "namespace.inventory":
+        rows = [(s["plane"], s) for s in answer["sections"]]
+        rows += [(p["population"], p) for p in answer["populations"]]
+        return {name for name, row in rows if not row["complete"]}
+    if op == "curator.status":
+        sections = {k: v for k, v in answer.items() if isinstance(v, dict)}
+        return {name for name, section in sections.items() if section.get("unavailable")}
+    return {str(line) for line in answer["skipped"]}
+
+
+@pytest.mark.recovery
+async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_and_recover(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """While the authority's sessions are ended every 100 ms, each of the six reports
+    answers 200 or a 503 that names the authority (never a 500, never another code). A
+    200 either equals the answer from before the cut or names something it could not
+    read that the answer before the cut read, and an audit or a validation that names
+    one does not report complete coverage. Once the cut ends, every report answers as
+    before."""
+    from server.core import pg
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    blob = json.dumps({"service": "billing", "owner": "payments-team"})
+    cited = await call("memory.set", _set(ns, "billing/owner", blob))
+    proposed = await call("memory.set", _set(ns, "billing/rota", "a proposed fact", proposed=True))
+    assert cited.status_code == 200 and proposed.status_code == 200, (cited.text, proposed.text)
+    await _published(pg_conn, org)
+    # The audit's summary counts the two writes: no later answer counts one more.
+    await sets_ledgered(ch_client, org, 2)
+    # This process holds no pooled session for the cut to end under a later test.
+    await pg.close_pool()
+
+    kept: dict[str, dict[str, Any]] = {}
+    for op in REPORTS:
+        first, second = [timeless(op, await answered(call, op, ns)) for _ in range(2)]
+        assert first == second, (op, differing(first, second))
+        kept[op] = second
+    finding = next(
+        f for f in kept["namespace.audit"]["findings"] if f["code"] == "double_encoded_values"
+    )
+    assert [e["version"] for e in finding["evidence"]] == [cited.json()["version"]]
+    assert [i["memory_key"] for i in kept["namespace.worklist"]["items"]] == ["billing/rota"]
+    assert all(kept[op]["coverage"]["complete"] is True for op in _COVERED)
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    seen: dict[str, list[httpx.Response]] = {op: [] for op in REPORTS}
+
+    async def read(op: str) -> None:
+        body = {"namespace": ns, **REPORTS[op]}
+        while loop.time() < started + _READ_S:
+            seen[op].append(await past_rate_limit(lambda: call(op, body)))
+
+    async def cut() -> int:
+        ended = 0
+        while loop.time() < started + _CUT_S:
+            ended += int(await pg_conn.fetchval(_END_SESSIONS))
+            await asyncio.sleep(_CUT_EVERY_S)
+        return ended
+
+    ended, *_ = await asyncio.gather(cut(), *(read(op) for op in REPORTS))
+    assert ended >= 1, "no session of the server was ended: nothing was cut"
+    for op, responses in seen.items():
+        assert responses, op
+        for r in responses:
+            if r.status_code != 200:
+                assert r.status_code == 503, (op, r.status_code, r.text[:500])
+                refusal(r)
+                continue
+            answer = timeless(op, r.json())
+            if _unread(op, answer) - _unread(op, kept[op]):
+                assert op not in _COVERED or answer["coverage"]["complete"] is False, op
+                continue
+            assert answer == kept[op], (op, differing(answer, kept[op]))
+
+    end = loop.time() + ANSWER_WITHIN_S
+    while True:
+        after = {op: timeless(op, await answered(call, op, ns)) for op in REPORTS}
+        changed = {op: differing(after[op], kept[op]) for op in REPORTS if after[op] != kept[op]}
+        if not changed:
+            break
+        assert loop.time() < end, f"after the cut the reports differ in {changed}"
+        await asyncio.sleep(0.2)
 
 
 @pytest.mark.usefixtures("pg_authority")

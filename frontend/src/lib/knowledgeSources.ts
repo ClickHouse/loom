@@ -77,6 +77,8 @@ export interface KnowledgeSource {
    *  serves no action for but Retire; the server serves only removal for a worker
    *  source, and the dashboard offers none. */
   credential_mode: string;
+  /** Who connected a connected source, as the server answers its verified owner and the
+   *  place's administrators; "" or absent to anyone else. */
   owner_subject?: string;
   owned_by_caller?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
@@ -128,10 +130,12 @@ export interface KnowledgeSourceDocument {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** Whether the read check holds a current listing of the provider's permissions, as the
-   *  server answers a connected source's owner: "fresh", "stale" or "unknown". "" to anyone
-   *  else and for any other source; absent from an older server. A later server may send a
-   *  code this dashboard does not know; `evidenceWords` words each. */
+  /** Whether the read check holds a current listing of the provider's permissions:
+   *  "fresh", "stale" or "unknown". The server answers a connected source's to its owner,
+   *  and that of a shared or crawl source those permissions decide to the place's
+   *  administrators; "" to anyone else and for any other source; absent from an older
+   *  server. A later server may send a code this dashboard does not know; `evidenceWords`
+   *  words each. */
   permission_evidence?: string;
 }
 
@@ -357,19 +361,33 @@ export interface EvidenceWords {
 }
 
 /** Whether the read check holds a current listing of the provider's permissions for a
- *  connected source whose copies those permissions decide, in words; null for any other
- *  source, which has no such state. The server answers the state to the source's owner
- *  alone. A code this dashboard does not know reads as one that could not be read, never
- *  as current. */
+ *  source whose copies those permissions decide, in words; null for a source with no
+ *  such state. The server answers a connected source's state to its owner alone, and
+ *  that of a source no person owns (a shared credential or a crawl) to the place's
+ *  administrators: anyone else, and an older server, get no row for it. A code this
+ *  dashboard does not know reads as one that could not be read, never as current. */
 export function evidenceWords(
   detail: Pick<
     KnowledgeSourceDetail,
     "credential_mode" | "access_rule" | "owned_by_caller" | "permission_evidence" | "sync"
   >,
 ): EvidenceWords | null {
-  if (detail.credential_mode !== "connected" || !PERMISSION_POLICIES.includes(detail.access_rule?.reader_policy ?? ""))
-    return null;
-  switch (detail.permission_evidence ?? "") {
+  const policy = detail.access_rule?.reader_policy ?? "";
+  const code = detail.permission_evidence ?? "";
+  if (detail.credential_mode === "shared" || detail.credential_mode === "crawl") {
+    if (policy !== "source_permission_checked" || code === "") return null;
+    if (code === "fresh") return { badge: "", text: "Current." };
+    // One sentence whether or not a first sync has ended: an administrator may be shown
+    // no sync time to tell the two apart.
+    if (code === "stale")
+      return {
+        badge: "Not current",
+        text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. A sync that completes its listing makes them current.",
+      };
+    return { badge: "", text: "Not known. Open the source again in a moment." };
+  }
+  if (detail.credential_mode !== "connected" || !PERMISSION_POLICIES.includes(policy)) return null;
+  switch (code) {
     case "":
       return { badge: "", text: detail.owned_by_caller ? "Not stated for now." : "Shown to the source's owner." };
     case "fresh":

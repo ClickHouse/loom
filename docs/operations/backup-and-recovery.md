@@ -396,8 +396,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
   lost) is scrubbed in place. What was written after the point is lost, as with any
-  point-in-time restore; ClickHouse still holds copies of it, which search does not
-  serve once Postgres has no matching head.
+  point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
+  key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
+  can show the lost rewrite
+  ([storage authority](../architecture/storage-authority.md#erasure)).
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
