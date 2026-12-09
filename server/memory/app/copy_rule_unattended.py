@@ -43,16 +43,17 @@ log = logging.getLogger(__name__)
 
 class UnattendedRun(NamedTuple):
     """What `run_unattended` did. `recorded`: a run was made and its row stored, with
-    the whole answer and the outcome and reason stored. The other three made no run and
-    stored nothing: `not_scheduled` (the rule is gone or its schedule is not live),
-    `not_due` (with `next_due`, when it is) and `busy` (another run holds the rule's
-    claim)."""
+    the whole answer, the outcome and reason stored, and `rule`, the rule row that ran.
+    The other three made no run and stored nothing: `not_scheduled` (the rule is gone
+    or its schedule is not live), `not_due` (with `next_due`, when it is) and `busy`
+    (another run holds the rule's claim)."""
 
     state: Literal["recorded", "not_scheduled", "not_due", "busy"]
     output: MemoryCopyRuleRunOutput | None = None
     outcome: str = ""
     reason: str = ""
     next_due: datetime | None = None
+    rule: dict[str, Any] | None = None
 
 
 async def run_unattended(
@@ -107,7 +108,7 @@ async def run_unattended(
             )
         )
     answer = output.model_copy(update={"outcome": outcome, "reason": reason})
-    return UnattendedRun("recorded", answer, outcome, reason)
+    return UnattendedRun("recorded", answer, outcome, reason, rule=stored)
 
 
 async def _made(
@@ -148,12 +149,9 @@ async def _made(
             now=now,
             ch=get_client(),
         )
-    except ValidationError as e:
-        if e.extra.get("reason") != "rule_too_wide":
-            log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
-            return _nothing(stored), "failed", "error"
-        return _nothing(stored, truncated=True), "refused", "rule_too_wide"
-    except Exception:  # a run that fails is recorded, so the rule is due again in an hour
+    except Exception as e:  # a run that fails is recorded, so the rule is due again in an hour
+        if isinstance(e, ValidationError) and e.extra.get("reason") == "rule_too_wide":
+            return _nothing(stored, truncated=True), "refused", "rule_too_wide"
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
         return _nothing(stored), "failed", "error"
     if not output.applied and (output.reasons or {}).get("deferred"):

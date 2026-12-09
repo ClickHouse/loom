@@ -273,6 +273,52 @@ def test_a_row_the_owner_may_not_copy_is_refused_with_its_code_and_the_rest_are_
     assert sorted(rule.copies()) == ["runbook/deploys"]
 
 
+def test_a_requested_run_proposes_under_the_postgres_authority(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The proposal a requested run writes where Postgres holds live memory, read back
+    through the operations a reviewer uses: it waits for a decision, names the owner and
+    the rule's revision, and holds the source's content."""
+    with httpx.Client(base_url=control_plane_url, timeout=10.0) as c:
+        if c.get("/v1/health").json().get("storage_authority") != "postgres":
+            pytest.skip("the server under test is not of the Postgres authority")
+    rule = _Scheduled(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
+    answer = rule.ran()
+    assert (answer["outcome"], answer["applied"], answer["failed"]) == ("ran", 1, 0)
+    [written] = answer["rows"]
+    source = rule.wrote["runbook/deploys"]
+    [proposal] = ok(control_plane_url, rule.bob, "memory.proposals", rule.scope)["proposals"]
+    named = ("memory_key", "memory_id", "actor", "copied_from", "copy_rule", "content_sha256")
+    assert {name: proposal[name] for name in named} == {
+        "memory_key": "runbook/deploys",
+        "memory_id": written["target_memory_id"],
+        # The person who authorized the rule, not the account that asked.
+        "actor": "human:alice",
+        "copied_from": rule.source,
+        "copy_rule": "runbooks@1",
+        "content_sha256": source["content_sha256"],
+    }
+    read = {"org": rule.org, "memory_id": written["target_memory_id"]}
+    held = ok(control_plane_url, rule.bob, "memory.get_by_id", read)
+    kept = ("found", "namespace", "memory_key", "actor", "source_class", "verified_by")
+    assert {name: held[name] for name in (*kept, "content_sha256")} == {
+        "found": True,
+        "namespace": rule.team,
+        "memory_key": "runbook/deploys",
+        "actor": "human:alice",
+        "source_class": "imported",
+        "verified_by": "",
+        "content_sha256": source["content_sha256"],
+    }
+    [stored] = rule.runs()
+    assert (stored["outcome"], stored["trigger"], stored["applied"], stored["pending"]) == (
+        "ran",
+        "request",
+        1,
+        1,
+    )
+
+
 # ---------------------------------------------------------------- when a run is refused
 
 
@@ -452,6 +498,94 @@ def test_an_owner_revoked_after_the_consent_stops_the_run(
     assert [(row["outcome"], row["reason"]) for row in rule.runs()] == [
         ("refused", "owner_revoked")
     ]
+
+
+def test_a_deactivated_owner_stops_the_run(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The directory deactivates the owner after the consent. Her grants and her token
+    are as they were: the directory row alone ends her standing."""
+    from server.auth import scim
+    from server.settings import settings
+
+    handle = f"alice-{uuid.uuid4().hex[:6]}"
+    rule = _Scheduled(
+        control_plane_url, ch_client, mint_test_token, "runbook/deploys", handle=handle
+    )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    _insert(
+        ch_client,
+        scim.TABLE,
+        {
+            "id": scim.user_id(rule.owner),
+            "user_name": rule.owner,
+            "email": rule.owner,
+            "emails": "[]",
+            "active": 0,
+            "deleted": 0,
+            "created_at": now,
+            "updated_at": now,
+            "version": time.time_ns(),
+        },
+    )
+    # A process keeps what it read of a person for the life of its grant cache.
+    time.sleep(settings.grant_cache_ttl_seconds + 1.0)
+    answer = rule.ran(rule.reader)
+    assert (answer["outcome"], answer["reason"], answer["applied"], answer["rows"]) == (
+        "refused",
+        "owner_revoked",
+        0,
+        [],
+    )
+    assert rule.copies() == {}
+    [stored] = rule.runs()
+    assert (stored["outcome"], stored["reason"], stored["applied"], stored["pending"]) == (
+        "refused",
+        "owner_revoked",
+        0,
+        0,
+    )
+
+
+def test_a_source_made_restricted_after_the_consent_is_never_read(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The source's directory row says `restricted` after the consent. The owner's
+    grants on it are as they were: the run is refused before any of its memories is
+    read, so the destination holds no copy."""
+    from server.identity.app import namespace_classification
+
+    rule = _Scheduled(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
+    scope = {"org": rule.org, "namespace": rule.source}
+    [row] = ch_client.query(
+        "SELECT * FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {namespace:String}",
+        parameters=scope,
+    ).named_results()
+    later = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(seconds=1)
+    _insert(
+        ch_client,
+        "loom.namespaces",
+        {**row, "classification": "restricted", "updated_at": later},
+    )
+    # A process keeps an org's restricted set for this long.
+    time.sleep(namespace_classification._TTL_S + 1.0)
+    # The account that asked does not read the source: the answer says no reason.
+    answer = rule.ran()
+    assert (answer["outcome"], answer["reason"], answer["applied"], answer["rows"]) == (
+        "refused",
+        None,
+        0,
+        [],
+    )
+    assert rule.copies() == {}
+    [stored] = rule.runs()
+    assert (stored["outcome"], stored["reason"], stored["applied"], stored["pending"]) == (
+        "refused",
+        "restricted",
+        0,
+        0,
+    )
 
 
 # ---------------------------------------------------------------- what the answer shows

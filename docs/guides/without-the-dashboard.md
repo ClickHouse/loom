@@ -413,8 +413,9 @@ A run that was made answers 200 and is recorded, and the job reads its `outcome`
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
 - `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
   The reviewers of the namespace decide some.
-- `refused`: the owner lost a grant, was revoked, or the rule became too wide; exit 1.
-  The owner or an administrator changes that state.
+- `refused`: the owner lost a grant or was revoked, the source or the destination became
+  restricted, the rule became too wide, or this server cannot evaluate its conditions;
+  exit 1. The owner or an administrator changes that state.
 - `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
 
 An account that also reads the rule's source is printed every count and the `reason`.

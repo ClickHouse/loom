@@ -493,13 +493,24 @@ async def _run_on_request(
         raise PreconditionFailedError(
             f"copy rule {input.rule_id!r} is not due before {due}", next_due=due
         )
-    if run.output is None:
+    if run.output is None or run.rule is None:
         raise _run_busy()
     whole = run.output
-    _RUN_SUBJECT.set(_whole_subject(whole, stored, "request"))
+    # The rule read under the claim: the one that ran, whatever `stored` held.
+    _RUN_SUBJECT.set(_whole_subject(whole, run.rule, "request"))
     source = whole.from_namespace
     # The refusal of this check decides what the answer shows, not whether it is given.
-    if not await row_in_scope(input.org, source, Role.VIEWER, hides_answer=False):
+    try:
+        reads = await row_in_scope(input.org, source, Role.VIEWER, hides_answer=False)
+    except LoomServerError as e:
+        # The run is made and recorded: a reach that cannot be checked withholds.
+        log.warning(
+            "memory.copy_rule.run: the requester's reach of the source could not be "
+            "checked (%s); its counts are withheld",
+            type(e).__name__,
+        )
+        reads = False
+    if not reads:
         return _withheld(whole)
     await note_restricted_access(
         current_auth(), op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"

@@ -2,7 +2,7 @@
 
 A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last unattended run, the tables, erasure and the rolling-upgrade gates.
 
-A stored rule copies nothing: it is configuration. One operation evaluates a rule, `memory.copy_rule.run`. By default it answers what the rule would propose without writing a memory. With `dry_run: false` the rule's owner runs it, and each new match becomes a proposal in the destination that another administrator decides.
+A stored rule copies nothing: it is configuration. One operation evaluates a rule, `memory.copy_rule.run`. By default it answers what the rule would propose without writing a memory. With `dry_run: false` the rule's owner runs it, or a service account runs it once its owner consented to a schedule, and each new match becomes a proposal in the destination that another administrator decides.
 
 ## Where a rule lives
 
@@ -360,7 +360,7 @@ A proposal a run writes carries `actor` `human:<owner>`: the person who authoriz
 The run reads the source on the owner's standing. The requester's own reach of the source decides only what the answer shows, by the check a read of the source takes:
 
 - A requester with the viewer role on the source gets the answer whole, with `source_counts: "served"`, the `outcome` and the `reason`. A restricted source leaves the restricted-access audit row.
-- Any other requester gets `source_counts: "withheld"`. `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are `null`, and so is `reason`. `rows` holds the proposals written and no other row, each with the source's key, id and hash and the copy's id, which the proposal in the destination holds, and a blank `agent` and `session_id`. `outcome`, `applied`, `failed`, `pending`, `rule_id`, `revision`, `from_namespace` and `dry_run` are served: they describe the destination.
+- Any other requester, and one whose reach cannot be checked, gets `source_counts: "withheld"`. `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are `null`, and so is `reason`. `rows` holds the proposals written and no other row, each with the source's key, id and hash and the copy's id, which the proposal in the destination holds, and a blank `agent` and `session_id`. `outcome`, `applied`, `failed`, `pending`, `rule_id`, `revision`, `from_namespace` and `dry_run` are served: they describe the destination.
 
 A run recorded `refused` or `failed` answers zeros and no rows; `truncated` is true only for `rule_too_wide`. A preview and the owner's run always answer `served`, with `outcome` and `reason` `null`: both require that the caller reads the source.
 

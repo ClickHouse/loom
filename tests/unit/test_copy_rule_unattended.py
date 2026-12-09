@@ -600,6 +600,68 @@ async def test_run_audit_subject_prefers_the_whole_subject_and_falls_back_to_the
     assert (fallback["applied"], fallback["applied_rows"]) == (1, subject["applied_rows"])
 
 
+async def test_a_reach_that_cannot_be_checked_withholds_and_the_run_is_still_audited(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is made and recorded before the requester's reach of the source is
+    asked. A check that cannot be made then decides only what the answer shows: the
+    call answers, and its audit row is whole."""
+    world.read = [_memory("a"), _memory("b", sensitivity="high")]
+
+    async def unchecked(org: str, namespace: str, role: Any, **_: Any) -> bool:
+        assert len(world.runs) == 1, "the reach is asked once the run is recorded"
+        raise BackendUnavailableError("the grant store did not answer")
+
+    monkeypatch.setattr(copy_rules, "row_in_scope", unchecked)
+    sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+    with acting_as(READER):
+        out = await copy_rules.handle_copy_rule_run(sent)
+        answer = out.model_dump(mode="json")
+        subject = op.audit_subject(sent, answer)
+    assert (answer["source_counts"], answer["matched"], answer["reason"], answer["outcome"]) == (
+        "withheld",
+        None,
+        None,
+        "ran",
+    )
+    assert [row["memory_key"] for row in answer["rows"]] == ["a"]
+    assert [_recorded(r) for r in world.runs] == [("ran", "", 1, 0, 1)]
+    assert (subject["matched"], subject["reasons"], subject["trigger"]) == (
+        2,
+        {"sensitive": 1},
+        "request",
+    )
+    # The source was not opened for this caller.
+    assert world.restricted == []
+
+
+async def test_the_audit_subject_names_the_rule_that_ran_not_the_copy_read_before_the_claim(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rule revised and consented to again between the handler's read and the claim
+    runs at its stored revision, and the audit row names that revision's trace."""
+    world.read = [_memory("a")]
+    find_rule = copy_rules.repo.find
+
+    async def find(org: str, namespace: str, rule_id: str) -> dict[str, Any] | None:
+        found = await find_rule(org, namespace, rule_id)
+        # Saved again right after the handler read it.
+        world.rules["runbooks"] = _scheduled(revision=4, schedule_revision=4)
+        return found
+
+    monkeypatch.setattr(copy_rules.repo, "find", find)
+    sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+    with acting_as(SCHEDULER):
+        out = await copy_rules.handle_copy_rule_run(sent)
+        subject = op.audit_subject(sent, out.model_dump(mode="json"))
+    assert (out.revision, world.runs[-1]["revision"]) == (4, 4)
+    assert (subject["revision"], subject["executed_as"], subject["authorized_by"]) == (
+        4,
+        "copy_rule:runbooks@4",
+        "alice",
+    )
+
+
 async def test_the_list_says_whether_unattended_runs_are_on(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1485,7 +1485,8 @@ jobs:
       # superseded and duplicate rows by writing ClickHouse directly, rows the Postgres
       # authority never held, and the isolation part's other files (run claims, the
       # extraction queue, projection failures) hold no Postgres row: they run on the
-      # ClickHouse job.
+      # ClickHouse job. Of the copy rule runs, one test reads its proposal back through
+      # the Postgres read paths; the others read ClickHouse rows and run on that job.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1507,6 +1508,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_pg_authority.py
+          tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in the storage profile: `loom reconcile` acts on the whole database,
