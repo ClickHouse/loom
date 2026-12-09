@@ -1316,14 +1316,14 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   failed read keeps the map, and the cell gate's stale bound applies to it as to the state
   rows. A writer must take each `change_seq` from one sequence under one lock held to
   commit, so a reader that has seen seq N has seen every commit below N.
-- **Acknowledgement.** The cell-state read writes nothing. Before a read, a process that has
-  not written its `loom.cell_readers` row within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
-  (its first read, or a read after its acknowledgements failed that long) writes it at
-  `orgs_seq` 0 with a fresh `read_at` and commits it, and a failed write fails the read, so
-  the process stays gated. A fence that reads the table after its write committed either
-  finds the fresh row, or missed a row that committed later, and the read then starts after
-  the write. A row written within the stale bound is still inside the fence's window, by one
-  refresh, when the read it covers is acknowledged. Once each read's delta is applied, the
+- **Acknowledgement.** The cell-state read writes nothing. Before a read whose previous read
+  was not acknowledged (its first read, or one after a failed read or acknowledgement), a
+  process writes its `loom.cell_readers` row at `orgs_seq` 0 with a fresh `read_at` and
+  commits it, and a failed write fails the read, so the process stays gated. A fence that
+  reads the table after its write committed either finds the fresh row, or missed a row
+  that committed later, and the read then starts after the write, however long the read
+  takes. A read that follows an acknowledged one starts within one refresh of it, well
+  inside the fence's window for that row. Once each read's delta is applied, the
   process upserts its row in a transaction of its own: `read_at` on the cell Postgres's
   clock and `orgs_seq`, the seq it has just applied. The participant is the process
   identity, so a server process and its workers child are two. An acknowledgement commits

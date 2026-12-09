@@ -96,14 +96,13 @@ _orgs: dict[str, str] = {}  # each live org's state
 _cursor = 0
 _required = False
 _swept_at = -math.inf
-_row_at = -math.inf  # when this process last wrote its reader row (monotonic)
-_now = time.monotonic  # the seam the tests replace
+_acknowledged = False  # whether this process's last read was acknowledged
 
 
 def _reset_for_tests() -> None:
-    global _holds, _loaded, _orgs, _cursor, _required, _swept_at, _row_at
-    _holds = _loaded = _required = False
-    _orgs, _cursor, _swept_at, _row_at = {}, 0, -math.inf, -math.inf
+    global _holds, _loaded, _orgs, _cursor, _required, _swept_at, _acknowledged
+    _holds = _loaded = _required = _acknowledged = False
+    _orgs, _cursor, _swept_at = {}, 0, -math.inf
 
 
 def hold() -> None:
@@ -165,21 +164,19 @@ def apply(found: RegistryRead) -> None:
 
 
 async def enroll() -> None:
-    """Write this process's reader row at seq 0, committed before the read, unless the row
-    was written within the stale bound; raise when it is not written, failing the read."""
-    global _row_at
-    if _now() - _row_at < settings.jwt_revocation_max_stale_seconds:
+    """Write this process's reader row at seq 0, committed before the read, unless the
+    previous read was acknowledged; raise when it is not written, failing the read."""
+    global _acknowledged
+    if _acknowledged:
+        _acknowledged = False  # set again only once this read is acknowledged
         return
-    started = _now()
     async with pg.transaction() as conn:
         await conn.execute(_ENROLL, str(process_identity()))
-    _row_at = started
 
 
 async def acknowledge() -> bool:
     """Record the seq this process has applied, after `apply`; False when not written."""
-    global _row_at
-    started = _now()
+    global _acknowledged
     try:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
@@ -187,7 +184,7 @@ async def acknowledge() -> bool:
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)
         return False
-    _row_at = started
+    _acknowledged = True
     return True
 
 

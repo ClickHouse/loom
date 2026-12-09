@@ -1,5 +1,5 @@
 """The org registry a cell's processes hold (server/core/org_registry.py): the load and
-its cursor, the enrollment before the first read, the delta inside the cell-state read
+its cursor, the enrollment before a read, the delta inside the cell-state read
 and the acknowledgement after it, reads run one at a time, the early read, the gate's
 answers in `tenancy.ensure_held`, the router's placement read, the CLI's point read,
 `loom cell place` under the required registry, the acknowledgement sweep, and the marker
@@ -65,8 +65,9 @@ class _Orgs:
         self.cell_reads = 0
         # Run after the max read and after each load page: a write landing between them.
         self.between_pages: list[Any] = []
-        # Set to hold a read between its delta and its commit.
+        # Set to hold a read between its delta and its commit (`paused`) or before its delta.
         self.paused: asyncio.Event | None = None
+        self.before_delta: asyncio.Event | None = None
         self.clock = ManualClock(t=1000.0)  # the early read's
 
     def write(self, org: str, state: str) -> None:
@@ -94,6 +95,8 @@ class _Orgs:
                 self.between_pages.pop(0)()
             return page
         if sql == org_registry._DELTA:
+            if self.before_delta is not None:
+                await self.before_delta.wait()
             changed = sorted(
                 (r for r in self.rows.values() if r["change_seq"] > after),
                 key=lambda r: r["change_seq"],
@@ -156,7 +159,6 @@ def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
     monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(cell, "_view", cell._View())
     monkeypatch.setattr(cell, "_now", fake.clock.monotonic)
-    monkeypatch.setattr(org_registry, "_now", fake.clock.monotonic)
     monkeypatch.setattr(cell, "_sleep", fake.clock.async_sleep)
     return fake
 
@@ -277,7 +279,7 @@ async def test_a_fence_that_reads_during_the_first_read_waits_for_its_process(
 
 
 @pytest.mark.asyncio
-async def test_a_process_whose_acknowledgements_failed_past_the_window_enrolls_again(
+async def test_a_process_whose_acknowledgement_failed_enrolls_again(
     orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Acknowledgements fail for longer than a fence's window, then a write lands between a
@@ -309,6 +311,39 @@ async def test_a_process_whose_acknowledgements_failed_past_the_window_enrolls_a
     orgs.paused = None
     assert await cell.refresh()
     assert await _state("acme") == "suspended" and not orgs.fence_waits(orgs.seq)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_read_after_a_failed_acknowledgement_is_waited_for(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process's row is just under the stale bound old when an acknowledgement fails,
+    and the next read then waits past one refresh before its delta. Fails when that read
+    skips enrolling because the row is younger than the stale bound: by the delta the row
+    is outside the fence's window, and the fence passes the process."""
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+    execute = orgs.execute
+
+    async def _read_only(sql: str, *args: Any) -> str:
+        if sql == org_registry._ACK:
+            raise RuntimeError("cannot execute INSERT in a read-only transaction")
+        return await execute(sql, *args)
+
+    monkeypatch.setattr(orgs, "execute", _read_only)
+    orgs.clock.advance(settings.jwt_revocation_max_stale_seconds - 2)
+    assert not await cell.refresh()
+    monkeypatch.setattr(orgs, "execute", execute)
+    orgs.before_delta = asyncio.Event()
+    read = asyncio.create_task(cell.refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    orgs.clock.advance(2 * settings.tenancy_mode_cache_s + 2)
+    orgs.write("acme", "suspended")
+    assert orgs.fence_waits(orgs.seq)
+    orgs.before_delta.set()
+    assert await read
+    assert await _state("acme") == "suspended"
 
 
 @pytest.mark.asyncio
