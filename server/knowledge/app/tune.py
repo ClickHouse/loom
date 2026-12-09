@@ -403,13 +403,11 @@ async def _chunking(
             f"tried ({tried}) gives {fits}"
         )
         return sample, None
-    proposal = _chunking_proposal(
-        inp, sample, before, after, why, flagged, agents, total, size, set_stride
-    )
     # The evidence names no withheld copy; its counts are of the stored sample.
     named = await copy_freshness.served(org, ns, flagged)
-    proposal.evidence.documents = named[: inp.sample_limit]
-    return sample, proposal
+    return sample, _chunking_proposal(
+        inp, sample, before, after, why, flagged, named, agents, total, size, set_stride
+    )
 
 
 def _chunking_proposal(
@@ -419,6 +417,7 @@ def _chunking_proposal(
     after: ChunkStats,
     why: str,
     flagged: list[str],
+    named: list[str],
     agents: list[str],
     total: int | None,
     size: int,
@@ -447,7 +446,7 @@ def _chunking_proposal(
         proposed=f"knowledge_chunk_size={after.size}, knowledge_chunk_stride={after.stride}",
         evidence=TuneEvidence(
             supporting_count=len(flagged),
-            documents=flagged[: inp.sample_limit],
+            documents=named[: inp.sample_limit],
             counter_count=sample.documents - len(flagged),
         ),
         affected_agents=agents,
