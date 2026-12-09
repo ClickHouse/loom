@@ -336,16 +336,16 @@ JSONEOF
   done
   # A member survives when one run its merge reads from succeeded. The partial
   # output of a failed run is not merged, so a killed process cannot write rows.
-  local surviving=$'\n'
+  # A yes/no question is asked of a boolean: a member directory is a path, and a
+  # path flattened into a string and parsed back cannot answer it for every name.
+  local any_survived=0
   for i in "${!pair_run[@]}"; do
     if [[ "${run_ok[${pair_run[i]}]:-0}" == 1 ]]; then
-      case "$surviving" in
-        *$'\n'"${pair_member[i]}"$'\n'*) ;;
-        *) surviving="$surviving${pair_member[i]}"$'\n' ;;
-      esac
+      any_survived=1
+      break
     fi
   done
-  if [[ -z "${surviving//$'\n'/}" ]]; then
+  if [[ $any_survived == 0 ]]; then
     echo ">> every member failed — no delta" >&2
     exit 1
   fi

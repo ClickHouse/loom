@@ -327,6 +327,27 @@ def test_a_failing_member_leaves_the_others_and_lists_its_files(tmp_path: Path) 
     assert "--full" in _convert_args(log)
 
 
+def test_a_member_whose_directory_name_is_one_newline_still_counts_as_a_survivor(
+    tmp_path: Path,
+) -> None:
+    """A member directory is a whole path. A pass whose only member is named by a
+    single newline used to report every member failed: the survivor was tracked as a
+    newline-separated list and stripped, which erases that name."""
+    repo = tmp_path / "repo"
+    member = "\n"
+    (repo / member / "src").mkdir(parents=True)
+    (repo / member / "tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    (repo / member / "src" / "n.ts").write_text("export const n = 1;\n")
+    (repo / "tsconfig.json").write_text(json.dumps({"files": [], "references": [{"path": member}]}))
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, _ = _run_status(tmp_path, repo, "--full", head)
+    assert "every member failed" not in proc.stderr
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_a_failed_members_file_with_a_tab_in_its_name_is_listed_as_failed(
     tmp_path: Path,
 ) -> None:
