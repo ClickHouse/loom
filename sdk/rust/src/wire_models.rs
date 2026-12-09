@@ -1008,6 +1008,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.schema_checks.run",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.schema_checks.get",
         true,
         true,
@@ -32382,6 +32389,50 @@ pub enum SchemaCheckItemState {
     OutOfDate,
     #[serde(rename = "never_run")]
     NeverRun,
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "drift")]
+    Drift,
+    #[serde(rename = "unable")]
+    Unable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckLastResultOutcome {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "drift")]
+    Drift,
+    #[serde(rename = "unable")]
+    Unable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckLastResultReason {
+    #[serde(rename = "source_unavailable")]
+    SourceUnavailable,
+    #[serde(rename = "access_refused")]
+    AccessRefused,
+    #[serde(rename = "grants_unreadable")]
+    GrantsUnreadable,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "source_removed")]
+    SourceRemoved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckLastResult {
+    pub result_id: String,
+    pub outcome: SchemaCheckLastResultOutcome,
+    #[serde(default = "default_schema_check_last_result_reason")]
+    pub reason: Option<SchemaCheckLastResultReason>,
+    pub checked_at: String,
+    pub of_current_content: bool,
+    pub of_current_definition: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32398,6 +32449,82 @@ pub struct SchemaCheckItem {
     pub defined_at: String,
     pub of_current_content: bool,
     pub state: SchemaCheckItemState,
+    #[serde(default = "default_schema_check_item_last_result")]
+    pub last_result: Option<SchemaCheckLastResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckResultOutcome {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "drift")]
+    Drift,
+    #[serde(rename = "unable")]
+    Unable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckResultReason {
+    #[serde(rename = "source_unavailable")]
+    SourceUnavailable,
+    #[serde(rename = "access_refused")]
+    AccessRefused,
+    #[serde(rename = "grants_unreadable")]
+    GrantsUnreadable,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "source_removed")]
+    SourceRemoved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckFindingFinding {
+    #[serde(rename = "not_granted")]
+    NotGranted,
+    #[serde(rename = "table_missing")]
+    TableMissing,
+    #[serde(rename = "column_missing")]
+    ColumnMissing,
+    #[serde(rename = "type_changed")]
+    TypeChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckFinding {
+    pub database: String,
+    pub table: String,
+    pub column: String,
+    pub finding: SchemaCheckFindingFinding,
+    #[serde(default = "default_schema_check_finding_expected")]
+    pub expected: String,
+    #[serde(default = "default_schema_check_finding_live_type")]
+    pub live_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckResult {
+    pub result_id: String,
+    pub definition_id: String,
+    pub source: String,
+    #[serde(default = "default_schema_check_result_source_id")]
+    pub source_id: String,
+    pub outcome: SchemaCheckResultOutcome,
+    #[serde(default = "default_schema_check_result_reason")]
+    pub reason: Option<SchemaCheckResultReason>,
+    pub checked_at: String,
+    pub checked_by: String,
+    pub of_current_content: bool,
+    pub of_current_definition: bool,
+    pub target_version: Integer,
+    pub target_version_text: String,
+    pub ok_count: Integer,
+    #[serde(default = "default_schema_check_result_findings")]
+    pub findings: Vec<SchemaCheckFinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32406,6 +32533,10 @@ pub struct SchemaCheckGetOutput {
     pub found: bool,
     #[serde(default = "default_schema_check_get_output_item")]
     pub item: Option<SchemaCheckItem>,
+    #[serde(default = "default_schema_check_get_output_results")]
+    pub results: Vec<SchemaCheckResult>,
+    #[serde(default = "default_schema_check_get_output_next_before")]
+    pub next_before: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32440,6 +32571,18 @@ pub struct SchemaCheckGetInput {
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub before: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
 }
 impl SchemaCheckGetInput {
     pub fn new(target_kind: SchemaCheckGetInputTargetKind, target_key: impl Into<String>) -> Self {
@@ -32449,6 +32592,8 @@ impl SchemaCheckGetInput {
             target_kind,
             target_key: target_key.into(),
             agent: None,
+            before: None,
+            limit: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -32461,6 +32606,18 @@ impl SchemaCheckGetInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn before(mut self, before: impl Into<String>) -> Self {
+        self.before = Some(Some(before.into()));
+        self
+    }
+    pub fn before_null(mut self) -> Self {
+        self.before = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
         self
     }
     pub async fn send(
@@ -32492,6 +32649,12 @@ pub enum SchemaCheckSummaryState {
     OutOfDate,
     #[serde(rename = "never_run")]
     NeverRun,
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "drift")]
+    Drift,
+    #[serde(rename = "unable")]
+    Unable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32506,6 +32669,8 @@ pub struct SchemaCheckSummary {
     pub defined_at: String,
     pub of_current_content: bool,
     pub state: SchemaCheckSummaryState,
+    #[serde(default = "default_schema_check_summary_last_result")]
+    pub last_result: Option<SchemaCheckLastResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32535,6 +32700,12 @@ pub enum SchemaCheckListInputStateItem {
     OutOfDate,
     #[serde(rename = "never_run")]
     NeverRun,
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "drift")]
+    Drift,
+    #[serde(rename = "unable")]
+    Unable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32591,6 +32762,79 @@ impl SchemaCheckListInput {
     ) -> Result<crate::CallResult<SchemaCheckListOutput>, crate::CallFailure> {
         client
             .call("knowledge.schema_checks.list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckRunOutput {
+    pub item: SchemaCheckItem,
+    pub result: SchemaCheckResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckRunInputTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckRunInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub target_kind: SchemaCheckRunInputTargetKind,
+    pub target_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+}
+impl SchemaCheckRunInput {
+    pub fn new(target_kind: SchemaCheckRunInputTargetKind, target_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            target_kind,
+            target_key: target_key.into(),
+            agent: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SchemaCheckRunOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.schema_checks.run", &self, options)
             .await
     }
 }
@@ -78228,11 +78472,41 @@ fn default_schema_check_item_agent() -> String {
 fn default_schema_check_object_type() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_schema_check_last_result_reason() -> Option<SchemaCheckLastResultReason> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_schema_check_item_last_result() -> Option<SchemaCheckLastResult> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_schema_check_get_output_item() -> Option<SchemaCheckItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_schema_check_result_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_schema_check_result_reason() -> Option<SchemaCheckResultReason> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_schema_check_finding_expected() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_schema_check_finding_live_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_schema_check_result_findings() -> Vec<SchemaCheckFinding> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_schema_check_get_output_results() -> Vec<SchemaCheckResult> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_schema_check_get_output_next_before() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_schema_check_summary_agent() -> String {
     serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_schema_check_summary_last_result() -> Option<SchemaCheckLastResult> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_schema_check_list_output_items() -> Vec<SchemaCheckSummary> {
     serde_json::from_str("[]").expect("schema default")

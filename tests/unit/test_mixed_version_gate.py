@@ -544,7 +544,9 @@ def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
 _TABLE = "157_knowledge_schema_checks.sql"
 _COLUMN = "158_query_history_sources_query_log.sql"
 _REFUSED = {
+    ("N", "knowledge.schema_checks.list"): (200, None),
     ("N", "knowledge.schema_checks.set"): (503, 30),
+    ("N", "knowledge.schema_checks.run"): (503, 30),
     ("N-1", "knowledge.schema_checks.set"): (404, None),
     ("N", "knowledge.query_history.add"): (503, 30),
 }
@@ -553,16 +555,25 @@ _REFUSED = {
 @pytest.mark.parametrize(
     ("carried", "answers", "asked", "failures"),
     [
-        pytest.param((), {}, 3, 0, id="older"),
-        pytest.param((_TABLE, _COLUMN), {}, 0, 0, id="base-carries-both"),
-        pytest.param((_TABLE,), {}, 1, 0, id="base-carries-the-table"),
-        pytest.param((), {("N", "knowledge.schema_checks.set"): (200, None)}, 3, 1, id="written"),
-        pytest.param((), {("N", "knowledge.schema_checks.set"): (503, 1)}, 3, 1, id="busy"),
+        pytest.param((), {}, 5, 0, id="older"),
+        pytest.param((_TABLE, _COLUMN), {}, 1, 0, id="base-carries-both"),
+        pytest.param((_TABLE,), {}, 2, 0, id="base-carries-the-table"),
+        pytest.param((), {("N", "knowledge.schema_checks.set"): (200, None)}, 5, 1, id="written"),
+        pytest.param((), {("N", "knowledge.schema_checks.set"): (503, 1)}, 5, 1, id="busy"),
+        pytest.param((), {("N", "knowledge.schema_checks.run"): (200, None)}, 5, 1, id="ran"),
+        pytest.param((), {("N", "knowledge.schema_checks.run"): (422, None)}, 5, 1, id="run-read"),
         pytest.param(
-            (), {("N-1", "knowledge.schema_checks.set"): (503, 30)}, 3, 1, id="base-knows-the-op"
+            (_TABLE, _COLUMN),
+            {("N", "knowledge.schema_checks.list"): (503, 30)},
+            1,
+            1,
+            id="list-gated",
         ),
         pytest.param(
-            (), {("N", "knowledge.query_history.add"): (422, None)}, 3, 1, id="source-probed"
+            (), {("N-1", "knowledge.schema_checks.set"): (503, 30)}, 5, 1, id="base-knows-the-op"
+        ),
+        pytest.param(
+            (), {("N", "knowledge.query_history.add"): (422, None)}, 5, 1, id="source-probed"
         ),
     ],
 )
@@ -573,9 +584,10 @@ def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves
     asked: int,
     failures: int,
 ) -> None:
-    """Fails when N writes a check or registers a source for checks only beside a
-    replica of N-1, when either refusal is not the 30-second one, or when the check
-    runs against a base build that carries the migration N waits for."""
+    """Fails when N writes a check, runs one or registers a source for checks only
+    beside a replica of N-1, when a refusal is not the 30-second one, when N does not
+    serve the list, or when a refusal is asked of a base build that carries the
+    migration N waits for."""
     from types import SimpleNamespace
 
     migrations = tmp_path / "schemas" / "migrations"
@@ -600,8 +612,11 @@ def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves
         assert body["org"] == "org" and body["namespace"] == "mixed"
         if op == "knowledge.query_history.add":
             assert body["query_log"] is False
-        else:
+        elif op == "knowledge.schema_checks.set":
             assert body["objects"] == []
+        elif op == "knowledge.schema_checks.run":
+            assert (body["target_kind"], body["target_key"]) == ("memory", "facts/N")
+            assert "objects" not in body
 
 
 @pytest.mark.parametrize(

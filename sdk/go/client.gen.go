@@ -1742,6 +1742,12 @@ type KnowledgeSchemaChecksListInput = wire.KnowledgeSchemaChecksListInput
 // KnowledgeSchemaChecksListOutput is the response from knowledge.schema_checks.list.
 type KnowledgeSchemaChecksListOutput = wire.KnowledgeSchemaChecksListOutput
 
+// KnowledgeSchemaChecksRunInput is the request to knowledge.schema_checks.run.
+type KnowledgeSchemaChecksRunInput = wire.KnowledgeSchemaChecksRunInput
+
+// KnowledgeSchemaChecksRunOutput is the response from knowledge.schema_checks.run.
+type KnowledgeSchemaChecksRunOutput = wire.KnowledgeSchemaChecksRunOutput
+
 // KnowledgeSchemaChecksSetInput is the request to knowledge.schema_checks.set.
 type KnowledgeSchemaChecksSetInput = wire.KnowledgeSchemaChecksSetInput
 
@@ -3434,6 +3440,9 @@ type SavedMessageHit = wire.SavedMessageHit
 // SchemaCheckCounts is a model used by Loom operations.
 type SchemaCheckCounts = wire.SchemaCheckCounts
 
+// SchemaCheckFinding is a model used by Loom operations.
+type SchemaCheckFinding = wire.SchemaCheckFinding
+
 // SchemaCheckGetInput is a model used by Loom operations.
 type SchemaCheckGetInput = wire.SchemaCheckGetInput
 
@@ -3443,6 +3452,9 @@ type SchemaCheckGetOutput = wire.SchemaCheckGetOutput
 // SchemaCheckItem is a model used by Loom operations.
 type SchemaCheckItem = wire.SchemaCheckItem
 
+// SchemaCheckLastResult is a model used by Loom operations.
+type SchemaCheckLastResult = wire.SchemaCheckLastResult
+
 // SchemaCheckListInput is a model used by Loom operations.
 type SchemaCheckListInput = wire.SchemaCheckListInput
 
@@ -3451,6 +3463,15 @@ type SchemaCheckListOutput = wire.SchemaCheckListOutput
 
 // SchemaCheckObject is a model used by Loom operations.
 type SchemaCheckObject = wire.SchemaCheckObject
+
+// SchemaCheckResult is a model used by Loom operations.
+type SchemaCheckResult = wire.SchemaCheckResult
+
+// SchemaCheckRunInput is a model used by Loom operations.
+type SchemaCheckRunInput = wire.SchemaCheckRunInput
+
+// SchemaCheckRunOutput is a model used by Loom operations.
+type SchemaCheckRunOutput = wire.SchemaCheckRunOutput
 
 // SchemaCheckSetInput is a model used by Loom operations.
 type SchemaCheckSetInput = wire.SchemaCheckSetInput
@@ -6925,6 +6946,20 @@ func (s KnowledgeService) SchemaChecksList(ctx context.Context, opts ...Option[K
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSchemaChecksListOutput](s.client, ctx, "knowledge.schema_checks.list", in)
+}
+
+// SchemaChecksRun calls knowledge.schema_checks.run.
+func (s KnowledgeService) SchemaChecksRun(ctx context.Context, in KnowledgeSchemaChecksRunInput) (*KnowledgeSchemaChecksRunOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksRunOutput](s.client, ctx, "knowledge.schema_checks.run", in)
 }
 
 // SchemaChecksSet calls knowledge.schema_checks.set.
@@ -10817,6 +10852,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.restore":                  {idempotent: true, readOnly: false},
 	"knowledge.schema_checks.get":        {idempotent: true, readOnly: true},
 	"knowledge.schema_checks.list":       {idempotent: true, readOnly: true},
+	"knowledge.schema_checks.run":        {idempotent: false, readOnly: false},
 	"knowledge.schema_checks.set":        {idempotent: true, readOnly: false},
 	"knowledge.search":                   {idempotent: true, readOnly: true},
 	"knowledge.source.add":               {idempotent: false, readOnly: false},

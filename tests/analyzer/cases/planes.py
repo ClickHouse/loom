@@ -1223,12 +1223,17 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads a schema-check write derives from: one target's newest `define` or
-    `remove` row, and the namespace's attached checks."""
+    """The reads of the schema-check table: one target's newest `define` or `remove`
+    row, the namespace's attached checks, and a target's results from the newest and
+    from a time."""
     from server.knowledge.store import schema_checks
 
     await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
     await schema_checks.attached(ORG, NS, 501, ch=ch)
+    await schema_checks.results(ORG, NS, "memory", "k1", AGENT, before=None, limit=21, ch=ch)
+    await schema_checks.results(
+        ORG, NS, "memory", "k1", AGENT, before=_dt.datetime(2026, 1, 1), limit=21, ch=ch
+    )
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:

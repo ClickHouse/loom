@@ -272,6 +272,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.schema_checks.list": (
             "Experimental schema checks; the dashboard has no schema check list yet"
         ),
+        "knowledge.schema_checks.run": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
+        ),
         "knowledge.schema_checks.set": (
             "an admin attaches a check through the API or the CLI; the dashboard has no "
             "attach dialog yet"

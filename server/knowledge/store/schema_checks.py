@@ -3,9 +3,11 @@ detach and per run of a schema check.
 
 A target is (target_kind, target_key, agent) inside (org, namespace), a prefix of the
 sort key. The newest `define` or `remove` row of a target says whether a check is
-attached and what it declares. No row is updated outside erasure, so no read uses
-FINAL. A writer stamps each `define` or `remove` row past the target's newest; both
-statements break a tie in `at` by `event_id`, so they read one order.
+attached and what it declares, and its newest `result` row what the last run saw. No
+row is updated outside erasure, so no read uses FINAL. A writer stamps each `define`
+or `remove` row past the target's newest, and each `result` row past the target's
+newest result; every statement breaks a tie in `at` by `event_id`, so they read one
+order.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from typing import Any
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE = "loom.knowledge_schema_checks"
-_ZERO_UUID = str(uuid.UUID(int=0))
+ZERO_UUID = str(uuid.UUID(int=0))
 
 
 async def insert_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
@@ -60,24 +62,71 @@ async def newest_definition_event(
     return row
 
 
+async def results(
+    org: str,
+    namespace: str,
+    target_kind: str,
+    target_key: str,
+    agent: str,
+    *,
+    before: datetime | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The target's `result` rows, newest first, read backwards over its whole key
+    prefix: those stamped before `before`, or from the newest when it is None. Results
+    of one target are stamped strictly rising, so `before` neither skips nor repeats
+    one."""
+    ch = ch or _default_client()
+    older = "AND at < {before:DateTime64(3, 'UTC')}" if before is not None else ""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "kind": target_kind,
+        "key": target_key,
+        "agent": agent,
+        "n": limit,
+    }
+    if before is not None:
+        params["before"] = before
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"""
+        SELECT event_id, at, definition_id, target_sha256, target_version, source_name,
+               source_id, toString(outcome) AS outcome, toString(reason) AS reason,
+               ok_count, evidence, actor
+        FROM loom.knowledge_schema_checks
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND target_kind = {{kind:String}} AND target_key = {{key:String}}
+          AND agent = {{agent:String}} AND event = 'result' {older}
+        ORDER BY at DESC, event_id DESC
+        LIMIT {{n:UInt32}}
+        """,
+        params=params,
+    )
+    return rows
+
+
 async def attached(
     org: str, namespace: str, cap: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """One row per target of the namespace whose newest `define` or `remove` row is a
-    `define`: that definition (`d`), read over the (org, namespace) prefix without
-    `objects` or `evidence`. Only `define` and `remove` rows reach the GROUP BY; the
-    range's `result` rows are read and filtered out. At most `cap` rows; the caller
-    treats a result that reaches the cap as a failure, never as the whole list."""
+    `define`: that definition (`d`) and the target's newest result (`r`, whose id is
+    the zero UUID for a target with no result), read over the (org, namespace) prefix
+    without `objects` or `evidence`. At most `cap` rows; the caller treats a result
+    that reaches the cap as a failure, never as the whole list."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         """
         SELECT target_kind, target_key, agent,
-               argMax((toString(event), event_id, at, target_sha256, target_version,
-                       source_name),
-                      (at, event_id)) AS d
+               argMaxIf((toString(event), event_id, at, target_sha256, target_version,
+                         source_name),
+                        (at, event_id), event IN ('define', 'remove')) AS d,
+               argMaxIf((event_id, at, definition_id, target_sha256, toString(outcome),
+                         toString(reason)),
+                        (at, event_id), event = 'result') AS r
         FROM loom.knowledge_schema_checks
         WHERE org = {org:String} AND namespace = {ns:String}
-          AND event IN ('define', 'remove')
+          AND event IN ('define', 'remove', 'result')
         GROUP BY target_kind, target_key, agent
         HAVING tupleElement(d, 1) = 'define'
         ORDER BY target_kind, target_key, agent
@@ -115,7 +164,7 @@ def _row(
         "event": event,
         "event_id": event_id,
         "definition_id": definition_id,
-        "source_id": _ZERO_UUID,
+        "source_id": ZERO_UUID,
         "actor": actor,
         "source_class": source_class,
     }
@@ -180,3 +229,49 @@ def remove_row(
         actor=actor,
         source_class=source_class,
     )
+
+
+def result_row(
+    org: str,
+    namespace: str,
+    target: tuple[str, str, str],
+    *,
+    at: datetime,
+    result_id: str,
+    definition_id: str,
+    target_sha256: str,
+    target_version: int,
+    source_name: str,
+    source_id: str,
+    outcome: str,
+    reason: str,
+    ok_count: int,
+    evidence: str,
+    actor: str,
+    source_class: str,
+) -> dict[str, Any]:
+    """A `result` row of the target: what one run of the definition saw of the content
+    hash and version it read, through the registration `source_id` (the zero UUID when
+    none was live). `evidence` is the JSON list of the findings that are not `ok`. The
+    row holds no host, account or driver text."""
+    return {
+        **_row(
+            org,
+            namespace,
+            target,
+            at=at,
+            event="result",
+            event_id=result_id,
+            definition_id=definition_id,
+            actor=actor,
+            source_class=source_class,
+        ),
+        "target_sha256": target_sha256,
+        "target_version": target_version,
+        "source_name": source_name,
+        "source_id": source_id or ZERO_UUID,
+        "outcome": outcome,
+        "reason": reason,
+        "ok_count": ok_count,
+        "evidence": evidence,
+    }

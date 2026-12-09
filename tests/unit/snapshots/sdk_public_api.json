@@ -1085,6 +1085,10 @@
               "body",
               "options"
             ],
+            "schema_checks_run": [
+              "body",
+              "options"
+            ],
             "schema_checks_set": [
               "body",
               "options"

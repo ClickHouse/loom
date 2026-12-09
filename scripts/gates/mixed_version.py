@@ -18,10 +18,11 @@ Then it writes from each build and reads from the other, and checks:
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
-- while N-1 serves, N refuses `knowledge.schema_checks.set`, and
-  `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
-  retry, and N-1 answers `knowledge.schema_checks.set` as 404 (each skipped where
-  N-1 carries the migration N waits for);
+- while N-1 serves, N refuses `knowledge.schema_checks.set`,
+  `knowledge.schema_checks.run`, and `knowledge.query_history.add` with `query_log`
+  false, with a 503 and a 30-second retry, and N-1 answers
+  `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
+  N waits for); N serves `knowledge.schema_checks.list` beside either base;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -619,18 +620,28 @@ class Scenario:
     def schema_checks_wait_for_the_fleet(self) -> None:
         """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
         a schema check, and its worker drafts from a source registered for schema
-        checks only, so N answers both writes 503 with a 30-second retry, before it
-        writes a row or contacts the source. N-1 answers the op it does not have as
-        404. A base build that carries the migration N waits for is no such replica."""
+        checks only, so N answers a set, a run and such an add 503 with a 30-second
+        retry, before it writes a row or contacts the source. N-1 answers the op it
+        does not have as 404. A base build that carries the migration N waits for is no
+        such replica. N serves the list beside either base: a read has no fleet gate."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
-        detach = {**scope, "target_kind": "memory", "target_key": "facts/N", "objects": []}
+        target = {**scope, "target_kind": "memory", "target_key": "facts/N"}
+        detach = {**target, "objects": []}
+        self.check(
+            self.refusal("N", "knowledge.schema_checks.list", scope)[0] == 200,
+            "N lists schema checks while N-1 serves",
+        )
         if any(migrations.glob("*_knowledge_schema_checks.sql")):
             print("  skip  knowledge.schema_checks.set: N-1 has the schema-check table")
         else:
             self.check(
                 self.refusal("N", "knowledge.schema_checks.set", detach) == (503, 30),
                 "N refuses a schema check with a 503 and a 30-second retry while N-1 serves",
+            )
+            self.check(
+                self.refusal("N", "knowledge.schema_checks.run", target) == (503, 30),
+                "N refuses to run a schema check with a 503 and a 30-second retry while N-1 serves",
             )
             self.check(
                 self.refusal("N-1", "knowledge.schema_checks.set", detach)[0] == 404,
