@@ -737,6 +737,27 @@ class _ImpactCalls(_Calls):
 
 
 @pytest.mark.asyncio
+async def test_a_merge_whose_diff_git_read_empty_does_not_settle_on_whole_files() -> None:
+    """A merge whose changes were on its branch already changed no line: impact is sent
+    none of its files, which it would seed whole, and the brief answers `unsettled` with
+    `paths:diff_empty`, never `gaps` on functions the merge did not touch."""
+    inp = dataclasses.replace(_inputs(), diff="")
+    assert inp.diff_empty and not dataclasses.replace(inp, diff_unread=True).diff_empty
+    # what impact answers a request with no file and no diff
+    calls = _ImpactCalls(touched_symbols=[], verdict="no_match")
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["causes"] == ["diff_empty"] and rb.failed_reads(secs) == []
+    impact = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact["files"] == [] and impact["diff"] == ""
+    # with the rationale settled too, so only the sections built here decide
+    got, why = rb.brief_verdict({**secs, rb.RATIONALE: {"verdict": "none"}})
+    assert got == "unsettled" and "paths:diff_empty" in why
+
+
+@pytest.mark.asyncio
 async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> None:
     """While the namespace's rows are re-extracted impact places no line: the brief is
     served unsettled and not stored, so a read after the re-extraction places them."""

@@ -372,15 +372,24 @@ async def _rebuild(
     # ends with the build, or is replaced by the one the build returns
     _HELD_REBUILDS.put(held_key, (REBUILD_RUNNING, []))
     try:
-        served, held_for = await _rebuild_under_hold(
+        served, hold = await _rebuild_under_hold(
             repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
         )
     finally:
         _HELD_REBUILDS.pop(held_key)
-    if held_for:
-        hold, ttl_s = held_for
-        _HELD_REBUILDS.put(held_key, hold, ttl_s=ttl_s)
+    if hold:
+        _HELD_REBUILDS.put(held_key, hold, ttl_s=_hold_ttl_s(hold))
     return served
+
+
+def _hold_ttl_s(hold: _Hold) -> float:
+    """How long a row is held after its build."""
+    if hold[0] == PLACEMENT_PENDING:
+        # as long as `code.impact` keeps the stage read that held the placement
+        return STAGE_READ_TTL_S
+    # as long as the namespace probe keeps a failed read's answer that a sooner build
+    # would read back
+    return PROBE_ERROR_TTL_S
 
 
 async def _rebuild_under_hold(
@@ -392,9 +401,9 @@ async def _rebuild_under_hold(
     *,
     pr_number: int,
     is_open: bool,
-) -> tuple[_Served, tuple[_Hold, float] | None]:
-    """`_rebuild` once it holds the row: the brief served, and the cause and notes to hold
-    the row with after and for how many seconds (None drops the hold)."""
+) -> tuple[_Served, _Hold | None]:
+    """`_rebuild` once it holds the row: the brief served, and what to hold the row with
+    after the build (None drops the hold)."""
     from server.code.domain.index.repos import repo_for_namespace
 
     git_dir = await present_dir(repo_for_namespace(org, ns))
@@ -431,15 +440,10 @@ async def _rebuild_under_hold(
     if not found_nothing:  # a later build may store it: held, unmarked
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
-            # held as long as `code.impact` keeps the stage read that held the placement
             hold: _Hold = (PLACEMENT_PENDING, [])
-            ttl_s = STAGE_READ_TTL_S
         else:
-            # held as long as the namespace probe keeps a failed read's answer that a
-            # sooner build would read back
             hold = (REBUILD_FAILED, notes or [BRIEF_UNSTORED])
-            ttl_s = PROBE_ERROR_TTL_S
-        return _stale_served(stale, *hold), (hold, ttl_s)
+        return _stale_served(stale, *hold), hold
     return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
 
 
@@ -448,7 +452,9 @@ async def _mark_found_nothing(
 ) -> _Served:
     """Mark a row whose rebuild found nothing (`FOUND_NOTHING_FOR`), unless another build
     stored or marked it meanwhile, and serve the stored brief. Only a merged PR's rebuild
-    gets here: an open PR's build that finds nothing has noted why."""
+    gets here: an open PR's build that finds nothing notes why, except with no head or no
+    repository entry, and neither reaches a rebuild (no stored row is read without a head,
+    and a namespace with no repository entry has no mirror)."""
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:

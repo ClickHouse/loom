@@ -146,7 +146,8 @@ async def _assemble(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:SEED_FILES],
+                # impact seeds every function of a file sent without its lines
+                "files": [] if inp.diff_empty else paths[:SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
@@ -374,9 +375,10 @@ def _paths_section(
 ) -> dict[str, Any]:
     """Every changed path with its class (impact's where it read the path, which knows the
     paths the index does not hold, else `verdicts.paths_seen`'s), and as causes what of the
-    PR impact did not read: the diff (`diff_unread`), a source path with hunks past the
-    `MAX_DIFF_CHARS` of `diff` it was sent (`diff_cut`), the source paths past its file
-    list (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the
+    PR impact did not read: the diff (`diff_unread`), a diff with no line, whose files
+    impact is not sent (`diff_empty`), a source path with hunks past the `MAX_DIFF_CHARS`
+    of `diff` it was sent (`diff_cut`), the source paths past its file list
+    (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the
     verdict and the causes count every one."""
     from server.code.domain.index.verdicts import PATH_CLASS_CONFIG, PATH_CLASS_SRC, paths_seen
 
@@ -394,11 +396,13 @@ def _paths_section(
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
     causes = ["diff_unread"] if inp.diff_unread else []
+    if inp.diff_empty:
+        causes.append("diff_empty")
     cut = _cut_paths(diff)
     if any(r["class"] == PATH_CLASS_SRC and r["path"] in cut for r in rows):
         causes.append("diff_cut")
     unread = sum(1 for r in rows if r["class"] == PATH_CLASS_SRC and r["path"] not in read)
-    if impact is not None and unread:
+    if impact is not None and unread and not inp.diff_empty:
         causes.append(f"{NOT_READ}:{unread}")
     out = section(
         SERVED,
@@ -1481,11 +1485,12 @@ async def build_for_merge(
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
                 parent = ""
-        diff, diff_read = "", False
+        # an empty diff git returned counts as read
+        diff, diff_unread = "", bool(changed_paths)
         if parent and git_dir:
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
-                diff_read = True
+                diff_unread = False
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
                 logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
                 if changed_paths:
@@ -1504,8 +1509,6 @@ async def build_for_merge(
             await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
         )
         drift_failed = drift_failed or since_failed
-        # a diff read empty (a merge whose changes were on its branch already) was read
-        diff_unread = bool(changed_paths) and not diff_read
         inp = BriefInputs(
             org=org,
             ns=ns,

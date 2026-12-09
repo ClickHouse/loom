@@ -267,9 +267,10 @@ values are tried in this order:
   a revert that touched its file counts),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
-  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
-    past the 200,000 characters of the diff impact reads), `paths:not_read:<n>` (source
-    paths past the 50 files impact reads);
+  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_empty` (git read the diff and it
+    holds no line of the changed files, so impact is sent none of them), `paths:diff_cut`
+    (a source path with hunks past the 200,000 characters of the diff impact reads),
+    `paths:not_read:<n>` (source paths past the 50 files impact reads);
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
@@ -353,8 +354,9 @@ is left unparsed and counted in `overlay_note`, and the brief stays `unsettled` 
 lines from), adds no note, and its functions and the call sites it adds are not in the
 overlay. `pr_files` takes a file over the cap within the request body's
 `LOOM_MAX_REQUEST_BYTES`. A brief whose diff git read empty, as for a merge whose changes
-were on its branch already, is stored. A build that replaces an out-of-date brief is
-tried again unless it found nothing and noted nothing, as described below.
+were on its branch already, is stored and answers `unsettled` with `paths:diff_empty`. A
+build that replaces an out-of-date brief is tried again unless it found nothing and noted
+nothing, as described below.
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
 in the payload), unless only some stored briefs need it and a marker rebuilds those on read,
