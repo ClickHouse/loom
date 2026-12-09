@@ -1508,13 +1508,13 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
   `chunks.delete_versions`), so its text and author do not outlive the erasure.
-- **Code links of a deleted memory** are tombstoned by the link worker, in the insert
-  that carries the pass's other links, so a `memory.delete` or a raw tool observation
-  costs no `DELETE`. The code-links sweep deletes them a page of the table at a time:
-  the links of a memory that is gone, deleted or an observation, and each tombstone
-  older than seven days with the versions under it (`server/memory/store/code_links.py`).
-  Only in an org with a recent erasure does a link insert delete at once the links it
-  wrote for memories that are gone.
+- **Code links of a deleted memory or a raw tool observation** are tombstoned by the link
+  worker, in the insert that carries the pass's other links, so the pass issues no `DELETE`
+  of its own. The code-links sweep deletes them a page of the table at a time: the links of
+  a memory that is unlinkable (gone, deleted or an observation), and each tombstone older
+  than seven days with the versions under it (`server/memory/store/code_links.py`). Only in
+  an org with a recent erasure does a link insert delete at once the links it wrote for
+  unlinkable memories.
 - **Crawl approval resealing** conditionally updates only the matching old
   `approval_enc` for an exact org, namespace and source id, under the source lease. It
   rewrites raw versions and checks for old-ciphertext residue before the previous root

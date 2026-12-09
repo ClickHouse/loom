@@ -110,8 +110,7 @@ async def _link_org(
     for r in rows:
         links = existing.get(r["mid"], [])
         if r.get("tombstoned_at") is not None or is_observation(r):
-            # tombstoned in the one insert below: the sweep deletes them in pages, so a
-            # memory.delete costs no DELETE here
+            # tombstoned with the pass's other links; the sweep deletes them a page at a time
             stale.extend(links)
             continue
         tags = [str(t) for t in r.get("tags") or []]

@@ -5070,30 +5070,32 @@ async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned
         }
     )
     written: list[dict[str, Any]] = []
-    deletes: list[dict[str, set[str]]] = []
+    executed: list[str] = []
+
+    class Client:
+        async def insert(self, table, rows):
+            written.extend(rows)
+
+        async def execute(self, sql, params=None):
+            executed.append(sql)
+
+        async def query_all(self, sql, params=None):
+            return []  # no org is erasing
 
     async def for_memories(org, ids):
         return [held]
 
-    async def insert(rows):
-        written.extend(rows)
-
-    async def drop_unlinkable(ch, by_org):
-        deletes.append(by_org)
-        return 0
-
     async def link(org, cns, memories, existing, files, head=None):
         raise AssertionError(f"linked {[m['memory_key'] for m in memories]}")
 
+    monkeypatch.setattr(code_links.store, "_default_client", Client)
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.store, "insert", insert)
-    monkeypatch.setattr(code_links.store, "_drop_unlinkable", drop_unlinkable)
     monkeypatch.setattr(code_links, "_link", link)
     for module in (code_links, code_link_reads):
         monkeypatch.setattr(module, "code_namespace_for", lambda org, ns, tags: "code-r")
     result = code_link_pass.PassResult()
     await code_links._link_org("o", [memory("new"), memory("held")], result)
-    assert deletes == []
+    assert not [sql for sql in executed if sql.lstrip().startswith("DELETE")]
     assert [(r["memory_id"], r["version"], r["suggestion"]) for r in written] == [("held", 8, "")]
     assert written[0]["tombstoned_at"] is not None
     assert (result.linked, result.unlinked) == (0, 1)
