@@ -167,6 +167,8 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         return
     input = ctx.input
     read: _Read = await task
+    for effect, reason in read.notes:
+        degradations.partial("memory.search", effect, reason)
     hits = read.hits
     rows: _Rows = {}
     if hits:
@@ -181,10 +183,8 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
             )
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
-            read.notes.append(("taken_up_rows_unread", e))
+            degradations.partial("memory.search", "taken_up_rows_unread", e)
             hits = []
-    for effect, reason in read.notes:
-        degradations.partial("memory.search", effect, reason)
     output.taken_up_results = _answered(hits, output.results, rows, input.namespace)
     output.namespaces_searched = [*output.namespaces_searched, *read.searched]
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
