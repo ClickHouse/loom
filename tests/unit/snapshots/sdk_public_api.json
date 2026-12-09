@@ -3776,7 +3776,8 @@
         "list": [
           "active_only",
           "tags",
-          "limit"
+          "limit",
+          "cursor"
         ],
         "list_categories": [
           "namespace"

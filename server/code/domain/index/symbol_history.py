@@ -118,8 +118,8 @@ def build_rows(
     caused_by_pr: dict[int, list[int]] = {}
     fixes_by_pr: dict[int, list[int]] = {}
     for e in tracker_edges:
-        src = _num(str(e.get("src_ref") or ""))
-        dst = _num(str(e.get("dst_ref") or ""))
+        src = ref_number(str(e.get("src_ref") or ""))
+        dst = ref_number(str(e.get("dst_ref") or ""))
         rel, direction = str(e.get("rel_type") or ""), str(e.get("direction") or "")
         if rel == "caused_by" and direction == "in" and src and dst:
             caused_by_pr.setdefault(src, []).append(dst)
@@ -184,7 +184,8 @@ def build_rows(
     return out
 
 
-def _num(ref: str) -> int:
+def ref_number(ref: str) -> int:
+    """The number of a tracker ref (`owner/repo#123`); 0 when it has none."""
     _, _, n = ref.partition("#")
     try:
         return int(n)

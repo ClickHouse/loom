@@ -692,7 +692,6 @@ CREATE TABLE IF NOT EXISTS loom.code_chunks
     INDEX idx_code_chunks_lexemes lexemes TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
 )
 ENGINE = ReplacingMergeTree(version)
-PARTITION BY (org, namespace)
 ORDER BY (org, namespace, embedding_model, path, chunk_id)
 SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 

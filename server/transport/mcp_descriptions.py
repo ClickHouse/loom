@@ -403,14 +403,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "I using loom well here?'. `agent` defaults to the caller."
     ),
     "namespace.audit": (
-        "Usage report for a namespace — is it being used as a memory or as an "
-        "object store? Read-only. Counts exact-key reads vs searches over a "
-        "window, hash keys, double-encoded JSON "
-        "values, JSON values past the embed clip, oversized and unembedded "
-        "rows, hand-rolled index rows, leases stored as memories, episodic "
-        "blobs and version churn; each finding carries a share, sample keys "
-        "(never values) and the recipe remedy. `healthy` is no critical "
-        "finding. Run it before reshaping a namespace or when recall abstains "
+        "Usage report for a namespace — is it being used as a memory or as an object "
+        "store? Read-only. Counts exact-key reads vs searches over a window, hash keys, "
+        "double-encoded JSON values, JSON values past the embed clip, oversized and "
+        "unembedded rows, hand-rolled index rows, leases stored as memories, episodic "
+        "blobs, version churn and more vector rows than the scan ceiling; each finding "
+        "carries a share, sample keys (never values) and the recipe remedy. `healthy` is "
+        "no critical finding. Run it before reshaping a namespace or when recall abstains "
         "on facts you know you wrote."
     ),
     "namespace.list_mine": (
@@ -2507,10 +2506,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
-        "double-encoded or oversized values, leases stored as memories, version churn. "
-        "Each finding has a severity, a share of the population it measured and sample "
-        "keys (never values); `skipped` names checks that did not run. A finding describes "
-        "a pattern that usually costs recall, not proof that a design is wrong."
+        "double-encoded or oversized values, leases stored as memories, version churn, "
+        "more vector rows than the scan ceiling. Each finding has a severity, a share of "
+        "the population it measured and sample keys (never values); `skipped` names checks "
+        "that did not run. A finding describes a pattern that usually costs recall, not "
+        "proof that a design is wrong."
     ),
     "namespace.validate": (
         "Integrity report for a namespace, read-only: two tables disagreeing about a fact, "

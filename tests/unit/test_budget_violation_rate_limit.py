@@ -94,4 +94,4 @@ async def test_emit_budget_violation_writes_one_row_with_the_suppressed_count(
 def test_memory_set_budget_names_its_real_shape() -> None:
     from server.memory.api.ops_crud import memory_set
 
-    assert memory_set.budget_p99_ms == 200
+    assert memory_set.budget_p99_ms == 250

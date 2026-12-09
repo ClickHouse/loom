@@ -421,7 +421,8 @@ class AuthSettings(BaseModel):
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
-    # Placement calls one cell may make in a minute, counted by each router replica.
+    # Placement calls one cell may make in a minute, and apart from them its placement
+    # reads, counted by each router replica.
     router_placements_per_minute: int = Field(default=60, ge=1)
     # Seconds (at least 1) a router replica keeps the cells' credential hashes, a placed
     # org's lookup answer and the first cell's state-route answer before reading again; a
@@ -3255,10 +3256,12 @@ class MemorySettings(BaseModel):
     projection_repair_max_failures_per_pass: int = Field(default=25, ge=1)
 
     # Fold loom.memory_usage_totals onto the search reinforcement boost and, under
-    # the Postgres authority, the usage counter rows; off, those freeze at their
-    # last fold. Reads of loom.memory's usage counters take the totals either way.
+    # the Postgres authority, the usage counter rows, which memory.get and
+    # memory.bulk_get serve; off, those freeze at their last fold. Other reads of
+    # the usage counters take the totals.
     usage_fold_enabled: bool = True
-    # Seconds between usage-fold passes.
+    # Seconds between usage-fold passes; under the Postgres authority, how far
+    # memory.get's and memory.bulk_get's usage counters can lag the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
@@ -3459,6 +3462,18 @@ class MemorySettings(BaseModel):
     # most `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
     # section.
     namespace_health_ttl_seconds: int = 3600
+    # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
+    # `degraded` and namespace.audit flags it; 0 = off.
+    namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Seconds each process keeps a namespace's vector row count for the
+    # `namespace_scan_ceiling_rows` flag before counting again.
+    namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
+    # Namespaces whose vector row count each process keeps for the
+    # `namespace_scan_ceiling_rows` flag; past it the oldest count goes.
+    namespace_scan_size_max_namespaces: Annotated[int, LIVE] = Field(default=4096, gt=0)
+    # Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per
+    # process; a write that finds this many skips its refresh.
+    namespace_scan_size_max_counts: Annotated[int, LIVE] = Field(default=8, gt=0)
     # Label-propagation communities over the entity co-occurrence graph, per
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
     # graph-mode expansion). A CPU pass over every namespace's edges.
@@ -4214,6 +4229,9 @@ class MemorySearchSettings(BaseModel):
     # namespace visibility, not the caller's role; scoped tokens use their
     # priority order instead.
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
+    # An org's requests scanning memory vectors past which a new one answers 429, across the
+    # deployment (each process takes its share). 0 = no cap.
+    memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
     # the search before lower-priority tiers. A control cutoff, not a return
@@ -7174,8 +7192,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.search_trace": 200,
     "memory.search_trace_log": 200,
     # Version inserts + conflict/dedup reads + audit, outbox and graph-insert waits
-    # (the graph legs run concurrently).
-    "memory.set": 200,
+    # (the graph legs run concurrently; each waits for its row links, then its edges
+    # or triples).
+    "memory.set": 250,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),

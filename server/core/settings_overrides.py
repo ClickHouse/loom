@@ -14,10 +14,11 @@ once and ignores it, as it does an override that does not hold beside the others
 stored (settings that refuse with no override at all judge none: each is taken as its
 field takes it). Another LIVE field a validator settles from an override (a Vertex
 provider routes the assistant's model) is applied with it, stores nothing, and goes back
-with it. A listing, the audit and a refusal show a URL's userinfo as `***`. A
-check judges the values in force in the process that runs it: a
-`loom settings set` from a CLI started with another environment than the servers' is
-judged against the CLI's, and each server judges the stored set again when it adopts it.
+with it. A listing, the audit and a refusal show a URL's text after its `//` as `***` at
+least up to its last `@` (`_SPANS`). A check judges the values in force in the process
+that runs it: a `loom settings set` from a CLI started with another environment than the
+servers' is judged against the CLI's, and each server judges the stored set again when it
+adopts it.
 """
 
 from __future__ import annotations
@@ -55,27 +56,26 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL's authority, after its `//`, which httpx ends at `/`, `?` or `#` (whitespace
-# included); userinfo, sent as Basic auth, is the authority up to its last `@`. Anchored on
-# `//`, not the scheme: a span stops before a `/`, so a later URL whose scheme it took
-# still matches, and each match consumes its span, which keeps it linear.
-_AUTHORITY = re.compile(r"(//)([^/?#]*)")
-# The span a refusal reads: up to the path, so an unencoded `?` or `#` in a password counts.
-_BEFORE_PATH = re.compile(r"//([^/]*)")
+# A URL's userinfo may end at any `@` after its `//`: one span runs to the next whitespace (a
+# password may hold an unencoded `/`), the other to the next `/` (it may hold whitespace).
+# Each is masked up to its last `@` and a refusal counts an `@` in either, so a display hides
+# whatever a refusal catches, at times more than the userinfo. Each match consumes its span:
+# both passes are linear.
+_SPANS = (re.compile(r"(//)(\S*)"), re.compile(r"(//)([^/]*)"))
 
 
 def _masked(m: re.Match[str]) -> str:
-    slashes, authority = m.group(1), m.group(2)
-    at = authority.rfind("@")
-    return m.group(0) if at < 0 else f"{slashes}***{authority[at:]}"
+    slashes, span = m.group(1), m.group(2)
+    at = span.rfind("@")
+    return m.group(0) if at < 0 else f"{slashes}***{span[at:]}"
 
 
-def _has_userinfo(value: Any) -> bool:
-    """Whether a URL in `value` (its JSON text when not a string) may name a user, masked
-    as *** or not: an `@` before its path. Stricter than the masking, so a refusal never
-    lets through what httpx would send as a credential."""
+def _has_url_at(value: Any) -> bool:
+    """Whether a URL in `value` (its JSON text when not a string) holds an `@` after its
+    `//`, within either span `_SPANS` masks, masked as `***@` or not. Such an `@` may end
+    userinfo, though it need not (`http://host/v1?user=a@b`)."""
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    return any("@" in m.group(1) for m in _BEFORE_PATH.finditer(text))
+    return any("@" in m.group(2) for span in _SPANS for m in span.finditer(text))
 
 
 _LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
@@ -103,7 +103,7 @@ def check(name: str, value: Any) -> Any:
 def check_field(name: str, value: Any) -> Any:
     """`value` validated for LIVE field `name` alone, which no other setting can make
     valid. A live value is stored in loom.runtime_overrides and the setting.changed audit,
-    so a URL in it may not carry userinfo, which is a credential."""
+    so no URL in it may hold an `@` after its `//`, which may end a credential."""
     field = Settings.model_fields.get(name)
     if field is None:
         raise ValidationError(f"no setting is named {name!r}")
@@ -111,10 +111,10 @@ def check_field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
-    if _has_userinfo(value):
+    if _has_url_at(value):
         raise ValidationError(
-            f"{name}: a live value is stored and audited, so it carries no credential: set "
-            f"LOOM_{name.upper()} with the URL's userinfo in the environment instead"
+            f"{name}: a live value is stored and audited, so no URL in it may hold an `@` "
+            f"after its `//`: set LOOM_{name.upper()} in the environment instead"
         )
     try:
         return coerce(Settings, name, value)
@@ -123,10 +123,14 @@ def check_field(name: str, value: Any) -> Any:
 
 
 def _redacted(value: Any) -> Any:
-    """`value` with the userinfo of every URL in its text shown as `***`: a value from the
-    environment may hold one, and a listing, the audit and a refusal show it."""
+    """`value` with every URL in its text shown as `***` after its `//`, at least up to its
+    last `@` (`_SPANS`): a value from the environment may hold a credential, and a listing,
+    the audit and a refusal show it. The second span reads what the first left, so it can
+    mask past the `@` a refusal counts (`//a/b@c d@e/f` shows as `//***@e/f`)."""
     if isinstance(value, str):
-        return _AUTHORITY.sub(_masked, value)
+        for span in _SPANS:
+            value = span.sub(_masked, value)
+        return value
     if isinstance(value, list):
         return [_redacted(v) for v in value]
     if isinstance(value, dict):
@@ -209,8 +213,9 @@ async def change(
     if expected is not NOT_GIVEN and known:
         try:
             wanted, current = coerce(Settings, name, expected), getattr(settings, name)
-            # A caller sends back what a listing showed it, a URL's userinfo as ***: no
-            # override holds userinfo, so the shown form hides only the environment's own.
+            # A caller sends back what a listing showed it, a URL at least up to its `@` as
+            # ***: no override holds an `@` after a `//`, so the shown form hides only a
+            # started-with value's own.
             matches = wanted == current or (
                 not is_secret_field(name)
                 and "***@" in str(expected)
@@ -409,7 +414,7 @@ def _sources() -> dict[str, str]:
 
 def _shown(name: str, value: Any) -> Any:
     """JSON for the listing and the audit; a set secret shows only its length
-    (`Settings._mask`), a URL's userinfo as `***` (`_redacted`)."""
+    (`Settings._mask`), a URL at least up to its `@` as `***` (`_redacted`)."""
     if is_secret_field(name):
         return settings._mask(name, value)
     return _redacted(to_json(Settings, name, value))

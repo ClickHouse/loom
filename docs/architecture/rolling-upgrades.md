@@ -41,7 +41,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    brings it back there. A move N makes builds the row with every column; its chunks and
    table rows are copied with `SELECT *` and keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
-     every 2 s in the background and then re-reads the column lists.
+     in the background each time it renews its acknowledgement (every 7.5 s, below),
+     and then re-reads the column lists.
    - A write that took the lists before the `ALTER` would still drop the column. So
      each process acknowledges the lists it carries by in `loom.carry_acks` (a
      fingerprint per carried table), once no write that took older lists is in flight,
@@ -2616,11 +2617,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and N-1's reads see the row alone. While an N replica leads the fold, a count it raised
      is missing from N-1's reads, from a revision N-1 builds from that head, and from
      `memory.list`'s score order and the auto-promote gate on N-1; N's reads of the same
-     rows still serve it. `memory.get`, `memory.list`, `memory.bulk_get` and
-     `memory.outcome` on N take the greater of the head's counts and the totals too; on N-1
-     they serve the totals' sums where those are not zero, one evidence fewer than N for a
-     memory with evidence events. A row N-1's fold raised keeps those counts as the floor N
-     serves: a retraction on N lowers the totals but not the row, so `memory.get` and
+     rows still serve it. `memory.list` and `memory.outcome` on N take the greater of the
+     head's counts and the totals too, as `memory.get` and `memory.bulk_get` do under the
+     ClickHouse authority; under the Postgres authority `memory.get` and `memory.bulk_get`
+     serve the head with its counter row, one fold pass behind the totals. On N-1 the four
+     serve the totals' sums where those are not zero, one evidence fewer than N for a memory
+     with evidence events. A row N-1's fold raised keeps those counts as the floor N serves:
+     a retraction on N lowers the totals but not the row, so `memory.get` and
      `memory.outcome` on N serve no less than the row's count, and under the Postgres
      authority each revision built from a head carries the head's folded counts into its
      `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
@@ -2918,11 +2921,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 157. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `165_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `167_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes. So
-     while any live replica's schema version is below 165, or no heartbeat has been
+     while any live replica's schema version is below 167, or no heartbeat has been
      read, N refuses `code.paths_ingest` with a 503 and a 30-second retry: no batch
      exists before the fleet is on N. N-1's erasure purges both tables, which it finds
      in the live schema. After a rollback pending batches are not applied and expire;

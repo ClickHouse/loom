@@ -369,10 +369,11 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         "http://***@models.example/v2",
         # A token past any bound on the userinfo's length.
         f"https://x:{long_token}@models.example/v1",
-        # Unencoded in the password: httpx still reads userinfo up to the last `@` before
-        # the path, or the audit keeps the secret.
+        # Unencoded in the password: a client may not parse the URL, but the text is a
+        # secret the operator wrote, and the audit would keep it.
         "http://u:pa s3cret@models.example/v1",
         "http://user:p#s3cret@models.example/v1",
+        "https://user:ab/cd+ef==@models.example/v1",
         "http://user:p?s3cret@models.example/v1",
         # A later URL whose scheme the span of an earlier one took.
         "a://b http://u:s3cret@models.example/v1",
@@ -389,8 +390,8 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
     with pytest.raises(ValidationError, match="in the environment"):
         so.check_field("extraction_defer_agents", ["http://u:s3cret@models.example"])
     assert stored == {} and settings.local_llm_base_url == "http://localhost:11434/v1"
-    await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a@b")
-    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a@b"
+    await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a")
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a"
 
 
 @pytest.mark.parametrize(
@@ -401,25 +402,45 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         ("http://user:p@ss@host/v1", "http://***@host/v1"),
         ("https://x:" + "t" * 2000 + "@gw.example/v1", "https://***@gw.example/v1"),
         ("http://u:pa ss@h/v1", "http://***@h/v1"),
+        # Unencoded in the password: the refusal counts them, so the display hides them too.
+        ("http://user:p#s3cret@h/v1", "http://***@h/v1"),
+        ("http://user:p?s3cret@h/v1", "http://***@h/v1"),
+        (
+            "http://u:p?s3cret@h/v1, see https://docs.example/a",
+            "http://***@h/v1, see https://docs.example/a",
+        ),
         ("a://b http://u:s3cret@h/v1", "a://b http://***@h/v1"),
         ("not 'https://a:b@h/x', nor ftp://c@d", "not 'https://***@h/x', nor ftp://***@d"),
-        ("http://host/v1?user=a@b", "http://host/v1?user=a@b"),
+        ("https://user:ab/cd+ef==@h/v1", "https://***@h/v1"),
+        # An `@` later in the URL is masked too: it hides more, never less.
+        ("http://host/v1?user=a@b", "http://***@b"),
+        # The second span reads what the first left, so the mask runs past the `b@` a
+        # refusal counts.
+        ("//a/b@c d@e/f", "//***@e/f"),
+        ("see http://host/v1 or bob@example.org", "see http://host/v1 or bob@example.org"),
         ("user@host, mailto:a@b", "user@host, mailto:a@b"),
     ],
 )
-def test_a_url_userinfo_is_shown_as_stars(value: str, shown: str) -> None:
+def test_a_url_is_starred_at_least_up_to_an_at_after_its_slashes(value: str, shown: str) -> None:
     assert so._redacted(value) == shown
 
 
-@pytest.mark.parametrize("unit", ["a", "a://", "a://b:", "+", "a:/", "a://?", "a:// "])
-def test_redaction_takes_linear_time(unit: str) -> None:
+@pytest.mark.parametrize(
+    ("unit", "shown"),
+    [
+        *((u, u) for u in ["a", "a://", "a://b:", "+", "a:/", "a://?", "a:// ", "a@"]),
+        ("//@ ", "//***@ "),
+        ("a://b@c ", "a://***@c "),
+    ],
+)
+def test_redaction_takes_linear_time(unit: str, shown: str) -> None:
     """Text a caller sends is redacted: no shape of it costs more than linear time."""
 
     def cost(size: int) -> float:
-        text = unit * (size // len(unit))
+        count = size // len(unit)
         started = time.process_time()
-        assert so._redacted(text) == text
-        assert not so._has_userinfo(text)
+        assert so._redacted(unit * count) == shown * count
+        assert so._has_url_at(unit * count) == (shown != unit)
         return time.process_time() - started
 
     assert_linear(cost, 25_000, 100_000, floor=0.05)
@@ -443,6 +464,31 @@ async def test_a_change_may_expect_the_value_it_was_shown(
     with pytest.raises(so.SettingMovedError):
         await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
     assert settings.local_llm_base_url == "http://models.example/v1"
+
+
+@pytest.mark.parametrize(
+    ("environment", "shown"),
+    [
+        # Masked through the unencoded `/` in its password.
+        ("https://user:ab/cd+ef==@models.example/v1", "https://***@models.example/v1"),
+        # Masked past a URL with no userinfo, to the `@` in its query.
+        ("http://host/v1?user=a@b", "http://***@b"),
+    ],
+)
+async def test_a_change_may_expect_a_value_masked_past_its_userinfo(
+    stored: dict,
+    no_assistant: None,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    shown: str,
+) -> None:
+    """A listing may mask more of an environment's URL than its userinfo: the value shown
+    still matches as `expected`."""
+    name = "local_llm_base_url"
+    monkeypatch.setattr(settings, name, environment)
+    assert so.row(name)["value"] == shown
+    await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1"
 
 
 async def test_a_url_credential_from_the_environment_is_never_shown(

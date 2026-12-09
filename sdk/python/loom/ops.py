@@ -3166,7 +3166,7 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         200,
-        True,
+        False,
         False,
         client_timeout_s=300,
     ),
@@ -4633,7 +4633,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        200,
+        250,
         False,
         False,
     ),
@@ -6504,6 +6504,14 @@ OPS: dict[str, OpSpec] = {
 # for another time, and the answer field that holds the block. A request that
 # sent one of the fields and got no block was not answered for that time.
 PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
+    "knowledge.get": (
+        (
+            "known_as_of",
+            "revision",
+        ),
+        "history_coverage",
+    ),
+    "knowledge.search": (("known_as_of",), "coverage"),
     "memory.ask": (
         (
             "known_as_of",
@@ -6579,6 +6587,7 @@ class AdminUsersInput(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersBody(TypedDict, total=False):
@@ -6586,11 +6595,14 @@ class AdminUsersBody(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersOutput(TypedDict, total=False):
     users: Required[list["UserSummary"]]
     total: Required[int]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
     total_active_last_7d: NotRequired[int]
     platform_admins_configured: Required[list[str]]
@@ -9151,6 +9163,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     store: NotRequired[bool]
     open: NotRequired[bool]
+    history_at_merge: NotRequired[bool]
 
 
 class CodeReviewBriefBody(TypedDict, total=False):
@@ -9187,6 +9200,7 @@ class CodeReviewBriefBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     store: NotRequired[bool]
     open: NotRequired[bool]
+    history_at_merge: NotRequired[bool]
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
@@ -9521,6 +9535,7 @@ class CodeSymbolHistoryInput(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
+    before: NotRequired[str]
 
 
 class CodeSymbolHistoryBody(TypedDict, total=False):
@@ -9534,6 +9549,7 @@ class CodeSymbolHistoryBody(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
+    before: NotRequired[str]
 
 
 class CodeSymbolHistoryOutput(TypedDict, total=False):
@@ -9550,6 +9566,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
     regression_prs: NotRequired[list[dict[str, Any]]]
     tracker_namespace: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
+    before: NotRequired[str]
     trace_run_id: NotRequired[str]
 
 
@@ -11632,16 +11649,20 @@ class ErasureListInput(TypedDict, total=False):
     org: Required[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListBody(TypedDict, total=False):
     org: NotRequired[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -12160,6 +12181,8 @@ class GrantsListInvitesInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesBody(TypedDict, total=False):
@@ -12167,10 +12190,13 @@ class GrantsListInvitesBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesOutput(TypedDict, total=False):
     rows: Required[list["InviteEntry"]]
+    next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
 
 
@@ -13610,6 +13636,8 @@ class KnowledgeGetInput(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     include_superseded: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
+    revision: NotRequired[Optional[int]]
 
 
 class KnowledgeGetBody(TypedDict, total=False):
@@ -13619,6 +13647,8 @@ class KnowledgeGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: Required[str]
     include_superseded: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
+    revision: NotRequired[Optional[int]]
 
 
 class KnowledgeGetOutput(TypedDict, total=False):
@@ -13638,6 +13668,114 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    as_recorded: NotRequired[Literal["", "exact", "identified"]]
+    passages: NotRequired[Optional[list["DocumentPassage"]]]
+    doc_version: NotRequired[Optional[int]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    restored_since: NotRequired[Optional[bool]]
+    history_coverage: NotRequired[Optional["Coverage"]]
+
+
+class DocumentPassage(TypedDict, total=False):
+    "One passage of a document as an earlier ingestion wrote it."
+
+    chunk_idx: Required[int]
+    content: Required[str]
+    section_path: NotRequired[list[str]]
+    doc_version: Required[int]
+    revision: NotRequired[int]
+
+
+class Coverage(TypedDict, total=False):
+    "What an answer about the past covers, and what it may leave out."
+
+    clock: Required[Literal["record", "world", "both"]]
+    known_as_of: Required[str]  # date-time as ISO-8601 text
+    record_defaulted: Required[bool]
+    as_of: Required[Optional[str]]
+    namespace: Required[str]
+    complete: Required[bool]
+    kinds: Required[list["KindCoverage"]]
+    gaps: Required[list["Gap"]]
+    todays: Required[list[str]]
+    precision: Required["Precision"]
+    retention_days: Required[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+    summary: Required[str]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -13757,6 +13895,7 @@ class KnowledgeInspectInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     sample_limit: NotRequired[int]
+    source_uri: NotRequired[str]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -13765,6 +13904,7 @@ class KnowledgeInspectBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     sample_limit: NotRequired[int]
+    source_uri: NotRequired[str]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -13846,7 +13986,7 @@ class DecisionStage(TypedDict, total=False):
 
 
 class InspectDocument(TypedDict, total=False):
-    "One live document."
+    "One live document, or with `source_uri` the one asked for, live or deleted."
 
     source_uri: Required[str]
     title: Required[str]
@@ -13861,6 +14001,8 @@ class InspectDocument(TypedDict, total=False):
     decisions: NotRequired[Optional["DocumentDecisions"]]
     extraction: NotRequired[Optional["ExtractionCoverage"]]
     jobs: NotRequired[Optional["SourceJobs"]]
+    revisions: NotRequired[Optional[list["DocumentRevision"]]]
+    deleted_at: NotRequired[Optional[str]]
 
 
 class DocumentChunks(TypedDict, total=False):
@@ -13926,6 +14068,16 @@ class IngestJob(TypedDict, total=False):
     ended_at: NotRequired[Optional[str]]
     next_attempt_at: NotRequired[Optional[str]]
     stalled: NotRequired[bool]
+
+
+class DocumentRevision(TypedDict, total=False):
+    "One ingestion of a document: the chunks one write published."
+
+    doc_version: Required[int]
+    revision: Required[int]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
+    retired_at: NotRequired[Optional[str]]
+    passages: Required[int]
 
 
 class DocumentFinding(TypedDict, total=False):
@@ -14890,6 +15042,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14925,6 +15078,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14938,6 +15092,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     vector_index_skipped: NotRequired[list["VectorIndexSkip"]]
     next_cursor: NotRequired[Optional[str]]
     live: NotRequired[Optional["KnowledgeLiveResults"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -14973,6 +15128,11 @@ class SearchHit(TypedDict, total=False):
     keys_matched: NotRequired[list[str]]
     noise: NotRequired[bool]
     synced_from: NotRequired[Optional["SyncedFrom"]]
+    doc_version: NotRequired[Optional[int]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed"]]]
+    superseded_at: NotRequired[Optional[str]]
+    restored_since: NotRequired[Optional[bool]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -17210,96 +17370,6 @@ class MemoryAskOutput(TypedDict, total=False):
     knowledge_hits: NotRequired[int]
     timeline_rows: NotRequired[int]
     count_recomputed: NotRequired[bool]
-
-
-class Coverage(TypedDict, total=False):
-    "What an answer about the past covers, and what it may leave out."
-
-    clock: Required[Literal["record", "world", "both"]]
-    known_as_of: Required[str]  # date-time as ISO-8601 text
-    record_defaulted: Required[bool]
-    as_of: Required[Optional[str]]
-    namespace: Required[str]
-    complete: Required[bool]
-    kinds: Required[list["KindCoverage"]]
-    gaps: Required[list["Gap"]]
-    todays: Required[list[str]]
-    precision: Required["Precision"]
-    retention_days: Required[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
-    summary: Required[str]
-
-
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-
-
-class Gap(TypedDict, total=False):
-    "One reason the answer may leave something out."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    reason: Required[
-        Literal[
-            "before_retained_history",
-            "retention_window",
-            "not_recorded",
-            "pending",
-            "cut",
-            "date_not_stated",
-            "below_precision",
-            "todays",
-        ]
-    ]
-    count: NotRequired[Optional[int]]
-
-
-class Precision(TypedDict, total=False):
-    "The precision of the record clock the answer was read on."
-
-    record_clock: NotRequired[Literal["server_stamp_ns"]]
-    tolerance_s: NotRequired[int]
-    settle_s: Required[float]
-    documents_s: NotRequired[int]
-    settled: Required[bool]
-
-
-class ValidBasis(TypedDict, total=False):
-    "How many items took their world start from each source."
-
-    stated: NotRequired[int]
-    anchor: NotRequired[int]
-    first_write: NotRequired[int]
 
 
 class MemorySearchHit(TypedDict, total=False):
@@ -22329,6 +22399,7 @@ class NamespaceListInput(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListBody(TypedDict, total=False):
@@ -22336,10 +22407,13 @@ class NamespaceListBody(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListOutput(TypedDict, total=False):
     rows: Required[list["NamespaceEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class NamespaceEntry(TypedDict, total=False):

@@ -35,9 +35,11 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
   stops the boot with the file named in the log.
-- **Key changes.** A migration that changes a sort or partition key rebuilds an empty
-  table itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py`
-  for that table before the deploy; the strict dry run catches it.
+- **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
+  itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
+  table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
+  instead: the boot takes time in proportion to the table and needs free disk about its
+  size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
@@ -741,7 +743,7 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-After a rollback to a build before `165_code_paths_staging.sql`, an index another Loom
+After a rollback to a build before `167_code_paths_staging.sql`, an index another Loom
 instance shipped stays at its last applied shipment: the pending batches are not applied
 and expire, both operations answer as unknown, and the older build's workers take the
 entry over as the paragraph above says (rule 157).

@@ -1514,6 +1514,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `token_budget` | `int` | `0` | Estimated-token cap on served sections; 0 (default) is unlimited. |
 | `store` | `bool` | `True` | Whether a brief this call builds on a miss is stored for the next reader (the default), and whether a stored brief of an older payload version is rebuilt: a read that does not store serves it as stored. |
 | `open` | `bool` | `False` | The PR is OPEN — brief its head (`refs/pull/N/head` on the mirror) diffed against its merge-base with the indexed branch, with the post-image overlay on the impact read (added functions are seeds). |
+| `history_at_merge` | `bool` | `False` | Build an unstored brief whose `history` reads the record as it stood at the PR's merge in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside the indexed head; false by default, not with `open`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1783,11 +1784,12 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `name` | `str` | `''` | A qualified symbol name, `path:symbol` or `path:line`. |
 | `symbol_id` | `str` | `''` | An index symbol id; wins over `name`. |
 | `limit` | `int` | `15` | At most this many PR rows, newest first (1–120, the PRs the op reads). |
+| `before` | `str` | `''` | Read the record as it stood at this time (ISO-8601 or `7 days ago`): PRs merged, review comments left and traced issues opened before it; no open issues. "" = up to the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | history \| no_history \| unknown |
-| `causes` | `list[str]` | symbol_unresolved \| symbol_ambiguous \| tracker_unavailable |
+| `causes` | `list[str]` | symbol_unresolved \| symbol_ambiguous \| tracker_unavailable \| issue_times_unread (with `before`: the traced issues' opening times were not read, so none is counted) |
 | `epistemic` | `str` | Always `lower_bound`: the PRs are those the ledger holds over the definition's file. |
 | `symbol` | `dict[str, Any]` | {qualified_name, path, start_line, end_line, tier} |
 | `ambiguous` | `bool` | As on code.callers: the name resolved to several distinct definitions; no history was read, `candidates` are their qualified names (qualify the name or pass symbol_id). |
@@ -1799,6 +1801,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `regression_prs` | `list[dict[str, Any]]` | Up to 3 PRs behind named_fix_prs, reverts and caused_issues, strongest first, each with its title, merge date, kinds and a code.test_gate query for the tests it changed. |
 | `tracker_namespace` | `str` | The tracker namespace that answered the QA side; "" when none is bound or its read failed. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |
+| `before` | `str` | The `before` the record was read under, in UTC (`2024-05-01T12:00:00Z`); "" when it was read up to the indexed head. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.test_gate`

@@ -19,12 +19,15 @@ Aggregate subjects from namespace_grants + namespaces.owner_email, join in last-
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `include_service_accounts` | `bool` | `False` | Also list subjects with neither a contact email nor a password (service accounts); off, they are left out. |
-| `limit` | `int` | `200` | At most this many users, in subject order; 1 to 1,000. |
+| `limit` | `int` | `200` | Users per page, in subject order; 1 to 1,000. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page with the same filters; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `users` | `list[UserSummary]` | The page of users in subject order, each with its grants and owned namespaces. |
-| `total` | `int` | Users matching the filters before `limit` was applied. |
+| `total` | `int` | Users matching the filters across every page. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more users follow this page (`next_cursor` is set). |
 | `total_pending_elevations` | `int` | Grants on this page with an unapproved elevation request. |
 | `total_active_last_7d` | `int` | Users on this page with an audit row in the last 7 days. |
 | `platform_admins_configured` | `list[str]` | The configured platform-admin identities, sorted; empty unless the caller is a platform admin (or auth is off). |

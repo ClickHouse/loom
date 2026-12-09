@@ -7,6 +7,9 @@
   cell's own credential only, which its processes read until they have read `serving`,
   answered from each replica's read of the row at most once per
   `LOOM_ROUTER_DIRECTORY_CACHE_S` (a failed read answering 503 for that window);
+- `GET /cells/v1/cells/<cell>/placement?org=`: the cell an org is placed in, or null, for
+  the named cell's own credential, read from the directory with the cell's row, at most
+  `LOOM_ROUTER_PLACEMENTS_PER_MINUTE` per cell (429 past it); it places nothing;
 - `GET /cells/v1/cells/<cell>/capacity`: fresh placement limits, identity and database
   observation time for the named cell's own credential, with Cache-Control: no-store;
 - `GET /cells/lookup?org=`: which cell, and at which host, an org lives in (unauthenticated,
@@ -222,6 +225,9 @@ class Router:
         # consume ordinary lookups. The operator's administration reads, like its other
         # routes, are unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
+        # A cell's placement reads, per authenticated cell: the same per-minute limit as its
+        # placements, counted apart so reads never use up placements.
+        self._placement_reads = Limiter(settings.router_placements_per_minute, clock=clock)
         # The cells with a capacity read in flight: one each, never queued.
         self._capacity_reading: set[str] = set()
         # The cells' credential hashes, read from the directory at most once per
@@ -398,6 +404,29 @@ class Router:
         if not row.holds(presented):
             return _refused(401, "the credential names no cell of this directory")
         return JSONResponse({"cell": row.cell, "state": row.state})
+
+    async def placement(self, request: Request) -> JSONResponse:
+        """`GET /cells/v1/cells/<cell>/placement?org=`: where the directory places an org,
+        or null, for the cell's own credential. A cell asks it for an org its registry has
+        no row for, which the placement call would place."""
+        name = request.path_params["cell"]
+        presented = await self._authenticated(request, name)
+        if isinstance(presented, JSONResponse):
+            return presented
+        org = cell_state.named_org(request.query_params.get("org"))
+        if org is None:
+            return _refused(400, "a placement read names an org: ?org=")
+        if not self._placement_reads.admit(name):
+            wait = str(self._placement_reads.wait_s(name))
+            return _refused(429, "placement read limit reached", {"Retry-After": wait})
+        try:
+            found = await directory.placement_read(name, org)
+        except directory.DirectoryUnavailable as e:
+            return _refused(503, e.reason)
+        if found is None or not found.holds(presented):
+            self._forget_credentials()
+            return _refused(401, "the credential names no cell of this directory")
+        return JSONResponse({"org": org, "cell": found.placed})
 
     async def capacity(self, request: Request) -> JSONResponse:
         """Read only this cell's fresh placement limits with its own credential."""
@@ -1873,6 +1902,7 @@ def build_app(router: Router | None = None) -> Starlette:
                 methods=["POST"],
             ),
             Route("/cells/v1/cells/{cell}", router.cell_state, methods=["GET"]),
+            Route("/cells/v1/cells/{cell}/placement", router.placement, methods=["GET"]),
             Route("/cells/v1/cells/{cell}/capacity", router.capacity, methods=["GET"]),
             Route(
                 "/cells/v1/cells/{cell}/administration",

@@ -36,7 +36,7 @@ def _relative_when(raw: str, now: datetime) -> datetime | None:
     return None
 
 
-def _parse_when(text: str, *, now: datetime | None = None) -> datetime | None:
+def parse_when(text: str, *, now: datetime | None = None) -> datetime | None:
     """ISO-8601 (with `Z` or an offset), `YYYY-MM-DD[ HH:MM[:SS]]`, or a
     relative time ("7 days ago", "yesterday"), as UTC-naive."""
     raw = (text or "").strip()
@@ -60,5 +60,7 @@ def _parse_when(text: str, *, now: datetime | None = None) -> datetime | None:
     return dt
 
 
-def _iso(dt: datetime | None) -> str:
+def iso_z(dt: datetime | None) -> str:
+    """A naive UTC time in whole seconds with `Z`, as a `{x:DateTime}` bind applies it; ''
+    for None."""
     return dt.replace(microsecond=0).isoformat() + "Z" if dt else ""

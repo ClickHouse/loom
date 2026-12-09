@@ -803,6 +803,212 @@ def test_history_get_guide_prints_coverage_and_exits_3(
     assert code == 2 and "MEMORY_KEY, --skill NAME or --guide" in err
 
 
+def _history(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", *args, "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_history_document_prints_marks_and_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom history document` reads knowledge.get at the record time and prints the
+    title, the marks, the passages and the coverage sentence last. Fails when a
+    document changed or restored since is printed unmarked, when today's title is not
+    named as today's, or when an answer with no block is printed."""
+    block = {**COVERAGE, "complete": False, "summary": "Documents: incomplete."}
+    block["gaps"] = [{"kind": "documents", "reason": "todays", "count": 1}]
+    answer = {
+        "found": True,
+        "title": "Runbook",
+        "revision": 1,
+        "as_recorded": "identified",
+        "since": "changed",
+        "restored_since": True,
+        "recorded_at": "2029-12-30T10:00:00Z",
+        "superseded_at": "2030-01-02T08:00:00Z",
+        "content": None,
+        "passages": [
+            {"chunk_idx": 0, "content": "Roll back with the last tag.", "doc_version": 7},
+            {"chunk_idx": 1, "content": "Then page the owner.", "doc_version": 7},
+        ],
+        "history_coverage": block,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    then = ("--namespace", "team", "--known-as-of", "2030-01-01T09:00:00Z")
+    code, out, err = _history(capsys, "document", "doc://runbook", *then)
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/knowledge.get"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "source_uri": "doc://runbook",
+        "known_as_of": "2030-01-01T09:00:00Z",
+    }
+    assert out.splitlines() == [
+        "Runbook  revision 1  [changed since, may have been deleted then]",
+        "  recorded: 2029-12-30T10:00:00Z",
+        "  superseded: 2030-01-02T08:00:00Z",
+        "  the title and tags are today's",
+        "",
+        "passage 0:",
+        "Roll back with the last tag.",
+        "",
+        "passage 1:",
+        "Then page the owner.",
+        "  not covered: todays (1)",
+        "Documents: incomplete.",
+    ]
+    code, out, _ = _history(capsys, "document", "doc://runbook", *then, "--fail-incomplete")
+    assert code == 3
+    # An unchanged document is its text, unmarked; a revision is asked by number.
+    wire.calls.clear()
+    wire.reply = {
+        "found": True,
+        "title": "Runbook",
+        "revision": 2,
+        "as_recorded": "exact",
+        "since": "current",
+        "content": "Roll forward.",
+        "history_coverage": COVERAGE,
+    }
+    code, out, _ = _history(
+        capsys, "document", "doc://runbook", "--namespace", "team", "--revision", "2"
+    )
+    assert code == 0 and wire.calls[0][1]["revision"] == 2
+    assert "known_as_of" not in wire.calls[0][1]
+    assert out.splitlines() == ["Runbook  revision 2", "", "Roll forward.", COVERAGE["summary"]]
+    wire.reply = {"found": False, "history_coverage": COVERAGE}
+    code, out, _ = _history(capsys, "document", "doc://runbook", *then, "--fail-incomplete")
+    assert code == 0 and out.splitlines() == ["no document", COVERAGE["summary"]]
+    # An answer with no block is today's document from a server that read no time.
+    wire.reply = {"found": True, "title": "Runbook", "content": "today's text"}
+    code, out, err = _history(capsys, "document", "doc://runbook", *then)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    # One of the three is named.
+    code, out, err = _history(capsys, "document", "doc://runbook", "--namespace", "team")
+    assert (code, out) == (2, "") and "--known-as-of" in err
+    code, _, err = _history(capsys, "document", "doc://runbook", *then, "--revision", "1")
+    assert code == 2
+
+
+def test_history_document_revisions_lists_the_ingestions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--revisions` reads knowledge.inspect for the one document and prints an
+    ingestion a line, newest first. Fails when a retired ingestion reads as live."""
+    report = {
+        "listed": [
+            {
+                "source_uri": "doc://runbook",
+                "title": "Runbook",
+                "deleted_at": None,
+                "revisions": [
+                    {
+                        "doc_version": 9,
+                        "revision": 2,
+                        "recorded_at": "2030-01-02T08:00:00Z",
+                        "retired_at": None,
+                        "passages": 3,
+                    },
+                    {
+                        "doc_version": 7,
+                        "revision": 1,
+                        "recorded_at": "2029-12-30T10:00:00Z",
+                        "retired_at": "2030-01-02T08:00:00Z",
+                        "passages": 2,
+                    },
+                ],
+            }
+        ],
+        "skipped": [],
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(report))
+    code, out, err = _history(
+        capsys, "document", "doc://runbook", "--namespace", "team", "--revisions"
+    )
+    assert (code, err) == (0, "")
+    assert wire.calls == [
+        (
+            "/v1/knowledge.inspect",
+            {"org": "acme", "namespace": "team", "source_uri": "doc://runbook"},
+        )
+    ]
+    assert out.splitlines() == [
+        "Runbook  live",
+        "  revision 2  recorded 2030-01-02T08:00:00Z  live  3 passages",
+        "  revision 1  recorded 2029-12-30T10:00:00Z  retired 2030-01-02T08:00:00Z  2 passages",
+    ]
+    wire.reply = {"listed": [], "skipped": []}
+    _, out, _ = _history(capsys, "document", "doc://none", "--namespace", "team", "--revisions")
+    assert out.splitlines() == ["no document"]
+
+
+def test_history_search_documents_exits_3_when_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom history search --documents` sends the query to knowledge.search with the
+    record time and prints a hit a line, the coverage sentence last. Fails when an
+    incomplete or missing block exits 0 under `--fail-incomplete`, or when the command
+    searches memory."""
+    block = {**COVERAGE, "complete": False, "summary": "Documents: incomplete."}
+    block["gaps"] = [{"kind": "documents", "reason": "pending", "count": None}]
+    answer = {
+        "results": [
+            {
+                "source_uri": "doc://runbook",
+                "content": "Roll back with the last tag.",
+                "recorded_at": "2029-12-30T10:00:00Z",
+                "since": "changed",
+                "restored_since": False,
+            },
+            {
+                "source_uri": "doc://oncall",
+                "content": "Page the owner.",
+                "recorded_at": "2029-12-29T10:00:00Z",
+                "since": "current",
+                "restored_since": True,
+            },
+        ],
+        "coverage": block,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    asked = ("search", "roll back", "--documents", "--namespace", "team")
+    then = ("--known-as-of", "2030-01-01T09:00:00Z")
+    code, out, err = _history(capsys, *asked, *then, "--top-k", "3")
+    assert (code, err) == (0, "")
+    assert wire.calls == [
+        (
+            "/v1/knowledge.search",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "query": "roll back",
+                "top_k": 3,
+                "known_as_of": "2030-01-01T09:00:00Z",
+            },
+        )
+    ]
+    assert out.splitlines() == [
+        "doc://runbook  2029-12-30T10:00:00Z  changed since  Roll back with the last tag.",
+        "doc://oncall  2029-12-29T10:00:00Z  may have been deleted then  Page the owner.",
+        "  not covered: pending",
+        "Documents: incomplete.",
+    ]
+    code, _, _ = _history(capsys, *asked, *then, "--fail-incomplete")
+    assert code == 3
+    # A server that read no time answers today's hits with no block.
+    wire.reply = {"results": answer["results"]}
+    code, out, err = _history(capsys, *asked, *then, "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    # Documents have a record time only.
+    code, out, err = _history(capsys, *asked)
+    assert (code, out) == (2, "") and "--known-as-of" in err
+    code, out, err = _history(capsys, *asked, *then, "--as-of", "2029-06-01")
+    assert (code, out) == (2, "") and "--as-of" in err
+
+
 AMENDED: dict[str, Any] = {
     "amended": True,
     "reason": "",

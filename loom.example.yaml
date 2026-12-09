@@ -814,8 +814,8 @@ settings:
   # [restart]
   # tenancy_mode_cache_s: 5.0
 
-  # Placement calls one cell may make in a minute, counted by each router replica.
-  # [restart]
+  # Placement calls one cell may make in a minute, and apart from them its placement
+  # reads, counted by each router replica. [restart]
   # router_placements_per_minute: 60
 
   # Seconds (at least 1) a router replica keeps the cells' credential hashes, a placed
@@ -3810,11 +3810,13 @@ settings:
   # projection_repair_max_failures_per_pass: 25
 
   # Fold loom.memory_usage_totals onto the search reinforcement boost and, under the
-  # Postgres authority, the usage counter rows; off, those freeze at their last fold.
-  # Reads of loom.memory's usage counters take the totals either way. [restart]
+  # Postgres authority, the usage counter rows, which memory.get and memory.bulk_get
+  # serve; off, those freeze at their last fold. Other reads of the usage counters take
+  # the totals. [restart]
   # usage_fold_enabled: true
 
-  # Seconds between usage-fold passes. [restart]
+  # Seconds between usage-fold passes; under the Postgres authority, how far
+  # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
   # usage_fold_interval_seconds: 300
 
   # Seconds between sweeps of the graph relink worker, which links each fact a memory
@@ -4059,6 +4061,22 @@ settings:
   # `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
   # section. [restart]
   # namespace_health_ttl_seconds: 3600
+
+  # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
+  # `degraded` and namespace.audit flags it; 0 = off. [live]
+  # namespace_scan_ceiling_rows: 1000000
+
+  # Seconds each process keeps a namespace's vector row count for the
+  # `namespace_scan_ceiling_rows` flag before counting again. [live]
+  # namespace_scan_size_ttl_s: 300
+
+  # Namespaces whose vector row count each process keeps for the
+  # `namespace_scan_ceiling_rows` flag; past it the oldest count goes. [live]
+  # namespace_scan_size_max_namespaces: 4096
+
+  # Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per
+  # process; a write that finds this many skips its refresh. [live]
+  # namespace_scan_size_max_counts: 8
 
   # Label-propagation communities over the entity co-occurrence graph, per namespace,
   # into loom.entity_communities (read by namespace.taxonomy and graph-mode expansion).
@@ -4950,6 +4968,10 @@ settings:
   # visibility, not the caller's role; scoped tokens use their priority order instead.
   # [live]
   # memory_search_private_first_stop_similarity: 0.3
+
+  # An org's requests scanning memory vectors past which a new one answers 429, across
+  # the deployment (each process takes its share). 0 = no cap. [live]
+  # memory_search_org_vector_slots: 128
 
   # Tier waterfall stop: a per-tier best similarity at or above this stops the search
   # before lower-priority tiers. A control cutoff, not a return filter

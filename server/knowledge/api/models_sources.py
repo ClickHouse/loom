@@ -236,7 +236,9 @@ class KnowledgeSourceEntry(BaseModel):
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Canonical connected owner, only in the owner's permitted detail projection.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
     # databases, projects); [] for a recording source.
@@ -641,7 +643,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Canonical connected owner, only in the owner's permitted detail projection.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads; [] for a recording source.
     items: list[dict[str, Any]] = Field(default_factory=list)
@@ -660,11 +664,14 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
-    # To a connected source's owner whose standing holds, whether the read check holds a
-    # current listing of the provider's permissions: `fresh`, `stale` (none, so nobody
-    # reads the copies) or `unknown` (it could not be read); '' to anyone else. `stale` is
-    # one code for any cause. '' is also what a source with no such state answers (a
-    # shared or crawl source), so it confirms nothing.
+    # Whether the read check holds a current listing of the provider's permissions
+    # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
+    # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds
+    # none, so nobody reads the copies, one code for any cause; `unknown`: the state
+    # could not be read. The owner is answered while their standing holds; an
+    # administrator, for a shared or crawl source whose copies those permissions decide.
+    # '' is also what sign-in off and a source with no such state answer, so it confirms
+    # nothing.
     permission_evidence: str = ""
     # The subject whose token syncs a source assigned to a worker subject; '' for every
     # other source.
