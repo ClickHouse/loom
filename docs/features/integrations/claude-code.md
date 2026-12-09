@@ -2460,7 +2460,9 @@ permission prompt) and whether the call reached its timeout: the host moved it t
 background there, or ended it and says so in the failure's text. A call is noted when it
 took 60 s or reached a timeout that long. A call in the background, one the person
 stopped or moved to the background, one the host gave no time for, one of over an hour
-and one that ran outside the checkout are not noted.
+and one that ran outside the checkout are not noted. Neither is a call before the
+session's first bug report: that prompt reads the repository's row, and the note starts
+there, so a session with no bug report measures nothing.
 
 **How a call is named.** By the programs it ran whose time is the repository's. The time
 is the call's, and a call often holds more than one command: an edit, a type check and a
@@ -2480,9 +2482,11 @@ test run, or a build and an echo of its status. Each command of the call is one 
   (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
   out, so two calls that differ only in them are one. A build tool and a package runner
   are timed whatever they start, a script that deploys or publishes included
-  (`make deploy`, `npm publish`). One whose first word is a flag has no name, and its
-  call is not noted (`make -j8 check`, `npm --prefix web run build`): the bare runner
-  would say nothing of what ran.
+  (`make deploy`, `npm publish`). One followed by a word that is no bare word has no
+  name, and its call is not noted (`make -j8 check`, `make V=1 check`,
+  `npm --prefix web run build`): the bare runner would say nothing of what ran. The
+  quick programs are a closed list, so any other program is timed, and the words after
+  it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
   given a script file, `docker`, `ssh`, `curl`, a database client, a git command that
   reaches a remote, `sleep`. The call's time may be that command's, so the call is not

@@ -2158,8 +2158,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     the path's last part (`./gradlew test` is `gradlew test`); a first
     word with a `/` that is no plain path (a redirect's target, a value
     added to a variable) is of unknown cost. Flags, paths and every
-    later word are left out, and a runner whose first word is a flag has
-    no name (`make -j8 check`). Any other command is of unknown cost: a
+    later word are left out, and a runner followed by a word that is no
+    bare word has no name (`make -j8 check`, `make V=1 check`). The quick
+    programs are a closed list (`QUICK`, `READ_PROGRAMS`): any other
+    program is timed, and the words after it, quoted or not, are read as
+    its bare words. Any other command is of unknown cost: a
     wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter given a
     script file, a program that acts outside the checkout (`docker`,
     `ssh`, `git fetch`), `sleep` and `wait`. The call is named by its
@@ -2176,8 +2179,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     programs, the seconds and whether the call reached its timeout. A call adds a line
     and rewrites none.
   - **The row.** At SessionEnd `loom-session-memory` hands one
-    `memory.set` to the flusher (`commandsPost`), where the session ends in
-    the checkout of the row it read. The key is
+    `memory.set` to the flusher (`commandsPost`): the session's calls are
+    those of the checkout of the row it read, wherever it ends. The key is
     `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>`
     and `command-cost`, with `files: []`, `source_class: "external"` and
     its programs as its entities. The value is one sentence:

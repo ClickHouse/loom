@@ -24,10 +24,11 @@
 // simple commands, each by the first stage of its pipeline. Each command is
 // one of three (`lead`):
 //
-// - quick, whatever the repository: a shell builtin, a program that reads or
-//   moves files, a git command that works on the checkout alone, an
-//   interpreter given its script inline, each named by its bare name. It
-//   adds nothing to the call's name.
+// - quick, whatever the repository: one of a closed list (`QUICK`,
+//   `READ_PROGRAMS`) of shell builtins and programs that read or move files,
+//   a git command that works on the checkout alone, an interpreter given its
+//   script inline, each named by its bare name. It adds nothing to the
+//   call's name.
 // - timed: a bare program name that lib/command-flags.mjs counts, or one of
 //   `RUNNERS`, a build tool or a package runner, which that library leaves
 //   out for their flags. It is named by the program and the bare words that
@@ -37,9 +38,11 @@
 //   with no dot that is itself timed (`python -m pip` is not). A program
 //   written as a plain path is named by the path's last part (`./gradlew
 //   test` is `gradlew test`). Flags, paths and every later word are left
-//   out: two calls that differ in them are one. A runner whose first word is
-//   a flag (`make -j8 check`, `npm --prefix web run build`) has no name: the
-//   bare runner would say nothing of what ran.
+//   out: two calls that differ in them are one. A runner, or a module that
+//   is one, followed by a word that is no bare word (`make -j8 check`,
+//   `npm --prefix web run build`, `make V=1 check`) has no name: the bare
+//   runner would say nothing of what ran. One with nothing or a redirect
+//   after it is the runner (`make`, `make > build.log`).
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
 //   may be that command's, so the call is not noted.
@@ -97,11 +100,13 @@ export const RUNNERS = wordSet(
   "npm pnpm yarn cargo go make just rake tox nox invoke ninja cmake gradle mvn bazel " +
     "uv poetry pdm hatch pipenv npx bunx deno bun",
 );
-// A command that ends at once, whatever the repository, beside the programs
-// that only read (`READ_PROGRAMS`).
+// A command whose time is not the repository's, beside the programs that
+// only read (`READ_PROGRAMS`): a shell builtin, a program that moves files
+// or says what the machine is, a feeder of a pipeline.
 const QUICK = wordSet(
   "false : export unset set source . test [ date rm mkdir cp mv touch ln chmod type " +
-    "exit return ulimit umask trap read local declare shift yes",
+    "exit return ulimit umask trap read local declare shift yes shopt alias hash let readonly typeset " +
+    "printenv jq file ps whoami uname nproc realpath readlink md5sum sha256sum fd ag ack",
 );
 // The git commands that work on the checkout alone.
 const QUICK_GIT = wordSet("status diff log show add stash checkout restore branch rev-parse apply reset");
@@ -114,6 +119,8 @@ const SUB = /^[a-z][a-z0-9:_-]{0,39}$/;
 const MODULE = /^[A-Za-z_]\w*$/;
 // A program written as a path: no redirect and no assignment is one.
 const PATH_WORD = /^[\w./+@-]+$/;
+// A redirect, as a word of a command.
+const REDIRECT = /^\d*[<>]/;
 const MAX_SUBS = 2;
 const MAX_LEAD = 120;
 const MAX_LEADS = 3;
@@ -123,9 +130,9 @@ const MAX_CALLS = 2;
 const MAX_SECONDS = 3600;
 const MAX_VALUE = 1024;
 
-// The session's noted calls, one line each: `{ leads, seconds, over }`. A
-// call adds one line and rewrites none, so calls whose hooks run at the same
-// time are all noted.
+// The session's noted calls, one line each: `{ leads, seconds, cut }`, with
+// `cut` for a call that reached its timeout. A call adds one line and
+// rewrites none, so calls whose hooks run at the same time are all noted.
 const CALLS = "command-cost";
 const callsPath = (sessionId) => sessionStatePath(CALLS, sessionId, { ext: ".jsonl" });
 // The repository's row as the session read it (`heldRow` in
@@ -163,7 +170,8 @@ function lead(words) {
   } else if (!PROGRAM.test(program) || !timed(program)) return null;
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
-  if (RUNNERS.has(program) && named.length === 1 && /^[-+]/.test(rest[0] || "")) return null;
+  // A runner as the name's last word, with more than a redirect after it.
+  if (RUNNERS.has(named.at(-1)) && rest.length && !REDIRECT.test(rest[0])) return null;
   const name = named.join(" ");
   const plain = name.length <= MAX_LEAD && !named.some((word) => KEYWORDS.has(word)) && redactSecrets(name) === name;
   return plain ? name : null;
@@ -220,7 +228,7 @@ export function noteCall(sessionId, payload) {
     const cwd = payload.cwd || process.cwd();
     const inside = (at) => own(held.root, pathUnder(held.root, at));
     if (!inside(cwd) || !inside(path.resolve(cwd, found.dir))) return;
-    const call = { leads: found.leads, seconds, over: over > 0 };
+    const call = { leads: found.leads, seconds, cut: over > 0 };
     writePrivateFile(callsPath(sessionId), `${JSON.stringify(call)}\n`, { append: true });
   } catch {
     /* nothing noted */
@@ -250,9 +258,9 @@ const keyOf = (leads) => leads.join("\0");
  */
 export function measured(calls) {
   const sets = new Map();
-  for (const { leads, seconds, over } of calls) {
+  for (const { leads, seconds, cut } of calls) {
     const seen = sets.get(keyOf(leads)) || { leads };
-    const part = over ? "over" : "ended";
+    const part = cut ? "over" : "ended";
     sets.set(keyOf(leads), { ...seen, [part]: Math.max(seen[part] ?? 0, seconds) });
   }
   return [...sets.values()];
@@ -332,7 +340,7 @@ const ENTRY = /^a call that ran `([^`]+(?:` and `[^`]+){0,2})` (can take about|r
  *  session that writes the row drops it. */
 export function parseClaim(repo, value) {
   const found = typeof value === "string" && value.length <= MAX_VALUE ? CLAIM.exec(value) : null;
-  if (found?.[1] !== repo) return null;
+  if (!found || found[1] !== repo) return null;
   const all = [];
   for (const text of found[2].split("; ")) {
     const part = ENTRY.exec(text);

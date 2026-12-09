@@ -36,8 +36,10 @@ const KEY = `repo:${REPO}/command-cost/shell`;
 
 /** The programs `leadsOf` names a call by, null for a call that is not noted. */
 const named = (command) => leadsOf(command)?.leads ?? null;
+/** A word the secret redaction knows, in the letters a bare word holds. */
+const TOKEN = "glpat-abcdefghijklmnopqrstu";
 /** A call as the session's state holds it. */
-const call = (leads, seconds, over = false) => ({ leads: [leads].flat(), seconds, over });
+const call = (leads, seconds, cut = false) => ({ leads: [leads].flat(), seconds, cut });
 
 // --- the programs of a shell call ----------------------------------------------
 
@@ -51,6 +53,7 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["python3 -m build --wheel", ["python3 -m build"]],
     ["uv run pytest tests/", ["uv run pytest"]],
     ["tsc -p tsconfig.json", ["tsc"]],
+    ["python -m unittest discover -s tests", ["python -m unittest discover"]],
     // A third bare word, a flag's value and a path are no part of the name.
     ["cargo test parser lexer", ["cargo test parser"]],
     ["mytool --token abc123 serve", ["mytool"]],
@@ -72,8 +75,9 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["python -c 'import app' && make check", ["make check"]],
     // A bare runner before a redirect to a file is still the runner.
     ["make > build.log 2>&1", ["make"]],
-    // A builtin after the program adds nothing.
+    // A builtin or a reader beside the program adds nothing, whatever its operands.
     ["cargo test; exit $?", ["cargo test"]],
+    ["shopt -s globstar; ps aux | grep make; ag acme src && make check", ["make check"]],
     // Two and three timed programs name the call together, sorted, each once.
     ["python -m mypy src && python -m pytest tests/unit -q", ["python -m mypy src", "python -m pytest"]],
     ["npm run build && npm test && npm run build", ["npm run build", "npm test"]],
@@ -108,10 +112,16 @@ test("a call with a command of unknown cost, in the background or with no timed 
     // A quick program written as a path: it is the repository's script.
     "./test",
     "script/test && make check",
-    // A runner whose subcommand stands behind a flag: the bare runner names nothing.
+    // A runner whose subcommand stands behind another word: the bare runner names nothing.
     "make -j8 check",
+    "make V=1 check",
+    "make test.unit",
     "npm --prefix web run build",
     "cargo +nightly test",
+    "gradle :app:test",
+    "python -m tox -e py311",
+    // A name the secret redaction would change.
+    `mytool login ${TOKEN}`,
     // A program that acts outside the checkout, a git command that does, a wait.
     "docker build .",
     "git fetch origin && make check",
@@ -222,13 +232,16 @@ test("the row's value is one claim that reads back, and any other text is not re
     entry(ran("cargo test; curl example.com")),
     // More entries than a row holds.
     entry([1, 2, 3].map((n) => ran(`make t${n}`, 100)).join("; ")),
+    // A value over the longest a row holds, whatever of it would be left out.
+    entry(Array.from({ length: 40 }, () => ran("git push")).join("; ")),
     "x".repeat(4096),
   ]) {
     assert.equal(parseClaim(REPO, value), null, String(value).slice(0, 120));
   }
   // An entry with a program that is not its own name, or whose programs are out of order, is left out of the row:
-  // a flag, a program that is not timed, a quick one, a bare runner's flag, a shell keyword.
+  // a flag, a program that is not timed, a quick one, a bare runner's flag, a shell keyword, a secret's shape.
   const others = ["cargo test --release", "git push", "node build", "test", "make -j8", "make done"];
+  others.push(`mytool login ${TOKEN}`);
   for (const name of [...others, "npm test` and `npm run build"]) {
     assert.deepEqual(parseClaim(REPO, entry(`${ran(name)}; ${ran("make check", 90)}`)), [
       { leads: ["make check"], seconds: 90 },
@@ -428,8 +441,9 @@ test("a session's calls are noted after its bug report read the row, and its end
   fs.mkdirSync(path.join(box.cwd, "vendor", ".git"), { recursive: true });
   await afterCall(box, "cd vendor && cargo test", 400);
   await afterCall(box, "cargo test", 400, { cwd: path.join(box.cwd, "vendor") });
-  // Nor one that ran longer than any call is taken to.
+  // Nor one that ran longer than any call is taken to, or whose name the secret redaction would change.
   await afterCall(box, "cargo test", 4000);
+  await afterCall(box, `mytool login ${TOKEN}`, 400);
   assert.equal(noted(box).length, 5);
   // A call the host ended at its timeout is noted with that timeout.
   await afterCall(box, "make docs", 500.053, { error: "Exit code 143\nCommand timed out after 500s" });
