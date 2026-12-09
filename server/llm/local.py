@@ -51,7 +51,8 @@ def is_free_local_request(request: httpx.Request) -> bool:
     url, base = request.url, httpx.URL(settings.local_llm_base_url)
     if url.userinfo or any(name in request.headers for name in ("authorization", *KEY_HEADERS)):
         return False
-    return (url.scheme, url_host(str(url)), url.port, url.path) == (
+    # rstrip: the model client follows a trailing-slash redirect, and that hop is this call.
+    return (url.scheme, url_host(str(url)), url.port, url.path.rstrip("/")) == (
         base.scheme,
         url_host(settings.local_llm_base_url),
         base.port,

@@ -488,11 +488,13 @@ def _hooked(answer: Any) -> httpx.AsyncClient:
     )
 
 
+@pytest.mark.parametrize("redirect", [False, True])
 def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, redirect: bool
 ) -> None:
     # A tool's model call (memory.ask on the deployment's local model) under the answer's
-    # tool budget: priced by the server it goes to, never by the model its body names.
+    # tool budget: priced by the server it goes to, never by the model its body names. A
+    # trailing-slash redirect hop is the same call.
     from server.llm import openai as oa
     from server.llm.local import LocalLLMClient
     from server.observability import provider_budget
@@ -500,6 +502,8 @@ def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
     monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
 
     def answer(request: httpx.Request) -> httpx.Response:
+        if redirect and not request.url.path.endswith("/"):
+            return httpx.Response(308, headers={"location": str(request.url) + "/"})
         body = {
             "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 1},
@@ -514,9 +518,10 @@ def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
         return budget
 
     budget = asyncio.run(check())
-    assert [(sent.model, sent.reserved, sent.reported) for sent in budget.sends] == [
-        (cost_accumulator.LOCAL_MODEL_PRICE, 0.0, True)
-    ]
+    assert {(sent.model, sent.reserved) for sent in budget.sends} == {
+        (cost_accumulator.LOCAL_MODEL_PRICE, 0.0)
+    }
+    assert budget.sends[-1].reported
     assert not budget.refused and budget.cost_usd == 0
 
 
