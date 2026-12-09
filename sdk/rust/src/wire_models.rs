@@ -32886,6 +32886,8 @@ pub struct KnowledgeSourceSync {
     pub verified_at: String,
     #[serde(default = "default_knowledge_source_sync_copies_expired_at")]
     pub copies_expired_at: String,
+    #[serde(default = "default_knowledge_source_sync_silent")]
+    pub silent: bool,
     #[serde(default = "default_knowledge_source_sync_next_due_at")]
     pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
@@ -33097,9 +33099,20 @@ pub struct KnowledgeSourceEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceCopyCounts {
+    #[serde(default = "default_knowledge_source_copy_counts_expired_sources_week")]
+    pub expired_sources_week: Integer,
+    #[serde(default = "default_knowledge_source_copy_counts_silent_sources")]
+    pub silent_sources: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceListOutput {
     #[serde(default = "default_knowledge_source_list_output_sources")]
     pub sources: Vec<KnowledgeSourceEntry>,
+    #[serde(default = "default_knowledge_source_list_output_copy_counts")]
+    pub copy_counts: KnowledgeSourceCopyCounts,
     #[serde(default = "default_knowledge_source_list_output_enabled")]
     pub enabled: bool,
     #[serde(default = "default_knowledge_source_list_output_accepts_sources")]
@@ -78368,6 +78381,9 @@ fn default_knowledge_source_sync_verified_at() -> String {
 fn default_knowledge_source_sync_copies_expired_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_silent() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_sync_next_due_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78412,7 +78428,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -78502,7 +78518,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -78530,6 +78546,16 @@ fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_copy_counts_expired_sources_week() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_copy_counts_silent_sources() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_list_output_copy_counts() -> KnowledgeSourceCopyCounts {
+    serde_json::from_str("{\"expired_sources_week\":0,\"silent_sources\":0}")
+        .expect("schema default")
 }
 fn default_knowledge_source_list_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")

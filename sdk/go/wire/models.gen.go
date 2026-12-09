@@ -6972,6 +6972,12 @@ type KnowledgeSourceCheckOutput struct {
 	CheckedAt   *string            `json:"checked_at,omitempty"`
 }
 
+// KnowledgeSourceCopyCounts is a model used by Loom operations.
+type KnowledgeSourceCopyCounts struct {
+	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
+	SilentSources      *int64 `json:"silent_sources,omitempty"`
+}
+
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
 type KnowledgeSourceCrawlOptions struct {
 	DirectorySubject string                        `json:"directory_subject"`
@@ -7071,14 +7077,15 @@ type KnowledgeSourceListInput struct {
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs    *[]string               `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string      `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                   `json:"mirrored,omitempty"`
-	Degraded       *[]string               `json:"degraded,omitempty"`
-	Sources        *[]KnowledgeSourceEntry `json:"sources,omitempty"`
-	Enabled        *bool                   `json:"enabled,omitempty"`
-	AcceptsSources *bool                   `json:"accepts_sources,omitempty"`
-	SelfService    *bool                   `json:"self_service,omitempty"`
+	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                      `json:"mirrored,omitempty"`
+	Degraded       *[]string                  `json:"degraded,omitempty"`
+	Sources        *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
+	CopyCounts     *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
+	Enabled        *bool                      `json:"enabled,omitempty"`
+	AcceptsSources *bool                      `json:"accepts_sources,omitempty"`
+	SelfService    *bool                      `json:"self_service,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -7209,6 +7216,7 @@ type KnowledgeSourceSync struct {
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
+	Silent             *bool             `json:"silent,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`

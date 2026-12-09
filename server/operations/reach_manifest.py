@@ -703,6 +703,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "knowledge.vector_search_set": ("sdk_method",),
+    "knowledge.vector_search_status": ("sdk_method",),
     "learnings.list": (
         "sdk_method",
         "dashboard",

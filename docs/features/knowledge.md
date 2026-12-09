@@ -780,10 +780,20 @@ again. So a bound of one day suits a deployment whose workers never stop only wi
 full interval set under it, and a full interval raised to the bound needs the bound
 raised first.
 
-Change the value on the deployment's own counts, which the worker logs each pass:
+Change the value on the deployment's own counts, which the worker stores with each pass:
 `expired_silent` (the worker stopped), `expired_waiting` (a person must act) and
-`silent_over_day` (sources inside the bound that nobody verified for a day)
+`silent_over_day` (sources inside the bound that nobody verified for a day). A platform
+administrator reads the newest pass and the reading over 28 days with
+`loom workers status --worker knowledge_source_retire`, on the dashboard's Health page,
+or from `GET /v1/admin/workers.status`
 ([how the scan works](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+
+A namespace's readers see their own sources. `sync.silent` on `knowledge.source.list`
+and `knowledge.source.inspect` is true while an assigned source is not paused, its last
+turn ended `ok` or `importing`, and nobody verified it for more than a day: its copies
+are still served. The list's `copy_counts` holds `silent_sources`, how many of the
+namespace's assigned sources are silent, and `expired_sources_week`, how many lost their
+copies to the bound within the last seven days.
 
 #### Removing an assigned source
 

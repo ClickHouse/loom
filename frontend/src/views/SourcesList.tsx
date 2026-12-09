@@ -21,10 +21,12 @@ import { useAbortableEffect } from "../lib/hooks";
 import {
   actorScope,
   copiesExpired,
+  copyCountsLine,
   detailsHidden,
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  silentLine,
   SYNC_OFF,
   syncBadge,
   syncCounts,
@@ -75,7 +77,15 @@ const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning
 
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; sources: KnowledgeSource[]; enabled: boolean; accepts: boolean; selfService: boolean }
+  | {
+      kind: "ready";
+      sources: KnowledgeSource[];
+      enabled: boolean;
+      accepts: boolean;
+      selfService: boolean;
+      /** How many sources are silent or lost their copies this week, in words; "" for none. */
+      copyCounts: string;
+    }
   | { kind: "absent" }
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
@@ -92,6 +102,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
   const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
   const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
+  // Its copies are still served: the line says for how long nobody verified them.
+  const silent = assigned ? silentLine(s.sync, s.created_at) : "";
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -152,6 +164,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
+        {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
         )}
@@ -273,6 +286,7 @@ function ScopedSourcesList({
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
+          copyCounts: copyCountsLine(r.copy_counts),
         });
       } catch (e) {
         if (!live()) return;
@@ -436,6 +450,7 @@ function ScopedSourcesList({
             : `The ${place.noun}'s writers and admins add them.`}
         </p>
       )}
+      {state.kind === "ready" && state.copyCounts && <p className="text-xs text-text-muted">{state.copyCounts}</p>}
       {state.kind === "ready" && state.sources.length > 0 && (
         <ul className="space-y-1.5" aria-label="Document sources" aria-busy={reading || reloadingItems || undefined}>
           {state.sources.map((s) => (
