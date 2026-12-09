@@ -696,7 +696,18 @@ def drain(args: argparse.Namespace) -> None:
     profile = _pg_run({**env, "LOOM_PG_DSN": dsn}, postgres_profile)
     wire()
     orgs = sorted({org for org, _ in plan})
-    measured = _ch.run_connected(lambda _: drain_backlog(args, plan, dsn), orgs=orgs)
+    measured: dict[str, Any] = {}
+
+    async def go(_: Any) -> None:
+        measured.update(await drain_backlog(args, plan, dsn))
+
+    shutdown = ""
+    try:
+        _ch.run_connected(go, orgs=orgs)
+    except Exception as e:  # a shutdown that fails after the drain keeps its figures
+        if not measured:
+            raise
+        shutdown = f"{type(e).__name__}: {e}"
     t0, t1 = measured["window_s"]
     tally, ch_statements, insert_p90 = clickhouse_window(ch, t0, t1)
     checked = verify(ch, prefix, measured.pop("versions"))
@@ -720,6 +731,7 @@ def drain(args: argparse.Namespace) -> None:
         "gate_shape": gate_shape,
         "ended": measured["ended"],
         "backlog_left": measured["backlog_left"],
+        "shutdown_error": shutdown,
         "verification": checked,
         **summarize(
             measured,
