@@ -2282,11 +2282,11 @@ OPS: dict[str, OpSpec] = {
         "ExtractionPolicyGetBody",
         "ExtractionPolicyOutput",
         True,
-        "org_admin",
+        "viewer",
         "experimental",
         50,
         False,
-        False,
+        True,
     ),
     "extraction_policy.set": OpSpec(
         "extraction_policy.set",
@@ -6551,6 +6551,7 @@ class AdminUsersInput(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersBody(TypedDict, total=False):
@@ -6558,11 +6559,14 @@ class AdminUsersBody(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersOutput(TypedDict, total=False):
     users: Required[list["UserSummary"]]
     total: Required[int]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
     total_active_last_7d: NotRequired[int]
     platform_admins_configured: Required[list[str]]
@@ -9041,6 +9045,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     store: NotRequired[bool]
     open: NotRequired[bool]
+    history_at_merge: NotRequired[bool]
 
 
 class CodeReviewBriefBody(TypedDict, total=False):
@@ -9077,6 +9082,7 @@ class CodeReviewBriefBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     store: NotRequired[bool]
     open: NotRequired[bool]
+    history_at_merge: NotRequired[bool]
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
@@ -9411,6 +9417,7 @@ class CodeSymbolHistoryInput(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
+    before: NotRequired[str]
 
 
 class CodeSymbolHistoryBody(TypedDict, total=False):
@@ -9424,6 +9431,7 @@ class CodeSymbolHistoryBody(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
+    before: NotRequired[str]
 
 
 class CodeSymbolHistoryOutput(TypedDict, total=False):
@@ -9440,6 +9448,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
     regression_prs: NotRequired[list[dict[str, Any]]]
     tracker_namespace: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
+    before: NotRequired[str]
     trace_run_id: NotRequired[str]
 
 
@@ -11522,16 +11531,20 @@ class ErasureListInput(TypedDict, total=False):
     org: Required[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListBody(TypedDict, total=False):
     org: NotRequired[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -11644,6 +11657,7 @@ class ExtractionPolicyOutput(TypedDict, total=False):
     policy: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    org_policy: NotRequired[str]
     effective: NotRequired[str]
     namespace_policies: NotRequired[list["NamespacePolicy"]]
 
@@ -12057,6 +12071,8 @@ class GrantsListInvitesInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesBody(TypedDict, total=False):
@@ -12064,10 +12080,13 @@ class GrantsListInvitesBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesOutput(TypedDict, total=False):
     rows: Required[list["InviteEntry"]]
+    next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
 
 
@@ -22226,6 +22245,7 @@ class NamespaceListInput(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListBody(TypedDict, total=False):
@@ -22233,10 +22253,13 @@ class NamespaceListBody(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListOutput(TypedDict, total=False):
     rows: Required[list["NamespaceEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class NamespaceEntry(TypedDict, total=False):

@@ -32,7 +32,7 @@ from typing import Any, NamedTuple
 
 from server.core import ch_params
 from server.core.ch import set_query_tag
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
@@ -252,6 +252,26 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
             if (now - source.stamp).total_seconds() > bound
         )
     )
+
+
+async def waiting_counts(
+    org: str, namespace: str, now: datetime, *, ch: Any = None
+) -> dict[str, int]:
+    """What the namespace's weekly reminder counts of its assigned sources:
+    `sources_withheld`, how many have their copies withheld at `now` with the deletion
+    still ahead (`CopyTimes.withheld`, the source list's count), and `sources_delete_at`,
+    the earliest of their deletion times in whole epoch seconds. `{}` when none is
+    withheld. A naive `now` is read as UTC. The stamps are those `stamps` answers, and
+    what it raises is raised: stamps that cannot be read are no zero. It takes no
+    principal: its caller is the reminder pass, past that pass's gates."""
+    sources = (await stamps(org, [namespace], ch=ch))[namespace]
+    at = as_aware_utc(now)
+    due = [
+        when.delete_at for when in (times(source.stamp) for source in sources) if when.withheld(at)
+    ]
+    if not due:
+        return {}
+    return {"sources_withheld": len(due), "sources_delete_at": int(min(due).timestamp())}
 
 
 async def hidden(org: str, namespace: str, source_uri: str, *, ch: Any = None) -> bool:

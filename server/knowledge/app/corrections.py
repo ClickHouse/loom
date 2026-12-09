@@ -82,10 +82,14 @@ class Caller(NamedTuple):
     `acting_actor()` names it, the pipeline actor of a server job, or for the single user
     of a single-user server only this machine reaches `human:you` from its own HTTP call
     and `process:you`, its agent, from any other; '' when none names a caller. `person`
-    is the person the token stands for, folded onto one spelling, or `you` for a call
-    without a token on a single-user server: '' when none stands behind it, None when the
-    directory could not name one; neither matches a report's filer. `admin` is whether the
-    caller administers the namespace."""
+    is the person the token stands for, folded onto one spelling; the token's own subject
+    when no person stands behind it (an agent's own account). A call without a token gets
+    `you` on a single-user server only this machine reaches, unless it is an HTTP request
+    that arrived on an address other than loopback (`single_user_subject`), and '' on any
+    other. `person` is None only for an admin's read when the directory could not name
+    the person, and for a listing, which reads none; any other call the directory cannot
+    resolve is refused. Neither '' nor None matches a report's filer. `admin` is whether
+    the caller administers the namespace."""
 
     opener: str
     person: str | None

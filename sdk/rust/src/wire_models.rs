@@ -1226,7 +1226,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     (
         "extraction_policy.get",
         true,
-        false,
+        true,
         &["namespace", "org"],
         &[],
     ),
@@ -6994,6 +6994,10 @@ pub struct UserSummary {
 pub struct AdminUsersOutput {
     pub users: Vec<UserSummary>,
     pub total: Integer,
+    #[serde(default = "default_admin_users_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_admin_users_output_truncated")]
+    pub truncated: bool,
     #[serde(default = "default_admin_users_output_total_pending_elevations")]
     pub total_pending_elevations: Integer,
     #[serde(default = "default_admin_users_output_total_active_last_7d")]
@@ -7028,6 +7032,12 @@ pub struct AdminUsersInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for AdminUsersInput {
     fn default() -> Self {
@@ -7041,6 +7051,7 @@ impl AdminUsersInput {
             namespace: None,
             include_service_accounts: None,
             limit: None,
+            cursor: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -7061,6 +7072,14 @@ impl AdminUsersInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -15627,6 +15646,12 @@ pub struct CodeReviewBriefInput {
         deserialize_with = "present_value"
     )]
     pub open: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub history_at_merge: Option<bool>,
 }
 impl Default for CodeReviewBriefInput {
     fn default() -> Self {
@@ -15652,6 +15677,7 @@ impl CodeReviewBriefInput {
             token_budget: None,
             store: None,
             open: None,
+            history_at_merge: None,
         }
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -15716,6 +15742,10 @@ impl CodeReviewBriefInput {
     }
     pub fn open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+    pub fn history_at_merge(mut self, history_at_merge: bool) -> Self {
+        self.history_at_merge = Some(history_at_merge);
         self
     }
     pub async fn send(
@@ -17098,6 +17128,8 @@ pub struct CodeSymbolHistoryOutput {
     pub tracker_namespace: String,
     #[serde(default = "default_code_symbol_history_output_tracker_unavailable")]
     pub tracker_unavailable: bool,
+    #[serde(default = "default_code_symbol_history_output_before")]
+    pub before: String,
     #[serde(default = "default_code_symbol_history_output_trace_run_id")]
     pub trace_run_id: String,
 }
@@ -17153,6 +17185,12 @@ pub struct CodeSymbolHistoryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub before: Option<String>,
 }
 impl Default for CodeSymbolHistoryInput {
     fn default() -> Self {
@@ -17170,6 +17208,7 @@ impl CodeSymbolHistoryInput {
             name: None,
             symbol_id: None,
             limit: None,
+            before: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17202,6 +17241,10 @@ impl CodeSymbolHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn before(mut self, before: impl Into<String>) -> Self {
+        self.before = Some(before.into());
         self
     }
     pub async fn send(
@@ -23332,6 +23375,10 @@ pub struct ErasureListRow {
 #[non_exhaustive]
 pub struct ErasureListOutput {
     pub rows: Vec<ErasureListRow>,
+    #[serde(default = "default_erasure_list_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_erasure_list_output_truncated")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23366,6 +23413,12 @@ pub struct ErasureListInput {
         deserialize_with = "present_nullable"
     )]
     pub status: Option<Option<ErasureListInputStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for ErasureListInput {
     fn default() -> Self {
@@ -23378,6 +23431,7 @@ impl ErasureListInput {
             org: None,
             limit: None,
             status: None,
+            cursor: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -23394,6 +23448,14 @@ impl ErasureListInput {
     }
     pub fn status_null(mut self) -> Self {
         self.status = Some(None);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -23652,6 +23714,8 @@ pub struct ExtractionPolicyOutput {
     pub updated_by: String,
     #[serde(default = "default_extraction_policy_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_extraction_policy_output_org_policy")]
+    pub org_policy: String,
     #[serde(default = "default_extraction_policy_output_effective")]
     pub effective: String,
     #[serde(default = "default_extraction_policy_output_namespace_policies")]
@@ -25219,6 +25283,8 @@ pub struct InviteEntry {
 #[non_exhaustive]
 pub struct GrantsListInvitesOutput {
     pub rows: Vec<InviteEntry>,
+    #[serde(default = "default_grants_list_invites_output_next_cursor")]
+    pub next_cursor: Option<String>,
     #[serde(default = "default_grants_list_invites_output_truncated")]
     pub truncated: bool,
 }
@@ -25238,6 +25304,18 @@ pub struct GrantsListInvitesInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for GrantsListInvitesInput {
     fn default() -> Self {
@@ -25249,6 +25327,8 @@ impl GrantsListInvitesInput {
         Self {
             org: None,
             namespace: None,
+            limit: None,
+            cursor: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -25257,6 +25337,18 @@ impl GrantsListInvitesInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -57581,6 +57673,10 @@ pub struct NamespaceEntry {
 #[non_exhaustive]
 pub struct NamespaceListOutput {
     pub rows: Vec<NamespaceEntry>,
+    #[serde(default = "default_namespace_list_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_namespace_list_output_truncated")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57610,6 +57706,12 @@ pub struct NamespaceListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for NamespaceListInput {
     fn default() -> Self {
@@ -57623,6 +57725,7 @@ impl NamespaceListInput {
             active_only: None,
             tags: None,
             limit: None,
+            cursor: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -57639,6 +57742,14 @@ impl NamespaceListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -75740,6 +75851,12 @@ fn default_user_summary_last_active() -> Option<String> {
 fn default_user_summary_has_password_auth() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_admin_users_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_admin_users_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_admin_users_output_total_pending_elevations() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -77675,6 +77792,9 @@ fn default_code_symbol_history_output_tracker_namespace() -> String {
 fn default_code_symbol_history_output_tracker_unavailable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_code_symbol_history_output_before() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_symbol_history_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78376,6 +78496,12 @@ fn default_erasure_list_row_residue_count() -> Integer {
 fn default_erasure_list_row_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_erasure_step_result_notes() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78462,6 +78588,9 @@ fn default_extraction_policy_output_updated_by() -> String {
 }
 fn default_extraction_policy_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_extraction_policy_output_org_policy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_extraction_policy_output_effective() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -78567,6 +78696,9 @@ fn default_grants_list_output_truncated() -> bool {
 }
 fn default_invite_entry_stopped() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_list_invites_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_list_invites_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -83031,6 +83163,12 @@ fn default_namespace_entry_visibility() -> NamespaceEntryVisibility {
 }
 fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_list_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_mine_entry_status() -> String {
     serde_json::from_str("\"active\"").expect("schema default")

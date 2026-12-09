@@ -259,9 +259,11 @@ class ErasureExportOutput(BaseModel):
 
 class ErasureListInput(BaseModel):
     org: str
-    # At most this many sagas, newest first; the server caps it at 500.
+    # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)
     status: ErasureStatus | None = None  # filter to one status if needed
+    # Resume after the previous page with the same status; unset for the first page.
+    cursor: str | None = None
 
 
 class ErasureListRow(BaseModel):
@@ -291,3 +293,7 @@ class ErasureListOutput(BaseModel):
     # Recent sagas, newest first: org-wide for an org admin, otherwise only
     # `namespace` sagas on namespaces the caller belongs to.
     rows: list[ErasureListRow]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more sagas follow this page (`next_cursor` is set).
+    truncated: bool = False

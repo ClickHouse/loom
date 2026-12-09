@@ -403,9 +403,15 @@ Most time-series tables are `PARTITION BY toYYYYMM(<time column>)`. Tenant direc
 `org`; `working_memory` and `shared` by `(org, namespace)`. Small tables read whole
 (`code_pr_history`, `code_pr_reviews`) have no partition key.
 
-`code_chunks` is partitioned by `(org, namespace)`, so each repository index has its own
-parts, the text-index posting lists cover one namespace, and a retired index leaves by
-`DROP PARTITION`. The key is declared in the baseline's `CREATE`.
+`code_chunks` has no partition key. A partition per repository index would give every
+namespace parts that never merge with another's: at thousands of indexed namespaces each
+erasure mutation would walk thousands of parts, and an insert block could span at most
+`max_partitions_per_insert_block` (100) namespaces. A read or a purge of one index selects
+its rows by the sort key, which leads with `(org, namespace)`. The two text indexes keep one
+index granule per part, so the posting lists of a merged part cover every namespace in it;
+the lexical leg, the literal leg and `code.grep` read the granules the sort key selects for
+the namespace, and with 2,400 namespaces in one part they read about the bytes they read
+with 100.
 
 `chunk_vectors` is partitioned by `(org, namespace, embedding_model)`, so a part holds one
 namespace's vectors of one model, and an erasure removes a namespace by `DROP PARTITION`
@@ -503,7 +509,7 @@ flowchart LR
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
   UF --> R[(memory_reinforcement)]
-  UF --> M
+  UT -. "read with memory" .-> M
 ```
 
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
@@ -1244,7 +1250,7 @@ filter; the command is in `bench/vector_index_vs_exact.py`.
 **A tenant read never uses it.** ClickHouse searches the graph only when the primary-key
 condition keeps every granule of the part. Every Loom vector read filters on
 `(org, namespace)`, the prefix of every vector table's sort key. In every vector table
-but `code_chunks` and `chunk_vectors` a part holds many tenants (`memory_embeddings` is
+but `chunk_vectors` a part holds many tenants (`memory_embeddings` is
 partitioned by month), so the read takes the tenant's granules and sorts them exactly: no index search
 runs (`ProfileEvents['USearchSearchCount'] = 0`) and the read costs what the plain table
 costs.
@@ -1278,10 +1284,8 @@ The unfiltered row is this graph's own recall on this data at
 `hnsw_candidate_list_size_for_search = 256` (0.847 at 1024). A partition per tenant
 makes the index run for tenant reads: the 50% tenant's read under `FINAL` then takes
 76 ms instead of 141 ms, at recall@10 0.757, and the 10% and 1% tenants get 0.747 and
-0.843. `code_chunks` is partitioned by `(org, namespace)`, so an index there would run
-and read this way; the recall loss and the stale versions below are what rule it out.
-For `memory_embeddings`, a partition per namespace is not a layout a table with
-thousands of namespaces can hold.
+0.843. A partition per namespace is not a layout a table with thousands of namespaces can
+hold, which rules it out for `memory_embeddings` and `code_chunks`.
 
 **Under `FINAL` it serves superseded versions.** The graph returns rows of every version
 before `FINAL` collapses them, so a key's newest version or tombstone loses to an older
@@ -1472,31 +1476,31 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   erasure reached, and the worker's pass over what a run cut off left. A part is up to
   4 MiB, so the bundle is never rewritten in place.
 
-- **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
-  `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
-  targets, with per-row values as parallel arrays through `transform()`
-  (`server/memory/workers/usage_fold.py`). On ClickHouse Cloud each statement is a patch part and
-  a Keeper entry, so cost is per statement. A pass is skipped while the table has too many
-  unfinished mutations. Only "lightweight update unsupported" errors fall back to
-  `ALTER TABLE … UPDATE`; a transient error is retried next pass. Every batch retains
-  its boundary second because `bumped_at` has second resolution. A cursor ordered by
-  `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
-  ties. Fixed-width digests fit supported identity sizes within the cursor limit.
+- **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
+  counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
+  usage fold only inserts `memory_reinforcement` rows
+  (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
+  reached ClickHouse, so an event that lands late is still folded on the next pass. Every
+  batch retains its boundary second because `bumped_at` has second resolution. A cursor
+  ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages
+  through ties. Fixed-width digests fit supported identity sizes within the cursor limit.
   `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass that pending mutations did not skip stores its watermark as
-  `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
-  table is empty, and an empty cursor tells the supervisor to keep its previous value. A
-  cold start resumes from the earlier of the earliest discrepancy and the saved watermark.
+  pass stores its watermark as `(watermark + 1 s, "", "", "")`. A cold start resumes from
+  the saved cursor.
 
-  A full-version insert can carry counters read before a fold and replace its result.
-  Every pass therefore compares the absolute totals and last-recall time with the live
-  rows, even when the usage high-water mark is unchanged, and rewinds to the earliest
-  discrepancy. Comparisons use the same UInt32 saturation as the counter writes, so
-  an unattainable total cannot keep rewinding the scan. This adds an aggregate join
-  per nonempty pass. Repair is eventual once
-  the competing writes are visible; a read followed by an insert is not atomic. Absolute
-  targets and `greatest` make counter repair idempotent across replicas. The usage events
-  remain authoritative; the counters on `memory` are a derived projection.
+  The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
+  the namespace's totals. A statement that orders or filters one writer's rows by the
+  counters (`memory.list` by score, the stack's recent section) joins the totals the fold
+  last copied into the writer's `memory_reinforcement` rows instead, a read of that writer's
+  prefix of the table's key. Its order follows the fold, and it raises only the rows it
+  serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
+  of a key one writer holds in two sessions, only the memory the fold wrote last takes the
+  folded totals. The other keeps its own row's counters, its write's values, so the stack's
+  recent section leaves it out and the score list ranks it at its write's counts.
+
+  A row's counters are those of its last write, so a full-version insert cannot undo a
+  fold, and there is nothing to repair. The usage events remain authoritative; the
+  totals are their sum.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
   chunk, summary and evidence tables, and read receipts) a purge uses lightweight
@@ -1508,6 +1512,13 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
   `chunks.delete_versions`), so its text and author do not outlive the erasure.
+- **Code links of a deleted memory or a raw tool observation** are tombstoned by the link
+  worker, in the insert that carries the pass's other links, so the pass issues no `DELETE`
+  of its own. The code-links sweep deletes them a page of the table at a time: the links of
+  a memory that is unlinkable (gone, deleted or an observation), and each tombstone older
+  than seven days with the versions under it (`server/memory/store/code_links.py`). Only in
+  an org with a recent erasure does a link insert delete at once the links it wrote for
+  unlinkable memories.
 - **Crawl approval resealing** conditionally updates only the matching old
   `approval_enc` for an exact org, namespace and source id, under the source lease. It
   rewrites raw versions and checks for old-ciphertext residue before the previous root
@@ -1821,9 +1832,9 @@ single Keeper node, as in `deploy/clickhouse-config/keeper.xml`, needs nothing.
 - `-- loom: tolerate-error <code>` lets a statement that only some servers accept fail with
   that code (for example `MODIFY SETTING index_granularity` on OSS `ReplacingMergeTree`,
   code 472).
-- Fresh-install rewrites (vector codec, `code_chunks` partition key) and the rendering of
-  the vector index's dimension and quantization happen in the runner, so the files stay
-  byte-identical.
+- Fresh-install rewrites (vector codec, the rebuild of an empty declared table) and the
+  rendering of the vector index's dimension and quantization happen in the runner, so the
+  files stay byte-identical.
 - `schemas/schema.sql` is regenerated by `scripts/ops/dump_schema.py`; CI checks it.
 
 ```bash

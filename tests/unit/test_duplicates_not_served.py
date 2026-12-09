@@ -459,7 +459,12 @@ def get_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many_by_keys)
+
+    async def no_usage(rows: list[Any], **kw: Any) -> list[Any]:
+        return rows
+
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", no_usage)
     monkeypatch.setattr("server.memory.app.query._record_read_exposure", lambda *a, **k: None)
     return e
 

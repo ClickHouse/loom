@@ -29,6 +29,7 @@ def _row(monkeypatch):
         return SimpleNamespace(
             memory_id=memory_id,
             namespace="n",
+            evidence_count=1,
             agent="a",
             user_id="-",
             session_id="-",

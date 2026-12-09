@@ -581,6 +581,11 @@ next request. A request that cannot read them, or whose namespaces not yet kept 
 than 10,000 assigned sources, leaves out every address under `source-doc:` in the
 namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
 
+The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
+counts the sources whose copies are withheld and gives the earliest time a deletion is
+due (`sources_withheld` and `sources_delete_at` in the task's `waiting` map). One such
+source causes the week's task. The task names no source and no document.
+
 `knowledge.source.list` and `knowledge.source.inspect` say when each bound is reached and
 what is withheld now, in the `sync` block of an assigned source whose assignment decodes,
 paused or not and whatever its status:

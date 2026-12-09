@@ -189,7 +189,7 @@ class _Tune:
 
 
 async def _caller_policy(run: _Tune, out: NamespaceTuneOutput) -> str | None:
-    """The policy in force, shown to an org admin; None with the reason otherwise."""
+    """The policy in force, for a caller who reads the rules; None with the reason otherwise."""
     read = await extraction_policy.for_caller(run.inp.org, run.inp.namespace)
     out.extraction_policy, out.extraction_policy_unavailable = read.policy, read.unavailable
     if read.skipped:
