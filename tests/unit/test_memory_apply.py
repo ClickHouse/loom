@@ -21,7 +21,11 @@ from pydantic import ValidationError
 from server.memory.api.models_apply import MemoryApplyInput
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.apply_ops import handle_memory_apply
-from server.memory.domain.resolved_head import ROW_CHANGED_DETAIL
+from server.memory.domain.resolved_head import (
+    NO_LIVE_HEAD_DETAIL,
+    ROW_CHANGED_DETAIL,
+    ROW_CHANGED_SINCE_PREVIEW_DETAIL,
+)
 from server.memory.store import MemoryRow, key_write_lock
 from server.settings import settings
 
@@ -49,6 +53,11 @@ def _row(key: str, **overrides: Any) -> MemoryRow:
     }
     base.update(overrides)
     return MemoryRow(**base)
+
+
+def _rows(*keys: str, version: int | str = 100) -> dict[str, Any]:
+    """A `target.rows` naming `keys` at `version` (100: the version `_row` stubs)."""
+    return {"rows": [{"memory_key": key, "version": version} for key in keys]}
 
 
 # ---------------------------------------------------------------- validation
@@ -172,6 +181,13 @@ def test_action_block_reason_and_wildcard_agent() -> None:
                 "demote": {"confidence_factor": 0.5, "extra": True},
             },
             ("demote", "extra"),
+        ),
+        (
+            {
+                "target": {"rows": [{"memory_key": "a", "version": "100", "memory_id": "x"}]},
+                "action": "delete",
+            },
+            ("target", "rows", 0, "memory_id"),
         ),
     ],
 )
@@ -313,7 +329,7 @@ def test_unknown_nested_key_is_refused_over_http_and_mcp_before_handler(
         "reason": "expire stale notes",
         "dry_run": dry_run,
         "expire": {"ttl_seconds": 86400},
-        "target": {"keys": ["notes/a"]},
+        "target": {"keys": ["notes/a"]} if dry_run else _rows("notes/a"),
         "pinned": False,
     }
     served = client.post("/v1/memory.apply", json=top_unknown)
@@ -336,6 +352,8 @@ class _CH:
         self.query_alls: list[tuple[str, dict[str, Any]]] = []
         self.filter_rows = filter_rows or []
         self.heads = {}
+        # each bulk read of a `rows` target: the identity and the keys it named
+        self.bulk_reads: list[tuple[Any, list[str], dict[str, Any]]] = []
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         self.inserts.append((table, rows))
@@ -373,6 +391,12 @@ def _stub(monkeypatch: pytest.MonkeyPatch, rows_by_key: dict[str, MemoryRow], ch
         return rows_by_key.get(key)
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+
+    async def _get_many_by_keys(identity: Any, keys: list[str], **kw: Any) -> list[MemoryRow]:
+        ch.bulk_reads.append((identity, list(keys), kw))
+        return [rows_by_key[key] for key in keys if key in rows_by_key]
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _get_many_by_keys)
 
     @asynccontextmanager
     async def _no_lease(*_key: str) -> AsyncIterator[None]:
@@ -451,7 +475,7 @@ async def test_every_row_carries_its_marks_and_protected_totals_them(
     out = await handle_memory_apply(
         MemoryApplyInput(
             **_ID,
-            target={"keys": list(rows)},
+            target={"keys": list(rows)} if dry_run else _rows(*rows),
             action="label",
             label={"tags": ["q3"]},  # every row has the tag already: a noop when enforced
             reason="r",
@@ -492,9 +516,7 @@ async def test_enforcing_delete_goes_through_the_handler(monkeypatch: pytest.Mon
     ch = _CH()
     _stub(monkeypatch, {"a": _row("a")}, ch)
     out = await handle_memory_apply(
-        MemoryApplyInput(
-            **_ID, target={"keys": ["a"]}, action="delete", reason="stale", dry_run=False
-        )
+        MemoryApplyInput(**_ID, target=_rows("a"), action="delete", reason="stale", dry_run=False)
     )
     assert out.applied == 1 and out.rows[0].status == "applied" and out.rows[0].version
     # The versioned delete of the resolved head (version 100): its check is recorded,
@@ -550,30 +572,33 @@ _ACTIONS: dict[str, dict[str, Any]] = {
 _EVERY_ACTION = pytest.mark.parametrize("action", list(_ACTIONS))
 
 
-def _enforce(action: str) -> MemoryApplyInput:
-    """An enforcing call of `action` on the key `a`."""
+def _enforce(action: str, *, version: int = 100) -> MemoryApplyInput:
+    """An enforcing call of `action` on the key `a`, named at the stubbed head's version."""
     return MemoryApplyInput(
-        **_ID, target={"keys": ["a"]}, action=action, reason="r", dry_run=False, **_ACTIONS[action]
+        **_ID,
+        target=_rows("a", version=version),
+        action=action,
+        reason="r",
+        dry_run=False,
+        **_ACTIONS[action],
     )
 
 
 def _later_head(
     monkeypatch: pytest.MonkeyPatch, ch: _CH, later: MemoryRow, *, seen_by_the_handler: bool = True
 ) -> None:
-    """`resolve` reads the row `_stub` holds; the key's head is `later` after that. The
-    fenced read of an exact insert finds `later`; a handler's own head read finds it too
-    (None for a tombstone), or with `seen_by_the_handler` False still the resolved row."""
+    """`resolve` reads the row `_stub` holds in its bulk read; the key's head is `later`
+    after that. The fenced read of an exact insert finds `later`; a handler's own head
+    read finds it too (None for a tombstone), or with `seen_by_the_handler` False still
+    the resolved row."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import build_memory_version_row, identity_key
 
     resolved = memory_repo.get_by_key
     ch.heads = {identity_key(later): build_memory_version_row(later)}
-    reads = 0
 
     async def _get_by_key(identity: Any, key: str, **kw: Any) -> MemoryRow | None:
-        nonlocal reads
-        reads += 1
-        if reads == 1 or not seen_by_the_handler:
+        if not seen_by_the_handler:
             return await resolved(identity, key, **kw)
         return None if later.tombstoned_at is not None else later
 
@@ -629,7 +654,7 @@ async def test_each_action_writes_over_the_head_the_call_resolved(
     monkeypatch.setattr("server.memory.app.lock.handle_memory_lock", _lock)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
 
-    out = await handle_memory_apply(_enforce(action))
+    out = await handle_memory_apply(_enforce(action, version=4242))
     assert [(r.status, r.detail) for r in out.rows] == [("applied", "")]
     assert seen == {action: ("a", 4242)}
 
@@ -843,7 +868,7 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     out = await handle_memory_apply(
         MemoryApplyInput(
             **_ID,
-            target={"keys": ["a", "b"]},
+            target=_rows("a", "b"),
             action="label",
             reason="close q3",
             dry_run=False,
@@ -865,7 +890,7 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     out = await handle_memory_apply(
         MemoryApplyInput(
             **_ID,
-            target={"keys": ["a", "c"]},
+            target=_rows("a", "c"),
             action="demote",
             reason="aging",
             dry_run=False,
@@ -876,6 +901,323 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert ch2.inserts[0][1][0]["confidence"] == 0.4
     assert ch2.executes == []
     assert reemits[-1] == ("a", {"confidence": 0.4})
+
+
+# ------------------------------------------------- the rows a preview showed
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_row_carries_the_head_version_as_a_number_and_as_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row that was not written carries the version of the head the call read, as a
+    number and as its exact decimal text; a row with no live head carries neither."""
+    big = 2**53 + 1  # a version a JavaScript number rounds
+    ch = _CH()
+    _stub(
+        monkeypatch,
+        {
+            "a": _row("a", version=big),
+            "locked": _row("locked", version=7, lock_mode="read_only", lock_reason="hold"),
+            "moved": _row("moved", version=9),
+        },
+        ch,
+    )
+    by_keys = await handle_memory_apply(
+        MemoryApplyInput(**_ID, target={"keys": ["a", "locked"]}, action="delete", reason="r")
+    )
+    assert [(r.status, r.version, r.version_text) for r in by_keys.rows] == [
+        ("would_apply", big, str(big)),
+        ("refused", 7, "7"),
+    ]
+    named = {
+        "rows": [
+            {"memory_key": "a", "version": big},
+            {"memory_key": "locked", "version": 7},
+            {"memory_key": "moved", "version": 8},
+            {"memory_key": "gone", "version": 8},
+        ]
+    }
+    by_rows = await handle_memory_apply(
+        MemoryApplyInput(**_ID, target=named, action="delete", reason="r")
+    )
+    assert [(r.memory_key, r.status, r.version, r.version_text) for r in by_rows.rows] == [
+        ("a", "would_apply", big, str(big)),
+        ("locked", "refused", 7, "7"),
+        ("moved", "refused", 9, "9"),  # the version a new preview would show
+        ("gone", "refused", None, ""),
+    ]
+    assert by_rows.target == "rows" and ch.inserts == []
+    assert all(
+        r.version_text == ("" if r.version is None else str(r.version)) for r in by_rows.rows
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_applied_row_carries_the_version_written_and_a_noop_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a"), "b": _row("b", tags=["done"])}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a", "b"),
+            action="label",
+            label={"tags": ["done"], "mode": "replace"},
+            reason="r",
+            dry_run=False,
+        )
+    )
+    applied, noop = out.rows
+    (written,) = _memory_rows(ch)
+    assert (applied.status, applied.version) == ("applied", written["version"])
+    assert applied.version_text == str(written["version"]) and written["version"] > 100
+    assert (noop.status, noop.version, noop.version_text) == ("noop", 100, "100")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"keys": ["a"]},
+        {"filter": {"tags_any": ["q3"]}},
+        {"search": {"query": "migration"}},
+    ],
+    ids=["keys", "filter", "search"],
+)
+def test_an_enforcing_call_without_rows_is_a_422_that_says_to_preview_first(
+    target: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError, match="preview first") as ei:
+        MemoryApplyInput(**_ID, target=target, action="delete", reason="r", limit=5, dry_run=False)
+    assert "target.rows" in str(ei.value)
+    # The same target as a dry run is accepted, and so is an enforcing call by rows.
+    assert MemoryApplyInput(**_ID, target=target, action="delete", reason="r", limit=5).dry_run
+    enforcing = MemoryApplyInput(
+        **_ID, target=_rows("a"), action="delete", reason="r", dry_run=False
+    )
+    assert enforcing.target.kind == "rows" and enforcing.limit is None
+
+
+@pytest.mark.asyncio
+async def test_a_version_sent_as_text_matches_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    big = 1_799_000_000_000_000_001  # nanoseconds, above 2^53
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", version=big)}, ch)
+    inp = MemoryApplyInput(**_ID, target=_rows("a", version=str(big)), action="delete", reason="r")
+    assert inp.target.rows is not None and inp.target.rows[0].version == big
+    out = await handle_memory_apply(inp)
+    assert [(r.status, r.version_text) for r in out.rows] == [("would_apply", str(big))]
+    for not_a_version in ("1e3", "-1", "", "12 ", 2**64, None, 1.5):
+        with pytest.raises(ValidationError):
+            MemoryApplyInput(
+                **_ID, target=_rows("a", version=not_a_version), action="delete", reason="r"
+            )
+
+
+def test_a_key_sent_twice_in_rows_is_a_422() -> None:
+    twice = {"rows": [{"memory_key": k, "version": v} for k, v in (("a", 1), ("b", 1), ("a", 2))]}
+    with pytest.raises(ValidationError, match="a key is named twice in `rows`: a"):
+        MemoryApplyInput(**_ID, target=twice, action="delete", reason="r")
+
+
+def test_rows_beside_another_target_form_is_a_422() -> None:
+    for other in ({"keys": ["a"]}, {"filter": {"tags_any": ["q3"]}}, {"search": {"query": "q"}}):
+        with pytest.raises(
+            ValidationError, match=r"exactly one of keys \| filter \| search \| rows"
+        ):
+            MemoryApplyInput(
+                **_ID, target={**_rows("a"), **other}, action="delete", reason="r", limit=5
+            )
+
+
+def test_rows_takes_one_to_a_thousand_entries() -> None:
+    from server.memory.api.models_apply import MAX_ROWS
+
+    def named(n: int) -> dict[str, Any]:
+        return {"rows": [{"memory_key": f"k{i}", "version": 1} for i in range(n)]}
+
+    assert MAX_ROWS == 1000
+    assert MemoryApplyInput(**_ID, target=named(MAX_ROWS), action="delete", reason="r")
+    for n in (0, MAX_ROWS + 1):
+        with pytest.raises(ValidationError):
+            MemoryApplyInput(**_ID, target=named(n), action="delete", reason="r")
+    with pytest.raises(ValidationError):
+        MemoryApplyInput(
+            **_ID, target={"rows": [{"memory_key": "", "version": 1}]}, action="delete", reason="r"
+        )
+
+
+@pytest.mark.parametrize("axis", ["user_id", "session_id"])
+def test_rows_under_a_wildcard_user_or_session_is_a_422(axis: str) -> None:
+    """A `*` opens that axis in the bulk read, which would then answer another user's
+    row of the key: `rows` refuses it. The other forms keep their reads."""
+    with pytest.raises(ValidationError, match="read under one identity"):
+        MemoryApplyInput(**_ID, **{axis: "*"}, target=_rows("a"), action="delete", reason="r")
+    assert MemoryApplyInput(
+        **_ID, **{axis: "*"}, target={"keys": ["a"]}, action="delete", reason="r"
+    )
+    assert MemoryApplyInput(**_ID, **{axis: "u-1"}, target=_rows("a"), action="delete", reason="r")
+
+
+@pytest.mark.asyncio
+async def test_rows_are_read_in_one_bulk_read_under_the_calls_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """600 named rows are two bulk reads of at most 500 keys, strong, under the call's
+    agent, user and session: never a read per key, and never a read by id."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    keys = [f"k{i:03d}" for i in range(600)]
+    ch = _CH()
+    _stub(monkeypatch, {key: _row(key, user_id="u-1", session_id="s-1") for key in keys}, ch)
+
+    async def _one_key_at_a_time(*_: Any, **__: Any) -> None:
+        raise AssertionError("a `rows` target reads its heads in bulk")
+
+    monkeypatch.setattr("server.memory.store.get_by_key", _one_key_at_a_time)
+    monkeypatch.setattr("server.memory.store.get_by_id", _one_key_at_a_time, raising=False)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            user_id="u-1",
+            session_id="s-1",
+            target=_rows(*keys),
+            action="delete",
+            reason="r",
+        )
+    )
+    assert (out.matched, out.would_apply, out.truncated) == (600, 600, False)
+    assert [r.memory_key for r in out.rows] == keys  # in the order sent
+    assert [len(named) for _, named, _ in ch.bulk_reads] == [500, 100]
+    assert [key for _, named, _ in ch.bulk_reads for key in named] == keys
+    for identity, _, kw in ch.bulk_reads:
+        assert (identity.org, identity.namespace, identity.agent) == tuple(_ID.values())
+        assert (identity.user_id, identity.session_id) == ("u-1", "s-1")
+        assert kw == {"strong": True, "scope": WHOLE_NAMESPACE}
+    assert ch.query_alls == []  # no statement besides the bulk read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_row_with_no_live_head_is_refused_as_not_found_and_not_matched(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """A key with no live head under the call's identity is listed, refused with one
+    text and not counted as matched; it carries the call's identity and no id, so the
+    answer says nothing about a row another identity may hold. The next row still runs."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", tags=["done"])}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            user_id="u-1",
+            target=_rows("elsewhere", "a"),
+            action="label",
+            label={"tags": ["done"]},
+            reason="r",
+            dry_run=dry_run,
+        )
+    )
+    missing, found = out.rows
+    assert missing.model_dump() == {
+        "memory_key": "elsewhere",
+        "memory_id": "",
+        "agent": "cursor",
+        "user_id": "u-1",
+        "session_id": "-",
+        "status": "refused",
+        "version": None,
+        "version_text": "",
+        "detail": "NOT_FOUND: no live memory of this key under this identity",
+        "pinned": False,
+        "verified": False,
+        "has_files": False,
+    }
+    assert missing.detail == NO_LIVE_HEAD_DETAIL
+    assert found.status == ("would_apply" if dry_run else "noop")
+    assert (out.matched, out.refused, out.truncated) == (1, 1, False)
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+@_EVERY_ACTION
+async def test_a_row_at_another_version_is_refused_and_no_handler_runs(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A head that carries another version than the one named was written since the
+    preview: the row is refused with the head's version and marks, and no single-row
+    handler and no insert runs for it."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", version=200, pinned=True)}, ch)
+
+    async def _never(*_: Any, **__: Any) -> None:
+        raise AssertionError("a row at another version reaches no handler")
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_delete_version", _never)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_touch", _never)
+    monkeypatch.setattr("server.memory.app.lock.handle_memory_lock", _never)
+    monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _never)
+
+    out = await handle_memory_apply(_enforce(action))  # names version 100
+    (row,) = out.rows
+    assert (row.status, row.detail) == ("refused", ROW_CHANGED_SINCE_PREVIEW_DETAIL)
+    assert row.detail == "PRECONDITION_FAILED: the row changed since the preview"
+    assert (row.version, row.version_text, row.pinned) == (200, "200", True)
+    assert (out.matched, out.refused, out.applied) == (1, 1, 0)
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_one_failing_row_leaves_the_rows_after_it_applied_and_reported(
+    monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> None:
+    """The write of the second of three rows fails: it is reported as `failed`, the row
+    after it is still written, and the first row's write is not rolled back."""
+
+    class _FailsForB(_CH):
+        async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+            if table == "loom.memory" and rows[0]["memory_key"] == "b":
+                raise RuntimeError("Code: 62. the insert of b did not land")
+            await super().insert(table, rows, **kw)
+
+    ch = _FailsForB()
+    _stub(monkeypatch, {key: _row(key) for key in ("a", "b", "c")}, ch)
+
+    async def _no_mirror(*_: Any, **__: Any) -> int:
+        return 1
+
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_key", _no_mirror)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a", "b", "c"),
+            action="label",
+            label={"tags": ["done"]},
+            reason="r",
+            dry_run=False,
+        )
+    )
+    assert [(r.memory_key, r.status) for r in out.rows] == [
+        ("a", "applied"),
+        ("b", "failed"),
+        ("c", "applied"),
+    ]
+    assert (out.matched, out.applied, out.failed, out.refused) == (3, 2, 1, 0)
+    assert out.rows[1].detail == "RuntimeError: see the server log, request_id=-"
+    # the failed row still names the head the call read
+    assert (out.rows[1].version, out.rows[1].version_text) == (100, "100")
+    assert [row["memory_key"] for row in _memory_rows(ch)] == ["a", "c"]
+    memory_insert_keeper.advance(1000)  # an unanswered insert keeps its fence until then
+
+
+def test_the_op_is_declared_idempotent() -> None:
+    from server.memory.app.apply_ops import apply_audit_subject
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["memory.apply"]
+    assert op.idempotent is True
+    assert op.audit is True and op.audit_subject is apply_audit_subject
 
 
 @pytest.mark.asyncio

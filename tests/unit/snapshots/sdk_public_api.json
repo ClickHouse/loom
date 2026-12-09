@@ -3212,6 +3212,7 @@
           "keys",
           "filter",
           "search",
+          "rows",
           "limit",
           "dry_run",
           "expire",
@@ -3494,6 +3495,9 @@
           "session_id",
           "if_superseded_by",
           "only_if_superseded"
+        ],
+        "rows_of": [
+          "preview"
         ],
         "search": [
           "query",

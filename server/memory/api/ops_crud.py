@@ -42,6 +42,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyOutput,
 )
 from server.memory.app.apply_ops import (
+    apply_audit_subject,
     handle_memory_apply,
     handle_memory_sweep_expired,
 )
@@ -194,11 +195,15 @@ memory_apply = Operation(
     input_model=MemoryApplyInput,
     output_model=MemoryApplyOutput,
     handler=handle_memory_apply,
-    idempotent=False,
+    # An enforcing call names each row at the version its preview showed, so a repeat
+    # finds every row moved, gone or already as asked and writes nothing; with the same
+    # idempotency key it answers the stored result.
+    idempotent=True,
     required_role=Role.WRITER,
-    # A wide write is exactly what an audit wants to see: the keys it named and its
-    # reason's hash.
+    # A wide write is exactly what an audit wants to see: the keys or rows it named
+    # and its reason's hash.
     audit=True,
+    audit_subject=apply_audit_subject,
 )
 
 

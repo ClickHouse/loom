@@ -563,11 +563,13 @@ def test_listing_budget_chars_over_four():
     long description pays for itself here."""
     # Every listing here has the write tool, whose `citations` field and the two models
     # it names cost 514 tokens (515 on `core` without code tools).
-    assert _tok({"tools": _listing("core", True)}) <= 9_989
+    # Both `core` listings carry memory.apply's `target.rows` and the row reference it
+    # names (82 tokens of schema): an enforcing call takes no other target.
+    assert _tok({"tools": _listing("core", True)}) <= 10_071
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
-    assert _tok({"tools": _listing("core", False)}) <= 6_575
+    assert _tok({"tools": _listing("core", False)}) <= 6_657
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
     # and need the rule that goes with it.
