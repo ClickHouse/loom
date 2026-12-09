@@ -360,6 +360,9 @@ def test_parts_refuses_a_pace_or_size_of_zero(
     with pytest.raises(SystemExit):
         scale_load.main(["parts", "--publishers", "1.5", "--out", "p.json"])
     assert "invalid int value: '1.5'" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        scale_load.main(["fleet", "--base-url", "http://a", "--namespaces", "1.5"])
+    assert "invalid int value: '1.5'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["fleet", "parts"])
@@ -487,7 +490,8 @@ class _Stores:
             return _Rows([])
         if "merge_tree_settings" in sql:
             self.events.append(("limits", sql))
-            return _Rows([["parts_to_delay_insert", "1000"]])  # a String column
+            # a String column
+            return _Rows([["parts_to_delay_insert", "1000"], ["parts_to_throw_insert", "3000"]])
         self.events.append(("part_log", parameters))
         return _Rows([["memory", 4, 1, 2]])
 
@@ -547,7 +551,7 @@ def _assert_reported(out: dict[str, Any], events: list[Any]) -> None:
     """What both commands report beside the rates: the failed samples, the host's load and
     both insert limits on parts."""
     assert out["samples_failed"] == 1 and out["host_load_1m"] == 3.1
-    assert out["limits"] == {"parts_to_delay_insert": 1000}
+    assert out["limits"] == {"parts_to_delay_insert": 1000, "parts_to_throw_insert": 3000}
     limits = next(e[1] for e in events if isinstance(e, tuple) and e[0] == "limits")
     assert "name IN ('parts_to_delay_insert', 'parts_to_throw_insert')" in limits
 
@@ -712,7 +716,10 @@ def test_a_fleet_run_whose_reads_after_it_fail_still_saves_its_writes(
     assert out["after_sample"] == "not measured: TimeoutError: busy"  # and why
     assert out["backlog"]["memory"]["active_before"] == 3
     assert out["part_rates"] == "not measured: TimeoutError: busy"
-    assert out["limits"] == {"parts_to_delay_insert": 1000}  # read before the run
+    assert out["limits"] == {
+        "parts_to_delay_insert": 1000,
+        "parts_to_throw_insert": 3000,
+    }  # read before the run
     assert out["settle_s"] == 1.0
 
 
@@ -751,7 +758,10 @@ def test_a_parts_run_whose_reads_after_it_fail_still_saves_its_batches(
     assert out["after_sample"] == "not measured: TimeoutError: busy"
     assert out["backlog"]["memory"]["active_after"] is None
     assert out["part_rates"] == "not measured: TimeoutError: busy"
-    assert out["limits"] == {"parts_to_delay_insert": 1000}  # read before the run
+    assert out["limits"] == {
+        "parts_to_delay_insert": 1000,
+        "parts_to_throw_insert": 3000,
+    }  # read before the run
 
 
 def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespace:
@@ -983,7 +993,8 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     heads = clickhouse_local.run(
         [],
         "SELECT count() AS n, countIf(e.created_at = h.at AND e.last_reinforced_at = h.at "
-        "AND e.version = h.v AND e.embedding_dim = 3072 "
+        "AND e.version = h.v AND e.embedding_dim = 3072 AND e.memory_key_embedding_dim = 3072 "
+        "AND length(e.memory_key_embedding) = 3072 "
         "AND e.content_excerpt = concat(h.value, ' (#', memory_key, ')') "
         "AND e.content_sha256 = h.sha AND h.sha = lower(hex(SHA256(h.value)))) AS at_head "
         "FROM loom.memory_embeddings AS e JOIN (SELECT memory_key, max(version) AS v, "
@@ -1164,8 +1175,8 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """One publisher every 100 ms for 0.45 s on a fake clock, its first insert taking 0.3 s:
-    the two ticks it missed go out at 0.3 with the one due then, and it keeps its pace after,
-    so it sends a batch a tick (5) of `--keys` keys each."""
+    the two ticks it missed go out at 0.3 with the one due then, and it keeps its pace
+    after, so it sends a batch a tick (5) of `--keys` keys each."""
     events: list[Any] = []
     now = [0.0]  # `time.monotonic`, moved by the slow insert and the publisher's waits
     sent_at: list[float] = []

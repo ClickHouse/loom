@@ -1501,8 +1501,10 @@ $B --env .env.pg measure --base-url <server> --shape single --out <run>-measure.
 $B --env .env.pg erase --base-url <server> --user <org>/<user> --org <org> --out <run>-erase.json
 $B --env .env.pg pg --dead-fraction 0.2 --out <run>-pg-dead.json   # then vacuum with dead rows
 $B --env .env.pg optimize --base-url <server> --shape single --out <run>-optimize.json
-$B --env .env.pg fleet --base-url <server>,<server> --rate 15 --seconds 40 --settle 0 --out <run>-fleet.json
-$B --env .env.pg fleet --base-url <server>,... --rate 8 --seconds 120 --settle 30 --org scale-fleet-<run> --out <run>-fleet.json
+$B --env .env.pg fleet --base-url <server>,<server> --rate 15 --seconds 40 --settle 0 \
+    --out <run>-fleet.json
+$B --env .env.pg fleet --base-url <server>,... --rate 8 --seconds 120 --settle 30 \
+    --org scale-fleet-<run> --out <run>-fleet.json
 $B parts --publishers 5 --seconds 120 --settle 30 --out <run>-parts.json
 $B authority --to clickhouse                # then measure and erase without --env .env.pg
 ```

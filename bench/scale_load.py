@@ -33,7 +33,8 @@ at a ClickHouse and a Postgres of your own.
     PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py load-pg
     PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py measure --base-url http://localhost:7790 \\
         --shape single --out bench/out/scale/single-1m.json
-    PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py parts --publishers 5 --out parts.json
+    PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py parts --publishers 5 \\
+        --out bench/out/scale/parts.json
 """
 
 from __future__ import annotations
@@ -1120,7 +1121,7 @@ def publish_parts(args: argparse.Namespace) -> None:
         for sent in counts:
             try:
                 client = ch_client(env)
-            except Exception as e:  # noqa: BLE001 — a publisher that cannot connect is counted
+            except Exception as e:  # noqa: BLE001 — a failed connect is counted
                 sent[f"connect: {type(e).__name__}"] += 1
                 continue
             clients.append(client)
