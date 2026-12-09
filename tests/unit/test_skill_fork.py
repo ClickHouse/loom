@@ -170,8 +170,9 @@ async def test_fork_over_an_open_draft_carries_its_contributors(store: Skills) -
 
 
 async def test_fork_over_equal_bytes_records_the_original(store: Skills) -> None:
-    """Fails when a fork over the same text saved by hand writes nothing, or the new
-    revision holds no `forked_from`."""
+    """Fails when a stale number over the same text saved by hand writes or answers a
+    repeat instead of a conflict, a fork at the latest revision over that text writes
+    nothing, or the new revision holds no `forked_from`."""
     sha = store.original(folder())
     with acting_as(ALICE):
         by_hand = await handle_skill_save(save_input(folder()))
