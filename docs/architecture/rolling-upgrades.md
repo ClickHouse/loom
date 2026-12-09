@@ -2729,7 +2729,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      converted upload with a skipped document fails under a worker that applies version 1
      only and applies with its mark under N's.
 
-     Only N's apply of a file empties its mark, once every round of that apply has landed
+     Only N's apply empties a mark, once every round of that apply has landed
      (`_mark_stale` in `server/code/app/index/scip_delta.py`). N-1 neither reads nor empties
      a mark, and its whole-namespace state reads (`code.index_status`'s `state`, the as-of
      block, `code.repos`) list every mark N wrote, emptied ones too, while it serves beside

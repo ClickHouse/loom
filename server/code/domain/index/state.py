@@ -28,8 +28,9 @@ STAGE_KEY = "bootstrap_stage"
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,
 # until a later delta of that tier applies or deletes the file and empties it once the
-# whole apply has landed, or applies at a commit that holds no file at the path
-# (`_gone_at`). A build that writes no marks never empties one, and lists them in its
+# whole apply has landed, applies at a commit that holds no file at the path
+# (`_gone_at`), or applies once the entry no longer keeps the path (its scope or
+# exclude globs changed). A build that writes no marks never empties one, and lists them in its
 # whole-namespace state reads.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
