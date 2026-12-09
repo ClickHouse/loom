@@ -77,12 +77,13 @@ def configuration_error() -> str:
     return _answer_token_error()
 
 
+# The reasons `_answer_token_error` gives: the next refresh of that state clears them.
+TOKEN_STATE_REASONS = frozenset({"revocation_list_unready", "signing_keyring_unready"})
+
+
 def _answer_token_error() -> str:
-    """With auth off the required readiness checks skip the revocation list and the
-    keyring, but each answer's tool calls present a minted answer token that is
-    verified against both: past their staleness bound every tool call fails after the
-    model was paid for, so the answer is refused first. With auth on the caller's own
-    token is refused before any model call, and those checks pull the replica."""
+    """With auth off, the token state an answer token is checked against, which the
+    required readiness checks skip; with auth on those checks report it."""
     if settings.auth_actually_required():
         return ""
     if revocation.token_state_error(

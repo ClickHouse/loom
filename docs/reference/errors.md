@@ -156,7 +156,11 @@ operator's fix ends them, and the SDKs never resend an answer the server classes
 `detail.reason` names the disabled assistant, missing credentials,
 unknown price, missing model or unusable provider configuration. An operator fixes
 configuration; the server does not provision another runtime or retry setup in the
-background. See [assistant setup](../operations/assistant.md).
+background. The exceptions, with auth off, are `revocation_list_unready` and
+`signing_keyring_unready`: the token state an answer's tool calls are checked against
+is not fresh, and the next refresh clears it, so they are classed `dependency` with a
+`Retry-After` of 5 seconds (`retryable` is `false` from the `assistant.ask` op, which
+is not idempotent). See [assistant setup](../operations/assistant.md).
 
 The SDKs' default policy is under [Python SDK](./python-sdk.md#retries-and-logging) and
 [TypeScript SDK](./typescript-sdk.md#retries-pacing-and-logging); the codes they never

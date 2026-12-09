@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.assistant.app import agent, runtime, service
-from server.core.errors import AssistantUnavailableError
+from server.core.errors import AssistantUnavailableError, classified
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
@@ -325,9 +325,13 @@ def test_with_auth_off_the_assistant_reports_the_state_its_answer_tokens_are_che
     if reason:
         spend = AsyncMock(side_effect=AssertionError("the token state must refuse before spend"))
         monkeypatch.setattr(runtime, "switched_off", spend)
-        with pytest.raises(AssistantUnavailableError):
+        with pytest.raises(AssistantUnavailableError) as refused:
             asyncio.run(runtime._afford("example", "personal"))
         spend.assert_not_awaited()
+        # The next refresh clears it: a client may ask again, not an operator's fix.
+        body = classified(refused.value.to_detail(), refused.value.status_code)
+        assert (body["category"], body["retryable"]) == ("dependency", True)
+        assert refused.value.headers() == {"Retry-After": "5"}
 
 
 def test_with_auth_on_the_assistant_leaves_the_token_state_to_the_required_checks(
