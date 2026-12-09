@@ -172,6 +172,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
+    # Session-local external data and the embedded adapter's guarded data insert.
+    "server/core/chdb.py": {
+        ("AsyncChdbClient._command_with", "INSERT INTO", "{table}"): 1,
+        ("AsyncChdbClient._fenced_insert", "INSERT INTO", "{table}"): 1,
+    },
     "server/core/leases.py": {
         ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
         ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
@@ -185,7 +190,7 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/core/schema/table_rebuild.py": {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
-        ("apply", "DROP TABLE", "loom.{twin}"): 2,
+        ("apply", "DROP TABLE", "loom.{twin}"): 3,
     },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
