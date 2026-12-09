@@ -220,7 +220,7 @@ async def save_token(
     # revoked row from a host running ahead would otherwise replace this one.
     version = await next_version(ch, "loom.service_accounts", {"org": delegated.org, "name": name})
     lineage = {created_by, delegated.creator, *delegated.parent_subjects} - {""}
-    with identity_write():
+    with identity_write(delegated.org):
         await ch.insert(
             "loom.service_accounts",
             [
@@ -630,7 +630,7 @@ async def me_service_accounts_revoke(
         # Revoked already (a retry, a second click): its revocation stands as it was.
         now = row["revoked_at"] or naive_utc_now_seconds()
         if not row["revoked_at"]:
-            with identity_write():
+            with identity_write(org):
                 await ch.insert(
                     "loom.service_accounts",
                     [

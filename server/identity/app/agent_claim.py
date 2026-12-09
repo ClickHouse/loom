@@ -391,7 +391,7 @@ async def _write(row: dict[str, Any], password_hash: str) -> None:
     description = str(row["description"])
     if description == AGENT_DESCRIPTION_UNCLAIMED:
         description = AGENT_DESCRIPTION
-    with identity_write():
+    with identity_write(row["org"]):
         await get_client().insert(
             "loom.namespaces",
             [namespaces.claimed_row(row, password_hash, CLAIMED_TAG, description, now)],

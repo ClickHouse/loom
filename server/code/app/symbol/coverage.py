@@ -10,7 +10,6 @@ import logging
 from typing import Any
 
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
@@ -19,6 +18,7 @@ from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -188,7 +188,9 @@ async def _declined_calls_for(
 
 
 # (compiler tier, parser tier, the failed read's kind or "")
-_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(3600.0)
+_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
+    3600.0, name="code.ctor_coverage"
+)
 
 
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:

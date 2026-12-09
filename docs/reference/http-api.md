@@ -328,12 +328,18 @@ and is not listed (below): an answer without `degraded` may still be cut to its 
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
 error's kind only; the full text is in the server log.
 
-- `degraded` is the one field to check. A fallback the op also reports in its own
-  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, a
+- `degraded` is the one field any op can carry. A fallback the op also reports in its own
+  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, most of a
   section's `failed`, an `unknown` verdict) is listed there too.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
   follow. An entry is listed once, and a request records at most 8.
+- `code.review_brief` also answers `complete`: true only when a brief was served whole and
+  the response has no `degraded`. A brief its build would not store is not whole, whichever
+  of its sections this read serves: a read that failed (some, such as `code.impact`'s
+  `new_side_failed`, are listed only in a section's `failed`) or fell back, or an open PR's
+  overlay a later read may complete. A cap or token cut leaves it true. A response without
+  `complete`, from an older server, is not complete.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.

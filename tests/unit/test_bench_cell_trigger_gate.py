@@ -2431,7 +2431,7 @@ def native_guard_edges(monkeypatch, config, events):
     monkeypatch.setattr(cell, "_deployment_id", "")
     monkeypatch.setattr(cell, "_code_orgs", None)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(ch, "get_client", Client)
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="deployment"))

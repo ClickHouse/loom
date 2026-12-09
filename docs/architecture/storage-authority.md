@@ -439,7 +439,10 @@ sequenceDiagram
    (the organizations' refusal locks, then the namespaces' and the users', sorted;
    shared, except a forget's user scope, which it takes exclusively; then the policy
    scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
-   then heads by key; then deliveries by seq), each lock waited for at most
+   then heads by key; then deliveries by seq). The organization and namespace refusal
+   locks are not waited for: only an erasure takes them exclusively, and while one holds
+   or waits for them the commit answers 503 POSTGRES_UNAVAILABLE at once
+   (`refusals.RefusalLocked`). Each later lock is waited for at most
    `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
@@ -1002,14 +1005,19 @@ a namespace erasure only stops the namespace's document sources before it. In on
 transaction the step (`steps_pg._erase_once`) takes the scope's refusal locks
 exclusively, and a user erasure the organization's too, which every commit of the
 organization takes shared (`refusals.lock_postgres`). A commit that has not taken its
-refusal locks yet waits, then refuses a write of a memory the erasure removed, and a
-verdict in flight that links one is reached again; a commit that holds them makes the
-erasure wait, and the erasure removes what that commit wrote in the erased scope. The
-transaction then advances every affected namespace's generation, so an admission that
-captured the old one checks the gap again, and a redaction waits on it. It moves the
-audit rows ClickHouse does not have yet to `loom.audit_outbox`, deletes the scope's
-[usage counters](#usage-counters), revisions (and with them their deliveries) and heads,
-and reads the latest lease among the deliveries it removed.
+refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
+erasure refuses a write of a memory the erasure removed, and a verdict in flight that
+links one is reached again. A ClickHouse send is refused at once the same way: a flush
+whose send an erasure refuses sends each commit alone, so only the erased scope's are
+left to the delivery worker; a delivery pass releases that namespace's claims and goes
+on to the next; and the embedding worker leaves that namespace's stubs for its next
+pass. A commit that holds the locks makes the erasure wait, and the erasure removes what
+that commit wrote in the erased scope. The transaction then advances every affected
+namespace's generation, so an admission that captured the old one checks the gap again,
+and a redaction waits on it. It moves the audit rows ClickHouse does not have yet to
+`loom.audit_outbox`, deletes the scope's [usage counters](#usage-counters), revisions
+(and with them their deliveries) and heads, and reads the latest lease among the
+deliveries it removed.
 It then waits until every publisher that held one has stopped: a publisher sends nothing
 past its lease, every insert it sent starts on the server within a transit allowance of
 the lease's end (a later one is refused, carried table or not), and it runs for at most

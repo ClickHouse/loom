@@ -72,7 +72,7 @@ async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -
     """The constructor-coverage probe keeps its lowered answer for PROBE_ERROR_TTL_S;
     each answer served from it says so, not only the first."""
     from server.code.app.symbol import coverage
-    from server.code.app.ttl_cache import clear_all
+    from server.core.ttl_cache import clear_all
 
     clear_all()
     try:
@@ -92,7 +92,7 @@ async def test_a_failed_marks_read_lowers_the_constructor_answer_and_is_noted() 
     answer is lowered for that call and says why."""
     from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
     from server.code.app.symbol import coverage
-    from server.code.app.ttl_cache import clear_all
+    from server.core.ttl_cache import clear_all
 
     class _MarksDown:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
@@ -116,7 +116,7 @@ async def test_a_cached_failed_override_probe_is_noted_on_every_answer_that_serv
     """The `overrides` probe fails closed to the heuristic walk for PROBE_ERROR_TTL_S;
     each answer that walks so says why."""
     from server.code.app.symbol import dispatch
-    from server.code.app.ttl_cache import clear_all
+    from server.core.ttl_cache import clear_all
 
     clear_all()
     try:
@@ -413,7 +413,7 @@ async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
         raise ConnectionError("replica gone")
 
     monkeypatch.setattr(fan_in, "top_under", _boom)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0))
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.text.startswith("# Repo map")
     assert degradations.current() == [
@@ -452,7 +452,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
         return []
 
     monkeypatch.setattr(fan_in, "top_under", _first_fails)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0))
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.commit_sha == "h2" and len(calls) == 2
     assert degradations.current() == []

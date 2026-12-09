@@ -2974,7 +2974,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
-160. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
+     `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
+     `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
+     for one org, which never matches a sentinel's empty org, and a live tail of the
+     ledger rows with `ts > max(ts_hwm)`. The new query still writes `ts_hwm` = max(ts)
+     of its refresh on every data row, capped at ClickHouse's clock, so N-1 counts no
+     row twice except one stamped ahead of that clock, which it counts twice until the
+     clock passes its `ts`; uncapped, that row would hide every org's later events from
+     N-1. It misses the rows with a `ts` at or below the max that the 70 s
+     `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
+     one refresh. Budgets read the ledger and are unaffected. A rollback keeps N's query,
+     so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
+     step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
+     new rollup, and the mixed-version gate does not check this rule.
+161. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      `include_content`, `keys` and `request_id` on `run.reliance`; `served_key` on
      `run.list`). N-1 inserts a receipt without the column, so a read about a past time

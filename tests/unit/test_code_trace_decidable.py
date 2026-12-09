@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from server.code.app import common as cc
 from server.code.domain.index import verdicts
+from server.observability import degradations
 from server.observability.event_args import bounded_error, validation_error_text
 from server.settings import settings
 
@@ -224,6 +225,25 @@ async def test_row_carries_as_of_from_the_cache_inside_the_write_task(capture) -
     assert json.loads(row["args_json"]) == {"case_sensitive": False, "mode": "files"}
     assert row["reason"] == "" and row["error_code"] == "" and row["error_text"] == ""
     assert list(row) == cc.TRACE_COLUMNS
+
+
+@pytest.mark.asyncio
+async def test_a_failed_as_of_read_in_the_write_task_adds_no_note_to_the_request(
+    capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows, _, _ = capture
+
+    async def _lag_unknown(_repo, org, ns):
+        degradations.partial("git_mirror", "lag_unknown", RuntimeError("gone"))
+        return {}
+
+    monkeypatch.setattr(cc, "index_as_of", _lag_unknown)
+    degradations.begin()
+    _schedule()
+    await _flush()
+    (row,) = rows
+    assert row["lag_commits"] == -1
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio

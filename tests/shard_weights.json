@@ -1336,7 +1336,7 @@
   "tests/unit/test_code_ts_islands.py": 0.17,
   "tests/unit/test_code_ts_manifest_cost.py": 12.65,
   "tests/unit/test_code_ts_receivers.py": 0.04,
-  "tests/unit/test_code_ttl_cache.py": 0.14,
+  "tests/unit/test_ttl_cache.py": 0.14,
   "tests/unit/test_code_type_hierarchy.py": 0.42,
   "tests/unit/test_code_unit_risk.py": 0.64,
   "tests/unit/test_code_unlinked.py": 1.61,

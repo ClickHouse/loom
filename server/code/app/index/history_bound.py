@@ -103,7 +103,8 @@ async def pull_tips(
     merged after the indexed head (`placed`). The tip is the mirror's
     `refs/heads/<branch>`, '' when it lacks the branch. One git process reads both. The
     indexed head is the namespace's `git_head` that `placed` judged the head against,
-    '' when nothing is indexed or the mirror has no pull head to judge."""
+    '' when nothing is indexed or the mirror has no pull head to judge. A failed git,
+    state or record read raises."""
     pull, base = gitrepo.pull_head_ref(pr_number), f"refs/heads/{branch}"
     tips = await gitrepo.ref_tips(git_dir, pull, base)
     head, tip = tips.get(pull, ""), tips.get(base, "")
