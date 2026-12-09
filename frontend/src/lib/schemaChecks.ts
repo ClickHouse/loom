@@ -76,6 +76,29 @@ export const RUN_OUT_OF_DATE =
 /** Why Run check waits after the server asked for a pause. */
 export const runAgainIn = (seconds: number) => `Run again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
 
+/** Why no check is attached to content the server sent no hash with: a check binds the hash
+ *  of the content its admin read. */
+export const NO_HASH = "This content takes no check here: the server sent no content hash with it.";
+
+/** A 409 on a save: the hash on screen is not the content's any more. */
+export const CONTENT_CHANGED =
+  "This content changed after you opened it, so nothing was saved. Close this dialog, reload the item and attach the check to what it says now.";
+
+/** The zero-based row a refused save names, or null when it names none. The server words a
+ *  row's refusal `objects[1].column: …`; a request-validation error names it `objects.1.column`. */
+export function rowOfRefusal(message: string): number | null {
+  const named = /^objects(?:\[(\d+)\]|\.(\d+))/.exec(message);
+  return named ? Number(named[1] ?? named[2]) : null;
+}
+
+/** What Detach asks before it sends, in every place that offers it. */
+export const detachConfirm = (name: string) => ({
+  title: `Detach the schema check of ${name}?`,
+  message: "This item will have no schema check. Results already recorded are kept.",
+  confirmLabel: "Detach",
+  danger: true,
+});
+
 // Whether a person keeps the Schema check section open, for a document's preview and the
 // memory drawer alike: the next item shows its check without a click. Seven days, as the
 // drawer's sections.

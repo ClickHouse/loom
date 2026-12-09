@@ -1,15 +1,20 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import type { Identity } from "../api";
 import {
+  detachSchemaCheck,
   getSchemaCheck,
   runSchemaCheck,
+  setSchemaCheck,
   type SchemaCheckFinding,
   type SchemaCheckItem,
   type SchemaCheckResult,
 } from "../api/schemaChecks";
 import type { ItemTarget, ReviewedWrite } from "../api/stewardship";
+import { confirmAction } from "../components/ConfirmDialog";
+import { toast, toastError } from "../components/Toast";
 import { Alert, Loading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
@@ -20,9 +25,12 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
+  CONTENT_CHANGED,
+  detachConfirm,
   FINDING_LABEL,
   judged,
   NO_CHECK,
+  NO_HASH,
   okLine,
   RUN_OUT_OF_DATE,
   runAgainIn,
@@ -42,6 +50,9 @@ export interface SchemaCheckProps {
    *  is read again when the hash changes. */
   read: { sha: string | null; write: ReviewedWrite };
 }
+
+// The dialog loads when a control first opens it: a panel that is only read never fetches it.
+const SchemaCheckDialog = lazy(() => import("./SchemaCheckDialog").then((m) => ({ default: m.SchemaCheckDialog })));
 
 // The results of one page of history, and the wait when a refused run names none.
 const PAGE = 20;
@@ -140,15 +151,135 @@ function HistoryRow({ result }: { result: SchemaCheckResult }) {
 }
 
 /**
+ * What a namespace admin does with the check: attach one, change it, keep its objects for
+ * the content on screen, detach it. Each control stays in view for every role, unavailable
+ * with the role it needs. A save carries `sha`, the hash of the content on screen, never one
+ * read for the purpose; content served without a hash takes no check, and Detach, which
+ * binds no content, stays. `children` is the row's first control.
+ */
+function CheckControls({
+  place,
+  target,
+  name,
+  sha,
+  item,
+  onChanged,
+  children,
+}: Pick<SchemaCheckProps, "place" | "target"> & {
+  name: string;
+  sha: string | null;
+  /** The attached check; null when the target has none. */
+  item: SchemaCheckItem | null;
+  /** After a write that changed the check: the panel reads it again. */
+  onChanged: () => void;
+  children?: ReactNode;
+}) {
+  const roleReason = useOpReason("knowledge.schema_checks.set", place.namespace);
+  const bindReason = roleReason ?? (sha === null ? NO_HASH : null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [keeping, setKeeping] = useState(false);
+  const [detaching, setDetaching] = useState(false);
+  // What a refused Keep said, and the content it was said of: other content does not show it.
+  const [keepLine, setKeepLine] = useState<{ text: string; state: "warning" | "danger"; sha: string } | null>(null);
+  const mounted = useMounted();
+
+  const onKeep = async () => {
+    if (!item || sha === null) return;
+    setKeeping(true);
+    setKeepLine(null);
+    try {
+      await setSchemaCheck(place, target, {
+        ifMatchSha256: sha,
+        source: item.source,
+        objects: item.objects.map((o) => ({
+          database: o.database,
+          table: o.table,
+          column: o.column,
+          type: o.type ?? "",
+        })),
+      });
+      toast("Check attached to the current content", "ok");
+      onChanged();
+    } catch (e) {
+      if (!mounted.current) return;
+      const changed = e instanceof ApiError && e.status === 409;
+      setKeepLine({ text: changed ? CONTENT_CHANGED : errorLine(e), state: changed ? "warning" : "danger", sha });
+    } finally {
+      if (mounted.current) setKeeping(false);
+    }
+  };
+
+  const onDetach = async () => {
+    if (!(await confirmAction(detachConfirm(name)))) return;
+    setDetaching(true);
+    try {
+      await detachSchemaCheck(place, target);
+      toast("Check detached", "ok");
+      onChanged();
+    } catch (e) {
+      toastError("Couldn't detach the check", e);
+    } finally {
+      if (mounted.current) setDetaching(false);
+    }
+  };
+
+  const openDialog = (
+    <Unavailable reason={bindReason}>
+      <Button type="secondary" htmlType="button" onClick={() => setDialogOpen(true)}>
+        {item ? "Change check" : "Attach check"}
+      </Button>
+    </Unavailable>
+  );
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {children}
+        {item?.state === "out_of_date" && (
+          <Unavailable reason={bindReason}>
+            <BusyButton type="secondary" htmlType="button" busy={keeping} onClick={() => void onKeep()}>
+              Keep these objects for the current content
+            </BusyButton>
+          </Unavailable>
+        )}
+        {item?.state !== "missing" && openDialog}
+        {item && (
+          <Unavailable reason={roleReason}>
+            <BusyButton type="secondary" htmlType="button" busy={detaching} onClick={() => void onDetach()}>
+              Detach
+            </BusyButton>
+          </Unavailable>
+        )}
+      </div>
+      {keepLine && keepLine.sha === sha && (
+        <Alert role="alert" state={keepLine.state} size="small" text={keepLine.text} />
+      )}
+      {dialogOpen && sha !== null && (
+        <Suspense fallback={null}>
+          <SchemaCheckDialog
+            place={place}
+            target={target}
+            name={name}
+            sha={sha}
+            item={item}
+            onSaved={onChanged}
+            onClose={() => setDialogOpen(false)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+/**
  * The schema check of one shared memory or document: its state in words, what the newest
- * run found, Run check, and the earlier results. Every value is the server's; the panel
- * derives none and offers no write to the item.
+ * run found, Run check, the earlier results, and the admin's controls over the check.
+ * Every value is the server's; the panel derives none and offers no write to the item.
  */
 export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   const readReason = useOpReason("knowledge.schema_checks.get", place.namespace);
   const roleReason = useOpReason("knowledge.schema_checks.run", place.namespace);
   const [view, setView] = useState<View>({ kind: "loading" });
-  // Bumped to read the check again: Retry, and a run the server refused.
+  // Bumped to read the check again: Retry, a run the server refused, and a changed check.
   const [attempt, setAttempt] = useState(0);
   const [running, setRunning] = useState(false);
   // What a refused run said, in the server's words.
@@ -300,10 +431,12 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
     );
 
   const refusedLine = runLine && <Alert role="alert" state={runLine.state} size="small" text={runLine.text} />;
+  const controls = { place, target, name, sha: read.sha, onChanged: () => setAttempt((n) => n + 1) };
   if (view.kind === "none")
     return (
       <div className="pb-4 space-y-2 text-xs">
         <p className="m-0 text-text-muted">{NO_CHECK}</p>
+        <CheckControls {...controls} item={null} />
         {refusedLine}
       </div>
     );
@@ -329,15 +462,15 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       )}
       {STATE_NOTE[item.state] && <p className="m-0">{STATE_NOTE[item.state]}</p>}
       {top && <Findings result={top} />}
-      {item.state !== "missing" && (
-        <div>
+      <CheckControls {...controls} item={item}>
+        {item.state !== "missing" && (
           <Unavailable reason={runReason}>
             <BusyButton type="secondary" htmlType="button" busy={running} onClick={() => void onRun()}>
               Run check
             </BusyButton>
           </Unavailable>
-        </div>
-      )}
+        )}
+      </CheckControls>
       {refusedLine}
       <section>
         <button

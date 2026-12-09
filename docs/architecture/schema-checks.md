@@ -292,7 +292,38 @@ caller below writer sees it unavailable with the role it needs, and a check in s
 `out_of_date` offers no run, because the server refuses one until a namespace admin
 attaches the check to the current content. After a 503 the section shows the server's
 words and counts down the seconds the answer names before the button is available
-again. The section offers no write to the content and attaches no check.
+again. The section offers no write to the content.
+
+A namespace admin attaches, changes, keeps and detaches the check from the same section,
+through `knowledge.schema_checks.set`. Each control stays in view for every role: a
+caller below admin sees it unavailable with the role it needs.
+
+- **Attach check**, on a target with no check, and **Change check**, on one with a check,
+  open a dialog. It reads the namespace's registrations once
+  (`knowledge.query_history.list`) and offers them by name, with one that serves checks
+  only marked as such. Each row declares one column: a database picked from the chosen
+  registration's allowlist, a table, a column and an optional type. A namespace with no
+  registration gets a line that points to the Library's Query history panel and no form,
+  and a stored source that is no longer registered is said, with none selected. The
+  dialog checks only that a source is chosen and that every row names its database, table
+  and column: the name pattern, the limits and the allowlist are the server's.
+- The save carries the hash of the content on screen as `if_match_sha256`, never one read
+  for the purpose, so a check binds only content its admin looked at. A 409 says that the
+  content changed and to reload the item; a 422 that names a row (`objects[<n>]`) is
+  shown beside that row and any other over the rows; a 404 says that the item takes no
+  check. Every refusal keeps the rows as typed, and closing the dialog drops them.
+  Content served without a hash takes no check, so the three controls that bind content
+  are unavailable for it.
+- **Keep these objects for the current content** is offered in state `out_of_date`. One
+  click sends the stored source and the stored objects with the hash on screen, which
+  attaches the same declaration to the content as it is now; the state is then
+  `never_run`.
+- **Detach** asks first, then sends an empty `objects` with no hash and no source. Results
+  already recorded are kept. A check in state `missing` offers Detach alone.
+
+The source's name is shown to every reader of the item, which the dialog says above its
+buttons. The dialog shows a registration's name and databases and sends its name: the
+host, the account and the password stay on the server.
 
 ## From a failed check to a report
 

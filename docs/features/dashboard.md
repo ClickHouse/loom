@@ -134,8 +134,8 @@ reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
 The drawer of a memory the whole namespace shares has **Schema check** under its other
-sections, with the state, the findings, **Run check** and **History** that a document's
-preview shows in the Library. It reads when it is opened, so opening a memory reads no
+sections, with the state, the findings, **Run check**, **History** and the admin's
+controls that a document's preview shows in the Library. It reads when it is opened, so opening a memory reads no
 check, and one user's or one session's memory and a sensitive memory have no such
 section. See [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
@@ -174,7 +174,12 @@ the check's state in words (passed, drift, could not check and why, never run, a
 to earlier content, target missing), the source's name, when and by whom it was last
 checked, each object that is not as declared and how many are. A writer runs the check
 again with **Run check**, which a role below writer sees unavailable with the role it
-needs; **History** lists the earlier results. See
+needs; **History** lists the earlier results. A namespace admin declares the check there:
+**Attach check** and **Change check** open a dialog that takes a registered source and
+the tables and columns the content depends on, **Keep these objects for the current
+content** attaches the same declaration after the content changed, and **Detach** removes
+the check after a confirmation. A role below admin sees each of them unavailable with the
+role it needs, and the source's name is shown to everyone who reads the item. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 The Library's **Sources** section adds a source to a destination picked in the dialog:
