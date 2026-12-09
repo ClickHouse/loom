@@ -580,6 +580,15 @@ def _fake_watcher(
     return stops
 
 
+def _sampling(events: list[Any]) -> bool:
+    """Whether the sampler started by now, given a second: its thread runs on its own, so a
+    write made after its start may still come before its first event."""
+    deadline = time.monotonic() + 1
+    while "watching" not in events and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return "watching" in events
+
+
 def _fake_clock(
     monkeypatch: pytest.MonkeyPatch, events: list[Any], stops: list[Any]
 ) -> list[float]:
@@ -613,7 +622,10 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
     now = _fake_clock(monkeypatch, events, _fake_watcher(monkeypatch, events, kept))
     real_client = httpx.AsyncClient
 
+    sampled: list[bool] = []
+
     def answer(request: httpx.Request) -> httpx.Response:
+        sampled.append(_sampling(events))
         bodies.append(json.loads(request.content))
         now[0] += 0.125  # each write takes 125 ms of the window
         if len(bodies) == 2:  # one refused: sent, not served
@@ -650,6 +662,7 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
     assert len({b["memory_key"] for b in bodies}) == len(bodies)
     # the org is checked for keys, then the parts sampled, before the sampling thread
     assert events[:2] == [("published", "scale-fleet-t"), "parts"] and "watching" in events
+    assert sampled == [True] * 4  # the sampling runs before the first write
     assert ("watcher_daemon", True) in events  # an interrupted run takes it down
     # the sampler on a client of its own: one client's session runs one query at a time
     assert ("watcher_client", id(made[1])) in events and len(made) == 2
@@ -782,6 +795,7 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
                 entered.set()
                 release.wait(5)
             if sql.lstrip().startswith("INSERT"):  # a publisher's
+                sampled.add(_sampling(events))
                 daemons.add(threading.current_thread().daemon)
                 inserted_by.add(id(self))
             super().command(sql, settings)
@@ -791,6 +805,7 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
                     two_sent.set()
 
     daemons: set[bool] = set()
+    sampled: set[bool] = set()
     inserted_by: set[int] = set()
     made: list[_Stores] = []
     monkeypatch.setattr(scale_load, "_env", lambda path: {})
@@ -846,7 +861,12 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
     publish_parts(args)
     out = json.loads((tmp_path / "out.json").read_text())
     return SimpleNamespace(
-        events=events, made=made, daemons=daemons, inserted_by=inserted_by, out=out
+        events=events,
+        made=made,
+        daemons=daemons,
+        sampled=sampled,
+        inserted_by=inserted_by,
+        out=out,
     )
 
 
@@ -859,6 +879,7 @@ def test_the_parts_run_samples_around_its_window_on_clients_of_its_own(
     # settle slept after the publishers stop and sampled through, then the parts again
     first_insert = next(i for i, e in enumerate(events) if e == "INSERT INTO loom.memory")
     assert events.index("own_stores") < events.index("parts") < first_insert
+    assert run.sampled == {True}
     # daemon threads: an interrupted run stops its inserts with it
     assert run.daemons == {True} and ("watcher_daemon", True) in events
     # the sampler and each publisher on a client of its own: a session runs one query at a
