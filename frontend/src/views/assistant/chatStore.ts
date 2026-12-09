@@ -49,7 +49,6 @@ export function refusalReason(e: unknown): AssistantReason | null {
   const reason = typeof e.detail.reason === "string" ? e.detail.reason : "";
   if (e.code === "MODEL_CALLS_DISABLED") return { kind: "model_calls_off" };
   if (e.code === "ASSISTANT_UNAVAILABLE") {
-    if (reason === "auth_off" || reason === "failing") return { kind: reason };
     return { kind: reason === "not_configured" ? "not_configured" : "failing" };
   }
   if (e.code === "AUTH_INSUFFICIENT") {

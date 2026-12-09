@@ -182,7 +182,10 @@ export interface WhoAmI {
   subject?: string;
   org?: string;
   namespaces?: string[];
+  /** The `roles` claim as minted. */
   roles?: string[];
+  /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
+  wielded_roles?: string[];
   is_service_account?: boolean;
   kid?: string;
   exp?: number;

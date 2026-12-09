@@ -1845,12 +1845,12 @@
         "code_sandbox_max_pids": {
           "default": 2048,
           "type": "integer",
-          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide)."
+          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower)."
         },
         "code_sandbox_memory_mb": {
           "default": 16384,
           "type": "integer",
-          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses."
+          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit."
         },
         "code_sandbox_required": {
           "default": false,
@@ -2687,6 +2687,11 @@
           "default": 168,
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
+        },
+        "copy_rule_runs_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off refuses a service account's `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
         },
         "cors_origins": {
           "default": "",
@@ -6711,7 +6716,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`."
+          "description": "Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`; a local embedding check has no deadline."
         },
         "public_base_url": {
           "default": "",

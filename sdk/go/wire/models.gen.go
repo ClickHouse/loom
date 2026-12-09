@@ -8572,11 +8572,12 @@ type MemoryCopyRuleListInput struct {
 
 // MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
 type MemoryCopyRuleListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rules       *[]CopyRule        `json:"rules,omitempty"`
+	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Rules                 *[]CopyRule        `json:"rules,omitempty"`
+	UnattendedRunsEnabled *bool              `json:"unattended_runs_enabled,omitempty"`
 }
 
 // MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
@@ -8591,26 +8592,29 @@ type MemoryCopyRuleRunInput struct {
 
 // MemoryCopyRuleRunOutput is the response from memory.copy_rule.run.
 type MemoryCopyRuleRunOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	RuleID           string             `json:"rule_id"`
-	Revision         int64              `json:"revision"`
-	FromNamespace    string             `json:"from_namespace"`
-	ConditionsSHA256 string             `json:"conditions_sha256"`
-	Matched          int64              `json:"matched"`
-	WouldApply       int64              `json:"would_apply"`
-	Noop             int64              `json:"noop"`
-	Refused          int64              `json:"refused"`
-	AlreadyCopied    int64              `json:"already_copied"`
-	Truncated        bool               `json:"truncated"`
-	Reasons          *map[string]int64  `json:"reasons,omitempty"`
-	Rows             *[]CopyRuleRow     `json:"rows,omitempty"`
-	DryRun           *bool              `json:"dry_run,omitempty"`
-	Applied          *int64             `json:"applied,omitempty"`
-	Failed           *int64             `json:"failed,omitempty"`
-	Pending          *int64             `json:"pending,omitempty"`
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	RuleID           string                     `json:"rule_id"`
+	Revision         int64                      `json:"revision"`
+	FromNamespace    string                     `json:"from_namespace"`
+	ConditionsSHA256 string                     `json:"conditions_sha256"`
+	SourceCounts     *string                    `json:"source_counts,omitempty"`
+	Matched          *int64                     `json:"matched"`
+	WouldApply       *int64                     `json:"would_apply"`
+	Noop             *int64                     `json:"noop"`
+	Refused          *int64                     `json:"refused"`
+	AlreadyCopied    *int64                     `json:"already_copied"`
+	Truncated        *bool                      `json:"truncated"`
+	Reasons          Optional[map[string]int64] `json:"reasons,omitempty"`
+	Rows             *[]CopyRuleRow             `json:"rows,omitempty"`
+	DryRun           *bool                      `json:"dry_run,omitempty"`
+	Applied          *int64                     `json:"applied,omitempty"`
+	Failed           *int64                     `json:"failed,omitempty"`
+	Pending          *int64                     `json:"pending,omitempty"`
+	Outcome          Optional[string]           `json:"outcome,omitempty"`
+	Reason           Optional[string]           `json:"reason,omitempty"`
 }
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.

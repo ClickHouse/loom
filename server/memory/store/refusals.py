@@ -1051,8 +1051,12 @@ async def publication(
                     current = await pg_memory.heads_on_connection(
                         conn, [identity_key(r) for r in rows], lock=True
                     )
+                    # A usage fold between the two reads changes only the counters, which
+                    # `pg_memory.unchanged` ignores.
                     unchanged = {
-                        identity_key(r) for r in sources if current.get(identity_key(r)) == r
+                        identity_key(r)
+                        for r in sources
+                        if pg_memory.unchanged(r, current.get(identity_key(r)))
                     }
                     admitted = [
                         r

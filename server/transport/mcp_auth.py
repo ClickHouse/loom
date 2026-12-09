@@ -38,7 +38,7 @@ from server.transport.mcp_op import invalid_private_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthInfo, TokenError
 
 
 async def _may_read(auth: AuthInfo, org: str, ns: str) -> tuple[bool, bool]:
@@ -446,6 +446,25 @@ def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dic
         INVALID_REQUEST,
         "an end-user token calls the HTTP API (/v1/<op>), not MCP",
     )
+
+
+def _served_without_token(request: Request, error: TokenError) -> bool:
+    """Whether open mode serves a request whose bearer failed verification as one with no
+    token, so a client with a mis-templated header still works: not a person SCIM
+    refuses, and not an answer token or one delegated from one (`claims_answer_token`).
+    An answer's tool calls read under its viewer token for one namespace; served with no
+    token they would reach what the single user reaches, so that bearer is refused."""
+    from server.auth.answer_tokens import claims_answer_token
+    from server.auth.bearer import bearer_token
+    from server.auth.jwt import TokenError
+
+    if error.reason == "provisioning":
+        return False
+    try:
+        token = bearer_token(request.headers.get("authorization"))
+    except TokenError:
+        return True
+    return token is None or not claims_answer_token(token)
 
 
 def _token_refused(

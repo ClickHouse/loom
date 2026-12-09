@@ -180,6 +180,23 @@ async def _erase_once(
             f"{bound}) FROM held HAVING count(*) > 0), now())"
         )
         earlier = await _earlier_run(conn, org, scoped)
+        # The scope's counter rows go with its memory ids, locked in key order as the usage
+        # fold locks them (`pg_memory.fold_usage`); a racing fold's row goes with the id's
+        # evidence (`pg_memory.sweep_erasure_evidence`).
+        if user_id is None:
+            scope_counters = f"FROM loom.memory_usage_counters u WHERE {where_c}"
+        else:
+            scope_counters = (
+                "FROM loom.memory_usage_counters u WHERE EXISTS (SELECT 1 "
+                "FROM loom.memory_revisions r WHERE r.org = u.org AND r.namespace = u.namespace "
+                f"AND r.memory_id = u.memory_id AND {where_r})"
+            )
+        await conn.execute(
+            "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("
+            f"SELECT u.org, u.namespace, u.memory_id {scope_counters} "
+            "ORDER BY u.org, u.namespace, u.memory_id FOR UPDATE OF u)",
+            *args,
+        )
         removed = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
             "RETURNING org, namespace, seq, memory_id, audit), "
@@ -614,6 +631,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "issuers, org patterns, store ids); no tenant data."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.memory_usage_counters": (
+        "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
+        "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
+        "back, by the sweep of the id's deletion evidence."
+    ),
     "loom.memory_deliveries": (
         "which targets a revision still owes, by (org, namespace, seq); deleted with "
         "the revision it references (ON DELETE CASCADE)."
