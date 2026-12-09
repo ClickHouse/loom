@@ -131,7 +131,6 @@ async def handle_code_review_brief(input: Any) -> Any:
     decisions: dict[str, bool] = {}
     # (verdict, verdict_causes); '' when no brief was found
     answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
-    failed: list[str] = []
     if payload is not None:
         served = payload
         if rb.RATIONALE in rb.tier_sections(tier, list(input.sections)):
@@ -156,7 +155,6 @@ async def handle_code_review_brief(input: Any) -> Any:
             overlay_note=str(payload.get("overlay_note") or ""),
             version=int(payload.get("v") or 0),
         )
-        failed = rb.failed_reads(served.get("sections") or {})
         pr_number = int(payload.get("pr_number") or pr_number)
         merge_sha = "" if is_open else str(payload.get("merge_sha") or merge_sha)
     overlay_fields: dict[str, Any] = {}
@@ -221,9 +219,11 @@ async def handle_code_review_brief(input: Any) -> Any:
             and store
             and payload.get("stored", True)
         ),
-        # the notes the transport merges into `degraded`, and a section's failed read in
-        # case its note was missed
-        complete=payload is not None and not failed and not degradations.current(),
+        # a brief the build would keep, and none of the notes the transport merges into
+        # `degraded`
+        complete=payload is not None
+        and not payload.get(rb.HELD_BACK)
+        and not degradations.current(),
         trace_run_id=trace_run_id,
         **overlay_fields,
     )

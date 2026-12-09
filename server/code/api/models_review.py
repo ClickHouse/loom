@@ -151,8 +151,9 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
-    # True when a brief was served, the response has no `degraded` entry and no section
-    # lists a `failed` read; a cap or token cut leaves it true
+    # True when a brief was served that its build would store (no read failed, fell back
+    # or may come out differently) and the response has no `degraded` entry; a cap or
+    # token cut leaves it true
     complete: bool = False
     # A mirror-built brief's disclosure — source, ledger, merge_commit
     # (mirror_first_parent: placed by PR number on the first-parent chain | named_commit:

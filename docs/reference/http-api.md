@@ -333,9 +333,12 @@ error's kind only; the full text is in the server log.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
   follow. An entry is listed once, and a request records at most 8.
-- `code.review_brief` also answers `complete`: true only when a brief was served, the
-  response has no `degraded` and no section lists a `failed` read. A cap or token cut
-  leaves it true. A response without `complete`, from an older server, is not complete.
+- `code.review_brief` also answers `complete`: true only when a brief was served whole and
+  the response has no `degraded`. A brief its build would not store is not whole, whichever
+  of its sections this read serves: a read that failed (some, such as `code.impact`'s
+  `new_side_failed`, are listed only in a section's `failed`) or fell back, or an open PR's
+  overlay a later read may complete. A cap or token cut leaves it true. A response without
+  `complete`, from an older server, is not complete.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.

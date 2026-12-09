@@ -847,8 +847,10 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 async def merge_base(git_dir: str, a: str, b: str) -> str:
     """`git merge-base a b`; '' when unrelated (exit 1) and when the read fails, which
     is also noted (`git_mirror: merge_base_unread`)."""
+    if not (_is_rev(a) and _is_rev(b)):
+        return ""  # no revision to read
     try:
-        return (await _git(git_dir, "merge-base", _rev(a), _rev(b))).strip()
+        return (await _git(git_dir, "merge-base", a, b)).strip()
     except GitError as e:
         if e.returncode != 1:  # 1 is git's answer: no common ancestor
             degradations.partial("git_mirror", "merge_base_unread", e)

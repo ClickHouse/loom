@@ -748,7 +748,7 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"
-        # A brief served with nothing degraded; other ops' `complete` means something else.
+        # The brief's own `complete`; other ops' `complete` means something else.
         if op_name == "code.review_brief" and isinstance(complete := result.get("complete"), bool):
             out[RESULT_PREFIX + "complete"] = "true" if complete else "false"
         if op_name.startswith("code."):

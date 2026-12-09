@@ -796,6 +796,9 @@ HISTORY_NAMED = "history_named"
 HISTORY_RANKED = "history_ranked"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
+# Set on a brief the build would not store: a read failed or fell back, or a later read may
+# build it differently. Never in a stored row, since such a brief is not stored.
+HELD_BACK = "held_back"
 # A history or settings row that did not decide (`unknown:<n>`)
 UNDECIDED = "unknown"
 # The tests cause the verdict adds when it reads the brief, for `covered_by` claims whose

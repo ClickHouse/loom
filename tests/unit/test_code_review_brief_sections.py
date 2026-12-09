@@ -3806,6 +3806,8 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             tracker_rows=state.get("tracker_rows") or _tracker_not_bound,
             now=_fixed_now,
         )
+        if rb.failed_reads(payload["sections"]) or not degradations.keepable():
+            payload[rb.HELD_BACK] = True  # as the real build marks what it would not store
         await repo.insert_rows(
             "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
         )
@@ -4215,15 +4217,18 @@ def _cap_coverage(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
 
 
-def _capped(out: CodeReviewBriefOutput) -> bool:
+def _capped(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
     return "not_claimed:1" in out.sections["tests"]["causes"]
 
 
-def _new_side_failed(out: CodeReviewBriefOutput) -> bool:
-    return out.sections["symbols"]["failed"] == ["code.impact:new_side_failed"]
+def _new_side_failed(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    # listed nowhere else, so this case reaches `complete` through the held-back brief alone
+    return out.sections["symbols"]["failed"] == ["code.impact:new_side_failed"] and (
+        "degraded" not in body
+    )
 
 
-def _truncated(out: CodeReviewBriefOutput) -> bool:
+def _truncated(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
     return any(section["truncated"] for section in out.sections.values())
 
 
@@ -4239,6 +4244,9 @@ _PR = {"pr_number": 117354}
         pytest.param(_note_ledger_unread, _PR, False, None, id="sub_op_note"),
         pytest.param(_tracker_down, _PR, False, None, id="tracker_unavailable"),
         pytest.param(_new_side_unread, _PR, False, _new_side_failed, id="failed_without_note"),
+        pytest.param(
+            _new_side_unread, {**_PR, "sections": ["paths"]}, False, None, id="failed_unserved"
+        ),
         pytest.param(_trunk_unread, _PR, False, None, id="rationale_unread"),
         pytest.param(_cap_coverage, _PR, True, _capped, id="caps_only"),
         pytest.param(None, {**_PR, "token_budget": 50}, True, _truncated, id="token_cut"),
@@ -4265,10 +4273,10 @@ async def test_complete_is_true_only_when_a_brief_is_served_with_nothing_degrade
     out = await h.handle_code_review_brief(CodeReviewBriefInput(**inp))
     body = response_body(OPERATIONS_BY_NAME["code.review_brief"], {}, out)
     assert out.complete is complete and body["complete"] is complete
-    served = out.source != "missing"
-    assert complete is (served and "degraded" not in body and not rb.failed_reads(out.sections))
+    if complete:
+        assert "degraded" not in body and not rb.failed_reads(out.sections)
     if shows is not None:
-        assert shows(out)
+        assert shows(out, body)
 
 
 def test_input_validates_names_and_the_key_rule_is_the_handlers() -> None:

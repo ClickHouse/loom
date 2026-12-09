@@ -18,6 +18,7 @@ from server.code.app.index.review_brief import (
     EMPTY,
     FAILED,
     GATE_ROWS,
+    HELD_BACK,
     HISTORY_NAMED,
     HISTORY_RANKED,
     INDEX_ERROR,
@@ -1526,6 +1527,8 @@ async def build_for_merge(
         failed = failed_reads(payload.get("sections") or {})
         fell_back = not degradations.keepable()
         tracker_failed = (provenance or {}).get("tracker") == FAILED
+        if (changed_paths and not diff) or failed or fell_back or tracker_failed:
+            payload[HELD_BACK] = True
         if store and changed_paths and not diff:
             logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
             payload["stored"] = False
@@ -1799,7 +1802,9 @@ async def build_for_open(
         # the same way again, so its brief is stored
         overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
         fell_back = not degradations.keepable()
-        if store and (failed or diff_unread or overlay_partial or fell_back):
+        if failed or diff_unread or overlay_partial or fell_back:
+            payload[HELD_BACK] = True
+        if store and payload.get(HELD_BACK):
             logger.info(
                 "review_brief: open PR %s served unstored (diff unread %s, overlay off or"
                 " partial %s, failed reads %s, a read fell back %s)",

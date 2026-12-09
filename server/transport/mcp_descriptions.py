@@ -1769,7 +1769,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "against its merge-base, the functions it adds seeded through the "
         "post-image overlay (`overlay: true`, `overlay_head_sha`; a head the "
         "mirror lacks is `missing`, `overlay_note: head_not_in_mirror`). "
-        "`complete` is true only when a brief was served with no `degraded`."
+        "`complete` is true only when a brief was served whole: no read failed, fell "
+        "back or may change on a later read, and no `degraded`; a cap or token cut "
+        "leaves it true."
     ),
     "code.first_build": (
         "Which CI build first carried a commit. Give `sha` (7-40 hex) or "

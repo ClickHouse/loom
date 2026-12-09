@@ -33,6 +33,7 @@ def _build(
     git_ok: bool,
     changed: list[str],
     sections: dict[str, Any] | None = None,
+    store: bool = True,
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
     """The repo it stored into, the payload served and the request's notes."""
 
@@ -68,6 +69,7 @@ def _build(
             merge_sha="m" * 40,
             changed_paths=changed,
             call=call,
+            store=store,
         )
         return payload, degradations.current()
 
@@ -78,7 +80,7 @@ def _build(
 def test_a_brief_without_its_diff_is_served_unstored(monkeypatch: pytest.MonkeyPatch) -> None:
     """It says so: `stored: false`, and `degraded` names the unread diff and drift."""
     repo, payload, notes = _build(monkeypatch, git_ok=False, changed=["src/a.cpp"])
-    assert repo.inserted == [] and payload["stored"] is False
+    assert repo.inserted == [] and payload["stored"] is False and payload[rb.HELD_BACK]
     # the drift read, which git fails too, is named beside the diff
     assert notes == ["git_mirror: diff_unread (GitError)", "git_mirror: drift_unread (GitError)"]
 
@@ -87,6 +89,15 @@ def test_a_brief_with_its_diff_is_stored(monkeypatch: pytest.MonkeyPatch) -> Non
     repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"])
     [(table, _)] = repo.inserted
     assert table == "code_review_briefs" and "stored" not in payload and notes == []
+    assert rb.HELD_BACK not in payload
+
+
+@pytest.mark.parametrize("git_ok", [True, False])
+def test_a_brief_built_without_storing_is_held_back_by_the_same_rule(
+    monkeypatch: pytest.MonkeyPatch, git_ok: bool
+) -> None:
+    repo, payload, _ = _build(monkeypatch, git_ok=git_ok, changed=["src/a.cpp"], store=False)
+    assert repo.inserted == [] and payload.get(rb.HELD_BACK, False) is not git_ok
 
 
 def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
@@ -154,6 +165,7 @@ def test_an_open_brief_is_stored_unless_a_later_read_may_change_it(
         )
     )
     assert (len(repo.inserted), payload.get("stored", True)) == (int(stored), stored)
+    assert payload.get(rb.HELD_BACK, False) is not stored
     if note:
         # stored or not, the brief names the note and is not settled
         verdict, causes = rb.brief_verdict(
