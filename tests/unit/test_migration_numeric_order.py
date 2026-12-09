@@ -11,11 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
-from server.core.schema.journal import (
-    migration_order,
-    sorted_migrations,
-    through_target,
-)
+from server.core.schema.journal import migration_order, sorted_migrations, through_target
 
 # The free numbers in the ClickHouse journal's older files. Nothing takes them; a baseline
 # squash that removes files adds their numbers here.
