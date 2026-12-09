@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 216 tables + 5 views + 19 materialized views.
+-- Counts: 217 tables + 5 views + 20 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (216)
+-- Tables (217)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -692,7 +692,6 @@ CREATE TABLE IF NOT EXISTS loom.code_chunks
     INDEX idx_code_chunks_lexemes lexemes TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
 )
 ENGINE = ReplacingMergeTree(version)
-PARTITION BY (org, namespace)
 ORDER BY (org, namespace, embedding_model, path, chunk_id)
 SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
@@ -3416,7 +3415,11 @@ CREATE TABLE IF NOT EXISTS loom.memory_reinforcement
     `memory_key` String,
     `reinforcement_count` UInt32 DEFAULT 1,
     `last_reinforced_at` DateTime DEFAULT now(),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `memory_id` UUID,
+    `evidence_total` UInt32 DEFAULT 0,
+    `recall_total` UInt32 DEFAULT 0,
+    `last_recalled_at` DateTime DEFAULT toDateTime(0)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, agent, user_id, memory_key)
@@ -4623,6 +4626,31 @@ PARTITION BY (org, namespace)
 ORDER BY (org, namespace, memory_key)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.shared_versions
+CREATE TABLE IF NOT EXISTS loom.shared_versions
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_key` String,
+    `value` String,
+    `memory_type` LowCardinality(String),
+    `confidence` Float32,
+    `promoted_from` Array(String),
+    `promotion_event` UUID,
+    `promoted_from_candidate_id` Nullable(UUID) DEFAULT NULL,
+    `promoted_by` String,
+    `rationale` String DEFAULT '',
+    `promoted_at` DateTime DEFAULT now(),
+    `reversible_until` DateTime,
+    `superseded_by` Nullable(String),
+    `tombstoned_at` Nullable(DateTime),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMM(promoted_at)
+ORDER BY (org, namespace, memory_key, version)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 128;
+
 -- loom.signing_keys
 CREATE TABLE IF NOT EXISTS loom.signing_keys
 (
@@ -5809,7 +5837,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (19)
+-- Materialized views (20)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6491,7 +6519,7 @@ AS SELECT
     multiIf(event_type = 'used', event_count, 0) AS used_count,
     multiIf(event_type = 'harm', event_count, 0) AS harm_count,
     if(event_type = 'recall', ts, toDateTime(0)) AS last_recalled_at,
-    ts AS bumped_at
+    now() AS bumped_at
 FROM loom.memory_usage_events;
 
 -- loom.memory_versions_mv
@@ -6669,6 +6697,45 @@ AS SELECT
     tombstoned_at,
     version
 FROM loom.session_briefs;
+
+-- loom.shared_versions_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.shared_versions_mv TO loom.shared_versions
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_key` String,
+    `value` String,
+    `memory_type` LowCardinality(String),
+    `confidence` Float32,
+    `promoted_from` Array(String),
+    `promotion_event` UUID,
+    `promoted_from_candidate_id` Nullable(UUID),
+    `promoted_by` String,
+    `rationale` String,
+    `promoted_at` DateTime,
+    `reversible_until` DateTime,
+    `superseded_by` Nullable(String),
+    `tombstoned_at` Nullable(DateTime),
+    `version` UInt64
+)
+AS SELECT
+    org,
+    namespace,
+    memory_key,
+    value,
+    memory_type,
+    confidence,
+    promoted_from,
+    promotion_event,
+    promoted_from_candidate_id,
+    promoted_by,
+    rationale,
+    promoted_at,
+    reversible_until,
+    superseded_by,
+    tombstoned_at,
+    version
+FROM loom.shared;
 
 -- loom.subject_last_seen_refresh
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.subject_last_seen_refresh

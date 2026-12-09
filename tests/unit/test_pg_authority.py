@@ -26,6 +26,7 @@ from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
+from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -907,10 +908,19 @@ async def test_the_pool_opens_with_the_configured_sizes_and_timeouts(
     from server.settings import settings
 
     seen: dict[str, object] = {}
+    checkouts: list[float] = []
+
+    class _Pool:
+        async def acquire(self, **kw: float) -> object:
+            checkouts.append(kw["timeout"])
+            return object()
+
+        async def release(self, conn: object, **_: float) -> None:
+            return None
 
     async def _create_pool(dsn: str, **kw: object) -> object:
         seen.update(kw, dsn=dsn)
-        return object()
+        return _Pool()
 
     monkeypatch.setattr(asyncpg, "create_pool", _create_pool)
     monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
@@ -919,10 +929,13 @@ async def test_the_pool_opens_with_the_configured_sizes_and_timeouts(
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 1500)
     await pg.open_pool()
     pg._pools.clear()
+    pg._pool_places_by_loop.clear()
     assert (seen["min_size"], seen["max_size"]) == (3, 7)
     server_settings = seen["server_settings"]
     assert server_settings["statement_timeout"] == "1500"
     assert server_settings["synchronous_commit"] == "on"
+    # A pool that opens nothing up front still proves Postgres answers before boot goes on.
+    assert checkouts == [1.5]
 
 
 @pytest.mark.asyncio
@@ -1513,16 +1526,17 @@ async def test_a_batch_whose_scope_moves_more_often_than_the_rounds_still_commit
 
     _bulk_postgres(monkeypatch)
     passes: list[int] = []
+    committed = MemoryBulkSetOutput(written=[])
 
     async def _once(input: object, embedder: object, retry: Any, **_: object) -> object:
         passes.append(1)
         retry.start()
         if len(passes) <= 5:
             raise pg_memory.AdmissionMoved({("o", "n"): len(passes)})
-        return "committed"
+        return committed
 
     monkeypatch.setattr(bulk_set, "_bulk_set_once", _once)
-    assert await bulk_set.handle_memory_bulk_set(_bulk_input()) == "committed"
+    assert await bulk_set.handle_memory_bulk_set(_bulk_input()) is committed
     assert len(passes) == 6
 
 
@@ -3266,10 +3280,11 @@ async def test_a_connection_is_closed_only_when_it_is_lost(
 
 
 @pytest.mark.asyncio
-async def test_a_wait_that_got_no_connection_still_counts_its_time(
+async def test_a_connect_that_fails_still_counts_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exhausted pool answers POSTGRES_UNAVAILABLE; the request's bag keeps the wait."""
+    """A pooled connect that fails answers POSTGRES_UNAVAILABLE; the request's bag keeps
+    the wait."""
     from server.core import pg, request_work
 
     class _Pool:
@@ -4605,7 +4620,7 @@ async def test_a_skipped_postgres_file_keeps_the_replica_not_ready(
         readiness, "register", lambda name, check, **_: checks.update({name: check})
     )
 
-    async def _current() -> dict[str, Any]:
+    async def _current(**_: Any) -> dict[str, Any]:
         return {"pending": []}
 
     monkeypatch.setattr(status, "schema_status", _current)
@@ -6330,18 +6345,23 @@ async def test_a_report_whose_caller_found_postgres_down_does_not_wait_again(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unpublished", ["behind", "down"])
+@pytest.mark.parametrize("unpublished", ["behind", "down", "busy"])
 async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
     monkeypatch: pytest.MonkeyPatch, unpublished: str
 ) -> None:
-    """Past the wait, or with Postgres down, a caller with nowhere to say so (the
-    inventory) gets the 503; one with a `skip` reads on and is told why."""
+    """Past the wait, with Postgres down or with this process's pool full, a caller with
+    nowhere to say so (the inventory) gets the 503; one with a `skip` reads on and is told
+    why."""
     from server.core import pg
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
-    error = ProjectionBehindError() if unpublished == "behind" else pg.PostgresUnavailableError()
+    error = {
+        "behind": ProjectionBehindError(),
+        "down": pg.PostgresUnavailableError(),
+        "busy": pg.PgPoolBusyError("busy"),
+    }[unpublished]
 
     async def admit(*_: object) -> bool:
         raise error
@@ -6354,6 +6374,80 @@ async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
     async with pg_validation.published_reads("o", ["n"], reasons.append):
         assert sequential_reads_active()
     assert [r.split(":")[0] for r in reasons] == [error.code]
+
+
+async def _report_while_the_authority_is_down(op: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The answer of the report `op` for o/ns, read through the stand-ins its own unit
+    file reads it through, with the authority on and its barrier read refused."""
+    from server.identity.api.models_inventory import NamespaceInventoryInput
+    from server.identity.api.models_worklist import NamespaceWorklistInput
+    from server.identity.app import (
+        namespace_audit,
+        namespace_inventory,
+        namespace_tune,
+        namespace_validate,
+        namespace_worklist,
+    )
+    from server.memory.api.models_curator import CuratorStatusInput
+    from server.memory.app import curator_status
+    from tests.unit import test_namespace_audit as audit_case
+    from tests.unit import test_namespace_tune as tune_case
+    from tests.unit import test_namespace_validate as validate_case
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise pg.PostgresUnavailableError("down")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "unsearchable_through", down)
+    if op == "namespace.audit":
+        monkeypatch.setattr(namespace_audit, "get_client", lambda: audit_case._CH({}))
+        return await namespace_audit.handle_namespace_audit(audit_case._inp())
+    if op == "namespace.validate":
+        monkeypatch.setattr(namespace_validate, "get_client", lambda: validate_case._CH({}))
+        return await namespace_validate.handle_namespace_validate(validate_case._inp())
+    if op == "namespace.tune":
+        tune_case.World().install(monkeypatch)
+        return await namespace_tune.handle_namespace_tune(tune_case._inp())
+    body = {"org": "o", "namespace": "ns"}
+    if op == "namespace.inventory":
+        return await namespace_inventory.handle_namespace_inventory(NamespaceInventoryInput(**body))
+    if op == "namespace.worklist":
+        return await namespace_worklist.handle_namespace_worklist(NamespaceWorklistInput(**body))
+    return await curator_status.handle_curator_status(CuratorStatusInput(**body))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "refuses"),
+    [
+        ("namespace.inventory", True),
+        ("namespace.worklist", True),
+        ("curator.status", True),
+        ("namespace.audit", False),
+        ("namespace.validate", False),
+        ("namespace.tune", False),
+    ],
+)
+async def test_every_report_op_refuses_or_names_the_projection_when_the_authority_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, op: str, refuses: bool
+) -> None:
+    """With the authority on and Postgres refusing the barrier's read, a report with
+    nowhere to say what it did not read answers that 503, before any read of ClickHouse
+    (the three stand in none); a diagnostic report reads on and names `projection` in
+    `skipped`, and the audit and the validation then do not report complete coverage."""
+    from server.memory.app.search import pg_validation
+
+    if refuses:
+        with pytest.raises(pg.PostgresUnavailableError) as raised:
+            await _report_while_the_authority_is_down(op, monkeypatch)
+        assert raised.value.status_code == 503 and raised.value.code == "POSTGRES_UNAVAILABLE"
+        return
+    out = await _report_while_the_authority_is_down(op, monkeypatch)
+    named = [s for s in out.skipped if s.split(":")[0] == pg_validation.PROJECTION]
+    assert len(named) == 1 and pg.PostgresUnavailableError.code in named[0], out.skipped
+    if op != "namespace.tune":
+        assert pg_validation.PROJECTION in out.coverage.rules_skipped
+        assert out.coverage.complete is False
 
 
 @pytest.mark.asyncio

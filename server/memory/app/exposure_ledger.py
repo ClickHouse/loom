@@ -9,9 +9,9 @@ subject, the returned keys and a query digest — never the query text, which is
 the trace log off — so it can stay on by default, and a materialized view keeps that
 metric (distinct keys per actor per hour) current.
 
-Fire-and-forget: observability only, never read by retrieval; a failed
-write is logged and swallowed. Gated by
-`LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
+Fire-and-forget, never waited (docs/architecture/clickhouse.md#batched-inserts says
+why): observability only, never read by retrieval; a failed write is logged and
+swallowed. Gated by `LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
 """
 
 from __future__ import annotations

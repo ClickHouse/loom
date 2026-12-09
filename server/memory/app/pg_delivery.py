@@ -389,7 +389,9 @@ async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
         except Exception as e:  # each claim is tried on its own below
             why = error_summary(e)
             if await ch_errors.refused_nothing(e, probe=run.worker):
-                log.warning("pg_delivery: ClickHouse unavailable (%s); pass stopped", why)
+                busy = isinstance(e, (pg.PgPoolBusyError, pg.PgSessionBusyError))
+                cause = "Postgres connections all in use" if busy else "ClickHouse unavailable"
+                log.warning("pg_delivery: %s (%s); pass stopped", cause, why)
                 raise _Stopped from e
             log.warning("pg_delivery: a batch of %s failed (%s); one at a time", _ns(batch[0]), why)
     async for c in _one_by_one([*alone, *batch], run):

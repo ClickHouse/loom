@@ -184,7 +184,7 @@ def connect() -> Client:
         except ChdbUnavailable as e:
             if chdb_client is not None:
                 chdb_client.close()
-            raise PreflightError(str(e)) from None
+            raise PreflightError(e.reason) from None
         return cast("Client", NamedClient(chdb_client))
     where = f"{settings.ch_host}:{settings.ch_port} ({'TLS' if ch_secure() else 'plain HTTP'})"
     if problem := host_problem(settings.ch_host):

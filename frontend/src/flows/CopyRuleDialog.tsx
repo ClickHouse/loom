@@ -16,10 +16,12 @@ import {
   COPY_RULES_ABSENT,
   EMPTY_FORM,
   LIMITS,
+  REVISE_ENDS_SCHEDULE,
   RULE_ID,
   RULE_TYPES,
   formOf,
   sameConditions,
+  scheduled,
   selects,
   toConditions,
   type ConditionsForm,
@@ -253,6 +255,8 @@ export function CopyRuleDialog({
         <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
           <legend className="mb-1 p-0 text-sm font-semibold">Conditions</legend>
           <p className="m-0 text-xs text-text-muted">A memory is selected when it meets every condition set here.</p>
+          {/* A schedule is consented to for one revision: changed conditions end it. */}
+          {rule !== null && scheduled(rule) && <p className="m-0 text-xs text-text-muted">{REVISE_ENDS_SCHEDULE}</p>}
           <Select
             id={`${id}type`}
             label="Type"

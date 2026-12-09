@@ -407,7 +407,10 @@ def _live_entry(request_id: int, tool: str) -> dict:
     params = (
         {"name": "loom_knowledge_source_live", "arguments": arguments}
         if tool == "direct"
-        else {"name": "loom_op", "arguments": {"op": "knowledge.source.live", **arguments}}
+        else {
+            "name": "loom_op",
+            "arguments": {"op": "knowledge.source.live", "arguments": arguments},
+        }
     )
     return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
 

@@ -173,9 +173,10 @@ export const PAGE_OP_MIN_ROLE = {
   "stewardship.review": "writer",
   "knowledge.reports.submit": "writer",
   // The Schema check section of a document's preview and of the memory drawer reads when it
-  // is opened; a writer runs the check from it.
+  // is opened; a writer runs the check from it, and an admin attaches, changes and detaches it.
   "knowledge.schema_checks.get": "viewer",
   "knowledge.schema_checks.run": "writer",
+  "knowledge.schema_checks.set": "admin",
   // The Review queue's Reports tab reads the list on open and one report when it is opened.
   // An administrator acts on the opened report, which also tells the tab which caller reads
   // only the reports they filed; its reporter adds evidence to it.

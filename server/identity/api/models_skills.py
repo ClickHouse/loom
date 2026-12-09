@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
@@ -398,6 +399,17 @@ class SkillGetOutput(BaseModel):
     coverage: Coverage | None = None
 
 
+class SkillEvidence(BaseModel):
+    """One row a draft was built from, named by its id. No text of the row is stored."""
+
+    # `run`: a run of the run ledger. `memory`: a memory.
+    kind: Literal["run", "memory"]
+    # The namespace that holds the row.
+    namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    # The run's `run_id` or the memory's `memory_id`.
+    id: str = Field(min_length=1, max_length=128)
+
+
 class SkillSaveInput(BaseModel):
     """Save a skill folder as the next draft revision of the namespace's skill.
 
@@ -405,8 +417,10 @@ class SkillSaveInput(BaseModel):
     `written=false` with `refusals` and stores nothing. `expected_revision` is the
     latest revision the writer saw, 0 for a new skill: when the skill has moved past
     it the save answers `conflict=true` with `current` and stores nothing. Files equal
-    to the latest revision's answer that revision, so a retry is safe. A draft is read
-    by the namespace's writers and reaches no session."""
+    to the latest revision's answer that revision, so a retry is safe. Files equal to
+    the latest revision's are stored again only when that revision can still be
+    published and names other evidence. A draft is read by the namespace's writers and
+    reaches no session."""
 
     org: str
     namespace: str
@@ -421,6 +435,10 @@ class SkillSaveInput(BaseModel):
     # `derived`, `external` or `imported` to say the text is not the writer's own;
     # None (the default) records `asserted`.
     source_class: str | None = None
+    # The runs and memories this revision was built from, as ids: at most 50. Each must
+    # exist and be readable by the caller. The revision is published only while each
+    # still exists.
+    evidence: list[SkillEvidence] = Field(default_factory=list, max_length=50)
 
 
 class SkillCurrent(BaseModel):
@@ -447,8 +465,9 @@ class SkillSaveOutput(BaseModel):
     content_sha256: str = ""
     # The state of `revision`: `draft` for one this call stored.
     revision_state: RevisionState = ""
-    # Every rule that refused the save: the package rules of `skill.check`, and the
-    # namespace's bounds. A save with one stored nothing.
+    # Every rule that refused the save: the package rules of `skill.check`, the
+    # namespace's bounds, and `evidence_unreadable` for each entry of `evidence` that
+    # names no row the caller can read. A save with one stored nothing.
     refusals: list[SkillNote] = Field(default_factory=list)
     # What a reviewer may want to read; a finding refuses nothing.
     findings: list[SkillNote] = Field(default_factory=list)

@@ -20,6 +20,7 @@ from server.auth.grant_claims import account_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
+from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.naming import (
@@ -537,7 +538,11 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     # a platform admin sees every one.
     collections_where, params = await collection_clause(input.org)
     where = ["org = {org:String}" + collections_where]
-    params.update({"org": input.org, "lim": input.limit})
+    params.update({"org": input.org, "lim": input.limit + 1})
+    scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
+    if input.cursor:
+        where.append("namespace > {after:String}")
+        params["after"] = decode_bound_key(input.cursor, scope)
     if input.active_only:
         where.append("active = true")
     if input.tags:
@@ -564,6 +569,10 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
         """,
         params=params,
     )
+    page = rows[: input.limit]
+    next_cursor = None
+    if len(rows) > input.limit:
+        next_cursor = encode_bound_key(scope, str(page[-1]["namespace"]))
     return NamespaceListOutput(
         rows=[
             _NamespaceEntry(
@@ -589,8 +598,10 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
             )
-            for r in rows
-        ]
+            for r in page
+        ],
+        next_cursor=next_cursor,
+        truncated=next_cursor is not None,
     )
 
 

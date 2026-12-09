@@ -202,8 +202,8 @@ class NamespaceTuneOutput(BaseModel):
     # Categories registered in the namespace now; None when they could not be read.
     categories_registered: int | None = None
     # The operator extraction policy the namespace's extractions run under (the org's,
-    # then the namespace's), for an org admin; None otherwise. A rule whose exact text
-    # (case included) it contains is not drafted again.
+    # then the namespace's), for the org's admin or an admin of the namespace; None
+    # otherwise. A rule whose exact text (case included) it contains is not drafted again.
     extraction_policy: str | None = None
     # Why `extraction_policy` is None, or "".
     extraction_policy_unavailable: str = ""

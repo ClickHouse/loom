@@ -22,7 +22,6 @@ SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.app.ops import _read_schema_sql
     from server.insights.store.admin import budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
@@ -40,7 +39,6 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     bounds = ((), sweep_sql.SORT_KEY, sweep_sql.AGENT_KEY)
     for sql in (
         read_sql(),
-        _read_schema_sql(),
         ir.integrity_counts_sql(),
         ir.DIM0_WITH_VECTOR_SQL,
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
@@ -155,25 +153,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.observability import budget
 
     await budget.namespaces_over_cap([(ORG, NS), (ORG, "n2")], ch=ch)
-    # The usage fold's lightweight UPDATE of loom.memory's counters.
+    # The usage fold's batch: the totals page, the identity read, the reinforcement rows.
     from server.memory.workers import usage_fold as uf
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    target = uf._Target(
-        memory_id="00000000-0000-0000-0000-000000000001",
-        org=ORG,
-        namespace=NS,
-        agent="a",
-        user_id="-",
-        memory_key="k1",
-        evidence=1,
-        recall=1,
-        last_recalled=now,
-        reinforcement=None,
-        last_activity=now,
-    )
-    await uf._fold_memory_rows(ch, [target], 10)
-    await uf._derive_watermark(ch, now)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
 
 

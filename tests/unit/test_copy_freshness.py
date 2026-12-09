@@ -672,3 +672,95 @@ async def test_the_grouped_count_names_each_asked_source_s_own_key_range() -> No
     assert [s.params["limit"] for s in cut] == [len(some) for some in named]
     assert sorted(r for some in named for r in some) == sorted(f"source-doc:{i}:" for i in many)
     assert [s.sql.count("startsWith(source_uri, {range") for s in cut] == [len(n) for n in named]
+
+
+# ---- what the weekly reminder counts of a namespace's assigned sources ----
+
+THREE = "33333333-3333-4333-8333-333333333333"
+
+
+async def test_waiting_counts_hold_the_withheld_sources_and_the_earliest_deletion() -> None:
+    """Fails when a served source is counted, a withheld one is not, the deletion time
+    is not the earliest among the withheld, or a naive `now` is not read as UTC."""
+    ch = _store(
+        [
+            _source("docs", "served", ONE, timedelta(days=30)),
+            _source("docs", "late", TWO, timedelta(days=30)),
+            _source("docs", "later", THREE, timedelta(days=30)),
+        ],
+        [
+            _state("docs", "served", timedelta(hours=1)),
+            _state("docs", "late", timedelta(days=2)),
+            _state("docs", "later", timedelta(days=5)),
+        ],
+    )
+    first = NOW - timedelta(days=5) + timedelta(seconds=MAX_AGE)
+    counted = {"sources_withheld": 2, "sources_delete_at": int(first.timestamp())}
+    assert await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=ch) == counted
+    naive = NOW.replace(tzinfo=None)
+    assert await copy_freshness.waiting_counts(ORG, "docs", naive, ch=ch) == counted
+    # The stamps are the kept ones the withhold check reads: one read for both calls.
+    assert _reads(ch) == (1, 1)
+
+
+async def test_a_source_past_its_deletion_time_is_not_counted() -> None:
+    """Fails when a source whose deletion time has passed is counted, or its time is
+    answered as the first deletion: its copies are gone or going."""
+    ch = _store(
+        [
+            _source("docs", "gone", ONE, timedelta(days=30)),
+            _source("docs", "late", TWO, timedelta(days=30)),
+        ],
+        [
+            _state("docs", "gone", timedelta(seconds=MAX_AGE + 1)),
+            _state("docs", "late", timedelta(seconds=MAX_AGE)),
+        ],
+    )
+    assert await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=ch) == {
+        "sources_withheld": 1,
+        "sources_delete_at": int(NOW.timestamp()),
+    }
+    second_later = NOW + timedelta(seconds=1)
+    assert await copy_freshness.waiting_counts(ORG, "docs", second_later, ch=ch) == {}
+
+
+async def test_no_withheld_source_answers_no_key() -> None:
+    """Fails when a namespace with no assigned source, or with none withheld, answers a
+    zero: a present key means at least one source."""
+    ch = _store(
+        [
+            _source("docs", "fresh", ONE, timedelta(days=30)),
+            _source("docs", "at", TWO, timedelta(days=30)),
+        ],
+        [
+            _state("docs", "fresh", timedelta(hours=1)),
+            _state("docs", "at", timedelta(seconds=WITHHOLD)),
+        ],
+    )
+    assert await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=ch) == {}
+    assert await copy_freshness.waiting_counts(ORG, "empty", NOW, ch=ch) == {}
+
+
+async def test_waiting_counts_raise_when_the_stamps_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read, or one over the row bound, becomes a zero, an empty
+    map or a count of every source, or is noted as a degraded read of a request."""
+
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    down = RecordingCH().on(REGISTRY, refused)
+    with pytest.raises(ConnectionError):
+        await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=down)
+
+    late = [_source("docs", "late", ONE, timedelta(days=30))]
+    stateless = RecordingCH().on(REGISTRY, late).on(STATES, refused)
+    with pytest.raises(ConnectionError):
+        await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=stateless)
+
+    monkeypatch.setattr(copy_freshness, "STAMP_READ_ROWS", 2)
+    many = [_source("docs", f"s{n}", ONE, timedelta(days=3)) for n in range(3)]
+    with pytest.raises(copy_freshness.StampsUnread):
+        await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=_store(many, []))
+    assert degradations.current() == []

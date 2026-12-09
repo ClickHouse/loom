@@ -740,8 +740,10 @@ class _MemorySearchHit(BaseModel):
     # `anchor`ed to, or the key's `first_write`.
     valid_basis: StartBasis | None = None
     # `current` when the key's newest version has this content and status, else
-    # `changed`.
-    since: Literal["current", "changed"] | None = None
+    # `changed`. On a shared copy (agent `_shared`): `current` when the copy is still the
+    # one shared, `changed` when a later promotion replaced it, `deleted` when it was
+    # demoted since.
+    since: Literal["current", "changed", "deleted"] | None = None
     # False when the time the version's status took effect is not recorded.
     status_dated: bool | None = None
     # `refused` when the version's text matches a deletion: the hit carries no text.

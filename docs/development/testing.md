@@ -156,6 +156,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no namespace filter and would drain those tests' rows. A worker whose pass takes one item
   of a queue every tenant shares, such as `knowledge_ingest`, is exercised by running the
   test's own item as a pass runs one (`ingest_run.take_and_run`).
+- `tests/integration/test_write_statement_shapes.py` compares the ClickHouse statements
+  of the memory and knowledge writes it lists (`WRITES`), and of the reads it sends with
+  no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
+  after a change to one of those statements, run `make write-shapes` against a server
+  from the changed tree under the ClickHouse storage authority, and commit the rewritten
+  files with the change.
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
@@ -186,6 +192,18 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   fixtures that redact derive their timeout from them (`tests/integration/_publisher_wait.py`);
   the tests that redact through an SDK keep the SDK's own timeout for the call.
   Against a ClickHouse-authority server all but the tests that use the API alone skip.
+  Two tests read the six reports of a namespace (`namespace.audit`, `namespace.validate`,
+  `namespace.worklist`, `namespace.inventory`, `namespace.tune`, `curator.status`) across
+  an authority failover. The session cut
+  (`test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_and_recover`)
+  is in this file and runs under both profiles of CI's Postgres job: it ends every
+  client session of the test database but its own, so it needs a database no other test
+  run uses at the same time. The lost revisions
+  (`test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile`
+  and the test of the reads beside it) are in `tests/integration/test_restore_reconcile.py`,
+  because they run `loom reconcile`, which acts on the whole deployment: CI runs that
+  file alone, in file order (`pytest -p no:randomly`), as the last step of the storage
+  profile.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:

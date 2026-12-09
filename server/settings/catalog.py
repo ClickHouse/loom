@@ -421,7 +421,8 @@ class AuthSettings(BaseModel):
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
-    # Placement calls one cell may make in a minute, counted by each router replica.
+    # Placement calls one cell may make in a minute, and apart from them its placement
+    # reads, counted by each router replica.
     router_placements_per_minute: int = Field(default=60, ge=1)
     # Seconds (at least 1) a router replica keeps the cells' credential hashes, a placed
     # org's lookup answer and the first cell's state-route answer before reading again; a
@@ -1063,9 +1064,10 @@ class CodeSettings(BaseModel):
     # than this many `src/<dir>` directories (rule wide_callers_untested).
     code_conventions_wide_caller_dirs: int = 5
     # --- multi-repo and self-service ---
-    # Multi-repo: JSON array of repo configs (code/domain/index/repos.py);
-    # empty = the scalar single-repo settings. Missing per-entry fields fall
-    # back to the scalars.
+    # Multi-repo: JSON array of repo configs (code/domain/index/repos.py); an
+    # empty array configures no entry and is no error, while unset reads the
+    # scalar single-repo settings. Missing per-entry fields fall back to the
+    # scalars.
     code_repos_json: Annotated[str, JsonArray] = ""
     # Repositories added from the Repositories page (loom.code_repos) merge with the
     # configured entries (`code_repos_json` and the scalar entry); a configured entry
@@ -3249,11 +3251,13 @@ class MemorySettings(BaseModel):
     # Recorded projection failures one pass retries (at least 1).
     projection_repair_max_failures_per_pass: int = Field(default=25, ge=1)
 
-    # Fold loom.memory_usage_totals onto the ranking columns (reinforcement
-    # boost, memory.list sort_by=score, auto-promote gate); off, they freeze at
-    # write-time values.
+    # Fold loom.memory_usage_totals onto the search reinforcement boost and, under
+    # the Postgres authority, the usage counter rows, which memory.get and
+    # memory.bulk_get serve; off, those freeze at their last fold. Other reads of
+    # the usage counters take the totals.
     usage_fold_enabled: bool = True
-    # Seconds between usage-fold passes.
+    # Seconds between usage-fold passes; under the Postgres authority, how far
+    # memory.get's and memory.bulk_get's usage counters can lag the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
@@ -3454,6 +3458,18 @@ class MemorySettings(BaseModel):
     # most `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
     # section.
     namespace_health_ttl_seconds: int = 3600
+    # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
+    # `degraded` and namespace.audit flags it; 0 = off.
+    namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Seconds each process keeps a namespace's vector row count for the
+    # `namespace_scan_ceiling_rows` flag before counting again.
+    namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
+    # Namespaces whose vector row count each process keeps for the
+    # `namespace_scan_ceiling_rows` flag; past it the oldest count goes.
+    namespace_scan_size_max_namespaces: Annotated[int, LIVE] = Field(default=4096, gt=0)
+    # Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per
+    # process; a write that finds this many skips its refresh.
+    namespace_scan_size_max_counts: Annotated[int, LIVE] = Field(default=8, gt=0)
     # Label-propagation communities over the entity co-occurrence graph, per
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
     # graph-mode expansion). A CPU pass over every namespace's edges.
@@ -3694,11 +3710,6 @@ class MemorySettings(BaseModel):
     # Most exposure rows one usage-fold pass reads to credit acted-on memories; the
     # watermark holds until a pass drains below it.
     memory_usage_fold_acted_max_rows_per_pass: int = Field(default=5000, ge=1)
-    # Backpressure: a pass is skipped — watermark untouched — while the destination table
-    # already carries this many unfinished mutations on the connected replica. Every
-    # lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending
-    # on a large table can expire replicas' Keeper sessions and leave them read-only.
-    memory_usage_fold_max_pending_mutations: int = Field(default=20, ge=1)
 
     # ===== MemoryAsk ==============================================================
 
@@ -4214,6 +4225,9 @@ class MemorySearchSettings(BaseModel):
     # namespace visibility, not the caller's role; scoped tokens use their
     # priority order instead.
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
+    # An org's requests scanning memory vectors past which a new one answers 429, across the
+    # deployment (each process takes its share). 0 = no cap.
+    memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
     # the search before lower-priority tiers. A control cutoff, not a return
@@ -6091,13 +6105,35 @@ class StorageSettings(BaseModel):
     # Postgres connection string (libpq DSN or postgres:// URL) for the postgres
     # authority. "" = none; required when storage_authority is postgres.
     pg_dsn: str = ""
-    # Connections the Postgres pool keeps open per process.
-    pg_pool_min_size: int = Field(default=2, ge=0)
-    # Most connections the Postgres pool opens per process; a request waits for one.
-    pg_pool_max_size: int = Field(default=20, ge=1)
-    # Milliseconds a Postgres statement may run, and a request may wait for a pooled
-    # connection, before it fails.
+    # Connections the Postgres pool keeps open per process; 0 = opened on first use.
+    pg_pool_min_size: int = Field(default=0, ge=0)
+    # Most connections the Postgres pool opens per process; at least 2, what one request
+    # holds at once (a search's validation reads two side by side).
+    pg_pool_max_size: int = Field(default=20, ge=2)
+    # Milliseconds a Postgres statement may run, and a background task may wait for a
+    # pooled connection or a dedicated session, before it fails.
     pg_statement_timeout_ms: int = Field(default=5000, ge=100)
+    # Milliseconds a request waits for a pooled Postgres connection or a dedicated
+    # session when every one is in use, before it answers 503 OVERLOADED.
+    pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
+    # Postgres sessions a process opens outside the pool for request-bounded work (a
+    # document source write's lock, the capacity read) and a CLI command's work at once;
+    # more wait.
+    pg_dedicated_max_sessions: int = Field(default=4, ge=1)
+    # Postgres sessions a process opens outside the pool for work with no statement
+    # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
+    # and its census count, the boot migration, a pre-copy pass's lock) at once; more
+    # wait.
+    pg_dedicated_long_max_sessions: int = Field(default=1, ge=1)
+    # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
+    # 0 = this process's own, else at least 2.
+    workers_child_pg_pool_max_size: int = Field(default=0, ge=0)
+    # pg_dedicated_max_sessions of the workers child this process starts; 0 = this
+    # process's own.
+    workers_child_pg_dedicated_max_sessions: int = Field(default=0, ge=0)
+    # pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this
+    # process's own.
+    workers_child_pg_dedicated_long_max_sessions: int = Field(default=0, ge=0)
     # What an acknowledged write must survive: synchronous = a standby in another
     # failure domain has flushed it (boot refuses a server with no synchronous
     # standby); local = the primary's disk only (boot warns).
@@ -6228,6 +6264,14 @@ class StorageSettings(BaseModel):
                 "and LOOM_PG_DELIVERY_LEASE_SECONDS"
             )
         return self
+
+    @field_validator("workers_child_pg_pool_max_size")
+    @classmethod
+    def _check_child_pool(cls, v: int) -> int:
+        """The child's pool has the same floor as this process's own (`pg_pool_max_size`)."""
+        if v == 1:
+            raise ValueError("LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE must be 0 or at least 2")
+        return v
 
 
 # ===== Task ===================================================================
@@ -7123,7 +7167,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
-    # for an org admin, the extraction policy: about 27 statements.
+    # for a caller who reads it, the extraction policy: about 27 statements.
     "memory.inspect": 3000,
     # Bounded by namespace size.
     "memory.keys": 2000,
@@ -7170,8 +7214,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.search_trace": 200,
     "memory.search_trace_log": 200,
     # Version inserts + conflict/dedup reads + audit, outbox and graph-insert waits
-    # (the graph legs run concurrently).
-    "memory.set": 200,
+    # (the graph legs run concurrently; each waits for its row links, then its edges
+    # or triples).
+    "memory.set": 250,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),

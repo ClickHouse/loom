@@ -27,6 +27,7 @@ import {
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  workerModeWords,
   silentLine,
   SYNC_OFF,
   syncBadge,
@@ -100,7 +101,8 @@ type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
-  // its namespace, and any other worker source's to nobody.
+  // its namespace, and any other worker source's to nobody. It names a connected
+  // source's owner to the place's administrators.
   const worker = isWorkerSource(s);
   const assigned = isAssignedSource(s);
   // Its copies are stored and no read serves them: how many, since when, and when they go.
@@ -115,6 +117,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
   const privateSync = detailsHidden(s) || worker;
+  // How a source worker's registration reads: its mode is its freshness statement.
+  const mode = workerModeWords(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -126,6 +130,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
+          {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {assigned && (
             // The account host assigned it and is the only place it is changed.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
@@ -137,6 +142,12 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             <TipTarget tip={badge.tip}>
               <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
             </TipTarget>
+          ) : privateSync && !worker && !s.owned_by_caller && s.owner_subject ? (
+            // An administrator of the place is told whom to ask: only the owner reconnects it.
+            <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
+              Connected by <NameBadge name={s.owner_subject} quiet />, who sees its sync state. Ask them to reconnect it
+              if results are missing.
+            </span>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">
               {worker

@@ -403,10 +403,12 @@ Fetch a single document by source_uri.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to fetch. |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
+| `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
+| `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when no document matched; every other field except `source_uri` is then None. |
+| `found` | `bool` | False when no document matched; every other field except `source_uri` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
 | `content` | `str \| None` | The document's full extracted text. |
@@ -422,6 +424,14 @@ Fetch a single document by source_uri.
 | `content_sha256` | `str \| None` | The hash the document's row stores for its title and text, unchanged by an edit to spacing or line breaks alone. |
 | `source_link` | `str \| None` | The https link to where the document came from, as its `metadata` holds it under `source_link`; None when it holds none, or one that is not such a link. |
 | `source_modified_at` | `str \| None` | When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds it under `source_modified_at`; None when it holds none, or no such time. |
+| `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is the passages an earlier ingestion wrote, with today's title, tags and metadata. '' otherwise. |
+| `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
+| `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
+| `recorded_at` | `datetime \| None` | With `known_as_of` or `revision`: that stamp as a time. |
+| `since` | `Literal['current', 'changed', 'deleted'] \| None` | With `known_as_of` or `revision`: `current` when what is answered is what the document holds now, `changed` when it was written again since, `deleted` when it is deleted now. |
+| `superseded_at` | `datetime \| None` | With `known_as_of` or `revision`: when the answered ingestion was retired; null while it is live. |
+| `restored_since` | `bool \| None` | With `known_as_of`: true when a restore recorded without the delete's time followed the time asked, so the document may have been deleted then. |
+| `history_coverage` | `Coverage \| None` | With `known_as_of` or `revision`: what the answer covers and what it may leave out. |
 
 ## `knowledge.ingest`
 
@@ -518,6 +528,7 @@ Report a namespace's documents, read-only.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `20` | Newest live documents listed with their chunks and decisions, and the most sample URIs per finding, 0 to 100 (default 20). |
+| `source_uri` | `str` | `''` | Report this one document, live or deleted, with its `revisions`; every other section is left unread and named in `skipped`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -845,7 +856,7 @@ A maintainer takes, releases, asks for evidence on, resolves, dismisses or reope
 
 Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 
-`POST /v1/knowledge.restore` · MCP `loom_knowledge_restore` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.restore` · MCP `loom_knowledge_restore` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -976,6 +987,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL). |
 | `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 
 | Output field | Type | Meaning |
@@ -989,6 +1001,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
+| `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |
 
 ## `knowledge.source.add`
 
@@ -1069,7 +1082,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified or for a worker source. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
-| `owner_subject` | `str` | Canonical connected owner, only in the owner's permitted detail projection. |
+| `owner_subject` | `str` | Who connected a connected source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for every other source. |
 | `items` | `list[dict[str, Any]]` | The things the source reads; [] for a recording source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
 | `config` | `dict[str, Any]` | The source's config in the form that names ids per kind, or {} when an item has no place in it; never a credential. |
@@ -1078,7 +1091,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
-| `permission_evidence` | `str` | To a connected source's owner whose standing holds, whether the read check holds a current listing of the provider's permissions: `fresh`, `stale` (none, so nobody reads the copies) or `unknown` (it could not be read); '' to anyone else. |
+| `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |

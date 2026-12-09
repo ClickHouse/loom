@@ -349,6 +349,25 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     await expectLabelledAndClean("CopyRulePreviewDialog, after a run");
   });
 
+  // Fails when the preview opened as a consent has an unnamed control or an axe violation.
+  it("CopyRulePreviewDialog, as the consent to a schedule", async () => {
+    const rule = {
+      rule_id: "runbooks",
+      from_namespace: "other",
+      conditions: { key_prefix: "runbooks/" },
+      enabled: true,
+      revision: 2,
+      owner: "op@example.com",
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-02T00:00:00",
+      readable: true,
+    };
+    render(<CopyRulePreviewDialog rule={rule} consent onClose={noop} onRule={noop} />);
+    await screen.findByRole("table", { name: "Memories the rule selects" });
+    expect(screen.getByRole("button", { name: "Schedule daily" })).toBeEnabled();
+    await expectLabelledAndClean("CopyRulePreviewDialog, consent");
+  });
+
   it("CreateNamespaceDialog", async () => {
     render(<CreateNamespaceDialog open onOpenChange={noop} onCreated={noop} />);
     await expectLabelledAndClean("CreateNamespaceDialog");

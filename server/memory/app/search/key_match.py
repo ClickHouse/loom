@@ -4,10 +4,12 @@ change the served window."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
@@ -321,6 +323,7 @@ async def _run_key_match_pool(ctx: SearchContext) -> None:
                 params["limit"] = len(pool_keys)
                 params.pop("qv", None)  # no vector column is read: the vector literal stays home
                 sql = key_match_component_sql(" AND ".join(where))
+                scan: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
             else:
                 # A keys-only pass first (no FINAL; lossless, every version of a row has the
                 # same key); the wide statement runs only when some key can qualify. A failed
@@ -336,8 +339,12 @@ async def _run_key_match_pool(ctx: SearchContext) -> None:
                 if not probe:
                     return ns, [], True
                 sql = key_match_sql(" AND ".join(where))
+                # The wide read scans the namespace's vectors, on the request's slot; a
+                # refusal drops the namespace's rows, as any error does.
+                scan = tenant_slots.vector_scan(input.org)
             try:
-                return ns, await _ch.query_all(sql, params=params), False
+                with scan:
+                    return ns, await _ch.query_all(sql, params=params), False
             except Exception as e:  # noqa: BLE001 — additive arm
                 degradations.partial("memory.search", "key_match_dropped", e)
                 log.warning("key-match arm failed for ns=%s (non-fatal): %s", ns, e)

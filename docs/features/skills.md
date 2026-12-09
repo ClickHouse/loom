@@ -97,7 +97,7 @@ A session with a token narrowed to one user or one session is listed nothing. [S
 | [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds                     | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`    | The Skills page's list |
 | [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files               | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`      | A skill's own page     |
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules             | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
-| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft            | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | The editor, the import |
+| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft            | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir> [--evidence]`      | The editor, the import |
 | [`skill.fork`](../reference/operations/skill.md#skillfork)     | Copies another namespace's published skill as a draft | `POST /v1/skill.fork`   | `loom_op` with `op: "skill.fork"`  | `skill.fork` method   | `loom call skill.fork`                    | No control             |
 | [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill                   | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
 | [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives                        | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | A skill page's review  |
@@ -321,19 +321,56 @@ A save names the revision it was made from. `--expected-revision N` is the lates
 | `note`              | What the revision changes and why; at most 500 characters                     |
 | `source`            | Where the files are from: `repo`, `path` and `commit`, each at most 512       |
 | `source_class`      | `derived`, `external` or `imported`, to say the text is not the writer's own  |
+| `evidence`          | The runs and memories the draft was built from, as ids; at most 50 entries    |
 
 The answer is a report, with HTTP 200:
 
 | Answer                           | Meaning                                                                         |
 | -------------------------------- | ------------------------------------------------------------------------------- |
 | `written=true`                   | The folder is revision `revision`, a draft                                      |
-| `written=false` with `refusals`  | A package rule or a bound of the namespace refused the save                     |
+| `written=false` with `refusals`  | A package rule, a bound of the namespace or an evidence entry refused the save  |
 | `written=false`, `conflict=true` | The skill moved past `expected_revision`; `current` names its latest revision   |
 | `written=false`, nothing else    | The latest revision already holds these files; a retry of a save is this answer |
 
 The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
-`loom skill save` exits 0 when the save would be accepted or was stored, 1 on a refusal or a conflict, and 2 when the folder cannot be read or the server does not serve `skill.save`.
+`loom skill save` exits 0 when the save would be accepted or was stored, 1 on a refusal or a conflict or when the server did not record the evidence, and 2 when the folder cannot be read, an `--evidence` value is malformed or the server does not serve `skill.save`.
+
+### Name what a draft was built from
+
+```bash
+loom skill save skills/deploy-notes --namespace team \
+  --evidence run:team:run-2f4d8f0c \
+  --evidence memory:team-journal:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11 --apply
+```
+
+A draft distilled from a run or from stored memories can name them, so the draft is not published after a row behind it was deleted. No read answers the entries: `skill.get` and the dashboard show none. `evidence` on `skill.save` is a list of at most 50 entries:
+
+| Field       | Meaning                                        |
+| ----------- | ---------------------------------------------- |
+| `kind`      | `run` or `memory`                              |
+| `namespace` | The namespace that holds the row               |
+| `id`        | The run's `run_id` or the memory's `memory_id` |
+
+`--evidence KIND:NAMESPACE:ID` is one entry, and the flag repeats. The value is split at its first two colons, so an id may hold one. Without `--apply` the plan lists the entries; a malformed value or a 51st flag exits 2 and sends nothing.
+
+The server stores the ids alone: no text, title or author of a cited row is copied. At the save every entry must name a row that exists in a namespace the token can read. An entry that does not is refused as `evidence_unreadable` with its position in the list, in the same words whether the row is missing, its namespace is not the token's to read or the id cannot be a memory's, and nothing is saved.
+
+Evidence belongs to one revision. A later save states its own list, a save without the field has none, and a fork carries none. The same files saved again with another list are a new revision while the latest one is a draft, was rejected or was withdrawn; over a published revision they are the unchanged answer.
+
+A publish reads every entry again. A run exists while the run ledger holds it. A memory exists while it is not deleted, rejected or redacted, also when it was superseded or has expired, and a memory that a consolidation merged into a summary exists while that summary does. When an entry is gone, `skill.decide` answers 409 `PRECONDITION_FAILED` and publishes nothing:
+
+```text
+This revision names evidence that no longer exists (entry 2). Whoever saved it could read every entry then. Ask a contributor (ann@example.com) to save the revision again without that evidence, then publish the new revision.
+```
+
+On a single-user server the revision names no contributor, and the message says to save it again.
+
+The error's detail holds `reason: "evidence_unavailable"`, `positions` and `contributors`, and neither it nor the message names a namespace or an id: the reviewer needs no grant on a cited namespace and learns nothing about it. The way out is a save on top of the blocked revision, with `--expected-revision` its number and without the gone entry or with its replacement; the text need not change. Erasing a cited namespace, or a user whose memory is cited, blocks the draft the same way and deletes no skill row.
+
+Three limits. A memory merged by a consolidation whose ledger row is no longer kept, or holds no ids, reads as gone. A publish in the moment after a merge, before the run's ledger row is stored, is refused and passes when repeated. A run the run ledger no longer keeps reads as gone. For each the remedy is a save without the entry.
+
+A server one release behind stores no evidence and names the field in `ignored_args`. `loom skill save --apply` then prints "This server did not record the evidence: it is one release behind. Save again after the upgrade." and exits 1.
 
 ## Read a draft
 

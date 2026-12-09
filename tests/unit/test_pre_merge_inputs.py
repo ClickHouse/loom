@@ -225,9 +225,9 @@ async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_m
     monkeypatch, caplog
 ) -> None:
     """The mirror keeps the pull head of a merged PR. One the records place after the
-    indexed head, or whose placing fails, is answered as a head the mirror lacks, with
-    no diff or file read. A record read that fails is logged as a warning: the answer
-    is then the store's fault, not the PR's."""
+    indexed head is answered as a head the mirror lacks, with no diff or file read. One
+    whose placing fails is off with `error` and logged as a warning: the answer is then
+    the store's fault, not the PR's."""
 
     class _Indexed:
         def __init__(self, merged_later):
@@ -255,13 +255,17 @@ async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_m
     monkeypatch.setattr(gitrepo, "ref_tips", head)
     monkeypatch.setattr(gitrepo, "merge_base", base)
     monkeypatch.setattr(commit_coverage, "covered", outside)
-    unknown = po.PrOverlay(pr_number=1, reason=po.HEAD_NOT_IN_MIRROR)
-    for repo, logged in ((_Indexed(True), []), (_Indexed(None), [logging.WARNING])):
+    cases = (
+        (_Indexed(True), po.HEAD_NOT_IN_MIRROR, []),
+        (_Indexed(None), po.LOAD_FAILED, [logging.WARNING]),
+    )
+    for repo, reason, logged in cases:
         po.reset_cache_for_tests()
         caplog.clear()
         with caplog.at_level(logging.INFO, logger="loom.code_index.pr_overlay"):
             ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
-        assert ov == unknown and ov.disclosure()["overlay_head_sha"] == ""
+        assert ov == po.PrOverlay(pr_number=1, reason=reason)
+        assert ov.disclosure()["overlay_head_sha"] == ""
         levels = [r.levelno for r in caplog.records if r.name == "loom.code_index.pr_overlay"]
         assert levels == logged  # a merged PR is no failure
     po.reset_cache_for_tests()
@@ -716,8 +720,8 @@ async def test_an_open_head_the_store_cannot_place_is_missing_and_logged(
     monkeypatch, caplog
 ) -> None:
     """The head of an open PR is placed with the namespace's state and merge records. A
-    read of them that fails answers as a head the mirror lacks, never as an open PR,
-    and is logged as a warning."""
+    read of them that fails answers `error`, never an open PR, and is logged as a
+    warning."""
     import server.code.app.review_brief as h
     from server.code.domain.index import repos as repos_mod
 
@@ -736,7 +740,7 @@ async def test_an_open_head_the_store_cannot_place_is_missing_and_logged(
     monkeypatch.setattr(h, "history_dir", mirror)
     monkeypatch.setattr(gitrepo, "ref_tips", head)
     with caplog.at_level(logging.INFO, logger=h.logger.name):
-        assert await h._open_head(_Unreachable(), ORG, NS, 1) == ("", po.HEAD_NOT_IN_MIRROR)
+        assert await h._open_head(_Unreachable(), ORG, NS, 1) == ("", po.LOAD_FAILED)
     logged = [r for r in caplog.records if r.name == h.logger.name]
     assert [r.levelno for r in logged] == [logging.WARNING]
     assert "the store did not answer" in logged[0].getMessage()
@@ -836,7 +840,7 @@ async def test_review_brief_merged_read_is_byte_for_byte_what_it_was(monkeypatch
         async def review_brief(self, org, ns, *, pr_number, merge_sha):
             return None
 
-    async def miss(repo, org, ns, *, pr_number, merge_sha, store):
+    async def miss(repo, org, ns, **kw):
         return h._Served(None, "missing")
 
     monkeypatch.setattr(h, "_build_on_miss", miss)
@@ -1066,14 +1070,19 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
     async def local(git_dir):
         return {7: "7" * 40, 8: HEAD}
 
+    async def tip(git_dir, branch):
+        assert branch == "master"
+        return "c" * 40
+
     async def mb(git_dir, a, b):
-        assert b == "refs/heads/master"
+        assert b == "c" * 40  # the branch tip, read once for the pass
         return BASE
 
     async def names(git_dir, base, head, *, limit=2000):
         return ["src/A.cpp", "tests/t.sql"]
 
     monkeypatch.setattr(gitrepo, "local_pull_heads", local)
+    monkeypatch.setattr(gitrepo, "branch_tip", tip)
     monkeypatch.setattr(gitrepo, "merge_base", mb)
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
 

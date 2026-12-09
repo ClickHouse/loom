@@ -149,14 +149,13 @@ async def _from_mirror(src: Source, git_dir: str, base: str, head: str, *, max_b
 async def _placed(
     repo: CodeRepo, org: str, ns: str, git_dir: str, branch: str, src: Source
 ) -> bool | None:
-    """`history_bound.placed` for the caller's `head_sha`; None when the state or the
-    record read fails, which places nothing: the head is not read, and neither is
-    another commit in its stead."""
-    ref = f"refs/heads/{branch}"
-    tip = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
+    """`history_bound.placed` for the caller's `head_sha`; None when the branch tip, the
+    state or the record read fails, which places nothing: the head is not read, and
+    neither is another commit in its stead."""
     try:
+        tip = await gitrepo.branch_tip(git_dir, branch)
         return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
-    except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is unknown, not a failed call
         degradations.partial("code_index", "head_unplaced", e)
         logger.warning("conventions: head %s not placed: %s", src.head_sha[:12], e)
         return None

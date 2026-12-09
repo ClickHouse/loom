@@ -552,7 +552,9 @@ def schedule_code_trace(
     async def _write() -> None:
         try:
             if "as_of_commit" not in row:
-                row.update(as_of_columns(await _trace_as_of(org, ns)))
+                # The row is telemetry, not the answer: its read must not add to `degraded`.
+                with degradations.scoped():
+                    row.update(as_of_columns(await _trace_as_of(org, ns)))
             from server.core.ch import get_client
 
             cols = TRACE_COLUMNS

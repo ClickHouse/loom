@@ -5679,6 +5679,12 @@
           "type": "number",
           "description": "Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails."
         },
+        "memory_search_org_vector_slots": {
+          "default": 128,
+          "minimum": 0,
+          "type": "integer",
+          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). 0 = no cap."
+        },
         "memory_search_page_ttl_s": {
           "default": 1800,
           "minimum": 1,
@@ -5873,12 +5879,6 @@
           "minimum": 1,
           "type": "integer",
           "description": "Most memories one usage-fold pass folds."
-        },
-        "memory_usage_fold_max_pending_mutations": {
-          "default": 20,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Backpressure: a pass is skipped — watermark untouched — while the destination table already carries this many unfinished mutations on the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending on a large table can expire replicas' Keeper sessions and leave them read-only."
         },
         "memory_usage_fold_pass_time_budget_s": {
           "default": 120.0,
@@ -6141,6 +6141,30 @@
           "minimum": 0,
           "type": "integer",
           "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
+        },
+        "namespace_scan_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on `degraded` and namespace.audit flags it; 0 = off."
+        },
+        "namespace_scan_size_max_counts": {
+          "default": 8,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per process; a write that finds this many skips its refresh."
+        },
+        "namespace_scan_size_max_namespaces": {
+          "default": 4096,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag; past it the oldest count goes."
+        },
+        "namespace_scan_size_ttl_s": {
+          "default": 300,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag before counting again."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -6463,6 +6487,12 @@
           "type": "boolean",
           "description": "Whether an answer for another time reports where the namespace's retained history starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest version of the namespace, which reads the namespace's whole version range; off, the read only checks that the history reaches the time asked."
         },
+        "pg_acquire_wait_ms": {
+          "default": 250,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED."
+        },
         "pg_admission_deadline_ms": {
           "default": 3000,
           "minimum": 100,
@@ -6510,6 +6540,18 @@
           "minimum": 1,
           "type": "integer",
           "description": "Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before answering a retryable 503, so a long erasure or forget does not hold every pooled connection it blocks. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+        },
+        "pg_dedicated_long_max_sessions": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait."
+        },
+        "pg_dedicated_max_sessions": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) and a CLI command's work at once; more wait."
         },
         "pg_delivery_batch_rows": {
           "default": 500,
@@ -6590,15 +6632,15 @@
         },
         "pg_pool_max_size": {
           "default": 20,
-          "minimum": 1,
+          "minimum": 2,
           "type": "integer",
-          "description": "Most connections the Postgres pool opens per process; a request waits for one."
+          "description": "Most connections the Postgres pool opens per process; at least 2, what one request holds at once (a search's validation reads two side by side)."
         },
         "pg_pool_min_size": {
-          "default": 2,
+          "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Connections the Postgres pool keeps open per process."
+          "description": "Connections the Postgres pool keeps open per process; 0 = opened on first use."
         },
         "pg_projection_wait_ms": {
           "default": 2000,
@@ -6629,7 +6671,7 @@
           "default": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a Postgres statement may run, and a request may wait for a pooled connection, before it fails."
+          "description": "Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails."
         },
         "platform_admins": {
           "default": "",
@@ -6946,7 +6988,7 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Placement calls one cell may make in a minute, counted by each router replica."
+          "description": "Placement calls one cell may make in a minute, and apart from them its placement reads, counted by each router replica."
         },
         "router_shared_host": {
           "default": "",
@@ -7853,13 +7895,13 @@
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Fold loom.memory_usage_totals onto the ranking columns (reinforcement boost, memory.list sort_by=score, auto-promote gate); off, they freeze at write-time values."
+          "description": "Fold loom.memory_usage_totals onto the search reinforcement boost and, under the Postgres authority, the usage counter rows, which memory.get and memory.bulk_get serve; off, those freeze at their last fold. Other reads of the usage counters take the totals."
         },
         "usage_fold_interval_seconds": {
           "default": 300,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between usage-fold passes."
+          "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,
@@ -7914,6 +7956,24 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
+        },
+        "workers_child_pg_dedicated_long_max_sessions": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this process's own."
+        },
+        "workers_child_pg_dedicated_max_sessions": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own."
+        },
+        "workers_child_pg_pool_max_size": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2."
         },
         "workers_child_retirement_timeout_s": {
           "default": 1.0,

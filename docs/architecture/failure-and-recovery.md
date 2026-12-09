@@ -70,8 +70,7 @@ No request waits unboundedly on a shared resource unless a setting turns its bou
 - **Telemetry queues:** the `agent_events` emitter (10,000 rows) and the events stream
   (20,000) drop and count rows when full (`dropped_queue_full`, `dropped_flush_failed`),
   logging the first drop and every 1000th. Delivery is at most once.
-- **Workers:** `usage_fold` skips a pass while ClickHouse has too many pending mutations;
-  every pass is bounded by batch size and deadline.
+- **Workers:** every pass is bounded by batch size and deadline.
 - **Budgets:** an op over its `budget_p99_ms` still answers and leaves a `budget.violated`
   row (at most one per op per `LOOM_BUDGET_VIOLATION_AUDIT_INTERVAL_S`, 60 s).
 
@@ -151,7 +150,7 @@ boot calibration, the embedding caches and every telemetry write. See
 
 | Down                  | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ClickHouse            | `/v1/health` and `/v1/health/ready` answer 503; `/v1/health/live` stays 200. Requests fail with `OVERLOADED`, `BACKEND_TIMEOUT` or a 500 carrying the request id. Tokens verify on the last revocation snapshot. Workers fail their passes and back off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ClickHouse            | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds`, with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Tokens verify on the last revocation snapshot. Workers fail their passes and back off.                                                                                                                                                 |
 | Embedding provider    | `memory.set` and `memory.bulk_set` fail: no fact is stored without its vector. Paths that can wait store a stub for `embedding_worker` in the same call: `memory.promote`, chunk embeds, and the writes that store a memory without its vector (`memory.copy_to`, `memory.cross_promote`, a copy rule's run, `namespace.restore`). A conversation turn is stored with its embed error recorded and stays unembedded (nothing retries it); `conversation.compact` writes no summary and tombstones no turn (`embed-failed`). `memory.search` fails with 503 `EMBED_TIMEOUT` unless the query's vector is in the embedding cache. A hung provider sets no health flag (the log shows `query embed exceeded`); one that answers errors shows `provider_failing:<name>` on `/v1/health`. |
 | Embedding key missing | The process serves the fake embedder, with an error log and a `problems` entry; searches match only rows written under the fake model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | LLM provider          | Each call retries (four attempts). Fail-open stages (HyDE, rerank, the extraction verifier, titles) are skipped; extraction and `memory.ask` synthesis have no substitute. `LOOM_LLM_FALLBACK_MODEL` hands an outage to a second model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -253,9 +252,10 @@ supervisor runs them. Procedures are in [deployment](../operations/deployment.md
 | `LOOM_REPLICA_COUNT`             | Floor of the replica count that divides each rate-limit bucket (the live serving `loom.instances` rows, below).                                                                                                                              |
 | `LOOM_LATENCY_BUDGET_MULTIPLIER` | Scales every op's `budget_p99_ms` before a budget violation fires (default 1.0).                                                                                                                                                             |
 
-A new replica serves once `/v1/health/ready` answers 200: ClickHouse answers, no
-migration is pending, the revocation snapshot and signing keyring are loaded and fresh,
-the tracker registry and runtime overrides have loaded once (boot waits up to
+A new replica serves once `/v1/health/ready` answers 200: ClickHouse has answered and a
+successful ledger read found no migration pending (both checked until they first pass,
+and not again in that process), the revocation snapshot and signing keyring are loaded
+and fresh, the tracker registry and runtime overrides have loaded once (boot waits up to
 `LOOM_BOOT_WARMUP_TIMEOUT_S` for both), the similarity calibration is adopted, its
 configuration matches the deployment's, and the sandbox runs where it is required. On
 SIGTERM it answers 503 there and keeps serving for `LOOM_SHUTDOWN_READY_DELAY_S` before
@@ -411,7 +411,7 @@ So:
 
 Worker work is not partitioned across processes. A worker keeps up through bounded passes:
 a batch or time budget per pass (for example `embedding_worker` embeds up to 100 stubs;
-`usage_fold` folds up to 1000 memories within 120 s and backs off at 20 pending mutations)
+`usage_fold` folds up to 1000 memories within 120 s)
 and the deadline above. A pass that routinely hits its deadline means the workers
 container needs more CPU or the provider more quota.
 
@@ -436,6 +436,50 @@ There is no HNSW index, so a read scans every vector of the tenant's namespace a
 grows with namespace size. Quantized codes shrink the scan where the codec can be on
 ([gated settings](clickhouse.md#gated-clickhouse-settings)).
 Details are in [ClickHouse](clickhouse.md#vector-storage).
+
+### Search cost per tenant
+
+With no vector index a search costs the size of the namespaces it reads, so one org can take
+the vector scans every other org waits on. Two bounds keep that cost per tenant
+(`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
+
+- **Vector-scan slots.** An org starts no new request scanning memory vectors while
+  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` of its requests scan, across the deployment (default
+  128, half the in-flight cap; 0 = no cap); each process takes its share, divided by
+  replicas × web workers as `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` is. A request holds one
+  slot while any of its scans runs, and only its first scan of each org can be refused, so a
+  wide search is not cut off halfway. Every read of `memory_embeddings` or `memory_chunks`
+  in distance order on a request's path counts (`tenant_slots.vector_scan`), the summary
+  legs and entity boosts aside; a search checks the share before its model calls, so a
+  refused one spends none. A refusal answers 429 `RATE_LIMITED` with `Retry-After: 1`,
+  unless the op drops the part that searched, as it does on any failure. An assistant answer
+  is admitted or refused when it opens, and its tool calls are not refused after that. A
+  write's checks against stored rows are not counted, as a refusal there would store a
+  duplicate or miss a forget, and a worker's search is not capped. A `code.ask` enrichment
+  from the deployment's bound memory namespace takes the asking org's slot, not the bound
+  org's, so other orgs' asks do not fill its share; it holds that slot for the whole search,
+  its query embed included. How a request's scans share the slot is in
+  `server/core/tenant_slots.py`.
+- **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
+  (default 1,000,000, the first ceiling the [scale
+  measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,
+  where a search and every write's conflict check read about 0.6 GB), a `memory.set` or
+  `memory.bulk_set` that stores a row in it, or an op that writes through them, carries
+  `memory.search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports
+  the finding `namespace_over_scan_ceiling` with the rows past the ceiling (at 0 the audit
+  neither runs the check nor lists it as skipped). The measurements count memories; the flag
+  counts the most the fact leg's scan of the namespace reads: every row of
+  `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
+  included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
+  keeps its tombstone row, so it does not shrink the count; an org admin's `erasure.request`
+  over a `namespace_list` with `purge: true` removes every row of the namespaces it names,
+  for ones being retired (one namespace's erasure only tombstones). It is a flag, not a
+  bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
+  write never waits for the count: each process counts in the background and judges a write
+  by its last count, so a write before the namespace's first count in the process, or after
+  a failed count, carries no flag. The count's lifetime and bounds are the
+  `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
+  reference](../reference/configuration.md).
 
 ### Measuring
 
@@ -515,11 +559,20 @@ it (409). One that commits and cannot publish is undone and answers 503. A purge
 also takes back the restored head and its delivery, and waits out that delivery's lease
 before it deletes the ClickHouse row.
 
+Restore writes its own audit row, and waits for it, before its first write. The delete's
+retirement rows are the only other record of when the document was deleted, and the
+restore removes them, so the row holds that time and the version the restore writes: a
+read at a record time between the two answers the document as deleted ([reading a
+document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
+A restore whose row cannot be written answers 503 and writes nothing. A process that
+stops after the row and before the write leaves a row naming a version no document
+carries: the document is still deleted and reads so at every time since its delete. A
+restore that is taken back leaves its row too, and the interval it names is the one the
+document was deleted for before the chunks came back.
+
 A restore whose caller goes away (the client disconnects, the request is cancelled)
-before it answers still runs to its end under the claim and takes itself back, since no
-audit row would record it; its undo finishes before the claim is given up. A caller that
-goes away after the restore answered, while the transport writes its audit row, can leave
-the restore standing with no audit row, as any audited write can.
+before it answers still runs to its end under the claim and takes itself back; its undo
+finishes before the claim is given up.
 
 What it cannot take back:
 

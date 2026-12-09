@@ -169,6 +169,9 @@ class _Repo:
     ) -> dict[str, dict[str, int]]:
         return {"s-load-scip": {"call_sites": 3, "registration": 0}}
 
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        return {}
+
     async def edges_for_symbols(
         self, org: str, ns: str, ids: list[str], **kw: Any
     ) -> list[dict[str, Any]]:

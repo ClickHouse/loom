@@ -577,7 +577,9 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+@pytest.mark.parametrize(
+    "name", ["test-cost-wire.json", "command-flags-wire.json", "command-cost-wire.json"]
+)
 def test_a_hooks_write_of_its_row_is_not_a_write_about_tests(name: str) -> None:
     """The session-end hook stores each row under the session's agent, with the tags of the
     fixture the plugin's tests hold it to. A tag the plugin changes to one the mentor reads

@@ -236,11 +236,19 @@ payloads, so clearing a target never rewrites a revision's content.
 
 The usage fold raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in
 `loom.memory_usage_counters`, keyed as `loom.memory_usage_totals` is, and never rewrites or
-locks a head for them (`pg_memory.fold_usage`). Each batch folds Postgres before ClickHouse,
-since a new leader finds unfolded usage by ClickHouse's counters alone, so a ClickHouse
-failure never skips Postgres, and a Postgres failure stops that batch's ClickHouse writes
-too. A mutation backlog on ClickHouse's `loom.memory` skips the whole pass and holds its
-watermark; the first pass after the backlog clears folds both stores.
+locks a head for them (`pg_memory.fold_usage`). Each batch folds both stores, each whatever
+the other does: a failure of either fails the pass and holds the watermark and the saved
+cursor, so the next pass, or a new leader starting from that cursor, folds the batch into
+both again. The fold writes no `loom.memory` row: ClickHouse's readers take the three
+counters from the row and the usage totals themselves (`server/core/usage_counters.py`).
+
+A counter row lags its totals by one fold pass. The totals' `bumped_at` is the time an
+event reached ClickHouse, so an event that lands late (a flush requeued while ClickHouse
+refused inserts) is folded on the next pass too. A heads read under the Postgres authority
+serves the row as it stands, `memory.get` and `memory.bulk_get` among them: their head
+statement reads the counter row, and no ClickHouse read of the totals follows it.
+`memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
+row's counters to the totals (`usage_counters.raised`) and do not lag.
 
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
@@ -248,10 +256,9 @@ Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`)
 that picks one head of a key or id among several copies joins the counters after the pick
 (`pg_memory._counted_pick`), so a read costs one primary-key lookup more per head it serves,
 whatever the row's size. A republished revision sends its row as committed, a cleared one
-the head's stored row, and the fold raises ClickHouse's counts again on its next pass, as
-for any `loom.memory` count below the totals (`usage_fold._derive_watermark`). The write
-paths' head reads take the counters, so a revision built from a head carries them into its
-row and into `loom.memory`, where ClickHouse's readers take them. The commit's lock, a
+the head's stored row; ClickHouse's readers raise its counts to the totals, as for any
+`loom.memory` row. The write paths' head reads take the counters, so a revision built from
+a head carries them into its row and into `loom.memory`. The commit's lock, a
 redaction, which rewrites the row in place, the restore reconcile's page of every head
 (`pg_memory.head_page`) and a republish take the row as stored. The fold never creates or
 raises a counter row for a memory with no live head. An erasure deletes a namespace's
@@ -801,7 +808,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
   same way and reads on past its stale rows, up to four for each hit still missing; the
-  rest is the next page's. Its total stays the parked list's.
+  rest is the next page's. Its total stays the parked list's. `memory.for_file` and
+  `memory.stack` (its pinned and recent-recall sections) drop a row the authority no
+  longer serves at the revision ClickHouse returned, with no refill, and count such rows
+  in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_newest_live`, which holds the live heads by key, then `updated_at` and
@@ -951,8 +961,10 @@ the highest flush position, which a strict HA manager does
 ([Postgres operations](../operations/postgres.md#self-hosted-postgres)). A manager that
 is not strict empties `synchronous_standby_names` when its standby drops; commits are
 then the primary's alone, as under `LOOM_PG_DURABILITY=local` with no standby named: a
-failover may lose acknowledged writes, ClickHouse may keep their rows, and the reconcile
-after a restore removes them.
+failover may lose acknowledged writes and ClickHouse keeps their rows. The reconcile
+after a restore removes none of them
+([backup and recovery](../operations/backup-and-recovery.md)); the paragraph on the
+reports under [Erasure](#erasure) says which reads still show them.
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its
@@ -1094,8 +1106,9 @@ so a delete ClickHouse has not published, or never will (a parked delivery), is 
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
 revision committed so far, at the same barrier as a search (503 `PROJECTION_BEHIND` past
 its wait), and then read it sequentially; a parked delivery is not waited for.
-`namespace.worklist` reads at the same barrier and fails the same way; after its
-per-kind limit it lists a row only while the row is its key's live head at the version
+`namespace.worklist` and `curator.status` read at the same barrier and fail the same
+way; after its per-kind limit the worklist lists a row only while the row is its key's
+live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
 leaves the list and stays in its kind's `total`. A call that waited at the barrier
 shares the read of a kind of entries only with calls that waited too, so two reads of
@@ -1108,7 +1121,21 @@ audit and validate also in `coverage`, which then is not `complete`. As a search
 the wait may publish another writer's lapsed deliveries. A finding cites a sampled row
 only while it is its key's live head at the version ClickHouse read, in the same
 redaction state, with the hash of the value `memory.get` serves there; a row rewritten,
-deleted or redacted since is not cited. A `memory.set` of a key with no live head, a
+deleted or redacted since is not cited.
+
+After a failover that lost acknowledged commits, ClickHouse holds revisions the
+authority no longer has, and `loom reconcile` removes none of them. A report then
+lists and cites only what the authority's head still shows: a lost proposal leaves the
+worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
+or a lost version number. Its counts may include a row ClickHouse kept (a kind's
+`total`, the audit's summary, the inventory's sections), and an audit finding's
+`samples`, which are the rows ClickHouse matched, can name the key of one. `memory.get`
+answers from the authority, and `memory.list` and `memory.inspect` return no row of a
+lost revision. `memory.search` drops a hit whose key has no live head; for a key the
+authority still holds, a hit and `memory.history` show ClickHouse's copy, the lost
+revision included. The reconcile changes none of these answers.
+
+A `memory.set` of a key with no live head, a
 copy of a head its writer read (`lifecycle.insert_versions_over_heads`: a tombstone, a
 status, a pin, a touch, the supersessions and cascades of any write), `memory.reject`,
 `memory.clear` and a period digest's row are done once committed, even when their
@@ -1754,12 +1781,14 @@ finds another migrating waits on the advisory lock for as long as that takes.
 ## Deployment profiles
 
 The Postgres connection is one DSN (`LOOM_PG_DSN`; a deployment of several
-[cells](cells.md) has one per cell) and the pool sizes (`LOOM_PG_POOL_MIN_SIZE`,
-`LOOM_PG_POOL_MAX_SIZE`). `max_connections` must cover every Loom process's pool and the
-connections Loom opens outside it, among them one for each document source lease held,
-which keeps its source lock there. Postgres 16 or newer, core features only; no
-extension is required. Every connection sets `synchronous_commit = on`. At boot Loom
-reads `synchronous_standby_names` and `pg_stat_replication`:
+[cells](cells.md) has one per cell), the pool sizes (`LOOM_PG_POOL_MIN_SIZE`,
+`LOOM_PG_POOL_MAX_SIZE`) and the caps on the sessions Loom opens outside the pool
+(`LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS`).
+`max_connections` must cover what every Loom process can open
+([connection budget](../operations/postgres.md#connection-budget)). Postgres 16 or
+newer, core features only; no extension is required. Every connection sets
+`synchronous_commit = on`. At boot Loom reads `synchronous_standby_names` and
+`pg_stat_replication`:
 
 | `LOOM_PG_DURABILITY`    | No synchronous standby configured | A standby configured, none attached |
 | ----------------------- | --------------------------------- | ----------------------------------- |

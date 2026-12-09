@@ -251,7 +251,10 @@ class PreconditionFailedError(LoomServerError):
     a request on a restricted namespace with no admin, which nobody could approve: ask
     again once the namespace has an admin. `knowledge.vector_search_set` answers it with
     `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
-    is the sentence `knowledge.vector_search_status` answers as `refusal`."""
+    is the sentence `knowledge.vector_search_status` answers as `refusal`.
+    `skill.decide` answers it for a publish of a skill revision whose evidence is gone
+    (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
+    contributor saves the revision again without those entries."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -443,6 +446,37 @@ class WrongCellError(LoomServerError):
         super().__init__(message, org=org, cell=cell)
 
 
+class OrgSuspendedError(LoomServerError):
+    """403 — the org a call acts in is not active in this cell's org registry: suspended,
+    or in a state this build does not know (docs/architecture/cells.md, "The org
+    registry"). The call wrote nothing; a platform admin can make the org active again.
+    Background work already queued for the org runs, except a crawl source's sync."""
+
+    code = "ORG_SUSPENDED"
+    status_code = 403
+
+    def __init__(self, org: str, state: str) -> None:
+        super().__init__(
+            f"org {org!r} is {state}, not active: this cell refuses calls in it",
+            org=org,
+            state=state,
+        )
+
+
+class OrgNotFoundError(LoomServerError):
+    """404 — the org a call acts in has no row in this cell's org registry, which is
+    required here (docs/architecture/cells.md, "The org registry"). Nothing was written."""
+
+    code = "ORG_NOT_FOUND"
+    status_code = 404
+
+    def __init__(self, org: str) -> None:
+        super().__init__(
+            f"this cell's org registry, which is required here, has no row for org {org!r}",
+            org=org,
+        )
+
+
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
     during the call (an update's or a rotate's probe, a sync request, a push
@@ -556,23 +590,26 @@ class GrantBusyError(LoomServerError):
 class OverloadedError(LoomServerError):
     """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
     credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory,
-    the document bucket's transfers or streams, an override's lock, the blacklist's regex
-    matchers, or a conversation delete or compaction stayed contended. The pool: every
-    pooled connection was busy past `ch_pool_wait_ms`, or no slot of the pool's share freed
-    within the statement's class deadline; ClickHouse's memory: a statement found the
-    server's or the ClickHouse user's memory, which every query shares, used up; the lock or
-    lease: a sibling held it past its wait; the matchers: the org's share of them stayed
-    busy, and the write is refused rather than stored unchecked; a conversation delete or
-    compaction: writes to the thread's embeddings kept landing; insights.query while its
-    replica's probe has no answer from ClickHouse; a document source a build without items
-    cannot read, while such a build may still serve; a source another write changed during
-    an update's or a rotate's probe; `knowledge.corrections.open` while a live replica lacks
-    the corrections table (`retry_after_s` 30) or while another open of the same inputs by
-    the same opener holds their claim, and a checkpoint, a close or a cancel of a correction
-    likewise; a service account's `memory.copy_rule.run` while a live replica lacks the copy
-    rule run table (`retry_after_s` 30), or while another run of the rule is writing. Safe
-    to resend on an idempotent op, or when it came before the handler ran;
-    `retry_after_s` is the wait."""
+    the process's Postgres pool or one of its classes of Postgres sessions, the document
+    bucket's transfers or streams, an override's lock, the blacklist's regex matchers, or a
+    conversation delete or compaction stayed contended. The ClickHouse pool: every pooled
+    connection was busy past `ch_pool_wait_ms`, or no slot of the pool's share freed within
+    the statement's class deadline; the Postgres pool or a session class
+    (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`): every connection or session stayed in
+    use past `pg_acquire_wait_ms`, or a background task's statement timeout; ClickHouse's
+    memory: a statement found the server's or the ClickHouse user's memory, which every
+    query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
+    the org's share of them stayed busy, and the write is refused rather than stored
+    unchecked; a conversation delete or compaction: writes to the thread's embeddings kept
+    landing; insights.query while its replica's probe has no answer from ClickHouse; a
+    document source a build without items cannot read, while such a build may still serve; a
+    source another write changed during an update's or a rotate's probe;
+    `knowledge.corrections.open` while a live replica lacks the corrections table
+    (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
+    their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
+    account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
+    (`retry_after_s` 30), or while another run of the rule is writing. Safe to resend on an
+    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -587,8 +624,9 @@ class OverrideBusyError(OverloadedError):
 
 
 class RateLimitedError(LoomServerError):
-    """429 — the caller is over one of its admission limits (the org's in-flight
-    requests); `retry_after_s` is the hint the SDK's retry layer honours."""
+    """429 — the caller is over one of its admission limits (for example the org's in-flight
+    requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's
+    retry layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429
@@ -704,6 +742,11 @@ class BackendTimeoutError(LoomServerError):
 # A read the server could not make now (down, past its deadline, out of connections):
 # answered 503/504 so a caller retries, never a refusal or an empty answer.
 BACKEND_NOT_NOW = (BackendUnavailableError, BackendTimeoutError, OverloadedError)
+
+# The org registry's refusals (docs/architecture/cells.md, "The org registry"): the
+# caller's, never retried. A path that turns them into its own answer names this tuple, so
+# a refusal added here reaches every such path.
+ORG_REFUSED = (OrgSuspendedError, OrgNotFoundError)
 
 
 class EmbedTimeoutError(LoomServerError):
@@ -832,9 +875,13 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, or its provider, model
-    price or credentials are missing. `detail.reason` names
-    the refusal; `/v1/health` reports a configured assistant that cannot answer."""
+    """The native assistant cannot answer: it is disabled, lacks a provider, model, model
+    price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the
+    inference gateway is required. With auth off it also refuses while the revocation
+    list or signing keyring its answer tokens are checked against is not fresh,
+    retryable since each clears once the process next reads its own table
+    (loom.revoked_tokens or loom.signing_keys) from ClickHouse. `detail.reason` names the
+    refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503

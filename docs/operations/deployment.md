@@ -97,8 +97,9 @@ switches an install back to the bundled container.
   a server Loom shares, a self-managed admin can keep both to Loom's own:
   `CREATE ROW POLICY loom_own ON system.query_log, system.processes USING user IN ('loom', 'loom_reader') TO loom`;
   ClickHouse Cloud does not allow row policies on system tables.
-- **Log retention.** A self-managed server keeps `system.query_log` and
-  `system.text_log` rows until you set a TTL on them ([log retention](#log-retention)).
+- **Log retention.** A self-managed server keeps the rows of `system.query_log`,
+  `system.text_log` and the other logs [log retention](#log-retention) names until you
+  set a TTL on them.
 - **Switching.** Run the install command again with `--clickhouse` (the table above) to
   move an install to your own server; Loom starts on an empty `loom` database there. The
   bundled container keeps running on its old volume until you stop it (the installer
@@ -151,7 +152,7 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                              |
 | `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.            |
 | `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                         |
-| `system_logs.xml`                       | `system.query_log` and `system.text_log` keep 30 days of rows ([log retention](#log-retention)).                        |
+| `system_logs.xml`                       | The system logs that [log retention](#log-retention) names keep 30 days; `text_log` from Information up.                |
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
@@ -652,36 +653,81 @@ oldest release Loom runs on.
 ClickHouse records each statement in `system.query_log` and its server log in
 `system.text_log`. A refused statement's error can quote the value it failed on, such as
 a memory key, a title or a user id, and [erasure](../features/memory/retention-and-erasure.md)
-reaches neither log. ClickHouse's default configuration keeps both logs' rows with no TTL.
+reaches neither log. ClickHouse's default configuration keeps both logs' rows with no TTL,
+as it does for these logs, which grow while the server runs: `system.query_views_log`
+takes a row for each materialized view an insert feeds, `system.query_metric_log` rows
+for a long statement, and `system.trace_log`, `system.part_log`, `system.metric_log`,
+`system.asynchronous_metric_log` and `system.error_log` grow by the second or by the
+part. `system.text_log` takes every level the server logs: at the default trace level
+nearly every row is Trace or Debug, several for each statement.
 
-The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each, from
-`deploy/clickhouse-config/system_logs.xml`. On a self-managed server, put the same file
-in `/etc/clickhouse-server/config.d/` and restart the server:
+The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each of these
+logs, and `system.text_log` from Information up, from
+`deploy/clickhouse-config/system_logs.xml`. The server's log file still keeps every
+level, and `send_logs_level = 'trace'` returns one statement's lines to the client.
+ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls the dev
+ClickHouse, but an installer upgrade that keeps the ClickHouse image does not restart it:
+after one that changes the file, run
+`docker compose --project-directory ~/.loom restart clickhouse`. On a self-managed
+server, put the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
 ```xml
 <clickhouse>
     <query_log>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </query_log>
+    <query_views_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </query_views_log>
+    <query_metric_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </query_metric_log>
     <text_log>
+        <level>information</level>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </text_log>
+    <trace_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </trace_log>
+    <part_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </part_log>
+    <metric_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </metric_log>
+    <asynchronous_metric_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </asynchronous_metric_log>
+    <error_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </error_log>
 </clickhouse>
 ```
 
-A `<text_log>` element turns `system.text_log` on, at trace level, on a server whose
-configuration had it off; keep only the `<query_log>` block there.
+Each block turns its log on, on a server whose configuration had that log off; keep only
+the blocks of the logs the server writes. A server whose configuration gives a log an
+`<engine>` does not start with a `<ttl>` for it: drop the `<ttl>` from that log's block
+and put the TTL in the engine.
 
 When a log's definition changes, ClickHouse renames the existing table on the next start
-to the first free name of `query_log_0`, `query_log_1` and so on (`text_log_0` for the
-server log), keeps it with its rows and its old TTL, and creates the log again. A server
-that ran with no TTL keeps those rows in `query_log_0` and `text_log_0` until you drop
-them. Read what you need from the old tables, then drop them:
+to the first free name of `<log>_0`, `<log>_1` and so on, keeps it with its rows and its
+old TTL, and creates the log again. A TTL is part of the definition, and so are the
+columns a ClickHouse release can change; a `<level>` is not. The first start with this
+file renames each log whose TTL it adds or changes, and a server that ran with no TTL
+keeps those rows until you drop them. List the renamed tables, their size and the
+statement that drops each:
 
 ```sql
-DROP TABLE IF EXISTS system.query_log_0;
-DROP TABLE IF EXISTS system.text_log_0;
+SELECT name, formatReadableDecimalSize(total_bytes) AS size,
+       concat('DROP TABLE system.', name) AS drop_statement
+FROM system.tables
+WHERE database = 'system' AND match(name, '_log_[0-9]+$')
+ORDER BY name;
 ```
+
+Read what you need from a table, then run its statement. ClickHouse refuses to drop a
+table larger than `max_table_size_to_drop` (50 GB by default): end that table's
+statement with `SETTINGS max_table_size_to_drop = 0`.
 
 ## Providers
 
@@ -1253,11 +1299,20 @@ loaded, configuration drift, warm-up) or draining. In production, put the replic
 behind a balancer that probes `/v1/health/ready`: a Kubernetes readiness probe, HAProxy,
 Envoy, a cloud load balancer's target group or nginx Plus.
 
-| Probe     | Path               | Configure                                                                                         |
-| --------- | ------------------ | ------------------------------------------------------------------------------------------------- |
-| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                      |
-| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas. |
-| Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`.      |
+| Probe     | Path               | Configure                                                                                                                                                               |
+| --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                                                                                            |
+| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas.                                                                       |
+| Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. It checks ClickHouse and the migrations ledger only until they first pass. |
+
+A replica that passed its startup checks stays in rotation through a ClickHouse outage,
+and its requests answer the retryable 503 `BACKEND_UNAVAILABLE` with `Retry-After`. With
+auth required, that lasts until the revocation snapshot or the signing keyring is older
+than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s); then every replica is unready. When
+one replica alone answers `BACKEND_UNAVAILABLE` (its share of `loom.requests` by
+`service.instance.id`), its own path to ClickHouse fails: its node, resolver or network.
+Readiness does not remove it and liveness does not restart it: cordon the node or delete
+the pod.
 
 Kubernetes (the container's probes; the [Helm chart](./kubernetes.md) sets them):
 

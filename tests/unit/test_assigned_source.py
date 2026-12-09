@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import itertools
 import re
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
@@ -716,7 +717,9 @@ def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:
         decode_assigned_source(rewritten)
     # It stays a worker row, so no native path takes it up either.
     assert domain.is_worker_source(rewritten) and not domain.served(rewritten)
-    rule = domain.access_rule(rewritten, auth_on=True, mirrors_on=True)
+    rule = domain.access_rule(
+        rewritten, auth_on=True, mirrors_on=True, team_reads_on=True, copies_on=True
+    )
     assert rule.reader_policy == domain.POLICY_NOT_STATED
 
 
@@ -791,10 +794,16 @@ def test_an_assigned_source_states_its_access_rule(
         config=_config(selection=selection),
         items=items,
     )
-    for auth_on in (True, False):
-        for mirrors_on in (True, False):
-            rule = domain.access_rule(row, auth_on=auth_on, mirrors_on=mirrors_on)
-            assert rule == domain.AccessRule(domain.POLICY_COLLECTION_WIDE, stores_copy=True)
+    # No switch changes it: sign-in, mirrored sources, worker team reads, worker copies.
+    for auth_on, mirrors_on, team_reads_on, copies_on in itertools.product((True, False), repeat=4):
+        rule = domain.access_rule(
+            row,
+            auth_on=auth_on,
+            mirrors_on=mirrors_on,
+            team_reads_on=team_reads_on,
+            copies_on=copies_on,
+        )
+        assert rule == domain.AccessRule(domain.POLICY_COLLECTION_WIDE, stores_copy=True)
     # As list and inspect answer it: the rule follows the registration they decoded.
     shown, decoded = source_ops._assignment(row)
     assert shown["items"] == [{"id": "space-1"}] and decoded == selection

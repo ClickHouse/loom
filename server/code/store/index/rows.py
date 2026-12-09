@@ -13,7 +13,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from server.code.domain.pr_lexemes import linked_issues, pr_lexemes
-from server.core.ch_writes import MAX_PARTITIONS_PER_INSERT, partition_blocks
 from server.core.datetimes import naive_utc_now as _now
 
 # ---------------------------------------------------------------------------
@@ -453,16 +452,6 @@ def _mirror_row(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
     if "created_at" in cols and row.get("created_at") is None:
         row["created_at"] = _now()
     return row
-
-
-def namespace_blocks(
-    rows: list[dict[str, Any]], cap: int = MAX_PARTITIONS_PER_INSERT
-) -> list[list[dict[str, Any]]]:
-    """`rows` as one block, or — when they span more than `cap` namespaces —
-    blocks of at most `cap` namespaces each (every writer currently inserts one
-    namespace, or one per configured repository, so this is a guard). loom.code_chunks is
-    PARTITION BY (org, namespace)."""
-    return partition_blocks(rows, lambda r: str(r.get("namespace") or ""), cap)
 
 
 def pr_history_row(

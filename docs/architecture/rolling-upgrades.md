@@ -41,7 +41,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    brings it back there. A move N makes builds the row with every column; its chunks and
    table rows are copied with `SELECT *` and keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
-     every 2 s in the background and then re-reads the column lists.
+     in the background each time it renews its acknowledgement (every 7.5 s, below),
+     and then re-reads the column lists.
    - A write that took the lists before the `ALTER` would still drop the column. So
      each process acknowledges the lists it carries by in `loom.carry_acks` (a
      fingerprint per carried table), once no write that took older lists is in flight,
@@ -247,9 +248,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 stops serving, re-verify the erasures completed since the rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
     one's scope, the rows of those two tables whose memory has no live row and no row
-    written since the saga's census (orphan row links). Of the saga's steps it runs one
-    again, `read_receipts.delete`, bounded to the receipts that landed after the saga's
-    census ([read receipts](read-receipts.md#erasure)), and it touches nothing else:
+    written since the saga's census (orphan row links). Of the saga's steps it runs two
+    again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
+    census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
+    bounded to the versions stamped before that census (rule 158). It touches nothing
+    else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
@@ -1124,7 +1127,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     memory is folded again only at its next event. N counts the compensations, writes the
     base back and keeps as the last activity the later of the last recall, the newest credit
     that still counts, and the memory's own last write. N saves its watermark as the fold's
-    cursor at the end of every complete pass that pending mutations did not skip, so an N
+    cursor at the end of every complete pass, so an N
     leader that starts cold folds what the last one had not reached; an N-1 leader reads
     that cursor as a partial scan's and resumes from it too, and N reads the reset an N-1
     pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
@@ -2606,24 +2609,45 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
      and the mixed-version gate does not check this rule.
-142. **The usage fold's counter rows** (`loom.memory_usage_counters`, Postgres migration
-     `020_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
-     memory's `evidence_count`, `recall_count` and `last_recalled_at` in that table and
-     leaves the head's row alone; N-1's fold still merges them into the row. N's head reads
-     serve the greater of the two, so N loses nothing either fold raised. N-1's head reads
-     see the row alone: while an N replica leads the fold, a count it raised is missing from
-     an N-1 head read and from a revision N-1 builds from that head; N's reads of that head
-     still serve it. Delivered, that revision's `loom.memory` row holds the lower counts at
-     a newer version, and `memory.list`'s score order and the auto-promote gate read them
-     until the fold's next pass, which finds the lower counts against the usage totals and
-     raises them again. `memory.get`, `memory.list` and `memory.bulk_get` on either build
-     lay ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
-     its row last held until N-1's fold next folds the memory, at its next usage event. An
-     N-1 erasure leaves the scope's counter rows, which hold no content. N's sweep of their
-     ids' deletion evidence removes them; once N-1 has swept that evidence, they stay until
-     N erases the namespace, and a snapshot restore that brings one of those ids back serves
-     its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
-     and the mixed-version gate does not check this rule.
+142. **The usage counters are read beside the row** (`loom.memory_usage_counters`, Postgres
+     migration `020_memory_usage_counters.sql`, and `server/core/usage_counters.py`): N's
+     fold writes no `loom.memory` row and no Postgres head. Under the Postgres authority it
+     raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in that
+     table, and every ClickHouse read of the counters on N serves the greater of the row's
+     and those `memory_usage_totals` sums. N-1's fold still raises the counters in the
+     `loom.memory` row with a lightweight `UPDATE` and merges them into the Postgres head,
+     and N-1's reads see the row alone. While an N replica leads the fold, a count it raised
+     is missing from N-1's reads, from a revision N-1 builds from that head, and from
+     `memory.list`'s score order and the auto-promote gate on N-1; N's reads of the same
+     rows still serve it. `memory.list` and `memory.outcome` on N take the greater of the
+     head's counts and the totals too, as `memory.get` and `memory.bulk_get` do under the
+     ClickHouse authority; under the Postgres authority `memory.get` and `memory.bulk_get`
+     serve the head with its counter row, one fold pass behind the totals. On N-1 the four
+     serve the totals' sums where those are not zero, one evidence fewer than N for a memory
+     with evidence events. A row N-1's fold raised keeps those counts as the floor N serves:
+     a retraction on N lowers the totals but not the row, so `memory.get` and
+     `memory.outcome` on N serve no less than the row's count, and under the Postgres
+     authority each revision built from a head carries the head's folded counts into its
+     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
+     only raise counts N already serves, and both builds read the same cursor in
+     `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
+     their totals and raise them again. N's fold also copies the totals it folds into the
+     memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
+     which N's `memory.list` by score and stack read for their order; a row N-1's fold
+     writes there names no memory, so N orders that memory by its `loom.memory` row, which
+     N-1's fold raised. The same migration stamps the totals' `bumped_at` with the time an
+     event arrived: N-1's fold takes that as a memory's last activity, seconds after the
+     event's own time and later for an event that lands late, where N's takes the event's
+     time. The authority mover still lets N-1's counter `UPDATE` through without passing
+     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
+     has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
+     settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the
+     scope's counter rows, which hold no content. N's sweep of their ids' deletion evidence
+     removes them; once N-1 has swept that evidence, they stay until N erases the namespace,
+     and a snapshot restore that brings one of those ids back serves its old counts until
+     then. `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py`
+     and `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
      whoami lists, beside `roles` as minted, the flat roles the checks count, where a
@@ -2877,7 +2901,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      replicas of one build, and a refusal writes nothing: a client previews and applies
      against one build, or sends the call again until a replica of its own build
      answers. A preview N-1 serves carries no `version_text`; the Python SDK's
-     `MemoryClient.rows_of`, `loom memory apply --apply` and the dashboard's **Expire by
+     `MemoryClient.rows_of`, `loom memory apply --out` and the dashboard's **Expire by
      filter** build no rows from it and write nothing. N stores the answer of an
      enforcing call under its idempotency key and N-1 does not read it: a repeat that
      reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
@@ -2885,6 +2909,71 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py` and
      `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
      check this rule.
+
+156. **The ids a consolidation run records** (`source_memory_ids`, `output_memory_id` and
+     a server-written `ran_at` on `loom.consolidation_runs`; no migration, the columns
+     exist): N-1 writes a run row with no ids and the column's own time, and reads the
+     columns only to answer `consolidations.list`, which answers the ids N wrote. N's
+     reader of merged ids (`live_or_merged` in `server/memory/app/id_liveness.py`) follows
+     a tombstoned memory only through a `written` row that names its id at the
+     tombstone's second, so a memory N-1 merged reads as gone on N and never as
+     existing. A rollback needs no step: N-1 ignores the ids N stored.
+     `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
+     followed, and the mixed-version gate does not check this rule.
+
+157. **The evidence a skill revision names** (the key `evidence` of `origin` on a `save`
+     row of `loom.skills`; no migration, no column): N-1 does not read the `evidence`
+     field of `skill.save`. The key is no close match of a field of that save, so N-1
+     serves the call, stores no evidence and names the field in `ignored_args`;
+     `loom skill save` then says the evidence was not recorded and exits 1. N-1 does not
+     publish a revision N saved with evidence: its `origin` holds a key N-1 does not
+     know, which N-1 answers with 409 "saved by a newer build; retry", and a retry
+     reaches N, which reads the rows the revision names. N-1 rejects, archives, reads and
+     deletes such a revision as any other. N-1 answers files equal to the latest
+     revision's as unchanged, so a save that only drops or changes evidence writes
+     nothing there: during the rollout a retry reaches N, and after a rollback such a
+     revision is replaced only by a save with other files. A rollback needs no step: the
+     revisions stay, and N-1 publishes none of them.
+     `tests/unit/test_skill_evidence.py` checks that the key is no close match and
+     `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
+     the mixed-version gate does not check this rule.
+
+158. **The history of shared copies** (`loom.shared_versions`, filled by
+     `shared_versions_mv`, migration `167_shared_versions.sql`): the view copies every
+     row inserted into `loom.shared`, whichever build inserts it, so a promote or a
+     demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
+     does not pin `deduplicate_blocks_in_dependent_materialized_views`; the history is
+     sorted by `(org, namespace, memory_key, version)`, so a block N-1 sends twice
+     leaves one row there. N-1 answers a search at a past time with no shared copy, as
+     before. N-1 does not know the table: an erasure N-1 runs retires the copies in
+     `loom.shared` and leaves their history rows, and a `memory.redact` N-1 serves
+     scrubs `loom.shared` alone. N hides part of what is left: a copy whose current row
+     an erasure retired or deleted in place is served at no time, and N's erasure fence
+     hides every shared copy of the namespace while the erasure runs. N does not hide
+     the rest: a version N-1 redacted keeps its text in the history and a search at a
+     past record time on N returns it, and an erased version of a key that another
+     source promoted again is a hit on N, its text withheld only when the erasure's
+     refusal matches it. Both last until N removes the rows, so as soon as the roll ends
+     run `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
+     counts, for each erasure completed since, the history rows of its scope stamped
+     before its census and deletes them with the erasure's `shared_versions.delete`
+     step, and repeat each `memory.redact` of a promoted version that N-1 served during
+     the roll. After a rollback the view keeps filling the table and nothing reads it.
+     `tests/integration/test_past_time_shared.py` checks that an insert with none of N's
+     settings fills the history once and that the command counts and deletes the rows an
+     erasure without the step left; the mixed-version gate checks that a promote by each
+     build and a demote by N-1 are in the history (`shared_history_across`).
+159. **The receipt of a document read under a read scope that does not resolve** (rows
+     of `loom.read_receipts`, no migration, no column): `knowledge.search` and
+     `knowledge.get` take no user and no session, so a token narrowed to a session, or
+     to a user with no pin, is served a read whose scope did not resolve. N files its
+     receipt under the token's subject with user and session `-`
+     ([read receipts](read-receipts.md#a-read-scope-that-does-not-resolve)). N-1 serves
+     the read, writes no receipt and logs each such answer. While both serve, such a
+     read has a receipt or none by the replica that answered it, and a missing receipt
+     means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
+     holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
+     checks N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
@@ -2912,6 +3001,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a promote by each build, and a demote by the base build, are in the history of shared
+  copies: after each, this build states where that history starts and lists no gap of
+  the shared copies with a count (`shared_history_across`, rule 158);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second

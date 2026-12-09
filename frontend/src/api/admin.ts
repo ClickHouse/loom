@@ -512,6 +512,10 @@ export interface AdminUsersResult {
   total_pending_elevations: number;
   total_active_last_7d: number;
   platform_admins_configured: string[];
+  /** Pass as `cursor` for the next page; null on the last. */
+  next_cursor?: string | null;
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 /** Org-wide user list (platform admin only; the op refuses non-admin
@@ -522,6 +526,7 @@ export async function adminListUsers(
     namespace?: string;
     include_service_accounts?: boolean;
     limit?: number;
+    cursor?: string;
   },
   opts: RequestOpts = {},
 ): Promise<AdminUsersResult> {
@@ -532,6 +537,7 @@ export async function adminListUsers(
       namespace: id.namespace,
       include_service_accounts: id.include_service_accounts ?? false,
       limit: id.limit ?? 200,
+      cursor: id.cursor,
     },
     opts.signal,
   );
@@ -621,6 +627,21 @@ export interface ErasureStatus {
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
+  /** For a user erasure: the organization's sources in collections no one can read now
+   *  (its present state, no part of the receipt). `null` could not be read; absent from a
+   *  server a release behind. */
+  sources_without_reader?: SourceWithoutReader[] | null;
+  /** The list above is cut: more sources exist than it names. */
+  sources_without_reader_truncated?: boolean;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */
+export interface SourceWithoutReader {
+  /** The collection that holds the source. */
+  namespace: string;
+  name: string;
+  /** As `knowledge.source.list` answers it. */
+  kind: string;
 }
 
 export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}): Promise<ErasureStatus> {

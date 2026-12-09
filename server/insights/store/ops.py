@@ -1,6 +1,6 @@
 """The ops plane's statements: the deployment self-checks' reads of
-`system.parts` / `system.part_log`, the pending embedding stubs, and the op mix
-over `agent_events`."""
+`system.parts` / `system.part_log`, the pending embedding stubs, the op mix
+over `agent_events`, and ops.incidents' ClickHouse ping."""
 
 from __future__ import annotations
 
@@ -12,6 +12,13 @@ from server.observability.store.event_reads import MASKED_EVENTS
 # not a setting: the op whose own polls a request share must not count, since a client
 # polling it through an outage would dilute the failures it asks about
 INCIDENTS_OP = "ops.incidents"
+
+
+async def ping(*, ch: _CHClient | None = None) -> bool:
+    """Whether ClickHouse answers `SELECT 1`."""
+    ch = ch or _default_client()
+    row = await ch.query_one("SELECT 1 AS one")
+    return bool(row and row.get("one") == 1)
 
 
 async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:

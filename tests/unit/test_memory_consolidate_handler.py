@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -35,11 +37,15 @@ from server.memory.store import (
     MemoryRow,
     pg_memory,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import heads_from
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 _T0 = datetime(2024, 1, 1, 12, 0, 0)
+# the rows of `_two_row_cluster`
+_FOOD_ID = "22222222-2222-2222-2222-222222222222"
+_NAME_ID = "11111111-1111-1111-1111-111111111111"
 
 
 def _cand(key: str, mid: str, *, age_days: int, emb: list[float], **over: Any) -> dict[str, Any]:
@@ -312,6 +318,9 @@ async def test_the_candidate_read_binds_the_definition_type(
     await handle_memory_consolidate(_input())
     sql, params = ch.reads[0]
     assert "m.memory_type != {definition:String}" in sql and params["definition"] == DEFINITION
+    # every parameter the statement names is bound: ClickHouse refuses the read otherwise
+    assert set(re.findall(r"\{(\w+):", sql)) == set(params)
+    assert params["sent"] == ["_none_", "_parse_failed_"]  # the entity extractor's marks
 
 
 # ----------------------------------------------------------------------
@@ -747,7 +756,9 @@ async def test_lossy_merge_is_refused_and_sources_stay(
     assert out.clusters_failed == 1 and out.clusters_refused_lossy == 1
     assert not [t for t, _ in ch.inserts if t in ("loom.memory", "loom.memory_embeddings")]
     runs = [r for t, rs in ch.inserts if t == "loom.consolidation_runs" for r in rs]
-    assert len(runs) == 1 and runs[0]["status"] == "refused_lossy"
+    # a refusal is a `failed` run: the ledger's column lists no status of its own for it
+    assert len(runs) == 1 and runs[0]["status"] == "failed"
+    assert runs[0]["failure_reason"].startswith("merge lost distinguishing values: ")
     # what was lost, by kind and count: the sources' values never reach the run table
     assert "dates: 1" in runs[0]["failure_reason"] and "quantities: 1" in runs[0]["failure_reason"]
     assert "300" not in runs[0]["failure_reason"] and "march" not in runs[0]["failure_reason"]
@@ -773,6 +784,33 @@ async def test_lossy_merge_is_refused_and_sources_stay(
     )
     out2 = await handle_memory_consolidate(_input())
     assert out2.clusters_refused_lossy == 0 and len(out2.consolidated) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_merge_guard_refuses_a_cluster_a_shared_entity_alone_formed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rows at a cosine of 0.88, under the 0.92 that clusters with no shared entity,
+    are one cluster through the entity both carry. Fails when such a cluster is merged
+    without the guard: the summary below drops a date and a quantity."""
+    rows = _two_row_cluster()
+    rows[0]["value"] = "Bowie eats Acana kibble, 300 g a day."
+    rows[1]["value"] = "The dog adopted on 3 March 2023 is named Bowie."
+    rows[1]["embedding"] = [0.88, 0.475, 0.0, 0.0]
+    assert 0.85 <= consolidate._cos(rows[0]["embedding"], rows[1]["embedding"]) < 0.92
+    ch = _CH(rows)
+    answer = json.dumps({"canonical_key": "dog", "canonical_value": "Bowie eats kibble."})
+    _wire(monkeypatch, ch, _LLM(answer), guard=True)
+    out = await handle_memory_consolidate(_input())
+    assert (out.clusters_found, out.clusters_refused_lossy, out.consolidated) == (1, 1, [])
+    assert _memory_rows(ch) == []
+    # without the shared entity the two rows are no cluster, and no model is asked
+    apart = _two_row_cluster()
+    apart[1].update(embedding=[0.88, 0.475, 0.0, 0.0], entities=["acana"])
+    ch = _CH(apart)
+    _wire(monkeypatch, ch, _LLM(answer), guard=True)
+    out = await handle_memory_consolidate(_input())
+    assert (out.examined, out.clusters_found) == (2, 0)
 
 
 @pytest.mark.asyncio
@@ -1110,7 +1148,9 @@ async def _retire(
     retired = await consolidate._retire_merged(
         _CH([]), _input(), cluster, canonical_key=canonical_key, now_naive=_T0
     )
-    assert retired == (contended < settings.pg_admission_rounds and not held)
+    assert retired.complete == (contended < settings.pg_admission_rounds and not held)
+    if contended >= settings.pg_admission_rounds:
+        assert retired.ids == []  # no round wrote
     return batches
 
 
@@ -1211,7 +1251,7 @@ async def test_merged_rows_left_live_are_recorded_beside_a_written_summary(
     dropped: list[tuple[str, str, int]] = []
 
     async def _written(*_a, **_k):
-        return {"memory_key": "dog_food", "memory_type": "semantic"}
+        return {"memory_key": "dog_food", "memory_type": "semantic", "memory_id": _FOOD_ID}
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     monkeypatch.setattr(
@@ -1422,11 +1462,11 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
     kept: list[str] = []
 
     async def _written(*_a, **_k):
-        return {"memory_key": "dog_food", "memory_type": "semantic"}
+        return {"memory_key": "dog_food", "memory_type": "semantic", "memory_id": _FOOD_ID}
 
     async def _retire(*_a, canonical_key, **_k):
         kept.append(canonical_key)
-        return True
+        return consolidate._Retired([], True)
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     monkeypatch.setattr(consolidate, "_retire_merged", _retire)
@@ -1690,3 +1730,230 @@ async def test_a_refused_canonical_key_is_counted_and_the_pass_goes_on(
     reason = "checks_required: a required regression suite covers the summary's key"
     assert (failed["failure_reason"], failed["tokens_in"]) == (reason, 11)
     assert consolidate._shown_failure(reason) == reason
+
+
+# ----------------------------------------------------------------------
+# What a run records: the ids it tombstoned, the summary's id, the tombstone time
+# ----------------------------------------------------------------------
+
+
+def _runs(ch: _CH) -> list[dict[str, Any]]:
+    return [r for t, rows in ch.inserts if t == "loom.consolidation_runs" for r in rows]
+
+
+def _memory_rows(ch: _CH) -> list[dict[str, Any]]:
+    return [r for t, rows in ch.inserts if t == "loom.memory" for r in rows]
+
+
+async def _no_emb_tomb(*_a: Any, **_k: Any) -> int:
+    """The stub answers every read with the cluster rows, so the search rows stay out."""
+    return 0
+
+
+async def _merge(monkeypatch: pytest.MonkeyPatch, canonical_key: str) -> _CH:
+    """A consolidation of the two-row cluster through the handler, the summary written
+    at `canonical_key`."""
+    ch = _CH(_two_row_cluster())
+    _wire(
+        monkeypatch,
+        ch,
+        _LLM(json.dumps({"canonical_key": canonical_key, "canonical_value": "Bowie eats Acana."})),
+    )
+    monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_emb_tomb)
+    await handle_memory_consolidate(_input())
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_consolidation_records_the_ids_it_tombstoned_and_the_output_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that names no row, or rows other than the ones it tombstoned, leaves a
+    merged memory looking deleted (or a deleted one looking merged)."""
+    ch = await _merge(monkeypatch, "dog")
+    [run] = _runs(ch)
+    tombstoned = [r["memory_id"] for r in _memory_rows(ch) if r["tombstoned_at"] is not None]
+    [summary] = [r for r in _memory_rows(ch) if r["tombstoned_at"] is None]
+    assert sorted(run["source_memory_ids"]) == sorted(tombstoned) == [_NAME_ID, _FOOD_ID]
+    assert run["output_memory_id"] == summary["memory_id"]
+    assert run["output_memory_id"] not in run["source_memory_ids"]
+
+
+@pytest.mark.asyncio
+async def test_the_kept_row_is_not_recorded_as_a_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The summary takes a member's key: that member keeps its id, is the output, and was
+    not tombstoned, so naming it a source would follow it to itself."""
+    ch = await _merge(monkeypatch, "dog_food")
+    [run] = _runs(ch)
+    assert run["source_memory_ids"] == [_NAME_ID]
+    assert run["output_memory_id"] == _FOOD_ID
+
+
+async def _retired_run(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    held: frozenset[str] = frozenset(),
+    gone: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """The run row of a two-row merge into a key of the summary's own, the `held` ids
+    changed since the read and the `gone` ones deleted before the retire."""
+    ch = _CH(_two_row_cluster())
+    _wire(monkeypatch, ch, _LLM(json.dumps({"canonical_key": "dog", "canonical_value": "v"})))
+    summary_id = "99999999-9999-9999-9999-999999999999"
+
+    async def _written(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"memory_key": "dog", "memory_type": "semantic", "memory_id": summary_id}
+
+    monkeypatch.setattr(consolidate, "_write_canonical", _written)
+    _patch_retire(monkeypatch, held=held, gone=gone)
+    await handle_memory_consolidate(_input())
+    [run] = _runs(ch)
+    assert (run["status"], run["output_memory_id"]) == ("written", summary_id)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_a_row_left_live_is_not_recorded_as_merged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A member changed since the read stays live: recorded as a source, its later delete
+    would read as this run's merge."""
+    run = await _retired_run(monkeypatch, held=frozenset({_NAME_ID}))
+    assert run["source_memory_ids"] == [_FOOD_ID]
+    assert "left live" in run["failure_reason"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_deleted_before_the_run_is_not_recorded_as_merged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member its writer deleted before the retire reached it was not merged by the
+    run: its tombstone is the writer's."""
+    run = await _retired_run(monkeypatch, gone=frozenset({_NAME_ID}))
+    assert run["source_memory_ids"] == [_FOOD_ID]
+    assert run["failure_reason"] == ""
+
+
+async def _unmerged_run(monkeypatch: pytest.MonkeyPatch, *, lossy: bool) -> _CH:
+    """A consolidation of one cluster the model does not merge: its answer drops a date
+    and a quantity (`lossy`), or is no JSON."""
+    rows = _two_row_cluster()
+    rows[0]["value"] = "Bowie eats Acana kibble, 300 g a day."
+    rows[1]["value"] = "The dog adopted on 3 March 2023 is named Bowie."
+    ch = _CH(rows)
+    answer = json.dumps({"canonical_key": "dog", "canonical_value": "Bowie eats kibble."})
+    _wire(monkeypatch, ch, _LLM(answer if lossy else "Sorry, I cannot merge these."), guard=lossy)
+    await handle_memory_consolidate(_input())
+    return ch
+
+
+_UNMERGED = pytest.mark.parametrize("lossy", [False, True], ids=["unparseable", "lossy"])
+
+
+@_UNMERGED
+@pytest.mark.asyncio
+async def test_a_run_that_wrote_nothing_records_no_ids(
+    monkeypatch: pytest.MonkeyPatch, lossy: bool
+) -> None:
+    """No summary, so no row was tombstoned and no id is recorded."""
+    ch = await _unmerged_run(monkeypatch, lossy=lossy)
+    [run] = _runs(ch)
+    assert run["status"] == "failed"
+    assert (run["source_memory_ids"], run["output_memory_id"]) == ([], None)
+    assert _memory_rows(ch) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@_UNMERGED
+@pytest.mark.asyncio
+async def test_an_unmerged_run_fits_the_ledger_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lossy: bool
+) -> None:
+    """The run row of a failed or refused merge, inserted into `loom.consolidation_runs`
+    as schema.sql defines it. Fails when the row carries a status the column's Enum8
+    does not list: ClickHouse refuses the insert and the run is recorded nowhere."""
+    [run] = _runs(await _unmerged_run(monkeypatch, lossy=lossy))
+    ledger = KeptCH(tmp_path, ddl("consolidation_runs"))
+    await ledger.insert("loom.consolidation_runs", [run])
+    [stored] = await ledger.query_all(
+        "SELECT CAST(status AS String) AS status, failure_reason, source_memory_keys, "
+        "cluster_size FROM loom.consolidation_runs"
+    )
+    assert stored == {
+        "status": "failed",
+        "failure_reason": run["failure_reason"],
+        "source_memory_keys": run["source_memory_keys"],
+        "cluster_size": 2,
+    }
+    assert stored["failure_reason"].startswith("merge lost distinguishing values: ") == lossy
+
+
+@pytest.mark.asyncio
+async def test_ran_at_is_the_tombstone_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader follows a tombstone to the run that names its id at the tombstone's
+    second: a run row stamped at its insert, or a failed row of the call at another time,
+    breaks the equality."""
+    from server.core.datetimes import to_naive_utc_second
+
+    ch = _CH(_dog_and_cat_rows())
+    _wire(monkeypatch, ch, _PerCluster())
+    written = consolidate._write_canonical
+
+    async def _dog_only(ch_: Any, input: Any, embedder: Any, cluster: Any, **kw: Any) -> Any:
+        if kw["canonical_key"] == "cat":
+            raise consolidate._KeyTaken("cat")
+        return await written(ch_, input, embedder, cluster, **kw)
+
+    monkeypatch.setattr(consolidate, "_write_canonical", _dog_only)
+    monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_emb_tomb)
+    await handle_memory_consolidate(_input())
+    runs = {r["status"]: r for r in _runs(ch)}
+    assert set(runs) == {"written", "failed"}
+    stamps = {r["tombstoned_at"] for r in _memory_rows(ch) if r["tombstoned_at"] is not None}
+    assert len(stamps) == 1
+    at = to_naive_utc_second(stamps.pop())
+    assert runs["written"]["ran_at"] == at
+    assert runs["failed"]["ran_at"] == at
+
+
+@pytest.mark.asyncio
+async def test_a_cluster_at_the_size_cap_records_every_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The most rows a call reads, merged into a member's key: every other row is a source."""
+    import uuid
+
+    rows = [
+        _cand(f"k{i}", str(uuid.UUID(int=i + 1)), age_days=i % 30, emb=[1.0, 0.0, 0.0, 0.0])
+        for i in range(1000)
+    ]
+    ch = _CH(rows)
+    _wire(monkeypatch, ch, _LLM(json.dumps({"canonical_key": "k0", "canonical_value": "v"})))
+    kept = rows[0]["memory_id"]
+
+    async def _written(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"memory_key": "k0", "memory_type": "semantic", "memory_id": kept}
+
+    monkeypatch.setattr(consolidate, "_write_canonical", _written)
+    _patch_retire(monkeypatch)
+    out = await handle_memory_consolidate(_input(limit=1000))
+    assert out.clusters_found == 1
+    [run] = _runs(ch)
+    assert len(run["source_memory_ids"]) == len(set(run["source_memory_ids"])) == 999
+    assert set(run["source_memory_ids"]) == {r["memory_id"] for r in rows} - {kept}
+    assert run["output_memory_id"] == kept
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ledger_insert_leaves_the_consolidation_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger is a record of the merge, not a step of it: a lost row loses the
+    lineage, and the summary and the tombstones stand."""
+    ch = _CH(_two_row_cluster(), fail_runs_insert=True)
+    _wire(
+        monkeypatch,
+        ch,
+        _LLM(json.dumps({"canonical_key": "dog", "canonical_value": "Bowie eats Acana kibble."})),
+    )
+    monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_emb_tomb)
+    out = await handle_memory_consolidate(_input())
+    assert (out.clusters_failed, len(out.consolidated)) == (0, 1)
+    assert _runs(ch) == []
+    assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
