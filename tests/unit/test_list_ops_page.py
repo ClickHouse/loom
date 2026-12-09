@@ -183,12 +183,13 @@ async def test_list_invites_hands_a_cursor_bound_to_the_namespace(
 _SAGAS = (
     ddl("erasure_requests"),
     ddl("erasure_reversals"),
-    # Two sagas in one second, so the id breaks the tie; one in another org.
+    # Two sagas in one second, so the id breaks the tie; one in another org. b's id sorts
+    # after a's as a UUID and before it as text, so the pages follow ClickHouse's UUID order.
     "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status,"
     " requested_at, version) VALUES"
-    " ('00000000-0000-0000-0000-00000000000a', 'o', 'namespace', 'a', 'ann', 'completed',"
+    " ('00000000-0000-0001-0000-000000000000', 'o', 'namespace', 'a', 'ann', 'completed',"
     " toStartOfMinute(now()) - 60, 1),"
-    " ('00000000-0000-0000-0000-00000000000b', 'o', 'namespace', 'b', 'ann', 'completed',"
+    " ('00000000-0000-0000-ffff-000000000000', 'o', 'namespace', 'b', 'ann', 'completed',"
     " toStartOfMinute(now()) - 60, 1),"
     " ('00000000-0000-0000-0000-00000000000c', 'o', 'namespace', 'c', 'ann', 'failed',"
     " toStartOfMinute(now()), 1),"

@@ -122,7 +122,7 @@ List active grants on a namespace — who has access, at which role.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100` | Rows per page, one per person, newest grant first; 1 to 500. |
-| `cursor` | `str \| None` | `None` | Resume the previous page on the same namespace; unset for the first page. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page on the same namespace; unset for the first page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 
 | Output field | Type | Meaning |
@@ -142,7 +142,7 @@ List a namespace's open invitations.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Links per page, newest first; 1 to 200. |
-| `cursor` | `str \| None` | `None` | Resume the previous page on the same namespace; unset for the first page. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page on the same namespace; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

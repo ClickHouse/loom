@@ -253,8 +253,7 @@ async def list_requests(
     if status:
         params["st"] = status
     if after is not None:
-        # The id as text: a UUID compares in ClickHouse by its halves, not as written.
-        where += " AND (toUnixTimestamp(requested_at), toString(id)) < ({at:Int64}, {id:String})"
+        where += " AND (toUnixTimestamp(requested_at), id) < ({at:Int64}, {id:UUID})"
         params["at"] = int(as_aware_utc(after[0]).timestamp())
         params["id"] = after[1]
     # CH 26.5's analyzer mishandles a WHERE on a FINAL table that is also a JOIN
@@ -284,11 +283,11 @@ async def list_requests(
                    residue_count, verified_at, mirror_marked
             FROM loom.erasure_requests FINAL
             WHERE {where}
-            ORDER BY requested_at DESC, toString(id) DESC
+            ORDER BY requested_at DESC, id DESC
             LIMIT {{lim:UInt32}}
         ) AS e
         LEFT JOIN reversals AS r ON e.id = r.erasure_id
-        ORDER BY e.requested_at DESC, toString(e.id) DESC
+        ORDER BY e.requested_at DESC, e.id DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

@@ -56,7 +56,7 @@ class GrantsListInput(BaseModel):
     namespace: str
     # Rows per page, one per person, newest grant first; 1 to 500.
     limit: int = Field(default=100, ge=1, le=500)
-    # Resume the previous page on the same namespace; unset for the first page.
+    # Resume after the previous page on the same namespace; unset for the first page.
     cursor: str | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model; an unknown name is a 422); unset, every
@@ -256,7 +256,7 @@ class GrantsListInvitesInput(BaseModel):
     namespace: str
     # Links per page, newest first; 1 to 200.
     limit: int = Field(default=200, ge=1, le=200)
-    # Resume the previous page on the same namespace; unset for the first page.
+    # Resume after the previous page on the same namespace; unset for the first page.
     cursor: str | None = None
 
 

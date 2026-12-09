@@ -6,9 +6,9 @@ import { useStore } from "../../lib/state";
 import { Users } from "./Users";
 import { ApiError } from "../../lib/errors";
 
-// The page reads up to 1,000 accounts at a time, adds the next ones on "Load more accounts",
-// and pages them in Click UI's Table, 50 at a time. A filter starts again from the first page; the first
-// read is the Table's header over a skeleton.
+// The page reads up to 1,000 accounts at a time, adds the next ones on "Load more
+// accounts", and pages them in Click UI's Table, 50 at a time. A filter starts again from
+// the first page; the first read is the Table's header over a skeleton.
 
 const adminListUsers = vi.fn();
 vi.mock("../../api", async (importOriginal) => {
