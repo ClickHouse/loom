@@ -1238,7 +1238,9 @@ settings above cannot see such a relay, and these are the cases:
   Desktop, OrbStack, Lima): its calls arrive as loopback peers.
 
 The frontend's dev server (`npm run dev`, `frontend/vite.config.ts`) adds the header, so
-a caller that reaches `vite --host` from another host is that host to the server. An
+a caller that reaches `vite --host` from another host is that host to the server while
+`LOOM_TRUSTED_PROXIES` includes `127.0.0.1`, its default; with no proxy trusted the
+header is ignored and that caller is the user. An
 operator who runs a single-user server does not forward its port, and runs no container
 on the machine that should not act as the user.
 
@@ -1247,8 +1249,8 @@ trusted proxy beyond loopback, a call on a local address other than loopback, a 
 a token) none of this applies and these ops refuse a call without a person. That
 includes the container stack (`compose.yaml`, the image), which publishes the port on
 loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every
-peer on its network reaches it: it runs as plain auth off, and the person's decisions need a server listening on loopback (`loom serve`,
-`make server`). The dashboard offers the decisions only on a page this machine loaded
+peer on its network reaches it: it runs as plain auth off, and the person's decisions
+need a server listening on loopback (`loom serve`, `make server`). The dashboard offers the decisions only on a page this machine loaded
 from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
 
 ### What a new name may claim

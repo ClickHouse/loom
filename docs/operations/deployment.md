@@ -985,7 +985,7 @@ token.
 > on this machine that does not append `X-Forwarded-For`, and a container that reaches
 > the host's loopback through `host.docker.internal` (Docker Desktop, OrbStack, Lima).
 > The frontend's dev server adds the header, so a caller of `vite --host` from another
-> host is that host.
+> host is that host while `LOOM_TRUSTED_PROXIES` includes `127.0.0.1` (the default).
 
 ### Gateway: an upstream identity provider
 
