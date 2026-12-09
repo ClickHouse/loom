@@ -609,14 +609,15 @@ class SymbolsMixin(CodeRepoBase):
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the tier that owns the file last ran (its watermark,
         `path_watermark_key`; an unset or cleared one is no run), deleted the file, or
-        holds no row for it, or a compiler tier's last delta for it skipped its document
-        (a `SCIP_STALE_PREFIX` row, under any tier). The fast tier writes a file row when the
-        file's bytes change, so a row newer than the watermark is content the compiler
-        tier has not seen; a deleted or unknown file is a tree the compiler tier's rows
-        no longer describe; a skipped document left the rows of its earlier state, until
-        this build applies the file again (`_marks_in_force`). The lists travel in
-        statements that each fit one HTTP form field, `paths` with its watermark keys and
-        its four marks a path cut together (`_stale_read_groups`)."""
+        holds no row for it, or a compiler tier marked it (a `SCIP_STALE_PREFIX` row, under
+        any tier): its last delta for the file skipped its document, or the Go tier's run
+        moved its watermark past a change to the file's module without building the module.
+        The fast tier writes a file row when the file's bytes change, so a row newer than
+        the watermark is content the compiler tier has not seen; a deleted or unknown file
+        is a tree the compiler tier's rows no longer describe; a marked file holds the rows
+        of its earlier state, until this build applies the file again (`_marks_in_force`).
+        The lists travel in statements that each fit one HTTP form field, `paths` with its
+        watermark keys and its four marks a path cut together (`_stale_read_groups`)."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))

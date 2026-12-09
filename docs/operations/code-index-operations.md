@@ -1629,7 +1629,11 @@ delta refused from a retried module's base holds that module's run only: the win
 modules still run and the watermark moves on. Each refused run is held at its target; a
 pass with several holds runs the rest. A held module is still owed, and the
 unreachable modules of its pass stay owed with it, running again on every pass until it
-builds. Every pass writes the record its own modules give, whatever record it finds: a
+builds. The watermark moves past the changes of a module the pass did not build (failed,
+unreachable or held), so each changed Go file of that module that holds compiler rows
+(in a full run, each file of the module that does) is marked stale, as a skipped document
+is, until a delta of the module applies it. Every pass writes the record its own modules
+give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
 raise; else an unreachable module makes it `unavailable`; else it is ok. The record

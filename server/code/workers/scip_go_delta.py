@@ -21,7 +21,9 @@ path the checkout lacks) is skipped by the runner and named in the pass
 outcome, never fatal to the pass; it fails the tier's health record (kind `module`)
 until a run builds again. One that fails only for a dependency this host cannot
 fetch (a private repository) is noted instead (state `unavailable`), not failed.
-The watermark moves on without either. A module that failed is kept under
+The watermark moves on without either, and without a module whose delta is held; each
+such module's changed files that the tier holds rows for are marked stale until a delta
+of the module applies them (`_mark_unbuilt`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
 a module noted `unavailable` runs again when a window changes it, or with a module
@@ -81,6 +83,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
 from server.code.domain.index.compiler_tiers import owns_path
+from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
@@ -89,6 +92,8 @@ from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.tier_health import TierHealth
     from server.code.store.index import CodeRepo
@@ -154,17 +159,33 @@ def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
     """The module directories a window's changed paths fall under: the
     nearest `go.mod` directory above each path (the module index rule), '.'
     for the root module; pure, sorted, deduplicated."""
-    dirs = sorted({d.strip("/") for d in module_dirs}, key=len, reverse=True)
+    dirs = _longest_first(module_dirs)
     out: set[str] = set()
     for path in changed:
         # the suffix in upper or lower case, as the freshness read assigns a file its tier
-        if not (owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES):
-            continue
-        for d in dirs:
-            if d == "" or path.startswith(d + "/"):
-                out.add(d or ".")
-                break
+        if owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES:
+            if module := _module_of(path, dirs):
+                out.add(module)
     return sorted(out)
+
+
+def module_files(paths: Iterable[str], module_dirs: list[str], modules: set[str]) -> list[str]:
+    """The Go files among `paths` whose module (`modules_for_window`'s rule) is one of
+    `modules`; pure, sorted, deduplicated."""
+    dirs = _longest_first(module_dirs)
+    return sorted({p for p in paths if owns_path("go", p) and _module_of(p, dirs) in modules})
+
+
+def _longest_first(module_dirs: list[str]) -> list[str]:
+    return sorted({d.strip("/") for d in module_dirs}, key=len, reverse=True)
+
+
+def _module_of(path: str, dirs: list[str]) -> str | None:
+    """The nearest of `dirs` (longest first) above `path`, '.' for the root module."""
+    for d in dirs:
+        if d == "" or path.startswith(d + "/"):
+            return d or "."
+    return None
 
 
 async def _module_dirs(checkout: Path) -> list[str]:
@@ -437,10 +458,13 @@ async def _build(
     held: list[str] = []
     still_failing: dict[str, str] = {}
     unfetched: dict[str, str] = {}
+    # base -> the modules of its run that applied no delta (`_mark_unbuilt`)
+    unbuilt: dict[str, set[str]] = {}
     applied = 0
     for base, modules in sorted(runs.items()):
         if modules and await refusal_held(repo, cfg, WATERMARK, base, target, result, shape):
             still_failing.update(dict.fromkeys(modules, base))  # still owed from that base
+            unbuilt[base] = set(modules)
             held.extend(
                 f"{m}: delta refused at {target[:12]}; {REFUSAL_HELD}" for m in sorted(modules)
             )
@@ -465,6 +489,8 @@ async def _build(
             broken_dirs, unreachable_dirs = log.module_dirs()
             still_failing.update((m, base) for m in broken_dirs if m in selected)
             unfetched.update((m, base) for m in unreachable_dirs if m in selected)
+            if not_built := {*broken_dirs, *unreachable_dirs} & selected:
+                unbuilt[base] = not_built
             if foreign := len({*broken_dirs, *unreachable_dirs} - selected):
                 logger.warning(
                     "code_scip_go_delta: %s: %d module names in the harness output are not "
@@ -489,7 +515,28 @@ async def _build(
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
         still_failing.update(unfetched)
+    for base, names in sorted(unbuilt.items()):
+        await _mark_unbuilt(repo, cfg, checkout, base, target, names)
     return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
+
+
+async def _mark_unbuilt(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str, modules: set[str]
+) -> None:
+    """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules`, which the run from
+    `base` did not build, that the tier holds rows for and the run changed (in a full
+    run, every one). The watermark moves to `target` past those changes while the rows
+    still describe the module's last build; a delta of the module that applies a file
+    empties its mark (`apply_delta`). A file with no rows has no edge to read as current."""
+    dirs = await _module_dirs(checkout)
+    if base:
+        changed = module_files(await _changed_paths(checkout, base, target), dirs, modules)
+        rows = await repo.scip_covered_paths(cfg.org, cfg.namespace, changed)
+    else:
+        rows = set(module_files(await repo.live_scip_paths(cfg.org, cfg.namespace), dirs, modules))
+    if rows:
+        prefix = f"{SCIP_STALE_PREFIX}{PRODUCER}:"
+        await repo.set_states(cfg.org, cfg.namespace, {prefix + p: target for p in sorted(rows)})
 
 
 def _bin_dirs() -> list[str]:
