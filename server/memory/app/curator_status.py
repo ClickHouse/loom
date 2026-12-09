@@ -18,7 +18,10 @@ curator's share of it. The `stewardship` section counts the items under stewards
 state, as `stewardship.list` does, and names the inbox of the weekly reminder with the
 newest reminder posted there. The `drafts` section lists the drafted answers that wait
 for review, each with the question it answers and the passage it quotes
-(`curator_draft_status`). No model is called and nothing is written. A process
+(`curator_draft_status`). Under the Postgres memory authority the reads start once
+ClickHouse holds every revision the namespace committed
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
+answers that 503. No model is called and nothing is written. A process
 computes `CALLS_AT_ONCE` calls at once, so the calls together hold a part of its
 ClickHouse pool and a call past them waits its turn. The transport admits a namespace
 admin with a whole-namespace read scope before any read here
@@ -57,6 +60,7 @@ from server.memory.app import curator_draft_status, curator_opinions, stewardshi
 from server.memory.app import curator_gates as gates
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
+from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
 from server.memory.domain.context_layout import (
     _tokens_estimate,
@@ -121,7 +125,9 @@ _computing = asyncio.Semaphore(CALLS_AT_ONCE)
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
-    async with _computing:
+    # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
+    # no part of the pool.
+    async with pg_validation.published_reads(input.org, [input.namespace]), _computing:
         return await _status(input)
 
 
