@@ -496,3 +496,28 @@ async def test_each_head_read_serves_the_counter_row(fake: _PG, read: Any, pick:
     assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)
     # The fake answers any statement, so pin the join as well as the overlay.
     assert any("loom.memory_usage_counters" in sql for sql, _ in fake.calls)
+
+
+async def test_heads_at_values_reads_the_named_values(fake: _PG) -> None:
+    """A graph fence's head read: the (id, hash) pairs in one plain statement, narrowed to
+    the one key when given, with only the fields a fence tests; text Postgres cannot store
+    reads no head and sends nothing."""
+    mid = str(uuid.uuid4())
+    fake.rows = [{"memory_id": uuid.UUID(mid), "content_sha256": "h", "head": {"status": "active"}}]
+    key = ("a", "u", "s", "k")
+    (head,) = await pg_memory.heads_at_values("o", "n", [(mid, "h")], key=key)
+    assert (head["memory_id"], head["content_sha256"], head["status"]) == (mid, "h", "active")
+    assert head["sensitivity"] == "" and head["entities"] == []  # stored sparse: defaults
+    assert set(head) == {*pg_memory._FENCE_FIELDS, "memory_id", "content_sha256"}
+    sql, args = fake.only()
+    assert "memory_current" in sql
+    assert args == ("o", "n", [uuid.UUID(mid)], ["h"], *key)
+    fake.calls.clear()
+    await pg_memory.heads_at_values("o", "n", [(mid, "h")])
+    sql, args = fake.only()
+    assert "c.agent" not in sql and len(args) == 4
+    fake.calls.clear()
+    assert await pg_memory.heads_at_values(NUL, "n", [(mid, "h")]) == []
+    assert await pg_memory.heads_at_values("o", "n", [(mid, "h")], key=("a", NUL, "s", "k")) == []
+    assert await pg_memory.heads_at_values("o", "n", []) == []
+    assert fake.calls == []
