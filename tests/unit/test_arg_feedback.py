@@ -272,15 +272,15 @@ def test_deep_nested_misspelling_suggests_and_unknown_key_omits_example() -> Non
     msg_unknown, data_unknown = _fail(
         "memory.apply",
         {
-            "target": {"filter": {"key_prefix": "notes/", "pinned": False}},
+            "target": {"filter": {"key_prefix": "notes/", "protected": False}},
             "action": "expire",
             "reason": "Retire stale notes",
             "limit": 100,
             "expire": {"ttl_seconds": 60},
         },
     )
-    assert "target.filter.pinned: Extra inputs are not permitted" in msg_unknown
-    assert data_unknown["unknown"] == {"target.filter.pinned": None}
+    assert "target.filter.protected: Extra inputs are not permitted" in msg_unknown
+    assert data_unknown["unknown"] == {"target.filter.protected": None}
     assert "example" not in data_unknown
 
     msg_label, data_label = _fail(

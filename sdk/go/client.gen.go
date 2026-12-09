@@ -47,6 +47,9 @@ type ApplyLabel = wire.ApplyLabel
 // ApplyLock is a model used by Loom operations.
 type ApplyLock = wire.ApplyLock
 
+// ApplyProtected is a model used by Loom operations.
+type ApplyProtected = wire.ApplyProtected
+
 // ApplyRow is a model used by Loom operations.
 type ApplyRow = wire.ApplyRow
 

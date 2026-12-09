@@ -2152,6 +2152,57 @@ async def test_a_summary_only_the_authority_holds_goes_with_its_last_source(
     assert head.get("tombstoned_at") is not None
 
 
+async def test_a_row_pinned_in_postgres_ahead_of_clickhouse_is_left_out(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A pin the authority holds and ClickHouse has not received decides the row's mark
+    and the `pinned` predicate of `memory.apply`: decided from ClickHouse's copy, a wide
+    removal that leaves pinned rows out would write to this one."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    for key in ("plain", "pinned"):
+        made = await call("memory.set", _set(ns, key, f"a fact {key}", tags=["old"]))
+        assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+
+    async def dry_run(**predicates: bool) -> dict[str, Any]:
+        body = {
+            "namespace": ns,
+            "agent": "a",
+            "target": {"filter": {"tags_all": ["old"], **predicates}},
+            "action": "delete",
+            "reason": "old notes",
+            "limit": 10,
+        }
+        answer = await call("memory.apply", body)
+        assert answer.status_code == 200, answer.text
+        return dict(answer.json())
+
+    async with contextlib.AsyncExitStack() as cleanup:
+        # The hour-leased delivery must not outlive the test.
+        cleanup.push_async_callback(
+            pg_conn.execute,
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        # The pin is committed and is the head; its delivery is owed and leased for an
+        # hour, so nothing lands it in ClickHouse during the test.
+        await _unpublished(
+            pg_conn, org, ns, "pinned", {"pinned": True}, pg_memory.MEMORY_ROW, timedelta(hours=1)
+        )
+        listed = await dry_run()
+        assert {r["memory_key"]: r["pinned"] for r in listed["rows"]} == {
+            "plain": False,
+            "pinned": True,
+        }
+        assert listed["protected"] == {"pinned": 1, "verified": 0, "has_files": 0}
+        narrowed = await dry_run(pinned=False)
+        assert [r["memory_key"] for r in narrowed["rows"]] == ["plain"]
+        assert narrowed["protected"]["pinned"] == 0
+
+
 async def test_a_summary_left_a_source_is_downgraded_with_its_vectors_and_searchable_at_once(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
