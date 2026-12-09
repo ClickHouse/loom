@@ -162,8 +162,9 @@ most 5 s for a table lock (`lock_timeout`, then retried), so an `ALTER` never qu
 every query of the table behind a long transaction. A build serves a ledger that holds a
 later build's files, with a warning naming them; a ledger file it does not carry
 numbered at or below its own last file, or one whose checksum changed, refuses the boot.
-So the Postgres and router journals are also checked for gaps in their numbers
-(`tests/unit/test_pg_online_index.py`).
+A file merged above a free number would later sit below a build's last, so
+`tests/unit/test_migration_numeric_order.py` checks the Postgres and router journals for
+gaps.
 
 Ordinary files run in one transaction, so they build no index on a table that
 already ships: a transactional build blocks writes until it ends. An index on a

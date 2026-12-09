@@ -63,3 +63,19 @@ def test_migration_numbers_are_unique() -> None:
         f"duplicate migration numbers: {dups} — take the number after origin/main's last; "
         "of two open pull requests with one number, the one that merges second renumbers"
     )
+
+
+def test_postgres_journals_number_without_gaps() -> None:
+    """A file merged above a free number would sit below a later build's last,
+    and pg_migrate.plan refuses a ledger that holds a file the build lacks below
+    its own last."""
+    from server.core.paths import PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
+    from server.core.schema import pg_migrate
+    from server.core.schema.journal import migration_number
+
+    for directory in (PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR):
+        numbers = [migration_number(p.name) for p in pg_migrate.migration_files(directory)]
+        assert numbers == list(range(1, len(numbers) + 1)), (
+            f"{directory.name} numbers {numbers}: take the number after origin/main's last; "
+            "of two open pull requests with one number, the one that merges second renumbers"
+        )
