@@ -40,7 +40,7 @@ def test_the_profile_shows_loom_data_only_where_the_jobs_own_paths_lie_inside_it
     def at(rule: str, path: Path) -> int:
         return rules.index(f"{rule} (subpath {q(str(path))}))")
 
-    reads = "file-read-data file-read-xattr"
+    reads = "file-read-data file-read-xattr process-exec"
     hidden = at(f"(deny {reads} file-write*", root)
     mine = at(f"(allow {reads} file-write*", checkout)
     no_write = at("(deny file-write*", checkout / ".git")
@@ -93,6 +93,23 @@ def test_the_launcher_carries_the_jobs_rlimits(monkeypatch) -> None:
     assert argv[:3] == [sys.executable, "-I", str(sandbox._SEATBELT_EXEC)]
     assert json.loads(argv[3]) == {"cpu": 60, "fsize": 2 * 1024 * 1024, "nproc": 99}
     assert argv[4:] == ["(version 1)", "--", "git", "fetch"]
+    probe = sandbox._seatbelt_argv(["true"], "(version 1)", budget=False)
+    assert json.loads(probe[3])["nproc"] is None
+
+
+def test_the_launcher_refuses_limits_that_name_no_process_budget() -> None:
+    """Only the probe goes without a budget, and says so (`"nproc": null`): limits that
+    leave the key out run nothing, exit 126."""
+    limits = json.dumps({"cpu": 60, "fsize": 1 << 20})
+    launcher = [sys.executable, "-I", str(sandbox._SEATBELT_EXEC), limits, "(version 1)", "--"]
+    done = subprocess.run(
+        [*launcher, "/bin/echo", "RAN"],
+        capture_output=True,
+        timeout=20,
+        start_new_session=True,  # a launcher that runs the job ends its process group
+    )
+    assert done.returncode == 126, done
+    assert b"RAN" not in done.stdout
 
 
 @pytest.mark.parametrize(
@@ -200,11 +217,14 @@ def test_the_launcher_refuses_a_job_the_uid_has_no_processes_left_for() -> None:
 @darwin_only
 def test_the_probe_finds_the_sandbox_while_the_uid_has_few_processes_left() -> None:
     """The probe checks that the profile applies, not the uid's process budget: a busy
-    uid at start must not leave every later job unconfined."""
+    uid at start must not leave every later job unconfined. 60 free processes leave room
+    for the uid's other processes, yet a budgeted job would get under 30 of them, short of
+    the 64 `nproc_limit` asks."""
     running = len(seatbelt_exec._pids(seatbelt_exec._PROC_UID_ONLY, os.getuid()))
+    assert seatbelt_exec.nproc_limit(running + 5, running + 60, 2048) is None
     probe = "from server.code.app.index import sandbox; print(sandbox._probe_seatbelt())"
     done = subprocess.run(
-        ["/bin/sh", "-c", f'ulimit -S -u {running + 20} && exec {sys.executable} -c "{probe}"'],
+        ["/bin/sh", "-c", f'ulimit -S -u {running + 60} && exec {sys.executable} -c "{probe}"'],
         capture_output=True,
         timeout=60,
         cwd=Path(__file__).resolve().parents[2],

@@ -887,8 +887,11 @@ and where it falls short of the Linux sandbox:
   case is not mounted either;
 - toolchains: as on Linux, none under `HOME` is mounted, so a compiler tier on a Mac
   finds only tools installed elsewhere (a package manager's prefix's `bin/`, a `node`
-  and `scip-typescript` outside `HOME`). Every repository job of a Mac host runs under
-  the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
+  and `scip-typescript` outside `HOME`). macOS checks running a program apart from
+  reading it, and the profile allows both in the same places: a job runs programs from
+  the system, the toolchains and its own paths alone, so a binary under `HOME` or in a
+  prefix's `var/` does not run, by name or by its full path. Every repository job of a
+  Mac host runs under the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
 - writes: the job's writable paths, its scratch directory (its `HOME` and `TMPDIR`) and
   `/dev`'s sinks alone;
 - no Mach service, so no DNS, keychain or user-database lookup. An `ssh` remote fails

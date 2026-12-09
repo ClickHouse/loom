@@ -103,27 +103,28 @@ _SEATBELT_SYSTEM = (
 )
 _XCODE_SELECT_LINK = "/private/var/db/xcode_select_link"
 # `(deny default)` refuses what no rule names, but not every operation: on macOS 26
-# process information, System V shared memory and I/O Registry properties stay
-# allowed under it, so every refusal a job relies on is named as well. Among rules on
-# one operation the last that matches applies. A job forks, runs programs, reads
-# sysctls (node, go and rustc abort without) but not another process's arguments or
-# environment (kern.procargs), and opens POSIX named semaphores (Python's
-# multiprocessing locks; a job can open one of the uid's whose name it knows). It
-# signals, inspects and takes the task ports (what a debugger or `ps` uses) of its own
-# processes alone. Reads: nothing but the root directory itself and /dev's sinks and
-# random sources, then what `_SEATBELT_SYSTEM` and the job's paths add; any file's
-# metadata (stat, readlink) stays readable, so a path resolves. No other device: the
-# uid's terminals (/dev/ttys*) would show what the operator types. Writes: only /dev's
-# sinks and the job's writable paths. No network but what the profile adds for a
-# network job (`_seatbelt_profile`), no Mach service (the user database, DNS, the
-# keychain), no shared memory, POSIX or System V, which any process of the uid could
-# open by name or key (Linux's own ipc namespace), no device driver and no I/O
-# Registry property (the host's serial number and hardware UUID). A hard link, clone
-# or rename of a file needs the write or read access these rules already refuse
+# process information, System V shared memory and I/O Registry properties stay allowed
+# under it, so every refusal a job relies on is named as well. Among rules on one
+# operation the last that matches applies. A job forks, reads sysctls (node, go and
+# rustc abort without) but not another process's arguments or environment
+# (kern.procargs), and opens POSIX named semaphores (Python's multiprocessing locks; a
+# job can open one of the uid's whose name it knows). It signals, inspects and takes the
+# task ports (what a debugger or `ps` uses) of its own processes alone. Reads: nothing
+# but the root directory itself and /dev's sinks and random sources, then what
+# `_SEATBELT_SYSTEM` and the job's paths add; any file's metadata (stat, readlink) stays
+# readable, so a path resolves. Programs run only where reads are allowed: Seatbelt
+# checks process-exec apart from file-read-data, so `_seatbelt_profile` names it beside
+# them. No other device: the uid's terminals (/dev/ttys*) would show what the operator
+# types. Writes: only /dev's sinks and the job's writable paths. No network but what the
+# profile adds for a network job (`_seatbelt_profile`), no Mach service (the user
+# database, DNS, the keychain), no shared memory, POSIX or System V, which any process
+# of the uid could open by name or key (Linux's own ipc namespace), no device driver and
+# no I/O Registry property (the host's serial number and hardware UUID). A hard link,
+# clone or rename of a file needs the write or read access these rules already refuse
 # outside the job.
 _SEATBELT_BASE = """(version 1)
 (deny default)
-(allow process-fork process-exec sysctl-read ipc-posix-sem)
+(allow process-fork sysctl-read ipc-posix-sem)
 (deny network*)
 (deny mach-lookup)
 (deny ipc-posix-shm* ipc-sysv*)
@@ -489,10 +490,14 @@ def _seatbelt_profile(
             f"  (remote unix-socket (path-literal {_quoted(os.path.realpath(sock))})))\n"
         )
     system = [form for p in (*_SEATBELT_SYSTEM, *_developer_dirs()) for form in _forms(p)]
-    rules.append("(allow file-read*" + "".join(f" (subpath {_quoted(p)})" for p in system) + ")\n")
+    rules.append(
+        "(allow file-read* process-exec"
+        + "".join(f" (subpath {_quoted(p)})" for p in system)
+        + ")\n"
+    )
     # One operation set throughout: a rule on file-read-data outranks one on
     # file-read* wherever it sits, so the order decides only among equals.
-    reads = "file-read-data file-read-xattr"
+    reads = "file-read-data file-read-xattr process-exec"
     deny = f"(deny {reads} file-write* (subpath {{}}))"
     allow_rw = f"(allow {reads} file-write* (subpath {{}}))"
     allow_ro = f"(allow {reads} (subpath {{0}}))\n(deny file-write* (subpath {{0}}))"
@@ -508,15 +513,15 @@ def _seatbelt_argv(argv: Sequence[str], profile: str, *, budget: bool = True) ->
     """seatbelt_exec.py setting the job's rlimits and running `argv` confined to
     `profile`: macOS has no prlimit, and no Python of the server's runs between fork and
     exec. No memory limit: macOS refuses to lower RLIMIT_DATA and RLIMIT_AS. Without
-    `budget` (the probe) the uid's process count is not checked: a busy uid at start
-    must not read as no sandbox, which would leave every later job unconfined."""
+    `budget` (the probe) `nproc` is null and the uid's process count is not checked: a
+    busy uid at start must not read as no sandbox, which would leave every later job
+    unconfined. The launcher refuses limits that leave `nproc` out."""
     mib = 1024 * 1024
     limits = {
         "cpu": settings.code_sandbox_cpu_seconds,
         "fsize": settings.code_sandbox_max_file_mb * mib,
+        "nproc": settings.code_sandbox_max_pids if budget else None,
     }
-    if budget:
-        limits["nproc"] = settings.code_sandbox_max_pids
     return [sys.executable, "-I", str(_SEATBELT_EXEC), json.dumps(limits), profile, "--", *argv]
 
 
@@ -550,8 +555,9 @@ def _exposes_data(path: Path) -> bool:
 
     data = [q for d in _data_paths() for q in _spellings(d)]
     no_dirs_under = [q for d in _var_and_home() for q in _spellings(d)]
+    held = [*data, *no_dirs_under, *_spellings(REPO_ROOT)]
     for p in _spellings(path):
-        if any(q.is_relative_to(p) for q in [*data, *no_dirs_under, *_spellings(REPO_ROOT)]):
+        if any(q.is_relative_to(p) for q in held):
             return True
         if any(p.is_relative_to(q) for q in data):
             return True
@@ -596,7 +602,7 @@ def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Pa
     """The caller's read-only paths, the server's python (harness converters and
     the relay run it) and the toolchains on the job's PATH (absolute entries
     only, through `tool_mounts`). Never the server's HOME or a directory above it."""
-    home = Path.home()
+    home = _spellings(Path.home())
     found = [Path(p) for p in env.get("PATH", "").split(":") if p.startswith("/")]
     from_path = [mount for p in found for mount in tool_mounts(p)]
     _refuse_in_data(_own_mounts())
@@ -604,7 +610,8 @@ def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Pa
     out: list[Path] = []
     for p in paths:
         p = p.absolute()
-        holds_home = any(h.is_relative_to(q) for h in _spellings(home) for q in _spellings(p))
+        forms = _spellings(p)
+        holds_home = any(h.is_relative_to(q) for h in home for q in forms)
         system = any(p.is_relative_to(d) for d in _system_paths())
         if not (holds_home or system or p in out) and p.exists():
             out.append(p)
