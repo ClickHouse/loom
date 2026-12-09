@@ -219,10 +219,8 @@ async def test_backfill_records_the_case_variants_an_attach_placed(router_db: st
             "SELECT actor, (detail->>'registered')::int AS registered FROM loom_router.audit "
             "WHERE action = 'org_backfill' ORDER BY id"
         )
-        assert [(a["actor"], a["registered"]) for a in audit] == [
-            (f"cell:{FIRST}", 3),
-            (f"cell:{FIRST}", 0),
-        ]
+        # The rerun registered nothing and wrote no audit row.
+        assert [(a["actor"], a["registered"]) for a in audit] == [(f"cell:{FIRST}", 3)]
     finally:
         await conn.close()
 
@@ -265,9 +263,27 @@ async def test_each_route_takes_only_its_cells_credential(router_db: str) -> Non
             f"/cells/v1/cells/{FIRST}/orgs/create", headers=auth(FIRST), json=create
         )
         assert r.status_code == 200 and r.json()["org"] == "acme"
-        # A later cell reads its own feed: no entry for the first cell's org.
+        # A later cell reads its own feed: no entry for the first cell's org, and a cursor
+        # past that entry, so its next poll reads none.
         r = await client.get(f"/cells/v1/cells/{LATER}/orgs/changes", headers=auth(LATER))
-        assert r.status_code == 200 and r.json()["changes"] == []
+        quiet = r.json()
+        assert r.status_code == 200 and quiet["changes"] == [] and not quiet["more"]
+        r = await client.get(f"/cells/v1/cells/{FIRST}/orgs/changes", headers=auth(FIRST))
+        fed = r.json()["changes"]
+        assert [c["org"] for c in fed] == ["acme"] and quiet["cursor"] == fed[-1]["seq"]
+        r = await client.get(
+            f"/cells/v1/cells/{LATER}/orgs/changes",
+            headers=auth(LATER),
+            params={"after": str(quiet["cursor"])},
+        )
+        assert r.json()["changes"] == [] and r.json()["cursor"] == quiet["cursor"]
+        # A list's limit is a positive integer, and its cell filter is `cell`.
+        listed = f"/cells/v1/cells/{FIRST}/orgs"
+        r = await client.get(listed, headers=auth(FIRST), params={"limit": "0"})
+        assert r.status_code == 400
+        for on, names in ((FIRST, ["acme"]), (LATER, [])):
+            r = await client.get(listed, headers=auth(FIRST), params={"cell": on})
+            assert [o["org"] for o in r.json()["orgs"]] == names
 
 
 @pytest.fixture
@@ -463,7 +479,7 @@ async def test_backfill_requires_the_registry_and_closes_on_the_cells_clock(
         "INSERT INTO loom_router.placements (org, cell) VALUES ('old', $1)", FIRST
     )
     await org_directory_sync.sync(FIRST)  # reconciles; 'old' has no row yet
-    assert await org_backfill.run_pass() == "backfilled"  # registered, not applied yet
+    assert await org_backfill.run_pass() == "syncing"  # registered, not applied yet
     assert (await org_replica.registry_state()).required_at is None
     await org_directory_sync.sync(FIRST)
     assert await org_backfill.run_pass() == "required"
@@ -473,7 +489,7 @@ async def test_backfill_requires_the_registry_and_closes_on_the_cells_clock(
     )
     assert await org_backfill.run_pass() == "waiting"
     await asyncio.sleep(1.2)
-    assert await org_backfill.run_pass() == "backfilled"  # 'late' registered, not applied
+    assert await org_backfill.run_pass() == "syncing"  # 'late' registered, not applied
     await org_directory_sync.sync(FIRST)
     assert await org_backfill.run_pass() == "closed"
     state = await org_replica.registry_state()

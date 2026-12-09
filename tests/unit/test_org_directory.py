@@ -138,6 +138,10 @@ async def test_the_org_ops_refuse_without_a_router_or_a_platform_admin(
         monkeypatch.setattr(cell, "is_first", lambda: False)
         with pytest.raises(OrgRegistryUnavailableError, match="first cell"):
             await handlers.handle_create(OrgCreateInput(name="acme"))
+        # Before the first cell-state read lands it may still be the first: retry.
+        monkeypatch.setattr(cell, "is_first", lambda: None)
+        with pytest.raises(BackendUnavailableError, match="retry"):
+            await handlers.handle_create(OrgCreateInput(name="acme"))
 
 
 def _router(
@@ -244,6 +248,7 @@ class _Feed:
 
     def __init__(self, generation: str, entries: list[dict[str, Any]], *, reconciled: bool):
         self.generation, self.entries, self.reconciled = generation, entries, reconciled
+        self.top = 0  # the feed's highest seq, other cells' entries included
         self.asked: list[tuple[str, Any]] = []
         self.state: tuple[str | None, int] = (None, 0)
         self.local: dict[str, dict[str, Any]] = {}
@@ -259,6 +264,7 @@ class _Feed:
                 "reconciled": self.reconciled,
                 "changes": page,
                 "more": False,
+                "cursor": max([after, self.top, *(e["seq"] for e in page)]),
             }
         if path == "/reconciled":
             self.reconciled = True
@@ -273,12 +279,10 @@ class _Feed:
         return {o: self.local[o] for o in names if o in self.local}
 
     async def apply(self, _cell: str, generation: str, seq: int, rows: list[Any]) -> None:
+        # No version guard: that is the upsert's, which the integration suite runs
+        # (test_overlapping_sync_passes_keep_the_newer_version).
         self.applied.append([f"{r['org']}:{r['state']}:{r['version']}" for r in rows])
         self.state = (generation, seq)
-        for r in rows:
-            held = self.local.get(r["org"])
-            if held is None or held["version"] < r["version"]:  # the upsert's guard
-                self.local[r["org"]] = dict(r)
 
 
 @pytest.fixture
@@ -322,17 +326,25 @@ async def test_a_new_generation_reloads_from_zero_and_carries_a_rewound_row(feed
     carried = next(body for path, body in feed.asked if path == "/carry")
     assert carried["org"] == "a" and carried["version"] == 3
     assert carried["display_name"] == "Renamed"
-    # The page is still applied, and the version guard keeps the cell's newer row.
-    assert feed.state == ("g1", 2) and feed.local["a"]["version"] == 3
+    # The page is still applied after the carry; the upsert's version guard keeps the
+    # cell's newer row.
+    assert feed.applied == [["a:active:1"]] and feed.state == ("g1", 2)
     assert feed.asked[-1] == ("/reconciled", {"generation": "g1"})
 
 
-async def test_overlapping_passes_never_move_a_row_back(feed: _Feed) -> None:
-    feed.entries = [{"org": "a", "seq": 7, "row": _row("a", 2, shown="Two")}]
+async def test_a_quiet_cell_stores_the_cursor_past_other_cells_entries(feed: _Feed) -> None:
+    """A page with none of this cell's orgs still moves the stored position to the cursor
+    the router names, so the next poll does not read the other cells' entries again."""
+    feed.entries = [{"org": "a", "seq": 3, "row": _row("a", 1)}]
+    feed.top = 40
     await org_directory_sync.sync("eu-1")
-    # A pass that read version 1 commits after the one that applied version 2.
-    await org_replica.apply("eu-1", "g1", 6, [org_replica.stored(_row("a", 1, shown="One"))])
-    assert feed.local["a"]["display_name"] == "Two"
+    assert feed.state == ("g1", 40)
+    feed.top = 55
+    await org_directory_sync.sync("eu-1")
+    assert feed.state == ("g1", 55) and feed.applied == [["a:active:1"], []]
+    # Nothing moved: nothing written.
+    await org_directory_sync.sync("eu-1")
+    assert len(feed.applied) == 2
 
 
 async def test_a_refused_carry_leaves_the_directorys_row(
@@ -434,14 +446,14 @@ async def test_required_waits_for_every_live_process_at_the_gate_and_the_sync(
 ) -> None:
     gate = org_registry.GATE_MIGRATION
     _heartbeats(monkeypatch, gate, gate - 1)
-    assert await org_backfill.run_pass() == "backfilled" and registry.required_at is None
+    assert await org_backfill.run_pass() == "gate" and registry.required_at is None
     _heartbeats(monkeypatch, None)
     with pytest.raises(OSError):
         await org_backfill.run_pass()
     assert registry.required_at is None
     reads = _heartbeats(monkeypatch, gate, gate + 1)
     registry.synced = 9  # the sync worker is one entry behind backfill's seq
-    assert await org_backfill.run_pass() == "backfilled" and registry.required_at is None
+    assert await org_backfill.run_pass() == "syncing" and registry.required_at is None
     registry.synced = 10
     assert await org_backfill.run_pass() == "required" and registry.required_at is not None
     # The workers child reads the heartbeats itself: nothing else fills its cache.
@@ -493,7 +505,7 @@ async def test_the_closing_pass_waits_one_fence_window_on_the_cell_clock(
     registry.clock = seen + timedelta(seconds=59)
     # An org placed meanwhile: its feed seq is ahead of the sync worker.
     registry.feed_seq = 11
-    assert await org_backfill.run_pass() == "backfilled" and registry.backfilled_at is None
+    assert await org_backfill.run_pass() == "syncing" and registry.backfilled_at is None
     registry.synced = 11
     assert await org_backfill.run_pass() == "closed" and registry.backfilled_at is not None
     assert await org_backfill.run_pass() == ""  # done: nothing more, ever
@@ -528,7 +540,7 @@ async def test_the_doctor_names_each_registry_defect(monkeypatch: pytest.MonkeyP
         return 0.0, ["old-process"]
 
     async def ask(_what: str, _method: str, _path: str, **_kw: Any) -> dict[str, Any]:
-        return {"changes": [{"org": "acme", "seq": 1}], "more": False}
+        return {"changes": [{"org": "acme", "seq": 1}], "more": False, "cursor": 1}
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(instances, "read_below", below)
@@ -550,3 +562,13 @@ async def test_the_doctor_names_each_registry_defect(monkeypatch: pytest.MonkeyP
     assert "not backfilled yet" in lines["org_registry_switch"][1]
     assert "lost" in lines["org_registry_placements"][1]
     assert "acme" not in lines["org_registry_placements"][1]
+
+    # A router that cannot be read fails its own line alone.
+    async def down(_what: str, _method: str, _path: str, **_kw: Any) -> dict[str, Any]:
+        raise BackendUnavailableError("the router answered 404")
+
+    monkeypatch.setattr(org_directory_sync, "ask", down)
+    unread = {name: (grade, text) for name, grade, text in await doctor_cell._registry_reads(None)}
+    assert set(unread) == set(lines)
+    assert unread["org_registry_placements"][1].startswith("not read: BackendUnavailableError")
+    assert unread["org_registry_rows"] == lines["org_registry_rows"]

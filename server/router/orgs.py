@@ -19,7 +19,7 @@ from typing import Any
 
 from server.core import org_names
 from server.router import directory
-from server.router.directory import ACTIVE, OrgOrigin
+from server.router.directory import ACTIVE
 
 FEED_PAGE = 1000  # not a setting: entries per changes answer
 BACKFILL_BATCH = 500  # not a setting: orgs registered per backfill call
@@ -38,8 +38,7 @@ _CREATED = (
     "JOIN loom_router.placements p USING (org) WHERE d.org = $1"
 )
 _CALLER = (
-    "SELECT cell, is_first, state, mode, closed, credential_sha256, credential_next_sha256, "
-    "mutation_generation, reconciled_generation FROM loom_router.cells WHERE cell = $1"
+    f"SELECT {directory.CELL_COLUMNS}, reconciled_generation FROM loom_router.cells WHERE cell = $1"
 )
 # The fields a carry posts back beside its version. Not the state: this build writes
 # `active` alone (`directory.OrgState`).
@@ -87,10 +86,12 @@ def answer(row: Any) -> dict[str, Any]:
     return out
 
 
-async def _caller(conn: Any, cell_name: str, presented: str, *, first: bool = False) -> Any:
-    """The calling cell's row, refused (401) unless `presented` is its credential, and
-    (403) unless it is the first cell when `first`."""
-    row = await conn.fetchrow(_CALLER, cell_name)
+async def _caller(
+    conn: Any, cell_name: str, presented: str, *, first: bool = False, lock: bool = False
+) -> Any:
+    """The calling cell's row, locked FOR UPDATE when `lock`, refused (401) unless
+    `presented` is its credential, and (403) unless it is the first cell when `first`."""
+    row = await conn.fetchrow(f"{_CALLER} FOR UPDATE" if lock else _CALLER, cell_name)
     if row is None or not directory.holds(
         presented, (row["credential_sha256"], row["credential_next_sha256"])
     ):
@@ -128,7 +129,7 @@ async def create(
     *,
     name: str,
     display_name: str,
-    origin: OrgOrigin,
+    origin: org_names.OrgOrigin,
     actor: str,
     refusal: Callable[[directory.Cell], str],
 ) -> dict[str, Any]:
@@ -138,13 +139,10 @@ async def create(
     holder of the name answers 409 `ORG_EXISTS`. `refusal` judges the locked cell row as a
     placement does; a refused or full cell answers 409 `CELL_FULL` and writes nothing."""
     digest = request_hash(name, display_name, origin)
-    async with directory._reading(), directory._connection() as conn, conn.transaction():
+    async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
-        await conn.execute(
-            "SELECT pg_advisory_xact_lock($1, hashtext($2))", directory._PLACE_LOCK, name
-        )
-        await _caller(conn, cell_name, presented, first=True)
-        locked = await conn.fetchrow(f"{directory._CELL} WHERE cell = $1 FOR UPDATE", cell_name)
+        await directory.lock_placement(conn, name)
+        caller = await _caller(conn, cell_name, presented, first=True, lock=True)
         existing = await conn.fetchrow(_CREATED, name)
         if existing is not None:
             if existing["request_hash"] is not None and bytes(existing["request_hash"]) == digest:
@@ -158,12 +156,10 @@ async def create(
             name, await directory.reserved_names(conn), reserved_ok=origin == "admin"
         ):
             raise OrgRefused(reason, status=400, code="VALIDATION_FAILED")
-        cell = directory._cell(locked)
-        caller = await conn.fetchrow(_CALLER, cell_name)
         if refused := _reconciling(caller):
             raise refused
         try:
-            await directory._place_one(conn, name, cell_name, cell, refusal)
+            await directory.place_one(conn, name, cell_name, directory.cell_of(caller), refusal)
         except directory.PlacementRefused as e:
             raise OrgRefused(e.reason, status=409, code="CELL_FULL") from None
         await conn.execute(
@@ -180,7 +176,7 @@ async def create(
 
 
 async def get(cell_name: str, presented: str, name: str) -> dict[str, Any]:
-    async with directory._reading(), directory._connection() as conn:
+    async with directory.session() as conn:
         await _caller(conn, cell_name, presented, first=True)
         row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)
     if row is None:
@@ -199,7 +195,7 @@ async def list_orgs(
     origin: str | None,
 ) -> list[dict[str, Any]]:
     """Rows after org `after`, in name order, matching every filter given."""
-    async with directory._reading(), directory._connection() as conn:
+    async with directory.session() as conn:
         await _caller(conn, cell_name, presented, first=True)
         rows = await conn.fetch(
             f"{_ROWS} WHERE d.org > $1 AND ($2::text IS NULL OR d.state = $2) "
@@ -209,7 +205,7 @@ async def list_orgs(
             state,
             cell,
             origin,
-            min(max(limit, 1), LIST_MAX),
+            min(limit, LIST_MAX),
         )
     return [answer(r) for r in rows]
 
@@ -219,7 +215,7 @@ async def update(
 ) -> dict[str, Any]:
     """Rename org `name`'s display name if its row is at `version` (else 409
     `PRECONDITION_FAILED`); the row at the next version. No state: see `OrgState`."""
-    async with directory._reading(), directory._connection() as conn, conn.transaction():
+    async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await _caller(conn, cell_name, presented, first=True)
         row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
@@ -245,26 +241,33 @@ async def update(
 
 async def changes(cell_name: str, presented: str, after: int) -> dict[str, Any]:
     """The feed of the calling cell's orgs past seq `after`, in seq order, each with its
-    directory row (None for a placement with none), and the cell's mutation generation,
-    read first: a cell whose stored generation differs reads again from seq 0."""
-    async with directory._reading(), directory._connection() as conn:
+    directory row (None for a placement with none); the cell's mutation generation, read
+    first: a cell whose stored generation differs reads again from seq 0; and `cursor`,
+    the seq to ask after next."""
+    async with directory.session() as conn:
         caller = await _caller(conn, cell_name, presented)
+        # The feed is in commit order, so every entry at or below the highest seq read now
+        # has committed, and a short page holds every entry of the cell's orgs up to it.
+        top = await conn.fetchval("SELECT coalesce(max(seq), 0) FROM loom_router.org_feed")
         rows = await conn.fetch(
             f"SELECT f.org AS fed, f.seq, {_FIELDS} FROM loom_router.org_feed f "
             "JOIN loom_router.placements p ON p.org = f.org AND p.cell = $1 "
             "LEFT JOIN loom_router.org_directory d ON d.org = f.org "
-            "WHERE f.seq > $2 ORDER BY f.seq LIMIT $3",
+            "WHERE f.seq > $2 AND f.seq <= $4 ORDER BY f.seq LIMIT $3",
             cell_name,
             after,
             FEED_PAGE,
+            top,
         )
+    more = len(rows) == FEED_PAGE
     return {
         "generation": str(caller["mutation_generation"]),
         "reconciled": caller["reconciled_generation"] == caller["mutation_generation"],
         "changes": [
             {"org": r["fed"], "seq": r["seq"], "row": answer(r) if r["org"] else None} for r in rows
         ],
-        "more": len(rows) == FEED_PAGE,
+        "more": more,
+        "cursor": rows[-1]["seq"] if more else max(top, after),
     }
 
 
@@ -273,7 +276,7 @@ async def backfill(cell_name: str, presented: str) -> dict[str, Any]:
     `backfill`); `more` says whether to call again, and `seq` is the feed's last seq of
     the cell's orgs once the batch committed, which the cell's sync worker must reach
     before every registered org has its loom.orgs row."""
-    async with directory._reading(), directory._connection() as conn:
+    async with directory.session() as conn:
         async with conn.transaction():
             found = await conn.fetch(
                 "SELECT p.org FROM loom_router.placements p WHERE p.cell = $1 AND NOT EXISTS "
@@ -290,12 +293,15 @@ async def backfill(cell_name: str, presented: str) -> dict[str, Any]:
                 raise refused
             taken = await directory.reserved_names(conn)
             written = await directory.register_orgs(conn, cell_name, orgs, "backfill", taken)
-            await _audit(
-                conn,
-                f"cell:{cell_name}",
-                "org_backfill",
-                {"cell": cell_name, "registered": len(written)},
-            )
+            # A call that registers nothing writes no audit row: the org_backfill worker
+            # calls every minute until the cell is backfilled, with the registry off forever.
+            if written:
+                await _audit(
+                    conn,
+                    f"cell:{cell_name}",
+                    "org_backfill",
+                    {"cell": cell_name, "registered": len(written)},
+                )
         # After the commit, which wrote the feed entries.
         seq = await conn.fetchval(
             "SELECT coalesce(max(f.seq), 0) FROM loom_router.org_feed f "
@@ -308,7 +314,7 @@ async def backfill(cell_name: str, presented: str) -> dict[str, Any]:
 async def reconciled(cell_name: str, presented: str, generation: str) -> bool:
     """Record that the calling cell read its feed to the end under `generation`; False
     when that is no longer its mutation generation (a claim since: read again)."""
-    async with directory._reading(), directory._connection() as conn, conn.transaction():
+    async with directory.session() as conn, conn.transaction():
         caller = await _caller(conn, cell_name, presented)
         if str(caller["mutation_generation"]) != generation:
             return False
@@ -332,7 +338,7 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     """Write back the calling cell's copy of `org`'s row, which a directory restore rewound:
     only for an org placed on the cell, and only when the copy's version is above the
     directory's; it lands one version above the copy's."""
-    async with directory._reading(), directory._connection() as conn, conn.transaction():
+    async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await _caller(conn, cell_name, presented)
         placed = await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = $1", org)

@@ -3,11 +3,9 @@ the router's org directory (docs/architecture/cells.md, "The org directory")."""
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel, Field
 
-OrgOrigin = Literal["admin", "backfill", "config"]
+from server.core.org_names import DISPLAY_NAME_MAX_BYTES, OrgOrigin
 
 _NAME = "The org's name."
 
@@ -40,8 +38,12 @@ class OrgCreateInput(BaseModel):
         description="The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting "
         "and ending with a letter or digit, not starting with 'xn--'.",
     )
+    # The limit is in bytes, which the handler checks; as characters it is an upper bound
+    # the schema can state.
     display_name: str = Field(
-        default="", max_length=200, description="The name shown for the org; empty shows `name`."
+        default="",
+        max_length=DISPLAY_NAME_MAX_BYTES,
+        description="The name shown for the org; empty shows `name`.",
     )
 
 
@@ -56,7 +58,9 @@ class OrgUpdateInput(BaseModel):
         description="The version org.get or org.list answered: a row changed since answers "
         "409 `PRECONDITION_FAILED`.",
     )
-    display_name: str = Field(min_length=1, max_length=200, description="The new display name.")
+    display_name: str = Field(
+        min_length=1, max_length=DISPLAY_NAME_MAX_BYTES, description="The new display name."
+    )
 
 
 class OrgListInput(BaseModel):

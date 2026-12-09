@@ -70,6 +70,9 @@ ATTACH_LOCK_KEY = 0x6C6F6F6D_61746368  # "loomatch"
 # Orgs that name no tenant: deployment-wide rows and the token defaults.
 ORG_FREE = frozenset({"", "-", "*"})
 
+# Holds an org on this cell: a placement's, and the org directory's sync worker's.
+TENANCY_ADD = "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT (org) DO NOTHING"
+
 
 def named_org(value: Any) -> str | None:
     """`value` as an org a request can name, or None: the router's rule, by which the first

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Literal
 
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Host labels a deployment serves itself under: an org of one of these names would shadow
@@ -14,6 +15,10 @@ BUILT_IN_RESERVED = frozenset(
     {"www", "api", "app", "admin", "auth", "login", "oauth", "mail", "status", "docs", "mcp"}
 )
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
+
+# What made a directory row: org.create, the backfill of an org placed before the
+# directory, or the cell's configuration.
+OrgOrigin = Literal["admin", "backfill", "config"]
 
 
 def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
@@ -53,11 +58,9 @@ def legacy(name: str, taken: frozenset[str]) -> bool:
 
 
 def pattern_refusal(pattern: str) -> str:
-    """Why an end-user org pattern ('acme-*') admits no name the rule accepts ('' when its
-    literal prefix can begin one); an exact name is judged as a name."""
-    if not pattern.endswith("*"):
-        return label_refusal(pattern)
-    prefix = pattern[:-1]
+    """Why a trailing-star end-user org pattern ('acme-*') admits no name the rule accepts
+    ('' when its literal prefix can begin one)."""
+    prefix = pattern.removesuffix("*")
     if prefix and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,61}", prefix):
         return f"org pattern {pattern!r} cannot begin a DNS-label org name"
     if prefix.startswith("xn--"):

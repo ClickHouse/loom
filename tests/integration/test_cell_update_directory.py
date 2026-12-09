@@ -292,6 +292,46 @@ async def test_update_does_not_rebuild_missing_serving_directory_placement(confi
     assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 0
 
 
+async def test_update_finds_a_placed_configured_org_whatever_its_letters(configured: Any) -> None:
+    """The placements' collation lowers ASCII letters only, so a name with an uppercase
+    letter outside ASCII is its own holder, not 'missing'."""
+    await configured.execute(
+        "INSERT INTO loom_router.placements (org,cell) VALUES ('École','first')"
+    )
+    original = fingerprint("first", "first", ("École",))
+    await configured.execute(
+        "UPDATE loom_router.cells SET current_fp=$1::jsonb WHERE cell='first'", json.dumps(original)
+    )
+    await change(fingerprint("first", "new", ("École",)))
+    row = await configured.fetchrow(
+        "SELECT origin, legacy_name FROM loom_router.org_directory WHERE org='École'"
+    )
+    assert tuple(row) == ("config", True)
+
+
+async def test_update_refuses_a_new_spelling_of_a_placed_org(configured: Any) -> None:
+    await configured.execute(
+        "INSERT INTO loom_router.placements (org,cell) VALUES ('Acme','first')"
+    )
+    with pytest.raises(directory.OperatorRefused, match="another spelling of org 'Acme'"):
+        await change(fingerprint("first", "new", ("acme",)))
+
+
+async def test_update_records_an_end_user_org_outside_the_rule_as_legacy(configured: Any) -> None:
+    """An end-user issuer's exact org was legal before the name rule, and `place` still
+    takes it at a first sign-in: the commit places it with legacy_name, never refusing."""
+    target = fingerprint("first", "new", ("configured-a",))
+    target["fields"]["end_user_orgs"] = ["Acme_Corp", "acme-*"]
+    await change(target)
+    rows = await configured.fetch(
+        "SELECT org, origin, legacy_name FROM loom_router.org_directory ORDER BY org"
+    )
+    assert [tuple(r) for r in rows] == [
+        ("Acme_Corp", "config", True),
+        ("configured-a", "config", False),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_configuration_fits_the_existing_operator_statement_budget(
     configured: Any,

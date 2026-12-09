@@ -70,7 +70,10 @@ async def _every_process_gated() -> bool:
 
 
 async def run_pass() -> str:
-    """What the pass did: '', `backfilled`, `required`, `waiting` or `closed`."""
+    """What the pass did: '' (nothing to do), `more` (batches left for the next pass),
+    `backfilled` (every org registered, the registry not required), `gate` (a live process
+    runs no gate), `syncing` (the sync worker has not applied the backfill's seq),
+    `required`, `waiting` (the closing pass's wait) or `closed`."""
     if not settings.cell:
         pass_context.mark_idle()
         return ""
@@ -92,13 +95,15 @@ async def _required_pass(*, required: bool) -> str:
     """Steps 1 and 2; `required` is LOOM_ORG_REGISTRY_REQUIRED."""
     global _required_seen_at
     seq = await _backfill()
-    if seq is None or not required:
+    if seq is None:
+        return "more"
+    if not required:
         return "backfilled"
     if not await _every_process_gated():
         log.info("org registry: a live process of this cell runs no gate yet")
-        return "backfilled"
+        return "gate"
     if not await _synced_to(seq):
-        return "backfilled"
+        return "syncing"
     await org_replica.require()
     # Read after the row is seen committed: the wait counts from here.
     _required_seen_at = await org_replica.now()
@@ -114,8 +119,10 @@ async def _closing_pass() -> str:
     if await org_replica.now() < _required_seen_at + timedelta(seconds=org_registry.fence_window()):
         return "waiting"
     seq = await _backfill()
-    if seq is None or not await _synced_to(seq):
-        return "backfilled"
+    if seq is None:
+        return "more"
+    if not await _synced_to(seq):
+        return "syncing"
     await org_replica.mark_backfilled()
     log.info("org registry: every org placed on this cell has a row")
     return "closed"

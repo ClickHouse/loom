@@ -2,7 +2,7 @@
 credential:
 
 - `POST /cells/v1/cells/<cell>/orgs/create`, `.../orgs/update`, `GET .../orgs/get?name=`
-  and `GET .../orgs?after=&limit=&state=&placed_on=&origin=`: the platform's org
+  and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the platform's org
   administration, for the first cell only;
 - `GET .../orgs/changes?after=`: the feed of the calling cell's own orgs;
 - `POST .../orgs/backfill`, `.../orgs/reconciled` and `.../orgs/carry`: a cell registers
@@ -63,23 +63,23 @@ class OrgRoutes:
         """`work(cell, presented)` for the named cell's own credential, its refusals
         answered as JSON."""
         name = request.path_params["cell"]
-        presented = await self._router._authenticated(request, name)
+        presented = await self._router.authenticated(request, name)
         if isinstance(presented, JSONResponse):
             return presented
         try:
             result = await work(name, presented)
         except orgs.OrgRefused as e:
             if e.status == 401:
-                self._router._forget_credentials()
+                self._router.forget_credentials()
             return _refused(e.status, e.reason, code=e.code, retry_after_s=e.retry_after_s)
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         return JSONResponse(result)
 
     async def _body(self, request: Request) -> dict[str, Any] | None:
-        from server.router.app import _body
+        from server.router.app import json_body
 
-        body = await _body(request)
+        body = await json_body(request)
         return body if isinstance(body, dict) else None
 
     async def create(self, request: Request) -> JSONResponse:
@@ -142,9 +142,9 @@ class OrgRoutes:
         q = request.query_params
         limit = _int(q.get("limit"), orgs.LIST_MAX)
         after = q.get("after", "")
-        if limit is None or "\x00" in after:
+        if limit is None or limit < 1 or "\x00" in after:
             return _refused(400, "a list's limit is a positive integer")
-        filters = {k: q.get(k) or None for k in ("state", "placed_on", "origin")}
+        filters = {k: q.get(k) or None for k in ("state", "cell", "origin")}
 
         async def work(cell: str, presented: str) -> Any:
             rows = await orgs.list_orgs(
@@ -153,7 +153,7 @@ class OrgRoutes:
                 after=after,
                 limit=limit,
                 state=filters["state"],
-                cell=filters["placed_on"],
+                cell=filters["cell"],
                 origin=filters["origin"],
             )
             return {"orgs": rows}
@@ -202,6 +202,6 @@ def _carried(body: dict[str, Any] | None) -> dict[str, Any] | None:
     shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
     if shown is None or type(body["legacy_name"]) is not bool:
         return None
-    if body["origin"] not in get_args(directory.OrgOrigin):
+    if body["origin"] not in get_args(org_names.OrgOrigin):
         return None
     return {**body, "org": org}

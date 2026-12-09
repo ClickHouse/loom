@@ -882,14 +882,14 @@ async def test_a_batch_racing_a_live_placement_of_the_same_org_skips_it(
 
     name, dep = await _attaching_first(own_dsn)
     inserted, release = asyncio.Event(), asyncio.Event()
-    real = directory._place_one
+    real = directory.place_one
 
     async def _held(*a: Any) -> None:
         await real(*a)
         inserted.set()
         await release.wait()  # its transaction stays open, holding the row lock
 
-    monkeypatch.setattr(directory, "_place_one", _held)
+    monkeypatch.setattr(directory, "place_one", _held)
     conn = await asyncpg.connect(own_dsn)
     try:
         async with asyncio.timeout(30):

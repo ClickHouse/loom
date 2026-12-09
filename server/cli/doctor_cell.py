@@ -195,10 +195,7 @@ async def _checks(ch: Any, allowed_roles: tuple[str, ...] = ()) -> list[tuple[st
             (name, WARN, f"not read: {_reason(e)}")
             for name in ("cell_tenancy_privilege", "cell_unchecked_writers")
         ]
-    try:
-        registry: list[tuple[str, str, str]] = await _bounded(_registry_reads(ch))
-    except Exception as e:  # noqa: BLE001 — an unread registry is named, not a failed run
-        registry = [("org_registry", WARN, f"not read: {_reason(e)}")]
+    registry = await _registry_reads(ch)
     return (
         _grades(state, marked, marks_all, defects)
         + reads
@@ -222,7 +219,17 @@ def _named(orgs: list[str]) -> str:
 async def _registry_reads(ch: Any) -> list[tuple[str, str, str]]:
     """The org registry's state (docs/architecture/cells.md, "The org directory"): a held
     org with no registry row, `required_at` with no `backfilled_at`, a live process below
-    the gate once required, and a registry row the router places on no cell's feed here."""
+    the gate once required, and a registry row the router places on no cell's feed here.
+    The cell's own reads and the router's are bounded, and named when unread, apart."""
+    try:
+        out, rows = await _bounded(_local_registry_reads(ch))
+    except Exception as e:  # noqa: BLE001 — an unread registry is named, not a failed run
+        return [("org_registry", WARN, f"not read: {_reason(e)}")]
+    return [*out, await _unplaced(rows)]
+
+
+async def _local_registry_reads(ch: Any) -> tuple[list[tuple[str, str, str]], set[str]]:
+    """The lines read from the cell's own stores, and the orgs loom.orgs holds."""
     from server.core import instances, org_registry, pg
     from server.identity.store.org_replica import RegistryState
 
@@ -280,26 +287,33 @@ async def _registry_reads(ch: Any) -> list[tuple[str, str, str]]:
             )
         else:
             out.append(("org_registry_gate", PASS, "every live process runs the gate"))
-    out.append(await _unplaced(rows))
-    return out
+    return out, rows
 
 
 async def _unplaced(rows: set[str]) -> tuple[str, str, str]:
     """Registry rows whose org the router's feed of this cell does not list: an org a
-    directory restore lost, whose row the sync worker cannot carry back."""
+    directory restore lost, whose row the sync worker cannot carry back. A router that
+    cannot be read fails this line alone."""
     from server.core import cell_router
     from server.identity.workers.org_directory_sync import ask
 
     if missing := cell_router.unset():
-        return ("org_registry_placements", PASS, f"not read: {', '.join(missing)} unset")
-    placed: set[str] = set()
-    after = 0
-    while True:
-        answer = await ask("org feed read", "GET", "/changes", params={"after": str(after)})
-        placed.update(c["org"] for c in answer["changes"])
-        if not answer["more"]:
-            break
-        after = answer["changes"][-1]["seq"]
+        return ("org_registry_placements", PASS, f"nothing to check: {', '.join(missing)} unset")
+
+    async def _feed() -> set[str]:
+        placed: set[str] = set()
+        after = 0
+        while True:
+            answer = await ask("org feed read", "GET", "/changes", params={"after": str(after)})
+            placed.update(c["org"] for c in answer["changes"])
+            if not answer["more"]:
+                return placed
+            after = int(answer["cursor"])
+
+    try:
+        placed = await _bounded(_feed())
+    except Exception as e:  # noqa: BLE001 — an unread router must not hide the local lines
+        return ("org_registry_placements", WARN, f"not read: {_reason(e)}")
     lost = sorted(rows - placed)
     if not lost:
         return ("org_registry_placements", PASS, "the router places every registered org here")

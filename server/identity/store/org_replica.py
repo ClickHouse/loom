@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import org_registry, pg
+from server.core.cell import TENANCY_ADD
 
 # What a directory row carries into loom.orgs, in the upsert's order.
 FIELDS = (
@@ -28,9 +29,9 @@ _LOCAL = (
     "SELECT org, display_name, legacy_name, origin, version FROM loom.orgs "
     "WHERE org = ANY($1::text[]) AND version IS NOT NULL"
 )
-_HOLD = "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT (org) DO NOTHING"
-# A row lands only above the version this cell holds, and only a row written takes a
-# change_seq: a pass that read an older version and commits late changes nothing.
+# A row lands only above the version this cell holds, and only a row written stores a new
+# change_seq (`nextval` still runs for a skipped row, so the sequence moves): a pass that
+# read an older version and commits late changes no row.
 _UPSERT = (
     f"INSERT INTO loom.orgs (org, {', '.join(FIELDS)}, change_seq) "
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nextval('loom.orgs_change_seq')) "
@@ -82,9 +83,10 @@ async def apply(cell: str, generation: str, seq: int, rows: list[dict[str, Any]]
     loom.tenancy row, then the feed position, so a killed pass resumes at the next entry."""
     async with pg.transaction() as conn:
         for row in rows:
-            await conn.execute(_HOLD, row["org"])
-        # The change_seq rule: the seq lock, then the seqs, held to the commit.
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", org_registry.ORGS_SEQ_LOCK)
+            await conn.execute(TENANCY_ADD, row["org"])
+        if rows:
+            # The change_seq rule: the seq lock, then the seqs, held to the commit.
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", org_registry.ORGS_SEQ_LOCK)
         for row in rows:
             await conn.execute(_UPSERT, row["org"], *(row[f] for f in FIELDS))
         await conn.execute(_SAVE, cell, UUID(generation), seq)

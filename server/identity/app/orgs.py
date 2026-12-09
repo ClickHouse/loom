@@ -14,6 +14,7 @@ from server.auth.context import current_auth
 from server.core import cell, org_names
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     OrgRegistryUnavailableError,
     ValidationError,
 )
@@ -32,7 +33,8 @@ from server.settings import settings
 
 def _admin() -> str:
     """The calling platform admin's actor: a token that wields `platform_admin`; refused for
-    anyone else, with auth off, and where no first cell of a router serves the ops."""
+    anyone else, with auth off, and where no first cell of a router serves the ops (503,
+    retryable while this cell has not read its cell state)."""
     auth = current_auth()
     if (
         not settings.auth_actually_required()
@@ -47,7 +49,13 @@ def _admin() -> str:
             "router (LOOM_CELL set, LOOM_STORAGE_AUTHORITY=postgres); a single-cell router "
             "is enough"
         )
-    if not cell.is_first():
+    first = cell.is_first()
+    if first is None:
+        raise BackendUnavailableError(
+            "this cell has not yet read whether it is the first cell, which serves the "
+            "org ops: retry"
+        )
+    if not first:
         raise OrgRegistryUnavailableError(
             f"cell {settings.cell!r} is not the first cell, which serves the org ops"
         )
@@ -98,7 +106,7 @@ async def handle_update(inp: OrgUpdateInput) -> Org:
 async def handle_list(inp: OrgListInput) -> OrgListOutput:
     _admin()
     params = {"after": inp.cursor, "limit": str(inp.limit)}
-    for key, value in (("state", inp.state), ("placed_on", inp.cell), ("origin", inp.origin)):
+    for key, value in (("state", inp.state), ("cell", inp.cell), ("origin", inp.origin)):
         if value is not None:
             params[key] = value
     answer = await _router("*", "org list", "GET", "", params=params)

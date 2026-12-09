@@ -45,7 +45,7 @@ from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from server.core import cell, cell_router, org_registry
-from server.core.cell import ORG_FREE
+from server.core.cell import ORG_FREE, TENANCY_ADD
 from server.core.errors import (
     BackendUnavailableError,
     CellFullError,
@@ -102,7 +102,6 @@ _RECORD = (
     "INSERT INTO loom.tenancy (org) SELECT $1::text FROM loom.tenancy_mode "
     "WHERE mode = 'recording' FOR SHARE ON CONFLICT (org) DO NOTHING RETURNING 1"
 )
-_ADD = "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT (org) DO NOTHING"
 
 
 def attributable(org: str) -> bool:
@@ -271,7 +270,7 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
             operation="placement",
         )
     try:
-        await pg.execute(_ADD, org)
+        await pg.execute(TENANCY_ADD, org)
     except TenancyRefusedError:
         raise  # the `loom.tenancy` guard: this process's sessions lost the marker; no retry
     except Exception as e:  # re-raised as 503: the placement stands; the row lands on retry

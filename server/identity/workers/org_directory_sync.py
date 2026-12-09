@@ -4,10 +4,10 @@ nothing.
 
 A pass reads the directory's feed of this cell's orgs past the seq it applied and, a page
 at a time, writes each listed org's directory row into loom.orgs, with its loom.tenancy row
-and the new feed position, in one transaction (`org_replica.apply`), so a killed pass
-resumes at the next entry and skips none. An entry for a placement with no directory row
-writes nothing. A row lands only above the version the cell holds, so two overlapping
-passes never move a row back.
+and the feed position the answer names (`cursor`), in one transaction (`org_replica.apply`),
+so a killed pass resumes at the next entry and skips none. An entry for a placement with
+no directory row writes nothing. A row lands only above the version the cell holds, so two
+overlapping passes never move a row back.
 
 Each answer names the cell's mutation generation, which a directory restore and a control
 claim change. When it differs from the one stored, the pass reads again from seq 0 and
@@ -64,8 +64,8 @@ async def sync(cell: str) -> int:
             mine = local.get(row["org"])
             if mine is not None and mine["version"] > row["version"]:
                 await _carry(mine)
-        last = changes[-1]["seq"] if changes else seq
-        if changes or generation != stored_generation:
+        last = int(answer["cursor"])
+        if last != seq or generation != stored_generation:
             await org_replica.apply(cell, current, last, rows)
             stored_generation = generation
         applied, seq = applied + len(rows), last

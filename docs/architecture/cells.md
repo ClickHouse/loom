@@ -1400,17 +1400,20 @@ answer 503 `ORG_REGISTRY_UNAVAILABLE`.
   (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`), does not start with `xn--` and is not reserved:
   the built-in list (`server/core/org_names.py`), `LOOM_ORG_RESERVED_NAMES` and the cells'
   own host labels, read by the router. Only a platform admin's `org.create` takes a reserved
-  name. `org.create` and the configuration commit refuse a name outside the rule; an org
-  placed before the rule keeps its name and is recorded with `legacy_name`.
+  name. `org.create` and the configuration commit refuse a new configured org outside the
+  rule; an org placed before the rule, or an end-user issuer's exact org, which `place`
+  takes at a first sign-in, keeps its name and is recorded with `legacy_name`.
 - **The name lock.** `place`, the configuration commit, `org.create`, backfill and the carry
-  take `pg_advisory_xact_lock(_NAME_LOCK, hashtext(lower(org)))` for each name, in key
-  order, before any other lock. A new name another spelling of a placed org's (`acme` while
-  `Acme` is placed) is refused: by `place` with a 503, by the configuration commit, and by
-  `org.create` with 409 `ORG_EXISTS`. `attach_place` takes neither, so a cell holding two
-  spellings written before the router attaches with both, and backfill records each, the one
-  outside the rule with `legacy_name`. While a router replica of the previous build still
-  places by `hashtext(org)` alone, two spellings can still commit together: the guarantee
-  holds once every router replica runs this build.
+  take `pg_advisory_xact_lock(_NAME_LOCK, hashtext(lower(org COLLATE "C")))` for each name,
+  in key order, before any other lock. Every `lower()` of a name, in a lock key or a read,
+  is taken under the placements' collation, "C", which lowers ASCII letters only, so the
+  locks, the reads and the `lower(org)` index agree. A new name another spelling of a placed
+  org's (`acme` while `Acme` is placed) is refused: by `place` with a 503, by the
+  configuration commit, and by `org.create` with 409 `ORG_EXISTS`. `attach_place` takes
+  neither, so a cell holding two spellings written before the router attaches with both, and
+  backfill records each, the one outside the rule with `legacy_name`. While a router replica
+  of the previous build still places by `hashtext(org)` alone, two spellings can still
+  commit together: the guarantee holds once every router replica runs this build.
 - **Create.** `org.create` runs on the first cell, which calls the router with its own
   credential. Under the name lock, the placement lock and the first cell's row lock, the
   router answers a row made by the same request (its SHA-256 over the length-prefixed name,
@@ -1425,21 +1428,24 @@ answer 503 `ORG_REGISTRY_UNAVAILABLE`.
   Retry-After.
 - **The sync worker.** Every 2 s, each cell reads its feed after the generation and seq it
   stored (`loom.org_sync_state`), 1,000 entries a page, and in one transaction writes each
-  listed org's row into `loom.orgs`, its `loom.tenancy` row and the new position. Every
-  write of `loom.orgs` takes `org_registry.ORGS_SEQ_LOCK`, then its `change_seq` from
+  listed org's row into `loom.orgs`, its `loom.tenancy` row and the new position. Each
+  answer names that position: the last entry's seq when the page is full, else the feed's
+  highest seq, read before the page, which every commit below it precedes. So a cell whose
+  orgs did not change moves past the other cells' entries and reads none of them again.
+  Every write of `loom.orgs` takes `org_registry.ORGS_SEQ_LOCK`, then its `change_seq` from
   `loom.orgs_change_seq`, and commits, the writer contract of the gate's delta. A row lands
-  only above the version the cell holds, and only a row written takes a `change_seq`; the
-  cursor moves only forward within a generation. Two overlapping passes (the workers lease
+  only above the version the cell holds, and only a row written stores a new `change_seq`;
+  the cursor moves only forward within a generation. Two overlapping passes (the workers lease
   has no fencing token) therefore never move a row back. An entry for a placement with no
   directory row writes nothing. A created org serves on its cell within one sync interval
   and one cell-state read.
 - **Configured orgs.** The configuration commit places each configured org, as before, and
   each exact org of the cell's end-user issuers once the cell serves, and writes a row
-  (origin `config`) for each of them placed on the cell that has none. So JIT sign-in,
-  tracker writes and end-user sign-in serve on a fresh deployment before anyone calls
-  `org.create`. A trailing-star end-user pattern's orgs are created with `org.create`; with
-  `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal prefix cannot begin
-  a name the rule accepts.
+  (origin `config`, `legacy_name` for a name outside the rule) for each of them placed on
+  the cell that has none. So JIT sign-in, tracker writes and end-user sign-in serve on a
+  fresh deployment before anyone calls `org.create`. A trailing-star end-user pattern's orgs
+  are created with `org.create`; with `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a
+  pattern whose literal prefix cannot begin a name the rule accepts.
 
 ### Reconciling after a restore or a claim
 
@@ -1465,10 +1471,10 @@ lease beyond the workers supervisor's, and it is a worker, not a CLI command, be
 holding the cell's router credential is refused past `recording` (`check_orgs`).
 
 1. It asks the router to write a row (origin `backfill`, `legacy_name` for a name outside
-   the rule) for each org placed on the cell with none, 500 a batch; the router answers the
-   feed's last seq of the cell's orgs after the commit. Attach placed every org its scan
-   found, and every later write placed its org before writing, so the placements are
-   complete.
+   the rule) for each org placed on the cell with none, 500 a batch, audited when it
+   registers any; the router answers the feed's last seq of the cell's orgs after the
+   commit. Attach placed every org its scan found, and every later write placed its org
+   before writing, so the placements are complete.
 2. With `LOOM_ORG_REGISTRY_REQUIRED` on, it reads the heartbeats itself (in the workers
    child only its own `instances.read_live` fills what `every_live_replica_at` reads), and
    once every live replica runs the gate and the sync worker has applied that seq, it writes
