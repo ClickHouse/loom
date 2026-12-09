@@ -64,3 +64,4 @@ def test_a_value_that_is_no_revision_is_no_read(
     """No git runs, so nothing failed to read."""
     _git_answering(monkeypatch, gitrepo.GitError("git must not run", 128))
     assert asyncio.run(gitrepo.merge_base("/g", value, "b" * 40)) == ""
+    assert asyncio.run(gitrepo.merge_base("/g", "a" * 40, value)) == ""
