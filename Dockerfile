@@ -10,7 +10,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
 COPY sdk ./sdk
 # [lemma] (lemmagen3) ships in the image: it is the lexical leg's English
