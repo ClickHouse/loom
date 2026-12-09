@@ -69,6 +69,22 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _owed_audits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`reconcile` queues the windows of the audit rows it holds; these cases hold none,
+    unless a case says so."""
+    from server.memory.app import pg_delivery
+
+    calls: list[str] = []
+
+    async def windows(window_seconds: int) -> list[int]:
+        calls.append("audit_windows")
+        return []
+
+    monkeypatch.setattr(pg_delivery, "owed_audit_windows", windows)
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """`reconcile` reads the code registry first; these cases read it."""
     from server.code.app.index import repo_registry
@@ -188,10 +204,22 @@ def test_a_clickhouse_restore_holds_then_erases_then_publishes_then_redacts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Nothing republished lands before the erasures it predates run again, and the
-    redactions scrub what was published."""
-    from server.memory.app import restore_reconcile
+    redactions scrub what was published. The windows of the audit rows held are queued
+    for the audit verifier before any of them is published."""
+    from server.insights.app import audit_verify
+    from server.memory.app import pg_delivery, restore_reconcile
 
     order: list[str] = []
+
+    async def owed(window_seconds: int) -> list[int]:
+        order.append("audit_windows")
+        return [3600]
+
+    async def queue(starts: list[int], *, ch: Any = None) -> None:
+        order.append(f"audit_requeue:{starts}")
+
+    monkeypatch.setattr(pg_delivery, "owed_audit_windows", owed)
+    monkeypatch.setattr(audit_verify, "requeue", queue)
 
     async def completed_since(restored: str, after: datetime) -> list[dict[str, Any]]:
         return [{"id": "e1", "scope_type": "user_id"}]
@@ -252,6 +280,8 @@ def test_a_clickhouse_restore_holds_then_erases_then_publishes_then_redacts(
         "hold",
         "behind",
         "documents_behind",
+        "audit_windows",
+        "audit_requeue:[3600]",
         "erase:clickhouse",
         "requeue:clickhouse",
         "publish",

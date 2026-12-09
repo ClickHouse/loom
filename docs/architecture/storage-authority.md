@@ -1118,7 +1118,8 @@ The audit trail outlives the memory, and the erasure does not wait for ClickHous
 take it: the delivery pass publishes the outbox once no publisher of those rows can
 still land them, one namespace at a time, skipping a row already in `loom.audit_log`,
 and deletes what it published. A refused row is counted and retried, and parked after
-`LOOM_PG_DELIVERY_MAX_ATTEMPTS` (`postgres.parked_audits` in
+`LOOM_PG_DELIVERY_MAX_ATTEMPTS`, by the claim after its last one's bound, once its last
+send can no longer land (`postgres.parked_audits` in
 `/v1/health?include=postgres`); an unavailable ClickHouse, or a claim that ran out,
 counts nothing. The outbox holds keys and ids, never values, as `loom.audit_log`. A
 delivery claimed within the insert bound of the lease (or fence) it replaced sends its

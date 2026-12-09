@@ -345,6 +345,30 @@ def _level_reading(cache: _TTLCache, key: str) -> Callable[[Any], Any]:
     return _cb
 
 
+# When this process started, for the audit verify lag before any progress row exists.
+_PROCESS_STARTED = time.time()
+
+
+def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """Seconds since the oldest audit window the verifier has yet to verify, read from
+    its durable progress row, so every process reports it whichever one runs the
+    verifier, or none does. With no progress row, the seconds since this process
+    started; nothing while the verifier is off or before the first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        if not _settings.audit_verifier_enabled:
+            return []
+        data = cache.get() or {}
+        if "audit_verify_open_since" not in data:
+            return []
+        since = data["audit_verify_open_since"] or _PROCESS_STARTED
+        return [Observation(max(time.time() - since, 0.0))]
+
+    return _cb
+
+
 def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
     """Embedding backlog and vector count, from the state probe."""
     meter.create_observable_gauge(
@@ -1124,6 +1148,13 @@ def register_state_gauges(
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_store_gauges(meter, reading)
+        meter.create_observable_gauge(
+            name="loom.audit.verify_lag_seconds",
+            callbacks=[_audit_verify_lag_reading(cache)],
+            description="Seconds since the oldest audit window the verifier has yet to "
+            "verify; grows while the verifier is behind, stalled or not running",
+            unit="s",
+        )
         _register_integrity_gauges(meter, reading)
         _register_retention_gauges(meter, _rseries)
         _register_code_plane_gauges(meter, _series)

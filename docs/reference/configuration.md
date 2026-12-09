@@ -1792,6 +1792,8 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` | `int` | `600` |  | Seconds after a window closes before it is sealed. |
 | `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` | `int` | `24` |  | Most recent sealed windows recounted every pass (at least 1). |
 | `LOOM_AUDIT_CHECKPOINT_MAX_SEAL_PER_PASS` | `int` | `48` |  | Most windows one pass seals; a backlog is sealed over later passes. |
+| `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` | `int` | `24` |  | Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1). |
+| `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`. |
 | `LOOM_OTEL_EXPORTER` | `'' \| 'ch' \| 'otlp'` | `''` |  | OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated K=V), "" = auto (otlp when the endpoint is set, else ch). |
 | `LOOM_OTEL_CODE_COUNTS_CACHE_S` | `int` | `3600` |  | Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges and memory_code_links, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export. |
 | `LOOM_OTEL_CODE_GREP_REPLAY_CACHE_S` | `int` | `3600` |  | Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per namespace with abstains). 0 = gauge off. |
@@ -1838,7 +1840,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. |
 | `LOOM_CAPACITY_READ_MAX_BYTES` | `int` | `67108864` |  | Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte. |
 | `LOOM_CAPACITY_PG_WORK_MEM_MIB` | `int` | `4` |  | MiB of Postgres working memory for capacity statements; at least 1 MiB. |
-| `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; past it the newest go unchecked and the pass says so. |
+| `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`. |
 
 ## Provider
 

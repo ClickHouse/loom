@@ -16,6 +16,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import ch_errors, pg, pg_lease
@@ -107,6 +108,18 @@ async def publish_audit_outbox(limit: int) -> int:
             else:
                 await _refused([row], error)
     return published
+
+
+async def oldest_owed_audit_ts() -> datetime | None:
+    """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish (None:
+    none): the audit verifier closes no window at or after it."""
+    return await pg_memory.oldest_owed_audit_ts()
+
+
+async def owed_audit_windows(window_seconds: int) -> list[int]:
+    """The starts of the audit windows that hold a row Postgres owes ClickHouse and will
+    publish: what `loom reconcile` queues for the audit verifier to verify again."""
+    return await pg_memory.owed_audit_windows(window_seconds)
 
 
 async def _stops_pass(error: Exception) -> bool:

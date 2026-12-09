@@ -216,6 +216,13 @@ async def reconcile(
         # live head held here, which `loom rechunk` builds again from the stored content.
         for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
             print(line)
+        # A republished audit row keeps the ts of its first commit, often in a window
+        # the audit verifier passed long ago: its window is queued to be verified again.
+        queued = await _step(_requeue_owed_audits(ch))
+        if queued == "failed":
+            print("loom reconcile: audit windows not queued; run again", file=sys.stderr)
+            return 1
+        print(f"  audit windows queued for the verifier: {queued}")
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
     if await _private_sources(ch, apply=True):
@@ -264,6 +271,17 @@ def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
                 "document of the namespace)"
             )
     return lines
+
+
+async def _requeue_owed_audits(ch: Any) -> int:
+    from server.insights.app import audit_verify
+    from server.memory.app import pg_delivery
+    from server.settings import settings
+
+    starts = await pg_delivery.owed_audit_windows(settings.audit_checkpoint_window_seconds)
+    if starts:
+        await audit_verify.requeue(starts, ch=ch)
+    return len(starts)
 
 
 async def _step(run: Any) -> Any:

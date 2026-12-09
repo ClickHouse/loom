@@ -6798,8 +6798,9 @@ async def test_a_redaction_leaves_the_restored_copy_of_its_version_alone(
 async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_hand(
     call: Any, pg_conn: Any, org: str, control_plane_url: str
 ) -> None:
-    """An audit row ClickHouse refuses LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked,
-    counted in /v1/health, and published once the documented reset makes it due."""
+    """An audit row ClickHouse refuses LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked
+    by the claim after its last one's bound, counted in /v1/health, and published once
+    the documented reset makes it due."""
     from server.core import pg
     from server.core.ch import get_client
     from server.memory.app.pg_delivery import publish_audit_outbox
@@ -6821,6 +6822,21 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
     await ch.connect()
     try:
         await publish_audit_outbox(100)  # or the server's own pass
+        await _until(
+            pg_conn,
+            "SELECT attempts >= $2 AND last_error <> '' FROM loom.audit_outbox WHERE org = $1",
+            org,
+            settings.pg_delivery_max_attempts,
+        )
+        # Its last send can land until its claim's bound: it stays owed, not parked.
+        assert await pg_conn.fetchval(
+            "SELECT due_at < 'infinity' FROM loom.audit_outbox WHERE org = $1", org
+        )
+        await pg_conn.execute(
+            "UPDATE loom.audit_outbox SET due_at = now() - interval '1 second' WHERE org = $1",
+            org,
+        )
+        await publish_audit_outbox(100)
         await _until(
             pg_conn,
             "SELECT due_at = 'infinity' AND last_error <> '' FROM loom.audit_outbox WHERE org = $1",

@@ -4771,6 +4771,12 @@ class ObservabilitySettings(BaseModel):
     audit_checkpoint_verify_windows: int = Field(default=24, ge=1)
     # Most windows one pass seals; a backlog is sealed over later passes.
     audit_checkpoint_max_seal_per_pass: int = 48
+    # Most audit windows the verifier walks in one keyset read (a span); a merged part
+    # is read about once per span instead of once per window (at least 1).
+    audit_verify_span_windows: int = Field(default=24, ge=1)
+    # Seconds between audit verifier passes while closed windows wait to be verified
+    # (a catch-up), instead of `audit_verifier_interval_seconds`.
+    audit_verifier_behind_interval_seconds: int = Field(default=60, ge=1)
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -4932,8 +4938,8 @@ class ObservabilitySettings(BaseModel):
     capacity_read_max_bytes: int = Field(default=67_108_864, ge=1)
     # MiB of Postgres working memory for capacity statements; at least 1 MiB.
     capacity_pg_work_mem_mib: int = Field(default=4, ge=1)
-    # Most audit rows one verifier pass checks; past it the newest go unchecked and the
-    # pass says so.
+    # Most audit rows one verifier pass checks; the rest waits for the next pass, which
+    # comes after `audit_verifier_behind_interval_seconds`.
     audit_verify_max_rows_per_pass: Annotated[int, LIVE] = Field(default=500000, ge=1)
 
 

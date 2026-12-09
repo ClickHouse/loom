@@ -389,7 +389,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   and an insert's bound, the margin a write drawn before the point may still commit
   after it) and every Postgres head ClickHouse holds at an older version; then runs the
   erasures, skipping their Postgres steps (they hold, and running them again would
-  delete what the user wrote after the erasure); publishes the held deliveries; then
+  delete what the user wrote after the erasure); queues the audit windows of the rows it
+  holds for the audit verifier to verify again (`audit.verify_requeue`: a republished
+  row keeps the time of its first commit, which the verifier passed); publishes the held
+  deliveries; then
   runs again every redaction Postgres records after the point, which scrubs what
   ClickHouse restored and the cached answers and precedents quoting it;
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'

@@ -108,7 +108,8 @@ _CALLERS = {
     "server/memory/app/period_digest.py": "decides a write, which commits",
     "server/memory/app/pg_admission.py": "the barrier and the admission; a write commits",
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
-    "durably, and the document built or settled from that read",
+    "durably, and the document built or settled from that read; the owed audit reads only "
+    "hold the audit verifier back and send nothing",
     "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
     "redactions run through a commit; a held revision reaches ClickHouse through a claim",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",

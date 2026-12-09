@@ -94,19 +94,35 @@ async def test_find_unentitied_memories_filters_searchable_types() -> None:
 
 
 @pytest.mark.asyncio
-async def test_verify_window_partition_alias_for_grouping() -> None:
+async def test_a_span_page_reads_in_sort_key_order_with_a_keyset_on_the_key() -> None:
     """audit_verifier groups break-detection by partition; the SELECT
-    must alias `toYYYYMM(ts) AS partition` so the worker reads it back."""
+    must alias `toYYYYMM(ts) AS partition` so the worker reads it back. A page reads
+    the span's ts range across every org, bounded on the sort key so the primary key
+    prunes, and keeps every row tied with its last."""
     ch = StubCH()
-    ch.query_all_returns.append([])
-    await audit_repo.verify_window(3600, ch=ch)
-    sql, _ = ch.query_all_calls[0]
-    assert "toYYYYMM(ts) AS partition" in sql
-    assert "ORDER BY ts, request_id, row_hash" in sql and "LIMIT {lim:UInt32}" in sql
+    await audit_repo.verify_page((3600, 7200), ch=ch)
+    await audit_repo.verify_page((3600, 7200), after=["o", "n", "e", 3_600_500, "r", "h"], ch=ch)
+    (first, p1), (keyset, p2) = ch.query_all_calls
+    for sql in (first, keyset):
+        assert "toYYYYMM(ts) AS partition" in sql
+        assert "ts >= fromUnixTimestamp64Milli({a:Int64}, 'UTC')" in sql
+        assert "ts < fromUnixTimestamp64Milli({b:Int64}, 'UTC')" in sql
+        assert "ORDER BY org, namespace, event_type, ts, request_id, row_hash" in sql
+        assert "LIMIT {lim:UInt32} WITH TIES" in sql
+        # No org list: every org of the span in one walk.
+        assert "org IN" not in sql and "DISTINCT" not in sql
+    assert "org =" not in first
+    assert (p1["a"], p1["b"]) == (3_600_000, 7_200_000)
+    assert "k_org" not in first
+    # The bound on the sort key, in the OR form the primary key prunes with.
+    assert "AND (org > {k_org:String} OR (org = {k_org:String} AND (namespace >" in keyset
+    assert "event_type = {k_et:String} AND ts >= fromUnixTimestamp64Milli({k_ts:Int64}" in keyset
+    assert "(org, namespace, event_type, ts, request_id, row_hash) > ({k_org:String}" in keyset
+    assert p2["k_ts"] == 3_600_500 and p2["k_hash"] == "h"
 
 
 # ----------------------------------------------------------------------
-# erasure ledger: stuck-saga scan + verify_window guard
+# erasure ledger: stuck-saga scan
 # ----------------------------------------------------------------------
 
 
