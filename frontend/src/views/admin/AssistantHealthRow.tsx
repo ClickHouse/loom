@@ -17,8 +17,9 @@ const SAID: Record<AssistantCheck, string> = {
 
 /**
  * Health's Assistant row: this server's readiness check for the assistant and, when
- * `/v1/health` lists the assistant's problem, its fix (not for an out-of-date token state,
- * which the row's own line says in full: the fix leads with the provider configuration).
+ * `/v1/health` lists the assistant's problem, its message, which names the reason, in
+ * place of the generic line, and its fix (not for an out-of-date token state, which the
+ * row's own line says in full: the fix leads with the provider configuration).
  * A platform admin sees it whenever readiness can be read; anyone else only while the
  * assistant cannot answer, its configuration failing or its token state out of date. The
  * assistant panel's "see Health" links land on it (`data-focus-key="health-assistant"`);
@@ -29,7 +30,7 @@ export function AssistantHealthRow() {
   const whoami = useStore((s) => s.whoami);
   const platform = hasPlatformAdminClaim(whoami);
   const [check, setCheck] = useState<AssistantCheck | null | "reading">("reading");
-  const [fix, setFix] = useState("");
+  const [problem, setProblem] = useState<{ message: string; fix: string } | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
     void readAssistantCheck(ctl.signal).then((c) => {
@@ -38,7 +39,7 @@ export function AssistantHealthRow() {
     sharedHealth()
       .then((h) => {
         const p = h ? healthProblems(h).find((x) => x.code === "assistant_service_failing") : undefined;
-        if (!ctl.signal.aborted) setFix(p ? p.fix : "");
+        if (!ctl.signal.aborted) setProblem(p ? { message: p.message, fix: p.fix } : null);
       })
       .catch(() => {
         /* no fix sentence: the row says what readiness says */
@@ -49,14 +50,15 @@ export function AssistantHealthRow() {
   if (check === null) return null;
   const shown = platform || settingUp(check);
   if (!shown) return null;
+  const failing = check === "failing" ? problem : null;
   return (
     <section data-focus-key="health-assistant" tabIndex={-1} className="mb-5" aria-label="Assistant">
       <Alert
         state={check === "ready" ? "success" : "warning"}
         text={
           <>
-            <strong>Assistant:</strong> {SAID[check]}
-            {fix && check === "failing" && <span className="block mt-1 break-words">{fix}</span>}
+            <strong>Assistant:</strong> {failing?.message || SAID[check]}
+            {failing?.fix && <span className="block mt-1 break-words">{failing.fix}</span>}
           </>
         }
       />

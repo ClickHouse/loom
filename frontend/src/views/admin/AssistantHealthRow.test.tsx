@@ -11,6 +11,7 @@ const json = (body: unknown, status = 200) =>
 
 type Check = "ready" | "not_configured" | "failing" | "token_state" | "read_failed";
 const FIX = "Configure the native assistant provider and credentials.";
+const MESSAGE = "The assistant is unavailable: budget_required";
 
 let check: Check = "ready";
 let problem = false;
@@ -56,7 +57,7 @@ beforeEach(() => {
         return json({
           status: "ok",
           problems: problem
-            ? [{ code: "assistant_service_failing", severity: "error", message: "setup failed", fix: FIX }]
+            ? [{ code: "assistant_service_failing", severity: "error", message: MESSAGE, fix: FIX }]
             : [],
         });
       return json({});
@@ -116,6 +117,15 @@ describe("what the row says", () => {
     signIn(true);
     check = "failing";
     expect(await shown()).toHaveTextContent("Check its provider configuration in Health.");
+  });
+
+  it("names the reason /v1/health gives for a configuration failure", async () => {
+    signIn(true);
+    check = "failing";
+    problem = true;
+    const row = await shown();
+    await waitFor(() => expect(row).toHaveTextContent(`Assistant: ${MESSAGE}`));
+    expect(row).not.toHaveTextContent("Check its provider configuration in Health.");
   });
 
   it("names a token state out of date as its own cause", async () => {
