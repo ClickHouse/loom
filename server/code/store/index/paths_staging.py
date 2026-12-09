@@ -39,6 +39,9 @@ BATCH_COLS: tuple[str, ...] = (
 )
 # What the apply writes. The rest is what the shipment is, fixed by its first version.
 _APPLY_COLS = frozenset({"status", "error", "cursor", "paths_applied", "applied_at"})
+# Where the first page of pending batches starts: before every batch's creation time,
+# and a day past the epoch, which makes it a time in any zone a session reads it in.
+_BEFORE_ANY = datetime(1970, 1, 2)
 
 
 class PathsBatch(TypedDict):
@@ -67,6 +70,24 @@ class PathsPart(TypedDict):
     seq: int
     payload: str
     payload_hash: str | bytes
+
+
+def _page_bound(after: PathsBatch | None) -> dict[str, Any]:
+    """The parameters that bound a page of pending batches: the place of `after` in
+    the list's order, or, with none, a place before every batch."""
+    if after is None:
+        return {
+            "after_at": _BEFORE_ANY,
+            "after_id": str(uuid.UUID(int=0)),
+            "after_org": "",
+            "after_ns": "",
+        }
+    return {
+        "after_at": after["created_at"],
+        "after_id": str(after["batch_id"]),
+        "after_org": str(after["org"]),
+        "after_ns": str(after["namespace"]),
+    }
 
 
 class PathsStagingMixin(CodeRepoBase):
@@ -172,13 +193,26 @@ class PathsStagingMixin(CodeRepoBase):
         return row is not None
 
     async def pending_paths_batches(
-        self, org: str = "", ns: str = "", *, namespaces: int = 150
+        self,
+        org: str = "",
+        ns: str = "",
+        *,
+        namespaces: int = 150,
+        after: PathsBatch | None = None,
     ) -> list[PathsBatch]:
-        """Each namespace's oldest ready batch, the oldest first: of at most
-        `namespaces` namespaces, or, with `org` and `ns`, of that namespace alone, on
+        """Each namespace's oldest ready batch, the oldest first: a page of at most
+        `namespaces` namespaces, or, with `org` and `ns`, that namespace's alone, on
         the sort-key prefix of both tables. The apply worker lists the namespaces to
         visit with the first form and reads the batch to take, under the namespace's
         lease, with the second.
+
+        `after` is the last batch of a page: the next page holds the namespaces whose
+        oldest ready batch comes after it in the list's order. That order is by creation
+        time and batch id, then by org and namespace: an uploader names its batches, so
+        two namespaces can hold one id created in one second, and the list keeps them
+        apart. The bound is put on each namespace's oldest ready batch, not on its
+        batches, so a namespace of an earlier page is not named again by a younger batch
+        while its oldest one is still ready.
 
         A pending batch is ready once every part of it has arrived: one still missing a
         part is passed over, so an upload that never finishes holds nothing back. A
@@ -187,23 +221,29 @@ class PathsStagingMixin(CodeRepoBase):
         is settled, where it would stay pending and never be read."""
         rows = await self._ch.query_all(
             """
-            SELECT b.*
-            FROM loom.code_paths_batches AS b FINAL
-            LEFT JOIN (
-                SELECT org, namespace, batch_id, toUInt32(countDistinct(seq)) AS received
-                FROM loom.code_paths_parts
-                WHERE {ns:String} = '' OR (org = {org:String} AND namespace = {ns:String})
-                GROUP BY org, namespace, batch_id
-            ) AS parts ON parts.batch_id = b.batch_id
-                AND parts.org = b.org AND parts.namespace = b.namespace
-            WHERE b.status = 'pending'
-              AND (b.cursor != '' OR parts.received >= b.total_parts)
-              AND ({ns:String} = '' OR (b.org = {org:String} AND b.namespace = {ns:String}))
-            ORDER BY b.created_at, b.batch_id
-            LIMIT 1 BY b.org, b.namespace
+            SELECT *
+            FROM (
+                SELECT b.*
+                FROM loom.code_paths_batches AS b FINAL
+                LEFT JOIN (
+                    SELECT org, namespace, batch_id, toUInt32(countDistinct(seq)) AS received
+                    FROM loom.code_paths_parts
+                    WHERE {ns:String} = '' OR (org = {org:String} AND namespace = {ns:String})
+                    GROUP BY org, namespace, batch_id
+                ) AS parts ON parts.batch_id = b.batch_id
+                    AND parts.org = b.org AND parts.namespace = b.namespace
+                WHERE b.status = 'pending'
+                  AND (b.cursor != '' OR parts.received >= b.total_parts)
+                  AND ({ns:String} = '' OR (b.org = {org:String} AND b.namespace = {ns:String}))
+                ORDER BY b.created_at, b.batch_id
+                LIMIT 1 BY b.org, b.namespace
+            )
+            WHERE (created_at, batch_id, org, namespace)
+                > ({after_at:DateTime}, {after_id:UUID}, {after_org:String}, {after_ns:String})
+            ORDER BY created_at, batch_id, org, namespace
             LIMIT {lim:UInt32}
             """,
-            {"org": org, "ns": ns, "lim": int(namespaces)},
+            {"org": org, "ns": ns, "lim": int(namespaces), **_page_bound(after)},
         )
         return cast(list[PathsBatch], rows)
 

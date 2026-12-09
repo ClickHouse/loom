@@ -2,7 +2,7 @@
 `loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a
 batch row reads back as written, a later version keeps what part 0 fixed, a namespace's
 oldest pending batch is read once every part of it arrived or once its apply has begun,
-and parts are read in order."""
+the namespaces that hold one are read a page at a time, and parts are read in order."""
 
 from __future__ import annotations
 
@@ -187,6 +187,51 @@ async def test_the_pending_read_gives_each_namespaces_oldest_ready_batch(
     row = await repo.get_paths_batch(ORG, "code-w", begun)
     await repo.write_paths_batch(row, status="failed", error="VALIDATION_FAILED: why")
     assert await repo.pending_paths_batches(ORG, "code-w") == []
+
+
+def _named(rows: list[Any]) -> list[tuple[str, str]]:
+    return [(str(r["namespace"]), str(r["batch_id"])) for r in rows]
+
+
+async def test_the_pending_read_pages_through_the_namespaces_in_order(repo: CodeRepo) -> None:
+    """The list is read a page at a time. A page holds the namespaces whose oldest ready
+    batch comes after the last batch of the page before it: by creation time and batch
+    id, and then by org and namespace, since an uploader names its batches and two
+    namespaces can hold one id. Batches of one second are neither passed over nor read
+    twice. The bound is on a namespace's oldest ready batch, so a namespace is not
+    named again by a younger batch while the older one is still ready."""
+    # four namespaces whose oldest batches share a second: two hold one batch id, and
+    # the ids of the others are ones that the store does not order as their text
+    same_second = {"code-b": 2 << 64, "code-c": 3, "code-d": (1 << 64) + 1, "code-f": 3}
+    ready = {"code-a": await _batch(repo, 1, ns="code-a", at=0)}
+    for ns, n in same_second.items():
+        ready[ns] = await _batch(repo, n, ns=ns, at=10)
+    ready["code-e"] = await _batch(repo, 4, ns="code-e", at=20)
+    younger = await _batch(repo, 5, ns="code-a", at=30)
+    for ns, batch_id in [*ready.items(), ("code-a", younger)]:
+        await _part(repo, batch_id, 0, ns=ns)
+
+    whole = await repo.pending_paths_batches()
+    listed = [str(row["namespace"]) for row in whole]
+    assert (listed[0], set(listed[1:5]), listed[5]) == ("code-a", set(same_second), "code-e")
+    assert listed.index("code-f") == listed.index("code-c") + 1  # one id: by namespace
+    assert _named(whole) == [(ns, ready[ns]) for ns in listed]
+    for size, lengths in ((1, [1] * 6), (2, [2, 2, 2])):
+        pages: list[Any] = [await repo.pending_paths_batches(namespaces=size)]
+        while pages[-1] and len(pages) <= len(whole):
+            pages.append(await repo.pending_paths_batches(namespaces=size, after=pages[-1][-1]))
+        assert [len(page) for page in pages] == [*lengths, 0]
+        assert _named([row for page in pages for row in page]) == _named(whole)
+        assert set(pages[1][0]) == set(paths_staging.BATCH_COLS)
+
+    # the first namespace's younger batch is after the last page, and names it only once
+    # the older one is settled: it is the namespace's oldest ready batch then
+    assert await repo.pending_paths_batches(after=whole[-1]) == []
+    row: Any = await repo.get_paths_batch(ORG, "code-a", ready["code-a"])
+    await repo.write_paths_batch(row, status="applied")
+    assert _named(await repo.pending_paths_batches(after=whole[-1])) == [("code-a", younger)]
+    rest = await repo.pending_paths_batches(after=whole[1])
+    assert _named(rest) == [*_named(whole[2:]), ("code-a", younger)]
 
 
 async def test_a_later_batch_whose_apply_has_begun_is_found(repo: CodeRepo) -> None:

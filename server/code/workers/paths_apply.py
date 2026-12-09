@@ -14,13 +14,17 @@ budget is spent: it takes no further lease and reads no further batch, so a batc
 did not reach is as its upload left it.
 
 The list a pass reads before it holds a lease says which namespaces to visit, and
-nothing else. Under the lease the worker reads the namespace's oldest ready batch (a
-pending one whose every part is stored, or whose apply has begun), takes it, and reads
-again, up to `_BATCHES_PER_PASS` batches a pass. So a batch whose last part arrived
-after the list was read, or while another batch was being applied, is taken in its
-turn, and a batch that another worker settled is not taken at all. Under the lease,
-too, a batch that a later one of its namespace has overtaken is failed, and so are the
-batches of a namespace that the registry, read then, gives no externally indexed entry.
+nothing else. The pass reads it a page at a time, the namespace with the oldest ready
+batch first, until no namespace is left or its budget is spent, and visits a namespace
+once, so the namespaces whose batches wait every pass (a lease held elsewhere, model
+calls switched off, an erasure) keep it from no other namespace. Under the lease the
+worker reads the namespace's oldest ready batch (a pending one whose every part is
+stored, or whose apply has begun), takes it, and reads again, up to `_BATCHES_PER_PASS`
+batches a pass. So a batch whose last part arrived after the list was read, or while
+another batch was being applied, is taken in its turn, and a batch that another worker
+settled is not taken at all. Under the lease, too, a batch that a later one of its
+namespace has overtaken is failed, and so are the batches of a namespace that the
+registry, read then, gives no externally indexed entry.
 
 A delta is refused when the index is not at the commit it follows, and a refused batch
 stays failed. So a delta is not refused while an older batch of its namespace is ready,
@@ -32,8 +36,10 @@ shipment's parts are uploaded before the next shipment starts.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -65,6 +71,10 @@ MAX_PASS_SECONDS = 900.0
 _START_SHARE = 0.75
 # A namespace's apply lease: what orders its applies. A dead holder's lease expires.
 _LEASE_TTL_S = 120  # not a setting: the lease takeover protocol between workers
+# How many namespaces one read of the list returns. A pass reads the page after it
+# once it has gone through this one.
+# not a setting: a pass reads every page; this bounds the rows of one statement
+_NAMESPACES_PER_PAGE = 150
 # How many batches of one namespace a pass takes, applied or failed; the rest wait for
 # the next pass. The loop reads the next batch from the store after each one.
 # not a setting: the pass's budget paces the apply; this ends a loop the store feeds
@@ -113,25 +123,55 @@ async def _run(result: CodePathsApplyResult) -> None:
     stop_after = time.monotonic() + _START_SHARE * MAX_PASS_SECONDS
     await refresh_db_repos()  # an entry added a moment ago is known
     repo = CodeRepo()
-    # each namespace's oldest ready batch: the namespaces to visit, and no more than that
-    for listed in await repo.pending_paths_batches():
-        if time.monotonic() >= stop_after:
-            result.partial = True  # the namespaces not visited wait for the next pass
-            break
-        org, ns = str(listed["org"]), str(listed["namespace"])
-        pass_context.set_namespace(ns)
-        set_worker_identity("code_paths_apply", org=org, namespace=ns)
-        try:
-            await _apply_namespace(repo, org, ns, result, stop_after)
-        except customer.HOLDS:
-            continue  # the org's model calls are held: its batches wait
-        except leases.LeaseLost:
-            logger.warning("code_paths_apply: lease of %s/%s lost; its batches wait", org, ns)
-        except Exception as e:  # one namespace must not stop the others
-            logger.exception("code_paths_apply: %s/%s failed", org, ns)
-            result.errors.append(f"{org}/{ns}: {type(e).__name__}")
-            pass_context.note_failure(e, ns)
+    seen: set[tuple[str, str]] = set()
+    async with contextlib.aclosing(_listed(repo)) as listed:
+        async for pair in listed:
+            if time.monotonic() >= stop_after:
+                result.partial = True  # what the list names from here waits for the next pass
+                break
+            if pair not in seen:  # a later page can name a namespace again (`_listed`)
+                seen.add(pair)
+                await _visit(repo, *pair, result, stop_after)
     await _publish_bounds(repo)
+
+
+async def _listed(repo: CodeRepo) -> AsyncGenerator[tuple[str, str], None]:
+    """The namespaces that hold a ready batch, the one with the oldest ready batch
+    first. The list holds each namespace's oldest ready batch, which says where the
+    namespace stands in that order and no more than that. It is read a page at a time,
+    each page after the last batch of the one before it, until a page is not full. The
+    pass asks its budget at every namespace named, and stops reading when it is spent.
+
+    A namespace's oldest ready batch can change while the pass runs: the pass applied
+    it, or another worker did. A later page then names the namespace a second time, by
+    a younger batch, and the pass, which visits a namespace once, passes it over."""
+    after: PathsBatch | None = None
+    while True:
+        page = await repo.pending_paths_batches(namespaces=_NAMESPACES_PER_PAGE, after=after)
+        for row in page:
+            yield str(row["org"]), str(row["namespace"])
+        if len(page) < _NAMESPACES_PER_PAGE:
+            return
+        after = page[-1]
+
+
+async def _visit(
+    repo: CodeRepo, org: str, ns: str, result: CodePathsApplyResult, stop_after: float
+) -> None:
+    """One namespace of a pass. What ends its visit early is the namespace's own, and
+    the pass goes on with the next one."""
+    pass_context.set_namespace(ns)
+    set_worker_identity("code_paths_apply", org=org, namespace=ns)
+    try:
+        await _apply_namespace(repo, org, ns, result, stop_after)
+    except customer.HOLDS:
+        return  # the org's model calls are held: its batches wait
+    except leases.LeaseLost:
+        logger.warning("code_paths_apply: lease of %s/%s lost; its batches wait", org, ns)
+    except Exception as e:  # one namespace must not stop the others
+        logger.exception("code_paths_apply: %s/%s failed", org, ns)
+        result.errors.append(f"{org}/{ns}: {type(e).__name__}")
+        pass_context.note_failure(e, ns)
 
 
 async def _take_lease(org: str, ns: str) -> leases.Lease | None:

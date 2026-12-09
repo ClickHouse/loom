@@ -493,9 +493,21 @@ class MemoryStore:
             for (o, n, _), b in self.batches.items()
         )
 
-    async def pending_paths_batches(self, org: str = "", ns: str = "") -> list[dict[str, Any]]:
+    async def pending_paths_batches(
+        self,
+        org: str = "",
+        ns: str = "",
+        *,
+        namespaces: int = 150,
+        after: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         """Each namespace's oldest pending batch that has every part stored or a
-        cursor, the oldest first; with `org` and `ns`, that namespace's alone."""
+        cursor, the oldest first; with `org` and `ns`, that namespace's alone. A page
+        of `namespaces`, of the ones whose oldest batch comes after the batch `after`."""
+
+        def order(b: dict[str, Any]) -> tuple[datetime, str, str, str]:
+            return b["created_at"], str(b["batch_id"]), b["org"], b["namespace"]
+
         ready = [
             dict(b)
             for key, b in self.batches.items()
@@ -503,10 +515,11 @@ class MemoryStore:
             and (b["cursor"] or len(self.parts.get(key, {})) >= b["total_parts"])
         ]
         oldest: dict[tuple[str, str], dict[str, Any]] = {}
-        for b in sorted(ready, key=lambda b: (b["created_at"], str(b["batch_id"]))):
+        for b in sorted(ready, key=order):
             if not ns or (b["org"], b["namespace"]) == (org, ns):
                 oldest.setdefault((b["org"], b["namespace"]), b)
-        return list(oldest.values())
+        page = [b for b in oldest.values() if after is None or order(b) > order(after)]
+        return sorted(page, key=order)[:namespaces]
 
     def stage(
         self,

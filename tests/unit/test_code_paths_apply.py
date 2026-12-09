@@ -1518,8 +1518,10 @@ def _listed(env: Any, monkeypatch: pytest.MonkeyPatch, listed: list[dict[str, An
     lease was held gave it. The reads under a lease are the store's."""
     ready = env.store.pending_paths_batches
 
-    async def pending(org: str = "", ns: str = "") -> list[dict[str, Any]]:
-        return list(await ready(org, ns)) if ns else listed
+    async def pending(org: str = "", ns: str = "", **page: Any) -> list[dict[str, Any]]:
+        if ns:
+            return list(await ready(org, ns))
+        return [] if page.get("after") else listed
 
     monkeypatch.setattr(env.store, "pending_paths_batches", pending)
 
@@ -2035,11 +2037,13 @@ async def test_a_pass_whose_budget_is_spent_takes_no_lease_and_reads_no_batch(
     listed, take = env.store.pending_paths_batches, worker._take_lease
     taken: list[str] = []
 
-    async def listed_as_the_budget_runs_out(org: str = "", ns: str = "") -> list[dict[str, Any]]:
+    async def listed_as_the_budget_runs_out(
+        org: str = "", ns: str = "", **page: Any
+    ) -> list[dict[str, Any]]:
         if not ns:  # as the namespaces before this one would have spent it
             budget.spent = True
             env.clock.allow(0)
-        return list(await listed(org, ns))
+        return list(await listed(org, ns, **page))
 
     async def take_recorded(org: str, ns: str) -> Any:
         taken.append(ns)
@@ -2082,9 +2086,9 @@ async def test_a_pass_whose_budget_runs_out_under_a_lease_reads_no_further_batch
             env.clock.allow(0)
         return dict(await write(row, **changes))
 
-    async def read_recorded(org: str = "", ns: str = "") -> list[dict[str, Any]]:
+    async def read_recorded(org: str = "", ns: str = "", **page: Any) -> list[dict[str, Any]]:
         reads.append(ns)
-        return list(await ready(org, ns))
+        return list(await ready(org, ns, **page))
 
     with monkeypatch.context() as spending:
         spending.setattr(env.store, "write_paths_batch", written_as_the_budget_runs_out)
@@ -2101,6 +2105,152 @@ async def test_a_pass_whose_budget_runs_out_under_a_lease_reads_no_further_batch
     result = await worker.run_pass()
     assert (result.batches_applied, result.partial) == (1, False)
     assert env.store.state_of(ORG, NS)["git_head"][0] == B
+
+
+HELD = "held"  # another org this deployment takes shipments for
+
+
+def _a_page_that_waits(env: Any, monkeypatch: pytest.MonkeyPatch, why: str) -> list[str]:
+    """A full page of the pass's list: namespaces of another org, each with an
+    externally indexed entry and a ready batch older than any of acme's, whose batches
+    wait because of `why`. Their names, in the order the list has them."""
+    names = [f"code-{i:03d}" for i in range(worker._NAMESPACES_PER_PAGE)]
+    entries = json.loads(settings.code_repos_json)
+    entries += [
+        {"org": HELD, "namespace": ns, "repo": f"held/{ns}", "indexer": "external"} for ns in names
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with repos.derived_once():
+        for i, ns in enumerate(names):
+            cfg = repos.repo_for_namespace(HELD, ns)
+            assert repos.externally_indexed(cfg)
+            head, payloads = kit.parts([_file("src/a.py", "f")], cfg=cfg)
+            env.store.stage(_id(1000 + i), head, payloads, org=HELD, ns=ns, at=i)
+    if why == "a lease held elsewhere":
+        for ns in names:
+            env.locks.seed(worker.apply_lease_name(HELD, ns), "other-host:7:zz")
+    elif why == "model calls switched off":
+        env.switched_off.add(HELD)
+    else:
+        env.erased.update((HELD, ns) for ns in names)
+    return names
+
+
+def _pages_read(env: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The batch each read of a pass's list was asked to start after, as (namespace,
+    batch id); None for the first page."""
+    pages: list[Any] = []
+    ready = env.store.pending_paths_batches
+
+    async def read(org: str = "", ns: str = "", **page: Any) -> list[dict[str, Any]]:
+        if not ns:
+            after = page.get("after")
+            pages.append(after and (after["namespace"], str(after["batch_id"])))
+        return list(await ready(org, ns, **page))
+
+    monkeypatch.setattr(env.store, "pending_paths_batches", read)
+    return pages
+
+
+def _visited(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The namespaces a pass asks the lease of, in the order it does."""
+    visited: list[str] = []
+    take = worker._take_lease
+
+    async def take_recorded(org: str, ns: str) -> Any:
+        visited.append(ns)
+        return await take(org, ns)
+
+    monkeypatch.setattr(worker, "_take_lease", take_recorded)
+    return visited
+
+
+@pytest.mark.parametrize(
+    "why", ["a lease held elsewhere", "model calls switched off", "an erasure"]
+)
+async def test_a_pass_reaches_the_namespaces_after_a_page_whose_batches_all_wait(
+    env: Any, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The first page of a pass's list is all namespaces whose batches wait, this pass
+    and the ones after it: another worker holds their leases, their org's model calls
+    are off, or they are being erased. The pass reads the page after it and applies
+    the batch of a namespace there. Read as one list of a page's length, those
+    namespaces are every pass's whole list, and no other namespace is visited."""
+    waiting = _a_page_that_waits(env, monkeypatch, why)
+    behind = _ship(env, 1, [_file("src/a.py", "f")], at=len(waiting))
+    pages = _pages_read(env, monkeypatch)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.partial) == (1, 0, False)
+    assert result.errors == [] and env.store.batch(behind)["status"] == "applied"
+    assert env.store.state_of(ORG, NS)["git_head"][0] == C
+    rows = [env.store.batch(_id(1000 + i), HELD, ns) for i, ns in enumerate(waiting)]
+    assert {(row["status"], row["cursor"]) for row in rows} == {("pending", "")}
+    assert all(env.store.state_of(HELD, ns) == {} for ns in waiting)
+    # two reads: the first page, and the page after its last batch
+    assert pages == [None, (waiting[-1], str(rows[-1]["batch_id"]))]
+
+
+async def test_a_namespace_that_a_later_page_names_again_is_visited_once(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass takes three batches of a namespace. The fourth is then the namespace's
+    oldest ready batch, and it is younger than the last batch of the page, so the page
+    after names the namespace again. The pass does not visit it a second time: the
+    fourth batch waits for the next pass, as it does when the list is one page."""
+    monkeypatch.setattr(worker, "_NAMESPACES_PER_PAGE", 2)
+    _ship(env, 1, [_file("src/a.py", "f1")])
+    head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg())
+    other = env.store.stage(_id(2), head, payloads, ns="code-y", at=2)
+    env.locks.seed(worker.apply_lease_name(ORG, "code-y"), "other-host:7:zz")
+    for n in (3, 4, 5):
+        _ship(env, n, [_file("src/a.py", f"f{n}")])
+    visited, pages = _visited(monkeypatch), _pages_read(env, monkeypatch)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.partial) == (3, 0, False)
+    assert visited == [NS, "code-y"]
+    statuses = [env.store.batch(_id(n))["status"] for n in (1, 3, 4, 5)]
+    assert statuses == ["applied"] * 3 + ["pending"]
+    # the page after the first one was read, and it named the namespace by its fourth batch
+    assert pages == [None, ("code-y", _id(2))]
+    again = await env.store.pending_paths_batches(namespaces=2, after=other)
+    assert [(r["namespace"], str(r["batch_id"])) for r in again] == [(NS, _id(5))]
+
+    # the next pass: the namespace stands behind the other one now, by its fourth batch
+    assert (await worker.run_pass()).batches_applied == 1
+    assert visited == [NS, "code-y", "code-y", NS]
+
+
+async def test_a_pass_whose_budget_is_spent_visits_no_namespace_of_the_page_it_then_reads(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The budget ends the reading of the list as it ends a namespace's batches. The
+    pass visits no namespace that a page names once the budget is spent, and says it
+    is partial; the next pass visits them."""
+    monkeypatch.setattr(worker, "_NAMESPACES_PER_PAGE", 2)
+    head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg())
+    for n, ns in ((1, "code-y"), (3, "code-z")):
+        env.store.stage(_id(n), head, payloads, ns=ns, at=n)
+        env.locks.seed(worker.apply_lease_name(ORG, ns), "other-host:7:zz")
+    applied = _ship(env, 2, [_file("src/a.py", "f")])
+    budget = _Budget()
+    monkeypatch.setattr(worker, "time", budget)
+    visited, ready = _visited(monkeypatch), env.store.pending_paths_batches
+
+    async def read(org: str = "", ns: str = "", **page: Any) -> list[dict[str, Any]]:
+        if not ns and page.get("after"):  # as the first page's namespaces would have spent it
+            budget.spent = True
+        return list(await ready(org, ns, **page))
+
+    with monkeypatch.context() as spent:
+        spent.setattr(env.store, "pending_paths_batches", read)
+        result = await worker.run_pass()
+    assert (result.batches_applied, result.partial, result.errors) == (1, True, [])
+    assert visited == ["code-y", NS] and env.store.batch(applied)["status"] == "applied"
+
+    budget.spent = False
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.partial) == (0, False)
+    assert visited[2:] == ["code-y", "code-z"]
 
 
 async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:
