@@ -478,7 +478,7 @@ def test_a_process_that_cannot_certify_succeeds_at_once_and_stays_registered(
 ):
     if missing == "host proof":
         monkeypatch.setattr(barrier, "participant_proof", lambda: "")
-        reason = "this host gives no process identity (no readable /proc)"
+        reason = "this host gives no process identity"
     else:
         native.client.query_one = AsyncMock(return_value=None)
         reason = (

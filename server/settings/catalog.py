@@ -6068,12 +6068,11 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
-    # Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's
-    # generation, which an erasure of the scope holds while it runs) before answering a
-    # retryable 503, so a long erasure does not hold every pooled connection it blocks; also
-    # how long a read that judges a head once it settles (a write whose commit answer was
-    # lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection
-    # repair) waits on each head's lock.
+    # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
+    # answering a retryable 503, so a long erasure or forget does not hold every pooled
+    # connection it blocks. It is also how long a read that judges a head once it settles
+    # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
+    # facts, by the sweep or the projection repair) waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -6865,7 +6864,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # target's newest row, the namespace's attached checks for a new target, the erasure
     # ledger and one waited insert under the writer lease: about twelve statements.
     "knowledge.schema_checks.set": 800,
-    # The target's newest definition row and one head.
+    # The source read's default deadline of 30 s plus the two seconds a healthy run of
+    # 20 tables takes; a deployment that raises the read timeout raises this with
+    # `latency_budget_overrides`.
+    "knowledge.schema_checks.run": 32000,
+    # The target's newest definition row, one head and a page of the target's results.
     "knowledge.schema_checks.get": 300,
     # One aggregate over the namespace's rows and the heads of up to 500 targets.
     "knowledge.schema_checks.list": 1500,

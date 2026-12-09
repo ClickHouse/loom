@@ -750,6 +750,37 @@ it: it reads what that one remembers and asks as the checkbox says, and it is of
 subject starter is (while an answer is coming in, or when its read is refused and nothing
 would be asked).
 
+The **Audit** card ends with **Over time**: the finding counts the curator's scheduled
+pass stored by day over the last 30 days
+([stored findings](namespaces-and-sharing.md#stored-findings)), read with the audit and
+again by **Read again** and the window select. The audit's window does not change them:
+a stored count is at its report's default inputs. The table has a row for each code
+that was above zero on a stored day, by report (audit, validation, worklist) and then
+by newest count, with the count on the newest stored day, the count on the first stored
+day of the window, the change between the two ("+3", "-2", "no change") and the day the
+count last rose. A day with no stored count is a gap, never a zero: the line under the
+table says "3 of 30 days stored", and no row or cell stands for a missing day. A code
+whose rule did not run on a day reads "not counted" there. A code whose rule changed
+after the first stored day says "Rule changed on <day>; earlier counts are not
+comparable." and leaves its first count and its change blank; a change on the first
+stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
+not finish and the worklist kinds the caller's role may not list, which show as names
+with no count, and say that the weekly reminder speaks for critical audit findings and
+validation errors. A row of a finding the audit lists opens that finding in the card; a
+worklist row runs the worklist starter, and is off while that starter is; a validation
+row shows the check's sentence with a link to
+[reading a namespace's health](namespaces-and-sharing.md#reading-a-namespaces-health).
+Where no count is stored and none is being stored, the card says that daily counts are
+stored when the curator worker runs and the namespace's curator mode is on, and links
+to **Namespaces**, where the mode is set in the namespace's Settings; where counts
+stopped, the stored days stay under "Counts are not being stored now."; where the
+first pass has not run yet, it says when the first count is stored. The table needs a
+token for the whole namespace: a token limited to one user or session is not asked
+for it, and the card says so under the audit. A failed read of the counts is said
+in the section and leaves the audit as it is; in front of a server that does not
+serve the counts yet the card has no such section. A card restored from History shows
+the table it stored.
+
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,

@@ -179,6 +179,7 @@ that moves it.
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields, with `memory_id`, `version`, `seq`, `content_sha256` beside it                                                                                                                                                                                                                                         |
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                   |
+| `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                   |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                  |
@@ -209,9 +210,8 @@ missing field as that default, `decode_row` in Python and `coalesce` (or a test 
 holds for NULL) in SQL. Every other field is always stored, a default-valued one
 included. A commit stores each row without the fields at their default
 (`pg_memory.sparse_row`), which keeps it smaller: most of a row's fields hold their
-default, and every stored field repeats its name. The writers that change a stored row in
-place (the usage fold, a redaction) merge fields into it, and may store a field at its
-default.
+default, and every stored field repeats its name. A writer that changes a stored row in
+place (a redaction) merges fields into it, and may store a field at its default.
 
 A stored row always carries `requires_review`, including false. When that field
 is absent, decoding treats a proposed or rejected row as requiring review. Keeping
@@ -232,6 +232,33 @@ version, which only one row holds, and acts on that row's key.
 
 Mutable delivery progress lives in `loom.memory_deliveries`, apart from the revision
 payloads, so clearing a target never rewrites a revision's content.
+
+### Usage counters
+
+The usage fold raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in
+`loom.memory_usage_counters`, keyed as `loom.memory_usage_totals` is, and never rewrites or
+locks a head for them (`pg_memory.fold_usage`). Each batch folds Postgres before ClickHouse,
+since a new leader finds unfolded usage by ClickHouse's counters alone, so a ClickHouse
+failure never skips Postgres, and a Postgres failure stops that batch's ClickHouse writes
+too. A mutation backlog on ClickHouse's `loom.memory` skips the whole pass and holds its
+watermark; the first pass after the backlog clears folds both stores.
+
+A read that serves a head's counters or builds a revision from a head takes the greater of
+each counter and the head's own: it reads the counter row beside the stored row, which
+Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read
+that picks one head of a key or id among several copies joins the counters after the pick
+(`pg_memory._counted_pick`), so a read costs one primary-key lookup more per head it serves,
+whatever the row's size. A republished revision sends its row as committed, a cleared one
+the head's stored row, and the fold raises ClickHouse's counts again on its next pass, as
+for any `loom.memory` count below the totals (`usage_fold._derive_watermark`). The write
+paths' head reads take the counters, so a revision built from a head carries them into its
+row and into `loom.memory`, where ClickHouse's readers take them. The commit's lock, a
+redaction, which rewrites the row in place, the restore reconcile's page of every head
+(`pg_memory.head_page`) and a republish take the row as stored. The fold never creates or
+raises a counter row for a memory with no live head. An erasure deletes a namespace's
+counter rows, and in a user's scope those of each memory id it removed, locking them in key
+order as the fold does. A fold that raced the erasure can add one back after it; the sweep
+of the id's deletion evidence deletes that row (`pg_memory.sweep_erasure_evidence`).
 
 ### Revision metadata
 
@@ -333,15 +360,15 @@ Tenants share one schema in one database per Postgres unit, every key and tenant
 led by `org`; a tenant that needs isolation gets a [cell](cells.md) of its own, not its
 own database. A database per tenant was weighed by what each of its costs grows with:
 
-| Cost                  | One database per tenant                                                                                                                                                                                                      | Shared schema                                      |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Connections           | a connection reaches one database ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html)); a pool per tenant per process: tenants × processes × 20 server connections at a pooler's usual default pool size | one pool per unit                                  |
-| Change capture        | a logical slot decodes one database ([Postgres](https://www.postgresql.org/docs/16/logicaldecoding-explanation.html)): a slot and a walsender per tenant, each reading all of the WAL                                        | one per unit                                       |
-| Vacuum and wraparound | 3 autovacuum workers by default for the whole cluster, a launch per database per naptime, a `datfrozenxid` horizon per database ([Postgres](https://www.postgresql.org/docs/16/routine-vacuuming.html))                      | one set of tables                                  |
-| Migrations            | applied once per database; a boot's advisory lock covers one database, a partial run leaves tenants on different schemas                                                                                                     | one transaction per file                           |
-| Isolation             | none: the WAL, buffers, IO, checkpoints and vacuum workers are the cluster's ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html))                                                                        | the same; a separate unit isolates                 |
-| Moving a tenant       | one `pg_dump` of its database                                                                                                                                                                                                | out of scope ([cells](cells.md#operations))        |
-| Erasure               | `DROP DATABASE`, fast, but not in a transaction and refused while a slot uses the database ([Postgres](https://www.postgresql.org/docs/16/sql-dropdatabase.html)); backups and archived WAL keep the data either way         | delete by `org` under the scope's generation locks |
+| Cost                  | One database per tenant                                                                                                                                                                                                      | Shared schema                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Connections           | a connection reaches one database ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html)); a pool per tenant per process: tenants × processes × 20 server connections at a pooler's usual default pool size | one pool per unit                                              |
+| Change capture        | a logical slot decodes one database ([Postgres](https://www.postgresql.org/docs/16/logicaldecoding-explanation.html)): a slot and a walsender per tenant, each reading all of the WAL                                        | one per unit                                                   |
+| Vacuum and wraparound | 3 autovacuum workers by default for the whole cluster, a launch per database per naptime, a `datfrozenxid` horizon per database ([Postgres](https://www.postgresql.org/docs/16/routine-vacuuming.html))                      | one set of tables                                              |
+| Migrations            | applied once per database; a boot's advisory lock covers one database, a partial run leaves tenants on different schemas                                                                                                     | one transaction per file                                       |
+| Isolation             | none: the WAL, buffers, IO, checkpoints and vacuum workers are the cluster's ([Postgres](https://www.postgresql.org/docs/16/manage-ag-overview.html))                                                                        | the same; a separate unit isolates                             |
+| Moving a tenant       | one `pg_dump` of its database                                                                                                                                                                                                | out of scope ([cells](cells.md#operations))                    |
+| Erasure               | `DROP DATABASE`, fast, but not in a transaction and refused while a slot uses the database ([Postgres](https://www.postgresql.org/docs/16/sql-dropdatabase.html)); backups and archived WAL keep the data either way         | delete by `org` under the scope's refusal and generation locks |
 
 Its one advantage, moving a tenant with one dump, does not pay for the rest, and it
 isolates nothing a shared database does not. A schema per tenant has the same
@@ -377,7 +404,7 @@ sequenceDiagram
     W->>P: capture generations (published watermark)
     W->>W: embed
     W->>C: peer rows and verdict
-    W->>P: commit: generation lock, gap check, head recheck, head + revision + delivery + idempotency
+    W->>P: commit: refusal locks, erasure and refusal checks, generation lock, gap check, head recheck, head + revision + delivery + idempotency
     P-->>W: committed (seq, lease token 1)
     W->>B: rows, audit rows, search document (the write answers)
     B->>C: one insert per table for every commit queued
@@ -403,13 +430,22 @@ sequenceDiagram
    held ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads nothing. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
-   (the policy scopes' advisory locks, shared and sorted; then generation rows by
-   `(org, scope)`; then heads by key; then deliveries by seq), each lock waited for at
-   most `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
+   (the organizations' refusal locks, then the namespaces' and the users', sorted;
+   shared, except a forget's user scope, which it takes exclusively; then the policy
+   scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
+   then heads by key; then deliveries by seq), each lock waited for at most
+   `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
      behind it), then their generations are read, in a statement of their own, and
      compared: a change since the capture sends the write back to its check;
+   - before the namespace generation is taken, which every commit to the namespace
+     queues on: a row of a memory erased since its read answers 404
+     ([erasure](#erasure)), then a verdict that links one sends the write back to its
+     check, then an unfinished erasure that may reach the namespace answers 503, then a
+     value a forget or an erasure refused answers 422 `forgotten`. An erasure's Postgres
+     step and a forget take the refusal locks exclusively before they write what these
+     reads see, so those locks order the reads and no generation lock is needed;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
@@ -428,6 +464,17 @@ sequenceDiagram
    - the heads are upserted, the revisions and their deliveries inserted, and the
      idempotency key, if any, marked `committed` with the revisions, under its lease
      token.
+
+   Three writers of what those reads see take no refusal lock: registering an erasure,
+   its ClickHouse capture (`erasure.store.refusals._capture_source`) and an instance
+   import (`cli.instance_import._write_refusals`). The capture runs while the erasure's
+   ledger row is open, which the 503 covers. A user erasure registered after the
+   commit's read may refuse a value the commit lands for another identity, which the
+   erasure does not remove (it removes the user's rows and the consolidated rows they
+   fed), and an import may refuse a value a commit running alongside it lands. Either
+   way the commit counts as made just before that writer: the refusals stop later writes
+   of the value and remove nothing the commit wrote.
+
 5. **Publish.** The writer hands the committed rows, their audit rows and the search
    document it built to its process's publication batch ([publication](#publication)),
    which inserts them into `loom.memory` (whose materialized view keeps
@@ -448,6 +495,42 @@ by someone else ([delivery](#delivery)).
 `memory.bulk_set` follows the same steps for a batch: it captures before its existing
 lookup, commits every row in one transaction with each key's head rechecked, and gives
 only the rows with a vector the search-document target.
+
+### Pooled connections
+
+A pooled connection's release sends nothing to the server unless a transaction was left
+open, which it rolls back. Loom's own statements leave no pooled session state past their
+transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` cursor, runs
+on a connection of its own. `tests/unit/test_pg_pooled_session_state.py` counts these
+statements in each file; it does not see a `SET` built elsewhere and passed by name, and a
+temporary table without `ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver
+turns `jit` off for its type lookups and restores it after them, so a lookup cut off between
+the two outside a transaction leaves `jit` off for that session.
+
+Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
+Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger
+row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on pooled
+connections and their time, each from send to answer as the driver measures it. The ledger
+row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait when the
+pool runs out, and opening a connection when the pool replaces one that idled out or
+expired; a wait that got none counts too. A cursor's statements and those on a connection
+outside the pool are not counted. The figures cover the request up to its answer, while
+`app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
+after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
+handler, and statements on connections held at the same time each add their own time. A
+`/v1/{op}` call sends `Server-Timing` only on success, so a wait that ended in a 503
+`POSTGRES_UNAVAILABLE` shows only in its ledger row.
+
+A searchable `memory.set` with no `Idempotency-Key` runs its statements on pooled
+connections from four checkouts one after another: the head, the policy generations, the
+watermark and the commit. A key, which the SDKs send, adds the claim of its row.
+`tests/integration/test_pg_authority.py` pins both counts. A definition, a non-searchable
+type or a high-sensitivity row skips the watermark read. A connection's first run of a
+statement can add the driver's type lookups, whose time the statement's own time also
+includes, so `pg` and `out_pg_elapsed_ms` count it twice. The namespace's first write, a
+catch-up of a watermark far behind, a commit that lands in its gap and a restart after the
+head moved add their reads, and the publication flush runs its own statements outside the
+request.
 
 ### Publication
 
@@ -810,11 +893,17 @@ retry after that is a new request.
 
 The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg.py`);
 a namespace erasure only stops the namespace's document sources before it. In one
-transaction `pg_memory.delete` advances every affected namespace's generation (which
-locks it, so the scope's commits wait, and a verdict in flight that links a memory it
-removed is reached again), moves the audit rows ClickHouse does not have yet to
-`loom.audit_outbox`, deletes the scope's revisions (and with them
-their deliveries) and heads, and reads the latest lease among the deliveries it removed.
+transaction the step (`steps_pg._erase_once`) takes the scope's refusal locks
+exclusively, and a user erasure the organization's too, which every commit of the
+organization takes shared (`refusals.lock_postgres`). A commit that has not taken its
+refusal locks yet waits, then refuses a write of a memory the erasure removed, and a
+verdict in flight that links one is reached again; a commit that holds them makes the
+erasure wait, and the erasure removes what that commit wrote in the erased scope. The
+transaction then advances every affected namespace's generation, so an admission that
+captured the old one checks the gap again, and a redaction waits on it. It moves the
+audit rows ClickHouse does not have yet to `loom.audit_outbox`, deletes the scope's
+[usage counters](#usage-counters), revisions (and with them their deliveries) and heads,
+and reads the latest lease among the deliveries it removed.
 It then waits until every publisher that held one has stopped: a publisher sends nothing
 past its lease, every insert it sent starts on the server within a transit allowance of
 the lease's end (a later one is refused, carried table or not), and it runs for at most
@@ -859,7 +948,7 @@ read of `loom.audit_log` cannot miss a copy still in flight and write the row tw
 The same transaction keeps the namespace and id of every memory it removed in
 `loom.erased_memories`; by namespace, since a namespace restored from another's snapshot
 keeps its memory ids. A write built from a head read before the erasure (a touch, a pin,
-a worker) is refused at its commit with 404, after the generation lock the erasure held,
+a worker) is refused at its commit with 404, after the refusal locks the erasure held,
 so it cannot bring the memory back. The evidence lasts `LOOM_PG_ERASURE_EVIDENCE_HOURS`,
 judged by its age where it is read; the delivery worker sweeps expired rows to reclaim
 them, and a refusal never waits on that sweep. An erasure of an id whose evidence has
@@ -1048,16 +1137,16 @@ that wait, which with the default settings reaches about 80 s past the lease of 
 publisher that held a delivery of the key, the 30 s delivery lease included when the
 delivery worker held it.
 
-A redaction takes the namespace's generation lock first, as a commit does, so no commit
-lands between its statements, and acts on the key of the version it names (a namespace
-restored from another, or into itself under another agent, keeps the memory's id under
-other keys and fresh versions). It checks the key's live head again inside its
-transaction, under the head's row lock, with the locks it checks: a head written or
-restored since answers 503. A write that rechecks the head it read treats a redaction
-since as a moved head: `memory.set`, `memory.bulk_set` and `memory.clear` start over
-from the scrubbed head, and `memory.update_by_id` answers 503 `ADMISSION_CONTENDED`, its
-retry reading the scrubbed head. A scrubbed head keeps its content hash, and search does
-not serve it until it is written again; a new value written over it is not redacted.
+A redaction takes the namespace's generation lock before anything else (it takes no
+refusal lock), so no commit lands between its statements, and acts on the key of the
+version it names (a namespace restored from another, or into itself under another agent,
+keeps the memory's id under other keys and fresh versions). It checks the key's live head
+again inside its transaction, under the head's row lock, with the locks it checks: a head
+written or restored since answers 503. A write that rechecks the head it read treats a
+redaction since as a moved head: `memory.set`, `memory.bulk_set` and `memory.clear` start
+over from the scrubbed head, and `memory.update_by_id` answers 503 `ADMISSION_CONTENDED`,
+its retry reading the scrubbed head. A scrubbed head keeps its content hash, and search
+does not serve it until it is written again; a new value written over it is not redacted.
 
 A delete, a restore and every copy writer copy the head they read, so the versions of
 the key right after the redacted one carry its text until the key holds other text (a
