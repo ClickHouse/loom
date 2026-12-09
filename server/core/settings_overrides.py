@@ -55,19 +55,19 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL's scheme and authority, which httpx ends at `/`, `?` or `#` (whitespace included);
-# userinfo, sent as Basic auth, is the authority up to its last `@`. Linear over caller
-# text: a start without `://` within 33 characters fails, and one with it takes its span,
-# which no later start reads again.
-_AUTHORITY = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)([^/?#]*)")
+# A URL's authority, after its `//`, which httpx ends at `/`, `?` or `#` (whitespace
+# included); userinfo, sent as Basic auth, is the authority up to its last `@`. Anchored on
+# `//`, not the scheme: a span stops before a `/`, so a later URL whose scheme it took
+# still matches, and each match consumes its span, which keeps it linear.
+_AUTHORITY = re.compile(r"(//)([^/?#]*)")
 # The span a refusal reads: up to the path, so an unencoded `?` or `#` in a password counts.
-_BEFORE_PATH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://([^/]*)")
+_BEFORE_PATH = re.compile(r"//([^/]*)")
 
 
 def _masked(m: re.Match[str]) -> str:
-    scheme, authority = m.group(1), m.group(2)
+    slashes, authority = m.group(1), m.group(2)
     at = authority.rfind("@")
-    return m.group(0) if at < 0 else f"{scheme}***{authority[at:]}"
+    return m.group(0) if at < 0 else f"{slashes}***{authority[at:]}"
 
 
 def _has_userinfo(value: Any) -> bool:

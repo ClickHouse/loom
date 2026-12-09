@@ -374,6 +374,9 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         "http://u:pa s3cret@models.example/v1",
         "http://user:p#s3cret@models.example/v1",
         "http://user:p?s3cret@models.example/v1",
+        # A later URL whose scheme the span of an earlier one took.
+        "a://b http://u:s3cret@models.example/v1",
+        "x://ahttp://u:s3cret@models.example/v1",
     ):
         with pytest.raises(ValidationError, match="in the environment") as refused:
             await so.change("local_llm_base_url", url)
@@ -398,6 +401,7 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         ("http://user:p@ss@host/v1", "http://***@host/v1"),
         ("https://x:" + "t" * 2000 + "@gw.example/v1", "https://***@gw.example/v1"),
         ("http://u:pa ss@h/v1", "http://***@h/v1"),
+        ("a://b http://u:s3cret@h/v1", "a://b http://***@h/v1"),
         ("not 'https://a:b@h/x', nor ftp://c@d", "not 'https://***@h/x', nor ftp://***@d"),
         ("http://host/v1?user=a@b", "http://host/v1?user=a@b"),
         ("user@host, mailto:a@b", "user@host, mailto:a@b"),
