@@ -51,8 +51,8 @@ _recording: set[tuple[str, str]] = set()
 _timer: asyncio.TimerHandle | None = None
 # Projections a walk here waited out in full (their process most likely died):
 # later walks do not wait on them again but count them as a write at the walk,
-# so no walk is served or remembered while they are recorded. Token -> monotonic
-# expiry.
+# so no walk is served or remembered while they are recorded. `store:token` ->
+# monotonic expiry.
 _waited_out: dict[str, float] = {}
 # Namespaces with a tracked projection running in this process, and how many: the
 # projection's end records the write, so its inserts are not recorded one by one.
@@ -64,19 +64,20 @@ class Mark:
     """A projection's record in one store: its token (None: nothing recorded there) and
     whether its begin is known to have committed."""
 
-    store: str
+    store: graph_projections.Store
     token: str | None
     certain: bool = True
 
 
 @dataclass(frozen=True)
 class LastWrite:
-    """What a walk checks its memo against. The KeeperMap's last write and the ClickHouse
-    server's clock at the walk's first read (`started`, the walk's stamp); under the
-    Postgres authority the namespace's write generation, its last write and the Postgres
-    clock (all None otherwise). `write_now`: count as a graph write at this walk."""
+    """What a walk checks its memo against. The KeeperMap's last write (`keeper_written`)
+    and the ClickHouse server's clock at the walk's first read (`started`, the walk's
+    stamp); under the Postgres authority the namespace's write generation, its last write
+    and the Postgres clock (all None otherwise). `write_now`: count as a graph write at
+    this walk."""
 
-    written: datetime | None
+    keeper_written: datetime | None
     started: datetime
     generation: int | None = None
     pg_written: datetime | None = None
@@ -168,7 +169,7 @@ def track(
     return _begin()
 
 
-async def _begin_in(store: str, org: str, namespace: str) -> Mark:
+async def _begin_in(store: graph_projections.Store, org: str, namespace: str) -> Mark:
     try:
         token = await graph_projections.begin(org, namespace, stale_s=STALE_PENDING_S, store=store)
     except graph_projections.BeginUncertain as e:
@@ -208,36 +209,43 @@ async def _record_write(org: str, namespace: str) -> None:
 
 
 def end_pending(org: str, namespace: str, marks: list[Mark], begun: float) -> None:
-    ended = [m for m in marks if m.token is not None]
-    if len(ended) < len(marks):
-        note_write(org, namespace)  # counted as a write at its begin, and again now
-    for mark in ended:
+    for mark in marks:
+        if mark.token is None:
+            note_write(org, namespace)  # counted as a write at its begin, and again now
+            continue
+        end = _end(org, namespace, mark.store, mark.token, mark.certain, begun)
         try:
-            _ends.spawn(_end(org, namespace, mark, begun), name="loom-graph-end", detached=True)
+            _ends.spawn(end, name="loom-graph-end", detached=True)
         except RuntimeError:
             # No loop: the record goes stale after STALE_PENDING_S.
             note_write(org, namespace)
 
 
-async def _end(org: str, namespace: str, mark: Mark, begun: float) -> None:
+async def _end(
+    org: str,
+    namespace: str,
+    store: graph_projections.Store,
+    token: str,
+    certain: bool,
+    begun: float,
+) -> None:
     from server.core.ch import set_query_tag
 
     set_query_tag(END_QUERY_TAG)  # a detached task: its own context
-    assert mark.token is not None  # end_pending spawns no end for a mark with no token
     try:
         # The write first: a walk that sees the projection ended sees its write.
-        await graph_projections.note_writes([(org, namespace)], store=mark.store)
+        await graph_projections.note_writes([(org, namespace)], store=store)
         await graph_projections.end(
             org,
             namespace,
-            mark.token,
+            token,
             held_s=time.monotonic() - begun,
             stale_s=STALE_PENDING_S,
-            certain=mark.certain,
-            store=mark.store,
+            certain=certain,
+            store=store,
         )
     except Exception as e:  # noqa: BLE001 — detached; the record goes stale after STALE_PENDING_S
-        log.warning("graph projection end not written in %s (non-fatal): %s", mark.store, e)
+        log.warning("graph projection end not written in %s (non-fatal): %s", store, e)
         note_write(org, namespace)  # the flush retries the write
 
 
@@ -254,7 +262,9 @@ async def drain(timeout_s: float) -> int:
     return len(live)
 
 
-async def _snapshots(org: str, namespace: str) -> dict[str, graph_projections.Snapshot]:
+async def _snapshots(
+    org: str, namespace: str
+) -> dict[graph_projections.Store, graph_projections.Snapshot]:
     stores = graph_projections.stores()
     snaps = await asyncio.gather(
         *(
@@ -265,7 +275,7 @@ async def _snapshots(org: str, namespace: str) -> dict[str, graph_projections.Sn
     return dict(zip(stores, snaps, strict=True))
 
 
-def _busy(snaps: dict[str, graph_projections.Snapshot]) -> set[str]:
+def _busy(snaps: dict[graph_projections.Store, graph_projections.Snapshot]) -> set[str]:
     return {f"{store}:{token}" for store, snap in snaps.items() for token in snap.busy}
 
 
@@ -294,12 +304,15 @@ async def last_write(org: str, namespace: str, *, wait_s: float) -> LastWrite:
 
 
 def _last(
-    snaps: dict[str, graph_projections.Snapshot], started: datetime, *, write_now: bool
+    snaps: dict[graph_projections.Store, graph_projections.Snapshot],
+    started: datetime,
+    *,
+    write_now: bool,
 ) -> LastWrite:
     keeper = snaps[graph_projections.KEEPER]
     pg = snaps.get(graph_projections.POSTGRES)
     return LastWrite(
-        written=keeper.written,
+        keeper_written=keeper.written,
         started=started,
         generation=pg.generation if pg else None,
         pg_written=pg.written if pg else None,

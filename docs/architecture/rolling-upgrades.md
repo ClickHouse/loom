@@ -2988,9 +2988,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      after the wait, or one waited out before) is a flag, never a stamp. A failure in
      either store is non-fatal, as before: a begin that failed in one store counts as a
      write in both before the `memory.set` answers. Under the ClickHouse authority N
-     writes and reads the KeeperMap alone, as N-1 does. The next release reads and writes
-     Postgres alone, and the release after it drops `loom.graph_projections` (rule 8). A
-     rollback needs no step: the KeeperMap stays written throughout N.
+     writes and reads the KeeperMap alone, as N-1 does. The release that deletes the
+     ClickHouse authority reads and writes Postgres alone, and the release after it drops
+     `loom.graph_projections` (rule 8). A rollback needs no step: the KeeperMap stays
+     written throughout N.
      `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
      store alone and a projection in flight in each store alone, and
      `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on

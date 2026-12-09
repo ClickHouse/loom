@@ -206,19 +206,17 @@ async def test_a_failed_postgres_begin_is_uncertain_and_names_its_token(
 
 
 @pytest.mark.asyncio
-async def test_a_postgres_end_deletes_its_own_token_only_when_certain_and_in_time(
+async def test_a_postgres_end_deletes_its_own_token_even_when_uncertain_or_late(
     postgres: _Postgres,
 ) -> None:
+    # A row's token is fresh, so no other projection can hold it: an uncertain begin
+    # (it may have committed) or a long hold still deletes it.
     token = str(uuid.uuid4())
+    await gp.end("o", "n", token, held_s=0.2, stale_s=15, store=gp.POSTGRES)
     await gp.end("o", "n", token, held_s=14.5, stale_s=15, store=gp.POSTGRES)
     await gp.end("o", "n", token, held_s=0.2, stale_s=15, certain=False, store=gp.POSTGRES)
-    assert postgres.calls == []
-    await gp.end("o", "n", token, held_s=0.2, stale_s=15, store=gp.POSTGRES)
-    [(sql, args)] = postgres.calls
-    assert sql == (
-        "DELETE FROM loom.graph_inflight WHERE org = $1 AND namespace = $2 AND token = $3"
-    )
-    assert args == ("o", "n", uuid.UUID(token))
+    delete = "DELETE FROM loom.graph_inflight WHERE org = $1 AND namespace = $2 AND token = $3"
+    assert postgres.calls == [(delete, ("o", "n", uuid.UUID(token)))] * 3
 
 
 @pytest.mark.asyncio

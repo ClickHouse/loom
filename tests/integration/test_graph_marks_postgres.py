@@ -73,7 +73,10 @@ async def test_a_walk_waits_on_another_processs_projection_in_one_store(
     async def lands() -> None:
         await asyncio.sleep(0.4)
         await call("note_writes", [(org, ns)])
-        await call("end", org, ns, token, held_s=0.4, stale_s=15, certain=True)
+        if store == gp.KEEPER:
+            await call("end", org, ns, token, held_s=0.4, stale_s=15, certain=True)
+        else:
+            await call("end", org, ns, token)  # a Postgres end always deletes its row
 
     landing = asyncio.create_task(lands())
     t0 = time.monotonic()
@@ -82,9 +85,9 @@ async def test_a_walk_waits_on_another_processs_projection_in_one_store(
     assert 0.4 <= time.monotonic() - t0 < 2.5
     assert not marks.write_now
     if store == gp.POSTGRES:
-        assert marks.generation == 1 and marks.written is None
+        assert marks.generation == 1 and marks.keeper_written is None
     else:
-        assert marks.generation == 0 and marks.written is not None
+        assert marks.generation == 0 and marks.keeper_written is not None
 
 
 async def test_a_postgres_only_write_retires_another_processs_memo(
@@ -132,5 +135,5 @@ async def test_a_begin_clears_its_namespaces_stale_rows_and_writes_count_up(
     snap = await layout.snapshot(org, ns, stale_s=15)
     assert snap.generation == 2 and snap.busy == frozenset({token})
     assert snap.written is not None and snap.written <= snap.now
-    await layout.end(org, ns, token, held_s=0.1, stale_s=15, certain=True)
+    await layout.end(org, ns, token)
     assert (await layout.snapshot(org, ns, stale_s=15)).busy == frozenset()

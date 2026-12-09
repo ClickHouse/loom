@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core.ch import get_client
 from server.memory.api.models_facts import (
@@ -360,17 +360,22 @@ def _within(written: datetime | None, now: datetime | None, window: timedelta) -
     return written is not None and now is not None and now - written < window
 
 
+class _Walked(NamedTuple):
+    expires: datetime
+    started: datetime
+    generation: int | None
+    walk: FactsTraverseOutput
+
+
 class _WalkMemo:
     """Walks remembered per seed and arguments, checked against the graph-write marks.
-    Entries are (expires at, read started at, Postgres generation, walk). The expiry and
-    the start are the ClickHouse server's clock, as the KeeperMap's stamps are, and the
-    start is read before the walk is; the generation is None unless the marks are kept
-    in Postgres too. No stamp of one store is compared with the other's clock."""
+    The expiry and the start are the ClickHouse server's clock, as the KeeperMap's stamps
+    are, and the start is read before the walk is; the generation is Postgres's, None
+    unless the marks are kept in Postgres too. No stamp of one store is compared with the
+    other's clock."""
 
     def __init__(self) -> None:
-        self.cache: dict[
-            tuple[Any, ...], tuple[datetime, datetime, int | None, FactsTraverseOutput]
-        ] = {}
+        self.cache: dict[tuple[Any, ...], _Walked] = {}
 
     async def walk(self, input: FactsTraverseInput) -> FactsTraverseOutput:
 
@@ -391,16 +396,16 @@ class _WalkMemo:
         if (
             hit is not None
             and not marks.write_now
-            and hit[0] > started
+            and hit.expires > started
             # A write in the walk's own millisecond retires it (`>`).
-            and (marks.written is None or hit[1] > marks.written)
-            and hit[2] == marks.generation
+            and (marks.keeper_written is None or hit.started > marks.keeper_written)
+            and hit.generation == marks.generation
         ):
-            return hit[3].model_copy(deep=True)
+            return hit.walk.model_copy(deep=True)
         window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
         settling = (
             marks.write_now
-            or _within(marks.written, started, window)
+            or _within(marks.keeper_written, started, window)
             or _within(marks.pg_written, marks.pg_now, window)
         )
         with degradations.unit():
@@ -415,7 +420,7 @@ class _WalkMemo:
         if len(self.cache) > 512:
             self.cache.clear()
         expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
-        self.cache[key] = (expires, started, marks.generation, out.model_copy(deep=True))
+        self.cache[key] = _Walked(expires, started, marks.generation, out.model_copy(deep=True))
         return out
 
 

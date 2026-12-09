@@ -168,7 +168,7 @@ async def test_another_processs_write_retires_the_memo_whatever_this_hosts_clock
     server.skew_s = 60.0
     state = _walk_counter(monkeypatch, server)
     await facts_handler.handle_facts_traverse(_walk())
-    (_, stamp, _, _) = next(iter(facts_handler._memo.cache.values()))
+    stamp = next(iter(facts_handler._memo.cache.values())).started
     assert stamp <= state["read_at"][0]  # stamped before the graph was read
     server.another_process_writes()
     await facts_handler.handle_facts_traverse(_walk())
@@ -254,7 +254,11 @@ async def test_a_walk_that_sees_a_projection_ended_sees_its_write(server: _Serve
     assert server.busy and server.log == []  # not cleared before its write lands
     await gwm.drain(timeout_s=2.0)
     marks = await gwm.last_write("o", "n", wait_s=0.0)
-    assert not server.busy and marks.written is not None and marks.written <= marks.started
+    assert (
+        not server.busy
+        and marks.keeper_written is not None
+        and marks.keeper_written <= marks.started
+    )
 
 
 @pytest.mark.asyncio
@@ -651,7 +655,7 @@ async def test_a_new_generation_retires_the_memo_whatever_the_postgres_clock_say
     await facts_handler.handle_facts_traverse(_walk())
     both.postgres.another_process_writes()
     assert both.postgres.written is not None
-    (_, started, _, _) = next(iter(facts_handler._memo.cache.values()))
+    started = next(iter(facts_handler._memo.cache.values())).started
     assert both.postgres.written < started
     await facts_handler.handle_facts_traverse(_walk())
     assert state["walks"] == 2
