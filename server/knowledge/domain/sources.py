@@ -677,11 +677,16 @@ def mirror_synced(src: KnowledgeSource) -> bool:
 POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
 POLICY_SOURCE_PERMISSION_CHECKED = "source_permission_checked"  # a reader the provider admits
 POLICY_OWNER_ONLY = "owner_only"  # the source's owner
+# The owner, and each member who links their own account, through that account.
+POLICY_CURRENT_TEAM_ACCESS = "current_team_access"
 POLICY_UNAVAILABLE = "unavailable"  # nobody, for `reason`
 POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
 # `AccessRule.reason`: the switch that stops every read of an `unavailable` source.
 REASON_AUTH_OFF = "auth_off"
 REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
+REASON_WORKER_COPIES_OFF = "worker_copies_off"  # a copied worker source, copies off
+REASON_WORKER_TEAM_READS_OFF = "worker_team_reads_off"  # a team worker source, team reads off
+REASON_WORKER_PAUSED = "worker_paused"  # a paused worker registration
 # `AccessRule.limits`: the provider's shares the permission check does not follow.
 LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
 LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
@@ -712,16 +717,33 @@ def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
     return not (kind == "gdrive" and items and all(i.get("type") == "file" for i in items))
 
 
-def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
+def access_rule(
+    src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool, team_reads_on: bool, copies_on: bool
+) -> AccessRule:
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
-    sign-in; `mirrors_on`: it serves connected and crawl sources. An assigned source has
-    one policy: the namespace reads the copy it always keeps. Any other worker row, and
-    an `access` or mode this build does not write, state no rule, never
+    sign-in; `mirrors_on`: it serves connected and crawl sources; `team_reads_on` and
+    `copies_on`: it serves a worker source's team reads and keeps its copies. An assigned
+    source has one policy: the namespace reads the copy it always keeps. A source
+    worker's registration states `worker_access_rule`. A worker row this build cannot
+    read as one, and an `access` or mode this build does not write, state no rule, never
     `collection_wide`; a switch that stops every read answers `unavailable`."""
     if is_assigned(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if is_worker_source(src):
-        return AccessRule(POLICY_NOT_STATED)
+        # That module imports this one.
+        from server.knowledge.domain.mcp_worker_source import (
+            WorkerSourceRefused,
+            decode_worker_source,
+            worker_access_rule,
+        )
+
+        try:
+            config, _ = decode_worker_source(src)
+        except WorkerSourceRefused:
+            return AccessRule(POLICY_NOT_STATED)
+        return worker_access_rule(
+            config, auth_on=auth_on, team_reads_on=team_reads_on, copies_on=copies_on
+        )
     if served(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if not mirror_synced(src):
@@ -867,12 +889,16 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "POLICY_COLLECTION_WIDE",
+    "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
     "POLICY_OWNER_ONLY",
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
+    "REASON_WORKER_COPIES_OFF",
+    "REASON_WORKER_PAUSED",
+    "REASON_WORKER_TEAM_READS_OFF",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",

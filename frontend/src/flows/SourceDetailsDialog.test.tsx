@@ -355,6 +355,102 @@ describe("SourceDetailsDialog", () => {
     expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document."]);
   });
 
+  /** A source worker's registration as any reader of the collection is answered it. */
+  const WORKER: KnowledgeSourceDetail = {
+    ...DETAIL,
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "mirrored",
+    created_by: "",
+    items: [],
+    config: {},
+    documents: [],
+    sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    worker: { mode: "live", interval_seconds: null, resource_count: 2 },
+  };
+  const SELECTED = "Only the selected resources; nothing is added later.";
+  async function workerRule(access_rule: AccessRule, worker = WORKER.worker) {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...WORKER, worker, access_rule });
+    collection();
+    await screen.findByText("A worker source's documents are not shown.");
+  }
+
+  it("words current team access", async () => {
+    await workerRule({
+      reader_policy: "current_team_access",
+      reason: "",
+      stores_copy: false,
+      later_matches: false,
+      limits: [],
+    });
+    expect(rowLines("Access")).toEqual([
+      "The source's owner reads it, and each member of this collection who links their own account reads it through that account.",
+    ]);
+    expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
+  });
+
+  it("says read live, no copy stored", async () => {
+    await workerRule({ reader_policy: "owner_only", reason: "", stores_copy: false, later_matches: false, limits: [] });
+    // No copy exists, so the sentence names none, and no token line: a worker source
+    // has no permission listing.
+    expect(rowLines("Access")).toEqual(["Only the source's owner reads it, whoever can see this collection."]);
+    expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
+    expect(screen.queryByText(TOKEN)).toBeNull();
+    expect(screen.queryByText(OWNER_LIVE)).toBeNull();
+    cleanup();
+    // A snapshot keeps one.
+    await workerRule(
+      { reader_policy: "owner_only", reason: "", stores_copy: true, later_matches: false, limits: [] },
+      { mode: "snapshot", interval_seconds: null, resource_count: 2 },
+    );
+    expect(rowLines("Access")).toEqual(["Only the source's owner reads the copies, whoever can see this collection."]);
+    expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document.", SELECTED]);
+  });
+
+  it("words copies turned off", async () => {
+    await workerRule(
+      {
+        reader_policy: "unavailable",
+        reason: "worker_copies_off",
+        stores_copy: false,
+        later_matches: false,
+        limits: [],
+      },
+      { mode: "snapshot", interval_seconds: null, resource_count: 2 },
+    );
+    expect(rowLines("Access")).toEqual([
+      "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
+    ]);
+    expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
+    cleanup();
+    await workerRule({
+      reader_policy: "unavailable",
+      reason: "worker_team_reads_off",
+      stores_copy: false,
+      later_matches: false,
+      limits: [],
+    });
+    expect(rowLines("Access")).toEqual([
+      "Nobody can read this source: an operator of this deployment has team reads of worker sources turned off.",
+    ]);
+  });
+
+  it("words a paused source", async () => {
+    await workerRule({
+      reader_policy: "unavailable",
+      reason: "worker_paused",
+      stores_copy: false,
+      later_matches: false,
+      limits: [],
+    });
+    expect(rowLines("Access")).toEqual(["Nobody can read this source while it is paused."]);
+    cleanup();
+    // A registration the server cannot read states no rule, and no fact about a copy.
+    await workerRule({ reader_policy: "not_stated", reason: "", stores_copy: null, later_matches: null, limits: [] });
+    expect(rowLines("Access")).toEqual(["This server does not say who can read the copies."]);
+    expect(screen.queryByText("Copies")).toBeNull();
+  });
+
   const CHECKED: AccessRule = {
     reader_policy: "source_permission_checked",
     reason: "",

@@ -559,6 +559,38 @@ row. A worker source counts with connected sources, as a source on a person's ow
 toward the namespace's and the person's quotas. Both refuse tokens restricted to one user or
 session.
 
+### The registration's access rule
+
+`knowledge.source.list` and `knowledge.source.inspect` state who reads a registration in
+`access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)),
+to every reader of the namespace. One function computes it from the stored registration
+and three switches (`worker_access_rule` in `server/knowledge/domain/mcp_worker_source.py`,
+which `access_rule` calls for a row that decodes); it reads no other row. The first line
+that matches gives the rule:
+
+| Registration                                   | Deployment     | `reader_policy`       | `reason`                | `stores_copy` |
+| ---------------------------------------------- | -------------- | --------------------- | ----------------------- | ------------- |
+| any                                            | sign-in off    | `unavailable`         | `auth_off`              | `null`        |
+| paused                                         |                | `unavailable`         | `worker_paused`         | `false`       |
+| `owner_only`, `live`                           |                | `owner_only`          |                         | `false`       |
+| `owner_only`, `snapshot` or `selected_refresh` | copies on      | `owner_only`          |                         | `true`        |
+| `owner_only`, `snapshot` or `selected_refresh` | copies off     | `unavailable`         | `worker_copies_off`     | `false`       |
+| `current_team_access`, `live`                  | team reads on  | `current_team_access` |                         | `false`       |
+| `current_team_access`, `live`                  | team reads off | `unavailable`         | `worker_team_reads_off` | `false`       |
+| `current_team_access`, `snapshot` or a refresh |                | `not_stated`          |                         | `null`        |
+
+Copies and team reads are `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` and
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED`. `limits` is empty on every line, and
+`later_matches` is `false` beside every stated policy: a registration names exact
+resources and no mode adds one. The rule names a reader only for a registration the
+setup would register now and that is not paused; with team reads off it names none,
+although the owner's own live read does not depend on that switch. A row that does not
+decode as a registration (no worker registered it, its payload is malformed or
+oversized, or its mode is one this build does not know) answers `not_stated` whatever
+the switches. The rule and the sync ask one predicate, `copy_kept`, whether a copy is
+kept, so `stores_copy` is `true` exactly where the sync writes one
+([stored copies and refresh](#stored-copies-and-refresh)).
+
 ## Team sources
 
 A writer shares a `live` source with the collection by registering it with `team_access`.
