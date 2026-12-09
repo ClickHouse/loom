@@ -22,6 +22,9 @@ from typing import Any
 _RECENT_WRITES: dict[tuple[str, str], float] = {}
 _RECENT_WRITES_MAX = 4096
 _MEMORY_TABLES_PREFIX = "loom.memory"
+# The ledgers a read writes about itself. Their rows are nothing a search
+# serves, and marking them would send every search after a search to Keeper.
+_READ_LEDGERS = frozenset({"loom.memory_exposures", "loom.memory_served_daily"})
 
 
 def note_recent_write(org: str, namespace: str, *, now: float | None = None) -> None:
@@ -66,9 +69,11 @@ def namespaces_of_rows(
     table: str, rows: list[dict[str, Any]], *, graph: bool = False
 ) -> set[tuple[str, str]]:
     """(org, namespace) pairs a memory-table insert touches (a graph-table insert
-    with `graph`); empty for other tables or rows without both columns. Looks at
-    the first rows only — a bulk insert writes one namespace."""
-    wanted = table in GRAPH_TABLES if graph else table.startswith(_MEMORY_TABLES_PREFIX)
+    with `graph`); empty for other tables, a read's own ledgers (`_READ_LEDGERS`)
+    or rows without both columns. Looks at the first rows only — a bulk insert
+    writes one namespace."""
+    memory_write = table.startswith(_MEMORY_TABLES_PREFIX) and table not in _READ_LEDGERS
+    wanted = table in GRAPH_TABLES if graph else memory_write
     if not wanted or not rows:
         return set()
     out: set[tuple[str, str]] = set()

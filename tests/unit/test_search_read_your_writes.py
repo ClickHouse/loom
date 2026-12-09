@@ -83,11 +83,14 @@ def test_recent_write_registry_notes_memory_table_inserts_and_expires() -> None:
     assert recent_writes.namespaces_of_rows(
         "loom.memory_chunks", [{"org": "o", "namespace": "n2", "x": 1}]
     ) == {("o", "n2")}
-    # Other tables and rows without both columns are ignored.
-    assert (
-        recent_writes.namespaces_of_rows("loom.agent_events", [{"org": "o", "namespace": "n"}])
-        == set()
-    )
+    # Other tables and rows without both columns are ignored. So are the ledgers a
+    # read writes about itself: a search does not make the next one read sequentially.
+    for table in ("loom.agent_events", "loom.memory_exposures", "loom.memory_served_daily"):
+        assert recent_writes.namespaces_of_rows(table, [{"org": "o", "namespace": "n"}]) == set()
+    recent_writes.observe_insert("loom.memory_exposures", [{"org": "o", "namespace": "read"}])
+    assert not recent_writes.written_recently("o", "read", 20.0)
+    recent_writes.observe_insert("loom.memory_embeddings", [{"org": "o", "namespace": "read"}])
+    assert recent_writes.written_recently("o", "read", 20.0)
     assert recent_writes.namespaces_of_rows("loom.memory", [{"org": "o"}]) == set()
 
     recent_writes.note_recent_write("o", "n1", now=100.0)

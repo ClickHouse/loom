@@ -1785,8 +1785,11 @@ adds `select_sequential_consistency = 1` where it matters:
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
   re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). A write by this process is
-  known in-process; one by another process through `loom.namespace_write_keys`, one Keeper
-  key per namespace that a write sets, stamped by the server's clock, before it answers.
+  known in-process: an insert into a `loom.memory*` table, except the two ledgers a read
+  writes about itself (`loom.memory_exposures`, `loom.memory_served_daily`), so a search
+  does not send the next one to Keeper. One by another process is known through
+  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
+  the server's clock, before it answers.
 
 The scope is a context variable, so spawned tasks inherit it.
 
