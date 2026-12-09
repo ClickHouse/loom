@@ -22,7 +22,6 @@ const PROVIDER_LABELS = {
   gemini: "Google Gemini",
   compatible: "Custom embedding provider",
 };
-const EMBEDDING_PROVIDERS = ["openai", "gemini", "compatible", "bedrock", "local"] as const;
 const errorMessages: Record<string, string> = {
   missing_key: "Add an API key for this provider.",
   invalid_credentials: "The provider rejected access. Check credentials and model permissions.",
@@ -40,8 +39,14 @@ const errorMessages: Record<string, string> = {
 export function initialModelConfiguration(status: ModelStatus): ModelConfiguration {
   const llm =
     status.llm_provider === "bedrock" ? "bedrock" : status.llm_provider === "anthropic" ? "anthropic" : "openai";
-  const configured = (EMBEDDING_PROVIDERS as readonly string[]).includes(status.embedding_provider);
-  const embedding = configured ? (status.embedding_provider as EmbeddingProvider) : "openai";
+  const embedding =
+    status.embedding_provider === "bedrock"
+      ? "bedrock"
+      : status.embedding_provider === "compatible"
+        ? "compatible"
+        : status.embedding_provider === "gemini"
+          ? "gemini"
+          : "openai";
   return {
     llm: {
       provider: llm,
@@ -57,12 +62,14 @@ export function initialModelConfiguration(status: ModelStatus): ModelConfigurati
     embedding: {
       provider: embedding,
       model:
-        configured && status.embedding_model
+        ["openai", "gemini", "compatible", "bedrock"].includes(status.embedding_provider) && status.embedding_model
           ? status.embedding_model
           : embedding === "gemini"
             ? "gemini-embedding-001"
             : "text-embedding-3-large",
-      dimensions: configured ? status.embedding_dimensions : 3072,
+      dimensions: ["openai", "gemini", "compatible", "bedrock"].includes(status.embedding_provider)
+        ? status.embedding_dimensions
+        : 3072,
       ...(embedding === "compatible"
         ? { base_url: status.embedding_base_url ?? "", send_dimensions: status.embedding_send_dimensions ?? false }
         : {}),
@@ -192,11 +199,8 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
                         ? ""
                         : provider === "gemini"
                           ? "gemini-embedding-001"
-                          : provider === "local"
-                            ? "local"
-                            : "text-embedding-3-large",
-                  // The server sets a local model's own width.
-                  dimensions: provider === "bedrock" ? 1536 : provider === "local" ? 384 : 3072,
+                          : "text-embedding-3-large",
+                  dimensions: provider === "bedrock" ? 1536 : 3072,
                 },
               });
             }}
@@ -205,7 +209,6 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
             <Select.Item value="gemini">Google Gemini</Select.Item>
             <Select.Item value="compatible">Other (OpenAI-compatible API)</Select.Item>
             <Select.Item value="bedrock">Amazon Bedrock (Cohere Embed v4)</Select.Item>
-            <Select.Item value="local">Local model on this server (no key)</Select.Item>
           </Select>
           <TextField
             label="Embedding model"
@@ -255,12 +258,6 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
           LLM and embedding models are configured separately. Bedrock uses the deployment's AWS credentials; no AWS
           access keys are saved here. Other providers use API keys.
         </p>
-        {configuration.embedding.provider === "local" && (
-          <p className="text-sm text-text-muted">
-            Enter local (bge-small, 384 dimensions), local:bge-base (768 dimensions, slower and larger) or local:minilm.
-            The model runs on this server with no key; the first check downloads it once.
-          </p>
-        )}
         {configuration.embedding.provider === "bedrock" && (
           <p className="text-sm text-text-muted">Cohere Embed v4 supports 256, 512, 1024 or 1536 dimensions.</p>
         )}
@@ -326,7 +323,7 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
                 })
               }
             />
-            {!["compatible", "local"].includes(configuration.embedding.provider) && dimensionsField}
+            {configuration.embedding.provider !== "compatible" && dimensionsField}
           </div>
         </details>
         <p className="text-sm text-text-muted">

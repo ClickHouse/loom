@@ -1,5 +1,6 @@
 """Model onboarding validates credentials without activating them."""
 
+import asyncio
 import os
 from unittest.mock import AsyncMock, Mock
 
@@ -295,6 +296,33 @@ async def test_a_hosted_import_failure_stays_a_provider_error(
     monkeypatch.setattr(validation, "OpenAIEmbedder", Mock(side_effect=missing))
     result = await validation._check("embedding", "openai", "text-embedding-3-large", "k", 3072)
     assert (result.code, result.detail) == ("provider_error", "")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_local_check_has_no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(_text: str, width: int = 384) -> list[float]:
+        await asyncio.sleep(0.05)
+        return [0.5] * width
+
+    class Local:  # a first check that fetches the model's files
+        def __init__(self, spec: str) -> None:
+            pass
+
+        _embed_one = staticmethod(slow)
+
+    class Hosted:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        _embed_one_raw = staticmethod(slow)
+
+    monkeypatch.setattr(validation, "LocalEmbedder", Local)
+    monkeypatch.setattr(validation, "OpenAIEmbedder", Hosted)
+    monkeypatch.setattr(validation.settings, "provider_check_timeout_s", 0.01)
+    local = await validation._check("embedding", "local", "local", "", 384)
+    assert (local.ready, local.code) == (True, "ready"), local
+    hosted = await validation._check("embedding", "openai", "text-embedding-3-small", "k", 384)
+    assert hosted.code == "timeout"
 
 
 @pytest.mark.asyncio

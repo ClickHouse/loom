@@ -477,8 +477,9 @@ settings:
   # Seconds one token exchange with the inference gateway may take. [restart]
   # inference_token_exchange_timeout_s: 10.0
 
-  # Seconds a provider check (the dashboard's Models & keys validate and save) waits for
-  # its probe call before it reports `timeout`. [live]
+  # Seconds a hosted provider check (the dashboard's Models & keys validate and save)
+  # waits for its probe call before it reports `timeout`; a local embedding check has no
+  # deadline. [live]
   # provider_check_timeout_s: 30.0
 
   # True: model calls and memory content go only to inference_gateway_hosts; on whenever

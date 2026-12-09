@@ -86,11 +86,10 @@ embedding changes start the rebuild described below. **Use environment
 configuration** removes those overrides and restores this server's startup settings;
 it does not reload an edited `.env` file. Changing the embedding space requires a rebuild.
 
-The dashboard's embedding choices are the hosted providers and the local models
-(`local`, `local:bge-base`, `local:minilm`), which run on the server with no key; the
-first check of a local model downloads its files. To keep the released stack's `local`
-embedder and add a real LLM, change only the LLM: the embedding space is unchanged, so
-nothing is re-embedded.
+The dashboard's embedding choices are hosted providers. To keep the released stack's
+`local` embedder and add a real LLM, set only the LLM lines in `~/.loom/.env`
+([Claude for the LLM](#claude-for-the-llm) shows them) and recreate the container: the
+embedding space is unchanged, so nothing is re-embedded.
 
 For dashboard embedding changes, Loom queues that rebuild automatically and keeps
 data-plane requests paused until verification, publication and cleanup finish.

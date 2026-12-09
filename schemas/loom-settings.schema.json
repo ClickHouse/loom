@@ -6711,7 +6711,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`."
+          "description": "Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`; a local embedding check has no deadline."
         },
         "public_base_url": {
           "default": "",
