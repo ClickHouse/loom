@@ -10,9 +10,11 @@ import pytest
 
 from server.memory.domain import graph_quality
 from server.memory.domain.graph_quality import (
+    LEXICON_FILE,
     MAX_ENTITY_CHARS,
     canonical_entities,
     canonical_entity_text,
+    entity_spelling,
 )
 from server.memory.workers.entity_extractor import _parse_entities
 
@@ -100,6 +102,85 @@ def test_trailing_punctuation_is_taken_and_a_dotted_name_kept(raw: str) -> None:
 def test_an_acronym_is_not_a_plural(raw: str, canonical: str) -> None:
     assert canonical_entity_text(raw) == canonical
     assert canonical_entities(["HTTP", "HTTPS"]) == ["http", "https"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # Proper nouns: the lexicon lists them, as the whole name or as its end.
+        "Texas",
+        "Wales",
+        "Mars",
+        "Athens",
+        "Dallas",
+        "James",
+        "Charles",
+        "Thomas",
+        "Lucas",
+        "Las Vegas",
+        "United States",
+        "the Netherlands",
+        "city of Las Vegas",
+        # Words the lexicon does not know: their "s" may be part of the name.
+        "Tomas",
+        "Jonas",
+        "Kubernetes",
+        "Postgres",
+        "Jenkins",
+        "Keras",
+        "macOS",
+        "Mercedes",
+        "Part::setColumnsSizes",
+        # What the spelling rule leaves is no noun.
+        "analytics",
+        "CORS",
+        "depends",
+    ],
+)
+def test_a_name_that_ends_in_s_keeps_it(raw: str) -> None:
+    kept = entity_spelling(raw)
+    assert kept.endswith("s")
+    assert canonical_entity_text(raw) == kept
+    assert canonical_entity_text(kept) == kept
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("Paris hotels", "paris hotel"),
+        ("Wales offices", "wales office"),
+        ("api keys", "api key"),
+        ("companies", "company"),
+        ("feature views", "feature view"),
+        ("Kafka topics", "kafka topic"),
+    ],
+)
+def test_a_common_plural_is_singular_after_a_name(raw: str, canonical: str) -> None:
+    assert canonical_entity_text(raw) == canonical
+    assert canonical_entity_text(canonical) == canonical
+
+
+def _lexicon_sections() -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    names: list[str] = []
+    for line in LEXICON_FILE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("["):
+            names = sections.setdefault(line, [])
+        elif line and not line.startswith("#"):
+            names.append(line)
+    return sections
+
+
+def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
+    sections = _lexicon_sections()
+    assert list(sections) == ["[proper]", "[common]"]
+    proper, common = sections["[proper]"], sections["[common]"]
+    assert proper == sorted(set(proper)) and common == sorted(set(common))
+    assert len(proper) > 5000 and len(common) > 40000
+    assert all(name.endswith("s") for name in proper)
+    assert not any(c in name for name in common for c in " ./_-:")
+    assert all(entity_spelling(name) == name for name in proper + common)
+    assert "WordNet 3.0 Copyright 2006 by Princeton University" in LEXICON_FILE.read_text()
 
 
 # each ligature is "fi" once normalised
@@ -191,7 +272,7 @@ def test_canonical_text_is_a_fixed_point_for_any_mix_of_its_edge_pieces() -> Non
         ("cyclic_aliases", "cyclic_alias"),
         ("system.databases", "system.database"),
         ("flaky-tests", "flaky-test"),
-        ("Part::setColumnsSizes", "part::setcolumnssize"),
+        ("Parts::Columns", "parts::column"),
         ("my_status", "my_status"),
         ("foo/", "foo/"),
     ],
