@@ -1461,9 +1461,17 @@ it. What a shipment holds and how it is merged is in the
 On this deployment:
 
 1. Configure the entry with `indexer: "external"` on every process. The indexer
-   instance holds the same repository (the same `repo`, owner and name, in any case)
-   under the same namespace name, with the same branch, path prefixes, excludes and
-   row-shaping settings, and runs the same build as this deployment.
+   instance holds the same repository under the same namespace name, with the same
+   branch, path prefixes, excludes and row-shaping settings, and runs the same build as
+   this deployment. The same repository means the same host and path: Loom compares the
+   two entries by `repo_key`, which `code.repos` returns on each side. It is read off
+   the entry's remote, in lower case, without `.git` and without any credential; an
+   entry whose remote is a local path or a `file://` mirror is read by its `repo`, and
+   a bare `owner/name` is GitHub's. So a repository on another host needs its remote
+   (or `repo` as `host/owner/name`) on this deployment's entry too, and an indexer
+   instance that clones through another host name must state the repository's own
+   remote. Entries that differ are refused with `INDEXER_MISMATCH`, which names
+   `shape.repo` and both values.
 2. Set `LOOM_CODE_PATHS_APPLY_ENABLED=true` on every process. The workers process
    then runs `code_paths_apply`, which merges each uploaded batch, a namespace's oldest
    first; a serving process without it refuses every part with `SHIPMENTS_OFF`.

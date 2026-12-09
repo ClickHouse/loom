@@ -39,6 +39,7 @@ from server.code.domain.extract.extractor_stamp import (
     language_stamps,
     stage_stamps,
 )
+from server.code.domain.index.remote import repo_key
 from server.settings import settings
 
 # A build reads the version it writes and refuses any other: a format change is another
@@ -181,12 +182,15 @@ def shape_of(cfg: Any) -> dict[str, str]:
     value is canonical JSON, so two maps compare as text and a refusal can show both
     sides.
 
-    The repository is the entry's `repo`, its owner and name, in lower case: two
-    entries with one namespace, branch and scope are otherwise one shape, and a
-    snapshot built from another repository would be taken. `repo` carries no
-    credential, which a remote URL can; the remote is never in a header."""
+    The repository is the key `repo_key` gives the entry: the host and the path of
+    its remote, in lower case and with no credential; when the remote is a local path
+    or a `file://` mirror, the entry's `repo`, read as GitHub's unless its first segment
+    names a host. Two entries with one namespace, branch and scope are otherwise one
+    shape, and a snapshot built from another repository would be taken: one of another
+    owner and name, and one of the same owner and name on another host. The remote
+    itself, which can carry a credential, is never in a header."""
     entry: dict[str, Any] = {
-        "repo": str(cfg.repo or "").lower(),
+        "repo": repo_key(str(cfg.repo or ""), str(cfg.git_remote or "")),
         "namespace": cfg.namespace,
         "git_branch": cfg.git_branch,
         "path_prefixes": sorted(p for p in cfg.path_prefixes if p),

@@ -1014,14 +1014,16 @@ async def test_a_header_that_no_longer_fits_fails_the_batch_at_apply(
 async def test_a_batch_built_from_another_repository_fails_at_apply(env: Any) -> None:
     """The entry's repository can change between an upload and its apply. The header is
     held to the entry again at apply: a batch of another repository writes nothing."""
-    other = _ship(env, 1, [_file("src/a.py", "f")], cfg=_variant(_cfg(), repo="acme/other"))
+    elsewhere = _variant(_cfg(), git_remote="https://git.example.test/acme/x.git")
+    other = _ship(env, 1, [_file("src/a.py", "f")], cfg=elsewhere)
     assert await _apply(env, other) == "failed"
     assert env.store.batch(other)["error"].startswith(
-        'VALIDATION_FAILED: index shipment refused: the indexer\'s shape.repo is "acme/other" '
-        'and this deployment\'s is "acme/x"; '
+        "VALIDATION_FAILED: index shipment refused: the indexer's shape.repo is "
+        '"git.example.test/acme/x" and this deployment\'s is "github.com/acme/x"; '
     )
     assert env.store.written() == [] and env.store.batch(other)["cursor"] == ""
-    same = _ship(env, 2, [_file("src/a.py", "f")], cfg=_variant(_cfg(), repo="Acme/X"))
+    mirrored = _variant(_cfg(), repo="Acme/X", git_remote="/srv/mirrors/x.git")
+    same = _ship(env, 2, [_file("src/a.py", "f")], cfg=mirrored)
     assert await _apply(env, same) == "applied"
 
 

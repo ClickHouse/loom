@@ -558,8 +558,12 @@ deployment, the serving deployment, stores what the indexer sends and merges it 
 own tables; it starts no git and parses no file for the entry. Both sides give the
 entry's namespace one name, because a chunk's id holds the namespace, and both run one
 build with the same entry settings, so the rows are the rows this deployment would have
-built. Both name one repository too: the header's `shape` holds the entry's `repo`, its
-owner and name in lower case, and never the remote, which can carry a credential.
+built. Both name one repository too: the header's `shape` holds the key `repo_key`
+(`server/code/domain/index/remote.py`) gives the entry. That is the host and the path of
+its remote, in lower case and with no credential, so one owner and name on two hosts are
+two repositories; an entry whose remote is a local path or a `file://` mirror is read by
+its `repo`, as GitHub's unless its first segment names a host. The remote itself, which
+can carry a credential, is never in a header.
 
 A shipment is a header and a body (`server/code/domain/index/path_snapshot.py`):
 

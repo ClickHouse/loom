@@ -393,19 +393,37 @@ def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:
 
 def test_a_shipment_built_from_another_repository_is_refused(repo: _Repo) -> None:
     """Two entries with one namespace, branch and scope have the same rows to build from
-    different code. The header names the repository, and an upload for another one is
-    refused as any other difference is; the same repository in another case is taken."""
+    different code. The header names the repository by its host and path, and an upload
+    for another one is refused as any other difference is: another owner or name, and
+    the same owner and name on another host. The same repository in another spelling
+    is taken, and so is an indexer's whose remote is a local mirror, for a serving
+    entry that names the bare owner and name. A remote's credential is in no header."""
     import dataclasses
 
-    other = dataclasses.replace(_cfg(), repo="acme/other")
-    refused = _refused("INDEXER_MISMATCH", header=kit.header(other, total_parts=2))
-    assert refused.message.startswith(
-        'index shipment refused: the indexer\'s shape.repo is "acme/other" and this '
-        'deployment\'s is "acme/x"; '
-    )
+    ours = _cfg()  # the bare owner and name: GitHub's
+    for theirs, key in (
+        ({"repo": "acme/other", "git_remote": "https://github.com/acme/other.git"}, "github.com"),
+        ({"git_remote": "https://git.example.test/acme/x.git"}, "git.example.test"),
+        ({"git_remote": "git@git.example.test:acme/x.git"}, "git.example.test"),
+    ):
+        header = kit.header(dataclasses.replace(ours, **theirs), total_parts=2)
+        refused = _refused("INDEXER_MISMATCH", header=header)
+        name = theirs.get("repo", "acme/x")
+        assert refused.message.startswith(
+            f'index shipment refused: the indexer\'s shape.repo is "{key}/{name}" and this '
+            'deployment\'s is "github.com/acme/x"; '
+        )
     assert not repo.stored()
-    same = dataclasses.replace(_cfg(), repo="Acme/X")
-    assert _ingest(header=kit.header(same, total_parts=2)).parts_received == 1
+    for same in (
+        {"repo": "Acme/X"},
+        {"git_remote": "/srv/mirrors/x.git"},
+        {"git_remote": "file:///srv/mirrors/x.git"},
+        {"git_remote": "https://loom:s3cret@GitHub.com/Acme/X.git"},
+    ):
+        header = kit.header(dataclasses.replace(ours, **same), total_parts=2)
+        assert "s3cret" not in header.canonical() and "/srv/" not in header.canonical()
+        assert _ingest(header=header).parts_received == 1
+    assert "s3cret" not in json.dumps([row["header"] for row in repo.batches.values()])
 
 
 def test_part_zero_starts_the_batch_and_later_parts_need_it(repo: _Repo) -> None:

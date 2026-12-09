@@ -358,12 +358,27 @@ def test_mismatch_names_the_first_difference_and_both_values(
     assert fmt.mismatch(ours, kit.entry(namespace="code-y")) == (
         'the indexer\'s shape.namespace is "code-x" and this deployment\'s is "code-y"'
     )
-    # another repository under the same namespace, branch and scope is another index;
-    # the same repository spelled in another case is the same
-    assert fmt.mismatch(ours, kit.entry(repo="acme/other")) == (
-        'the indexer\'s shape.repo is "acme/x" and this deployment\'s is "acme/other"'
+    # another repository under the same namespace, branch and scope is another index:
+    # another owner or name, and the same owner and name on another host
+    other = kit.entry(repo="acme/other", git_remote="https://example.invalid/acme/other.git")
+    assert fmt.mismatch(ours, other) == (
+        "the indexer's shape.repo is \"example.invalid/acme/x\" and this deployment's is "
+        '"example.invalid/acme/other"'
     )
-    assert fmt.mismatch(ours, kit.entry(repo="Acme/X")) == ""
+    elsewhere = kit.entry(git_remote="git@git.example.test:acme/x.git")
+    assert fmt.mismatch(ours, elsewhere) == (
+        "the indexer's shape.repo is \"example.invalid/acme/x\" and this deployment's is "
+        '"git.example.test/acme/x"'
+    )
+    # the same repository in another spelling is the same: case, `.git`, a credential
+    for remote in ("https://Example.INVALID/Acme/X", "https://loom:s3cret@example.invalid/acme/x"):
+        assert fmt.mismatch(ours, kit.entry(repo="Acme/X", git_remote=remote)) == ""
+    # an indexer whose remote is a local mirror is read by its `repo`, as GitHub's: it
+    # fits a serving entry that names the bare owner and name
+    bare = kit.entry(git_remote="https://github.com/acme/x.git")
+    for mirror in ("/srv/mirrors/x.git", "file:///srv/mirrors/x.git"):
+        assert fmt.mismatch(kit.header(kit.entry(git_remote=mirror)), bare) == ""
+    assert fmt.mismatch(ours, bare).startswith("the indexer's shape.repo is ")
     # a value too long for one sentence is cut
     long = fmt.mismatch(ours, kit.entry(exclude=tuple(f"vendor{i}/" for i in range(200))))
     assert long.startswith("the indexer's shape.exclude is [] and this deployment's is [")
@@ -413,11 +428,18 @@ def test_shape_holds_the_entry_scope_and_the_row_shaping_settings(
     assert set(base) == {*_ENTRY_CHANGES, *_SETTING_CHANGES}
     assert all(json.loads(v) is not None or v == "null" for v in base.values())
     assert base["namespace"] == '"code-x"' and base["path_prefixes"] == "[]"
-    # the owner and the name, in lower case; never the remote, which can hold a credential
-    assert base["repo"] == '"acme/x"' and "example.invalid" not in json.dumps(base)
+    # the remote's host and path, in lower case; never its credential
+    assert base["repo"] == '"example.invalid/acme/x"'
+    secret = dataclasses.replace(cfg, git_remote="https://loom:s3cret@Example.Invalid/acme/x.git")
+    assert fmt.shape_of(secret) == base
+    assert "s3cret" not in kit.header(secret).canonical() and "loom:" not in json.dumps(base)
     assert fmt.shape_of(dataclasses.replace(cfg, repo="ACME/X")) == base
     for name, value in _ENTRY_CHANGES.items():
-        changed = fmt.shape_of(dataclasses.replace(cfg, **{name: value}))
+        # the repository is read off the remote: another one has another remote
+        fields = {"repo": value, "git_remote": f"https://example.invalid/{value}.git"}
+        changed = fmt.shape_of(
+            dataclasses.replace(cfg, **(fields if name == "repo" else {name: value}))
+        )
         assert {k for k in base if changed[k] != base[k]} == {name}, name
     for name, value in _SETTING_CHANGES.items():
         if getattr(settings, name) == value:  # the default: any other value will do
