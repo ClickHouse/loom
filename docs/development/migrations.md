@@ -26,16 +26,21 @@ This page holds the rules for writing a migration. How a deployment applies them
 
 A file is named `NNN_description.sql`. The runner orders by the integer prefix, not the
 name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs after
-`220_y.sql`. Take the number after `main`'s last; of two open pull requests with one
-number, the one that merges second renumbers its file. Two files with one number still
-apply, but in the lexical order of their suffixes, which is not the order anyone
-intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number, on a
-free number below a journal's last, and on a file that takes one of the old free numbers
-it pins in the ClickHouse journal; `000` stays free in the Postgres and router journals.
-A file that later takes a free number sits below the last file of a build that lacks it:
-a ClickHouse database that already ran the higher files runs it after them, unlike a
-fresh install, and on Postgres that build refuses to boot once a newer build has applied
-it ([Postgres migrations](#postgres-migrations)).
+`220_y.sql`. Take the number one above the highest on current `origin/main`; of two
+open pull requests with one number, the one that merges second renumbers its file. Two
+files with one number still apply, but in the lexical order of their suffixes, which is
+not the order anyone intended. `tests/unit/test_migration_numeric_order.py` fails on a
+shared number, on a free number below a journal's last, and on a file that takes one of
+the old free numbers it pins in the ClickHouse journal; `000` stays free in the Postgres
+and router journals.
+
+A file numbered below another that merged first runs out of order: a ClickHouse
+database that already ran the higher file runs it afterwards, unlike a fresh install,
+and a Postgres build that carries the higher file but not this one refuses to boot once
+a newer build has applied it ([Postgres migrations](#postgres-migrations)). So a
+backport to `release/X.Y` carries no migration: `main`'s number leaves a free number on
+the release line, and the release line's next number belongs to another file on `main`.
+A fix that needs a migration ships in the next minor release.
 
 ## Rules for writing a migration
 
@@ -257,7 +262,8 @@ the last release that dumped cleanly, to compare.
 
 ## Checklist
 
-1. Take the number after `main`'s last; write the file additively.
+1. Take the number one above the highest on current `origin/main`; write the file
+   additively.
 2. Update the row builders, `loom.memory_versions`, the erasure census and the analyzer
    cases if the change touches them.
 3. `make migrate` against a local ClickHouse, then `make schema-dump` and commit

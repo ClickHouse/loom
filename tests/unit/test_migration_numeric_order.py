@@ -1,5 +1,6 @@
 """Migration files run in numeric-prefix order, not lexicographic order (`1030_x.sql`
-follows `950_y.sql`), and each journal numbers its files without a gap."""
+follows `950_y.sql`), and no journal leaves a free number below its last except the
+old ones pinned here."""
 
 from __future__ import annotations
 
@@ -78,21 +79,23 @@ def test_target_compares_numbers_not_names() -> None:
     [(PG_MIGRATIONS_DIR, {0}), (ROUTER_MIGRATIONS_DIR, {0}), (MIGRATIONS_DIR, CLICKHOUSE_OLD_GAPS)],
     ids=["postgres", "router", "clickhouse"],
 )
-def test_journals_number_without_gaps(directory: Path, old_gaps: set[int]) -> None:
-    """Each journal numbers its files without a gap (docs/development/migrations.md#numbering)."""
+def test_journals_leave_no_new_gap(directory: Path, old_gaps: set[int]) -> None:
+    """No number repeats, and no number below a journal's last is free except the pinned
+    old ones (docs/development/migrations.md#numbering)."""
     numbers = []
     for p in directory.glob("*.sql"):
         n = migration_number(p.name)
         assert n is not None, f"migration without a number prefix: {p.name}"
         numbers.append(n)
     renumber = (
-        "take the number after origin/main's last; of two open pull requests with one "
-        "number, the one that merges second renumbers"
+        "take the number one above the highest on current origin/main; of two open pull "
+        "requests with one number, the one that merges second renumbers"
     )
     repeated = sorted(n for n, count in Counter(numbers).items() if count > 1)
     assert not repeated, f"{directory.name} repeats {repeated}: {renumber}"
     gaps = set(range(max(numbers))) - set(numbers)
     assert gaps == old_gaps, (
         f"{directory.name} leaves free {sorted(gaps - old_gaps)}, "
-        f"fills {sorted(old_gaps - gaps)}: {renumber}"
+        f"fills {sorted(old_gaps - gaps)}: {renumber}; a baseline squash adds the "
+        "numbers it frees to CLICKHOUSE_OLD_GAPS"
     )
