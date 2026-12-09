@@ -126,8 +126,14 @@ def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> 
     size. A name's `did_you_mean` copy and its percent-encoded header form can each add
     about as much again, so the budget limits the echo's order of size, not its exact
     bytes."""
+    return names_fit(unknown_args(model, args))
+
+
+def names_fit(names: list[str]) -> bool:
+    """Whether `names` can be echoed: each encodes as UTF-8, and together they stay within
+    `_PRIVATE_IGNORED_ARGUMENT_BYTES` of escaped JSON."""
     budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
-    for name in unknown_args(model, args):
+    for name in names:
         size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
         if size is None:
             return False
