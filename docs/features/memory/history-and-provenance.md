@@ -413,7 +413,10 @@ with who verified each and when
 - `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
   (`changed=false`).
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
-  The body's `actor` is read only in dev mode without auth.
+  The body's `actor` is read only in dev mode without auth. On a single-user server only
+  this machine reaches, a `human:` actor, named or by default, is accepted only from the
+  HTTP op transport on this machine, never over MCP
+  ([the one user](../../architecture/security.md#the-one-user)).
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
 

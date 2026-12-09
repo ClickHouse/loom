@@ -10,7 +10,11 @@ Rules, all enforced here rather than trusted from the body:
   * Under auth the actor is derived from the token: `human:<subject>`, or
     `process:<subject>` for a service account. The body's `actor` is ignored.
     An agent therefore cannot mark its own write `human:`.
-  * Without auth (dev mode) the body must supply a well-formed actor.
+  * Without auth (dev mode) the body must supply a well-formed actor. On a
+    single-user server only this machine reaches, a call from the HTTP op
+    transport that names none attests as the one user, `human:you`
+    (`server.auth.single_user.single_user_person`), and a `human:` actor is
+    accepted only from there: over MCP an agent cannot attest as a person.
   * The caller must hold WRITER on the row's namespace: by (namespace, key)
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
@@ -37,9 +41,10 @@ from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
 from server.auth.context import current_auth
+from server.auth.single_user import single_user_person, single_user_subject
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import PreconditionFailedError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
@@ -58,6 +63,13 @@ def _actor_for_caller(requested: str) -> str:
     if auth is not None and auth.subject:
         return trust.actor_for(auth.subject, is_service_account=bool(auth.is_service_account))
     actor = (requested or "").strip()
+    person = single_user_person()
+    if not actor and person:
+        actor = trust.actor_for(person, is_service_account=False)
+    if actor.startswith(trust.HUMAN_PREFIX) and not person and single_user_subject():
+        raise AuthInsufficientError(
+            "Verifying as a person needs the single user's own call over HTTP from this machine."
+        )
     if not trust.is_valid_actor(actor):
         raise HTTPException(
             status_code=422,

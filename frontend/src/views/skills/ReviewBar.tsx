@@ -18,7 +18,7 @@ import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { ReachPanel } from "./ReachPanel";
-import { signInOff, sourceLine, STAYS_DRAFT } from "./revision";
+import { signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
 
 /** The longest note the server takes with a decision. */
 const NOTE_CHARS_MAX = 500;
@@ -46,8 +46,10 @@ function personReason(whoami: WhoAmI | null): string | null {
 }
 
 /** Why the caller's own part in the revision keeps them from publishing it, or null. The
- *  server also compares the caller's other names in the org's directory. */
+ *  server also compares the caller's other names in the org's directory. The single user
+ *  has no other administrator, so their part keeps them from nothing. */
 function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
+  if (singleUser(whoami)) return null;
   const me = whoami?.subject?.toLowerCase();
   if (!me) return null;
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();

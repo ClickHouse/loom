@@ -33,6 +33,7 @@ from server.memory.domain.delete_marks import caller_trace, copy_rule_trace
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, serve
 from tests.unit.test_copy_rule_preview import (
     H1,
     H2,
@@ -600,3 +601,27 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
     # The list is cut, the count is not.
     cut = await read(1)
     assert (cut["stopped"], [r[0] for r in cut["stopped_rows"]]) == (2, ["d/accepted-and-stopped"])
+
+
+async def test_the_local_single_user_runs_its_rules(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one user of a single-user server only this machine reaches cannot
+    run the rule it owns, or runs another owner's; or when any other server runs one for
+    a call without a token."""
+    writes.read = [_memory("a")]
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        writes.rules["runbooks"] = _rule(enabled=True, owner="you")
+        with pytest.raises(AuthInsufficientError, match="a person runs a copy rule"):
+            await real(None)
+    serve(monkeypatch)
+    writes.rules["runbooks"] = _rule(enabled=True)
+    with pytest.raises(AuthInsufficientError, match="only its owner runs a copy rule"):
+        await real(None)
+    assert (writes.asked, writes.calls, writes.written) == ([], [], [])
+    writes.rules["runbooks"] = _rule(enabled=True, owner="you")
+    out = await real(None)
+    assert (out.applied, writes.written) == (1, [("a", TEAM, "copy_rule:runbooks@3")])
+    # The proposal's audit row names the user who ran it.
+    assert [named["audit_actor"] for named in writes.named] == ["you"]

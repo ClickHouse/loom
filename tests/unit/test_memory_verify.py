@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.errors import PreconditionFailedError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import after_write
@@ -26,6 +26,7 @@ from server.memory.app import verify as mv
 from server.memory.domain import trust
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.operations.base import Role
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 _NOW = datetime(2026, 9, 11, 12, 0, 0)
 
@@ -691,3 +692,65 @@ async def test_verify_mirror_does_not_attest_concurrently_edited_embedding(
         row, verified=True, version=123, content_sha256=_sha(row.value)
     )
     assert inserted == []
+
+
+@pytest.mark.asyncio
+async def test_the_local_single_user_attests_as_you(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the dashboard's verify (no actor, no token) on a single-user server only
+    this machine reaches answers 422 instead of attesting as `human:you`, or when an
+    explicit actor no longer wins there."""
+    row = _row()
+    _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch)
+    with from_peer():
+        out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+        assert out.verified_by == "human:you" and out.verification == "human"
+        out = await mv.handle_memory_verify(
+            MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="human:dev")
+        )
+        assert out.verified_by == "human:dev"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("posture", "peer"),
+    [*((p, "127.0.0.1") for p in NOT_LOCAL), *(("local", h) for h in NOT_THE_USER.values())],
+)
+async def test_no_single_user_attestation_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, posture: str, peer: str
+) -> None:
+    """Fails when a verify without a token or an actor attests on a server others can
+    reach or with sign-in on, or from another host or the MCP transport of a local one."""
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    with from_peer(peer), pytest.raises(HTTPException) as ei:
+        await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    assert ei.value.status_code == 422 and ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("peer", NOT_THE_USER.values())
+async def test_a_named_person_attests_on_a_local_server_only_from_the_http_peer(
+    monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when a call without a token from the MCP transport or another host of a local
+    single-user server attests as a person by naming a `human:` actor, which would let an
+    agent's tool connection verify what agents wrote. A `process:` actor still attests."""
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch)
+    with from_peer(peer):
+        for actor in ("human:you", "human:dev"):
+            with pytest.raises(AuthInsufficientError):
+                await mv.handle_memory_verify(
+                    MemoryVerifyInput(org="o", memory_id=row.memory_id, actor=actor)
+                )
+        assert ch.inserted == []
+        out = await mv.handle_memory_verify(
+            MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="process:ci")
+        )
+    assert out.verified_by == "process:ci" and out.verification == "process"

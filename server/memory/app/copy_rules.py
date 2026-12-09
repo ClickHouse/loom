@@ -10,8 +10,11 @@ live rules holds and two saves of one id are ordered: the second sees the first'
 conditions select, the destination's rows at their keys and the copies the rule's runs
 proposed. A preview writes nothing. A run writes each new match as a proposal under the
 owner's name (`copy_ops.copy_one`), up to the rule's bound of undecided proposals, so
-the destination's review decides every copy and the owner cannot accept their own. Runs
-of one rule write one at a time, under a claim on the rule.
+the destination's review decides every copy and the owner cannot accept their own. On a
+single-user server only this machine reaches, the one user saves and runs rules
+(`server.auth.single_user.single_user_subject`) and, with no second person, decides the
+copies too (`reviewers.Reviewer.single_user`). Runs of one rule write one at a time,
+under a claim on the rule.
 
 Two callers run a rule. Its owner, signed in, runs the revision they previewed. A
 service account that writes the destination asks for a run of a rule whose schedule is
@@ -37,6 +40,7 @@ import server.memory.store as memory_repo
 from server.auth.authz import row_in_scope, row_reach, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
+from server.auth.single_user import acting_subject, single_user_subject
 from server.core import leases
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
@@ -142,8 +146,8 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
     for name in (input.namespace, input.from_namespace):
         refuse_unwritable_name(name)
-    owner = person()
-    if owner is None:
+    owner = _rule_person()
+    if not owner:
         raise AuthInsufficientError("a person saves a copy rule")
     if not await fleet_at(get_client(), COPY_RULES_MIGRATION):
         raise OverloadedError(
@@ -153,8 +157,7 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
         raise await scope_refusal(
-            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; "
-            "cannot copy from it",
+            f"{owner!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it",
             Role.VIEWER,
             input.org,
             input.from_namespace,
@@ -169,7 +172,7 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         stored = await repo.find(input.org, input.namespace, input.rule_id)
         now = naive_utc_now()
         if stored is not None and stored["tombstoned_at"] is None:
-            if stored["owner"] != owner.subject:
+            if stored["owner"] != owner:
                 raise AuthInsufficientError("another person owns this copy rule")
             if stored["from_namespace"] != input.from_namespace:
                 raise PreconditionFailedError("a rule keeps its source: delete it and save another")
@@ -190,14 +193,14 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
         if schedule.hours and schedule != kept:
             # A new consent time: a pause, a resume or the same consent again stores none.
-            await _refuse_without_standing(input, owner.subject, now)
+            await _refuse_without_standing(input, owner, now)
         await repo.insert(
             repo.rule_row(
                 org=input.org,
                 namespace=input.namespace,
                 rule_id=input.rule_id,
                 revision=revision,
-                owner=owner.subject,
+                owner=owner,
                 enabled=input.enabled,
                 from_namespace=input.from_namespace,
                 conditions=conditions,
@@ -448,7 +451,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             dry_run=input.dry_run,
             scope=request_scope(),
             actor=writer_actor(),
-            audit_actor=caller.subject if caller is not None else "",
+            audit_actor=acting_subject(),
             trigger="manual",
             now=naive_utc_now(),
             ch=get_client(),
@@ -617,13 +620,20 @@ def conditions_sha256(stored: Mapping[str, Any]) -> str:
     return hashlib.sha256(str(stored["conditions"]).encode()).hexdigest()
 
 
+def _rule_person() -> str:
+    """The person who saves or runs a rule: a person's token's subject, else the single
+    user of a single-user server only this machine reaches; '' for neither."""
+    owner = person()
+    return owner.subject if owner is not None else single_user_subject()
+
+
 def _admit_run(stored: dict[str, Any], input: MemoryCopyRuleRunInput) -> None:
     """Refuse a run that writes, before a memory is read: the caller is the person who
     owns the rule, names the revision the rule is at, and the rule is enabled."""
-    caller = person()
-    if caller is None:
+    caller = _rule_person()
+    if not caller:
         raise AuthInsufficientError("a person runs a copy rule")
-    if caller.subject != stored["owner"]:
+    if caller != stored["owner"]:
         raise AuthInsufficientError("only its owner runs a copy rule")
     revision = int(stored["revision"])
     if input.revision is None:

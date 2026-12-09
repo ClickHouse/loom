@@ -25,6 +25,36 @@ def writer_actor(fallback: str = "") -> str:
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
 
 
+def acting_actor() -> str:
+    """`writer_actor()`, else the single user of a server only this machine reaches
+    (`human:you`, `server.auth.single_user.single_user_subject`) on any transport: the
+    name an opened correction is recorded under. Ordinary row stamps keep
+    `writer_actor`; a decision takes `deciding_actor`."""
+    from server.auth.single_user import single_user_subject
+
+    actor = writer_actor()
+    if actor:
+        return actor
+    you = single_user_subject()
+    return trust.actor_for(you, is_service_account=False) if you else ""
+
+
+def deciding_actor() -> str:
+    """`writer_actor()`, else the single user deciding from the HTTP op transport of a
+    server only this machine reaches (`human:you`,
+    `server.auth.single_user.single_user_person`): the name a decision on content (a
+    skill's publish, reject or archive, a proposal's or a candidate's decision) is
+    recorded under. A call without a token over MCP or from another host is no person,
+    and its decision names no one, as before."""
+    from server.auth.single_user import single_user_person
+
+    actor = writer_actor()
+    if actor:
+        return actor
+    you = single_user_person()
+    return trust.actor_for(you, is_service_account=False) if you else ""
+
+
 def label_actor() -> str:
     """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
     with: the token's actor, '-' with no auth. Never '', which marks the server's own

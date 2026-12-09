@@ -51,6 +51,7 @@ from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.single_user import NOT_LOCAL, serve
 from tests.unit.test_knowledge_reports import _Fleet
 
 ORG, NS = "o", "ns"
@@ -1448,3 +1449,25 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     ((sql, params),) = asked
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
     assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
+
+
+def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot open a correction, or the row names someone else than `human:you`;
+    or when any other server opens one for a call without a token."""
+    _as(monkeypatch, None)
+    _erasure(monkeypatch, False)
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        with pytest.raises(ValidationError) as refused:
+            _open()
+        assert refused.value.to_detail()["reason"] == "signed_out"
+    assert store.inserts == []
+    serve(monkeypatch)
+    first = _open().correction
+    row = store.rows[first.correction_id]
+    assert (row["opened_by"], row["actor"], row["source_class"]) == (
+        "human:you",
+        "human:you",
+        "asserted",
+    )

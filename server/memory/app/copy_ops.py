@@ -10,7 +10,6 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth.context import current_auth
 from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -456,12 +455,14 @@ async def handle_memory_copy_to(
 
 
 def _resolve_subject_local() -> str:
-    """Return the caller's subject from the auth ContextVar, or raise if absent."""
+    """The caller's subject (`acting_subject`: the token's, or the single user of a
+    single-user server only this machine reaches); refuses a caller with none."""
+    from server.auth.single_user import acting_subject
     from server.core.errors import ValidationError
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return auth.subject
+    subject = acting_subject()
+    if subject:
+        return subject
     raise ValidationError(
-        "cross_promote requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
+        "copying between namespaces needs an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
     )

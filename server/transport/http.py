@@ -836,8 +836,12 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # Bound before the body is read, as MCP binds it before validation:
         # a refusal's ledger row reads the token's org and pins from it.
         from server.auth.context import set_current_auth
+        from server.auth.single_user import bind_http_peer
 
         set_current_auth(auth)
+        # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
+        # (`single_user.reachable_only_locally`): whether the single user decides here.
+        bind_http_peer(request.client.host if request.client else "")
         otel.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
         await gates.session_content(op, auth)

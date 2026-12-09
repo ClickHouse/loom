@@ -69,8 +69,11 @@ answer was lost is such a repeat. Once the newest attempt is finished, the next 
 creates the next attempt, up to 20; a twenty-first is refused with 409
 `PRECONDITION_FAILED` and `reason: "attempts_exhausted"`.
 
-The opener is the token's principal. A server without sign-in has no token that names a
-caller, so it opens no correction: the open answers 422 with `reason: "signed_out"`.
+The opener is the token's principal. On a single-user server that only its own machine
+reaches (sign-in off, a loopback bind, no public address naming another host and no
+trusted proxy beyond loopback), a call without a token opens as the one user,
+`human:you`. Any other server without sign-in has no token that names a caller, so it
+opens no correction: the open answers 422 with `reason: "signed_out"`.
 
 ## Who reads a correction
 

@@ -1182,6 +1182,42 @@ run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.
 
+### The one user
+
+With auth off a call carries no token, and an op that a signed-in server answers only for
+a named caller has no one to name. On a single-user server only this machine reaches
+(the single-user identity provider, a loopback `LOOM_BIND_HOST`, `LOOM_PUBLIC_BASE_URL`
+empty or loopback, and `LOOM_TRUSTED_PROXIES` empty or naming only loopback addresses), a
+call without a token acts as the one user, subject `you`, recorded as `human:you`
+(`server.auth.single_user`):
+
+- On every transport, the user forks a procedure, copies a memory between namespaces
+  (`memory.copy_to`, `memory.cross_promote`), saves and runs copy rules, opens a
+  correction, and is named the creator of a knowledge source, the administrator of a
+  tracker source's namespaces, and the actor of a setting change.
+- The decisions a signed-in server takes from a person (publishing a skill, accepting a
+  proposal, promoting a curator draft, reviewing a stewarded item, verifying a memory as
+  `human:`, by default or by naming such an `actor`) are the user's only over the HTTP op
+  transport (the dashboard, the CLI, the SDKs) from a loopback peer address. That address
+  is the connection's, as uvicorn reports it: it applies an `X-Forwarded-For` only from a
+  peer in `LOOM_TRUSTED_PROXIES`, and every such peer is loopback here, so a header can
+  name another host and never this one. Over MCP these decisions are refused, so an agent
+  that has only its tool connection cannot approve what agents wrote.
+- A decision that needs no person (rejecting or archiving a skill, rejecting a proposal or
+  a candidate) is recorded under `human:you` only from that same HTTP call. Over MCP it is
+  taken and recorded as any call without a token is, naming no one.
+
+A skill publish and a proposal acceptance need a reviewer independent of the authors.
+One person cannot be, so for the one user that test alone is waived: the hash of the
+text read, a revision's origin check and a required suite's checks still apply, and the
+audit row says `single_user: true`. Any process on the machine that calls the HTTP port
+decides as the user, as it can already write the memories and procedures agents load.
+
+On any other server (sign-in on, a bind or public address others can reach, a trusted
+proxy beyond loopback, a call with a token) none of this applies and these ops refuse a
+call without a person. The dashboard offers the decisions only on a page this machine
+loaded from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
+
 ### What a new name may claim
 
 Self-signup and agent sign-up hand the caller an admin account on the name they claim

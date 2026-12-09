@@ -140,9 +140,10 @@ served under (`target_key`, else the source's key). The refusal names that key a
 under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
 holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
 
-`memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a signed-in
-caller: with `LOOM_AUTH_REQUIRED=true` and a token that reads the source and writes the target. The stock single-user
-stack refuses it. The Python SDK reaches it through `agent.client`:
+`memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
+sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user
+server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)). Any other server with
+sign-in off refuses it. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -202,7 +203,8 @@ A rule stores:
 - `owner`: the subject of the person who saved it.
 
 Only a signed-in person saves a rule. A service account is refused, and so is every
-caller on a deployment with sign-in off. A service account that administers the
+caller on a deployment with sign-in off, except the one user of a single-user server only
+its own machine reaches, who owns its rules as `you`. A service account that administers the
 namespace can list and delete rules. Another writer cannot replace or delete a rule they
 do not own, and a namespace holds at most 100 rules.
 

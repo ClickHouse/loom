@@ -64,7 +64,7 @@ from server.knowledge.store import corrections as corrections_store
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.api.models_procedure import ProcedureReviseInput
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain.delete_marks import correction_trace
 from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
@@ -341,7 +341,7 @@ async def _promote(row: dict[str, Any], item: dict[str, Any], written: Any) -> d
         "memory.promote",
         org=org,
         namespace=namespace,
-        actor=writer_actor(),
+        actor=deciding_actor(),
         request_id=out.promotion_event,
         subject={
             "memory_key": key,
@@ -494,7 +494,7 @@ async def _resolve(
         "knowledge.reports.update",
         org=row["org"],
         namespace=row["namespace"],
-        actor=writer_actor(),
+        actor=deciding_actor(),
         subject=audit.input_subject(update),
     )
     return plan_rules.report_line(
@@ -652,7 +652,7 @@ async def handle_knowledge_corrections_apply(
     started_s = int(time.time())
     org, namespace, correction_id = input.org, input.namespace, input.correction_id
     try:
-        reviewers = await reviewer_subjects(org, namespace, writer_actor())
+        reviewers = await reviewer_subjects(org, namespace, deciding_actor())
     except NotAReviewer as e:
         raise _not_a_reviewer(e.reason) from e
     caller = await corrections.token_caller(org, namespace, reads=False)

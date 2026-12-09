@@ -40,7 +40,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
-from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
+from server.identity.app.reviewers import NotAReviewer, Reviewer, independent, reviewer_subjects
 from server.knowledge.api.models_corrections import (
     Correction,
     CorrectionInput,
@@ -68,7 +68,7 @@ from server.knowledge.app import correction_plan as plans
 from server.knowledge.domain import correction_plan as plan_rules
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor, deciding_actor
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.trust import subject_of
 
@@ -77,8 +77,9 @@ LIST_OP = "knowledge.corrections.list"
 
 class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
-    `writer_actor()` names it, or the pipeline actor of a server job, '' when no token
-    names a caller. `person` is the person the token stands for, folded onto one spelling:
+    `acting_actor()` names it, the pipeline actor of a server job, or the single user of a
+    single-user server only this machine reaches (`human:you`); '' when none names a
+    caller. `person` is the person the token stands for, folded onto one spelling:
     '' when none stands behind it, None when the directory could not name one; neither
     matches a report's filer. `admin` is whether the caller administers the namespace."""
 
@@ -329,12 +330,15 @@ def _opened(row: dict[str, Any], caller: Caller) -> bool:
     return bool(caller.opener) and row["opened_by"] == caller.opener
 
 
-async def not_independent(row: dict[str, Any], reviewers: set[str], person: str | None) -> str:
-    """Why the reviewer whose subjects are `reviewers` and whose person is `person` is
-    not independent of the plan on `row`, '' when they are: `actor` for the one who
-    prepared it, `filer` when an item that kept no citation token rests on a report they
-    filed. A report that cannot be read may be the reviewer's own, so an item that rests
-    on one refuses too, whoever filed its other reports."""
+async def not_independent(row: dict[str, Any], reviewer: Reviewer, person: str | None) -> str:
+    """Why `reviewer`, whose person is `person`, is not independent of the plan on `row`,
+    '' when they are: `actor` for the one who prepared it, `filer` when an item that kept
+    no citation token rests on a report they filed. A report that cannot be read may be
+    the reviewer's own, so an item that rests on one refuses too, whoever filed its other
+    reports. The single user has no second person to be independent of."""
+    if reviewer.single_user:
+        return ""
+    reviewers = set(reviewer.subjects)
     if not independent(reviewers, {subject_of(row["opened_by"])}):
         return "actor"
     namespace = row["namespace"]
@@ -365,7 +369,7 @@ async def accept_refusal(row: dict[str, Any], caller: Caller) -> str:
     if not rules.decidable(row):
         return "state"
     try:
-        reviewers = await reviewer_subjects(row["org"], row["namespace"], writer_actor())
+        reviewers = await reviewer_subjects(row["org"], row["namespace"], deciding_actor())
     except NotAReviewer as e:
         return e.reason
     return await not_independent(row, reviewers, caller.person)
@@ -805,7 +809,7 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         if not (reads and admin):
             raise
         person = None
-    return Caller(writer_actor(), person, admin)
+    return Caller(acting_actor(), person, admin)
 
 
 async def handle_knowledge_corrections_open(
@@ -829,7 +833,7 @@ async def handle_knowledge_corrections_list(
 ) -> KnowledgeCorrectionsListOutput:
     # A listing matches the principal alone: no directory read names the caller's person.
     admin = await record_writes.maintainer(input.org, input.namespace)
-    return await list_corrections(input, Caller(writer_actor(), None, admin))
+    return await list_corrections(input, Caller(acting_actor(), None, admin))
 
 
 async def handle_knowledge_corrections_cancel(
