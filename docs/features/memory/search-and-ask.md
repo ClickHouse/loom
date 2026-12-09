@@ -169,15 +169,16 @@ says what taking a namespace up is).
   It earns no recall credit, and it is recorded in the served counters and the read
   receipts under its own namespace.
 - **A read that fails or is slow.** The taken-up namespaces are read beside the home
-  search, and the taken-up part as a whole adds at most 300 ms once the home results
-  are ready. That one bound covers the read of which namespaces were taken up, the
-  namespaces' reads and the read of the current rows of the hits. A namespace whose
-  read fails, or has not answered when its share of the bound ends, is left out of that
-  answer, and `degraded` names it:
+  search, so the bound counts from the moment the home results are ready: from then on
+  the taken-up part as a whole adds at most 300 ms. On a host with no free core for
+  those reads, the home search itself is slower while they run. The one bound covers the
+  read of which namespaces were taken up, the namespaces' reads and the read of the
+  current rows of the hits. A namespace whose read fails, or has not answered when its
+  share of the bound ends, is left out of that answer, and `degraded` names it:
   `memory.search: taken_up_namespace_dropped (<namespace>)`. When the read of which
-  namespaces were taken up fails or has not answered by then (`taken_up_unread`), or
-  the read of the current rows of the hits fails or does not answer inside what is left
-  of the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
+  namespaces were taken up fails or has not answered by then (`taken_up_unread`), or the
+  read of the current rows of the hits fails or does not answer inside what is left of
+  the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
   answers in each case.
 - **What a read costs.** A namespace's read scans that namespace's vectors, and a
   [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its

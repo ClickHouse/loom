@@ -387,11 +387,13 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when reading three taken-up namespaces of 50,000 embedded rows each adds
-    more than 300 ms to the p95 of a search of the home namespace, when a search leaves
-    a namespace out without naming it in `degraded`, or when half of the searches or
-    more leave one out. A namespace with no answer at its share of the taken-up budget
-    is cut by design and the answer names it, so not every search answers all three:
-    the floor shows that the reads of namespaces of this size ran."""
+    more than 300 ms times the latency multiplier to the p95 of a search of the home
+    namespace, when a search leaves a namespace out without naming it in `degraded`,
+    or when half of the searches or more leave one out. A namespace with no answer at
+    its share of the taken-up budget is cut by design and the answer names it, so not
+    every search answers all three: the floor shows that the reads of namespaces of
+    this size ran. The exact bound, counted from the home answer, is the unit test's:
+    `test_one_deadline_bounds_the_namespace_reads_and_the_row_read`."""
     from server.embedding.fake import fake_model_name
     from server.settings import settings
 
@@ -457,5 +459,8 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
         f"p95 this={this:.0f} ms taken_up={taken_up:.0f} ms over {_MEASURED} searches each;"
         f" {complete} answered all three namespaces, {cut_short} named a cut namespace"
     )
-    assert taken_up - this <= _BOUND_MS, (this, taken_up)
+    # The taken-up part is held to its bound from the home answer on. The three reads
+    # run beside the home search and wait with it for the cores: end to end they are
+    # held to the bound times latency_budget_multiplier.
+    assert taken_up - this <= _BOUND_MS * settings.latency_budget_multiplier, (this, taken_up)
     assert complete > _MEASURED // 2, f"{complete} of {_MEASURED} answered all three namespaces"
