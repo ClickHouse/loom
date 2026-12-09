@@ -1785,25 +1785,29 @@ def judge_shared(
     return SharedSet(copies, oldest, False, predate, pending)
 
 
-async def shared_at_each(org: str, namespace: str, record_bounds: Sequence[int]) -> list[SharedSet]:
+async def shared_at_each(
+    org: str, namespace: str, record_bounds: Sequence[int], prefix: str = ""
+) -> list[SharedSet]:
     """The namespace's shared copies at each of `record_bounds` (`judge_shared`), read
     with no text: the history's row of each key at each bound, then the current row of
-    each key, which no bound narrows and one statement reads for them all. A shared
-    copy lies under no user, so a caller whose read scope is narrowed to a user or a
-    session reads none, as with no time field. A store that fails fails the request."""
+    each key, which no bound narrows and one statement reads for them all. With
+    `prefix`, only the keys that start with it are read and judged, so the gaps count
+    no other copy. A shared copy lies under no user, so a caller whose read scope is
+    narrowed to a user or a session reads none, as with no time field. A store that
+    fails fails the request."""
     if not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
         return [SharedSet() for _ in record_bounds]
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        keys = [await store.shared_keys(org, namespace, bound) for bound in record_bounds]
-        heads = await store.shared_heads(org, namespace)
+        keys = [await store.shared_keys(org, namespace, bound, prefix) for bound in record_bounds]
+        heads = await store.shared_heads(org, namespace, prefix)
     return [
         judge_shared(found, heads, bound) for found, bound in zip(keys, record_bounds, strict=True)
     ]
 
 
-async def shared_at(org: str, namespace: str, record_ns: int) -> SharedSet:
-    """The namespace's shared copies at `record_ns` (`shared_at_each`)."""
-    return (await shared_at_each(org, namespace, [record_ns]))[0]
+async def shared_at(org: str, namespace: str, record_ns: int, prefix: str = "") -> SharedSet:
+    """The namespace's shared copies under `prefix` at `record_ns` (`shared_at_each`)."""
+    return (await shared_at_each(org, namespace, [record_ns], prefix))[0]
 
 
 async def shared_fenced(org: str, namespace: str, started_s: int) -> bool:

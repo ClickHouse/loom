@@ -87,12 +87,10 @@ async def _list_at(
     The same functions grade the copies as with no time field, with the bound as now."""
     started_s = int(time.time())
     await past_time._admit(org, namespace)
-    shared = await past_time.shared_at(org, namespace, instants.record_ns)
-    pairs = [
-        (copy.memory_key, copy.version)
-        for copy in shared.copies.values()
-        if copy.memory_key.startswith(DEFINITION_KEY_PREFIX)
-    ]
+    shared = await past_time.shared_at(
+        org, namespace, instants.record_ns, prefix=DEFINITION_KEY_PREFIX
+    )
+    pairs = [(copy.memory_key, copy.version) for copy in shared.copies.values()]
     with sequential_reads(), caller_shaped():
         rows = await past_time_store.definition_rows_at(org, namespace, pairs, ceiling)
     # After the content statement: an erasure that started during it is seen.
@@ -152,8 +150,7 @@ def _reason_at(d: SharedDefinition, answer: KeyAnswer | None, at: datetime) -> L
     """Why `d` is not governed given what its source answers at the record bound, or
     None. A source the guards withhold, or that held no version then, is `gone`."""
     if answer is None or answer.row is None or answer.refused:
-        withheld: dict[str, LapseReason] = {"ended": "ended", "withdrawn": "not_active"}
-        return withheld.get(answer.verdict if answer is not None else "", "gone")
+        return "gone"
     reason = source_lapse(d, _source(answer.row), now=at)
     if reason is None and answer.verdict != "value":
         return "ended" if answer.verdict == "ended" else "not_active"

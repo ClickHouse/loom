@@ -1929,11 +1929,11 @@ Typed records of one schema by field filters and predicates, as of a time.
 | `predicates` | `list[RecordPredicate]` | *(computed)* | Typed comparisons or state checks, AND-composed with `filters`. |
 | `as_of` | `datetime \| None` | `None` | A world time: for each logical key, the record that applied then, read from the records' version history; a record whose `valid_to` equals it is outside. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: the records as the query returned them then, read from the records' version history. |
-| `limit` | `int` | `100` | At most this many records (1–1000), most recently updated first. |
+| `limit` | `int` | `100` | At most this many records (1–1000), most recently recorded first. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[MemoryRecordRow]` | Matching active records, most recently updated first. |
+| `rows` | `list[MemoryRecordRow]` | The matching records, most recently recorded first: active ones, or under `as_of` the record that applied then, which may be `superseded`. |
 | `truncated` | `bool` | True when more records matched than `limit`. |
 | `coverage` | `Coverage \| None` | Set when `known_as_of` or `as_of` was sent: what the answer covers. |
 

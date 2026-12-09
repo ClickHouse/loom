@@ -207,7 +207,8 @@ async def test_record_query_at_k(client, me, ch_client) -> None:
     cov = at_6["coverage"]
     assert cov["clock"] == "record" and cov["complete"] is True and cov["gaps"] == []
     assert cov["kinds"][0]["kind"] == "memory" and cov["kinds"][0]["level"] == "exact"
-    assert cov["kinds"][0]["retained_from"].startswith((now - _h(9)).strftime("%Y-%m-%dT%H:%M:%S"))
+    # where the history starts is reported only with LOOM_PAST_TIME_RETAINED_FROM
+    assert cov["kinds"][0]["retained_from"] is None
     assert {k["level"] for k in cov["kinds"][1:]} == {"none"}
     assert all(k["reason"] for k in cov["kinds"][1:])
 
@@ -410,6 +411,58 @@ async def test_record_query_over_the_limit_is_refused(
         await ch.disconnect()
 
 
+async def test_record_history_start_is_read_only_when_asked(
+    me, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that serves a record sends no statement for where the namespace's record
+    history starts, and reports `retained_from` only with LOOM_PAST_TIME_RETAINED_FROM.
+    With it, a record of a user an unfinished erasure names is not where the history
+    starts. Fails when every read computes the start, or when the start is the fenced
+    user's record. Sent from this process, where the setting can be turned on."""
+    from server.core.ch import get_client
+    from server.core.past_time import bound_time, resolve_instants
+    from server.memory.api.models_records import MemoryRecordQueryInput
+    from server.memory.app import past_time_records
+    from server.settings import settings
+
+    now = _now()
+    _record(ch_client, me, "svc/z", {"owner": "zed"}, now - _h(12), user_id="alice", fields=False)
+    _record(ch_client, me, "svc/a", {"owner": "ana"}, now - _h(9), fields=False)
+    input = MemoryRecordQueryInput(
+        org=me["org"], namespace=me["namespace"], schema_name=SCHEMA, known_as_of=now - _h(1)
+    )
+    instants = resolve_instants(known_as_of=input.known_as_of, now=now)
+    assert instants is not None
+    reads: list[tuple[Any, ...]] = []
+    read_start = past_time_records.record_history_start
+
+    async def counted(*args: Any, **kwargs: Any) -> int:
+        reads.append(args)
+        return int(await read_start(*args, **kwargs))
+
+    monkeypatch.setattr(past_time_records, "record_history_start", counted)
+    ch = get_client()
+    await ch.connect()
+    try:
+        plain = await past_time_records.query_at(input, instants)
+        assert len(plain.rows) == 2 and reads == []
+        assert plain.coverage is not None and plain.coverage.kinds[0].retained_from is None
+        monkeypatch.setattr(settings, "past_time_retained_from", True)
+        dated = await past_time_records.query_at(input, instants)
+        assert dated.coverage is not None and len(reads) == 1
+        assert dated.coverage.kinds[0].retained_from == bound_time(_stamp(now - _h(12)))
+        erasure_id = _ledger_row(ch_client, me, "user_id", "alice", "in_progress")
+        try:
+            fenced = await past_time_records.query_at(input, instants)
+        finally:
+            _ledger_version(ch_client, me, erasure_id, "user_id", "alice", "completed", 2)
+        assert [row.record["owner"] for row in fenced.rows] == ["ana"]
+        assert fenced.coverage is not None
+        assert fenced.coverage.kinds[0].retained_from == bound_time(_stamp(now - _h(9)))
+    finally:
+        await ch.disconnect()
+
+
 # ---------------------------------------------------------------- removal
 
 
@@ -458,11 +511,13 @@ async def test_record_read_during_running_erasure_drops_scope(
     client, me, ch_client, scope_type: str
 ) -> None:
     """While an erasure that may reach a record is unfinished, a read of the past drops
-    it. Without the fence the record is served until the saga reaches its table."""
+    it. Without the fence the record is served until the saga reaches its table. A
+    dropped record is counted nowhere: `truncated` does not say a fenced namespace held
+    more than the page, and a fenced user's record is not where the history starts."""
     now = _now()
     k = now - _h(2)
     user = "alice" if scope_type == "user_id" else "-"
-    rid = _record(ch_client, me, "svc/a", {"owner": "ana"}, now - _h(3), user_id=user)
+    rid = _record(ch_client, me, "svc/a", {"owner": "ana"}, now - _h(4), user_id=user)
     other = _record(ch_client, me, "svc/b", {"owner": "bo"}, now - _h(3), user_id="bob")
     assert _ids(await _query(client, me, known_as_of=k)) == {rid, other}
     value = "alice" if scope_type == "user_id" else me["namespace"]
@@ -470,8 +525,52 @@ async def test_record_read_during_running_erasure_drops_scope(
     try:
         during = await _query(client, me, known_as_of=k)
         assert _ids(during) == ({other} if scope_type == "user_id" else set())
+        if scope_type == "namespace":
+            cut = await _query(client, me, known_as_of=k, limit=1)
+            assert cut["rows"] == [] and cut["truncated"] is False
+        # Between the two writes only the older record existed. A fenced user's record
+        # leaves the history starting at the other one, after the time asked; a fenced
+        # namespace answers as one that holds no record.
+        early = await _query(client, me, known_as_of=now - _h(3.5))
+        assert early["rows"] == []
+        before = {"kind": "memory", "reason": "before_retained_history", "count": None}
+        assert (before in early["coverage"]["gaps"]) is (scope_type == "user_id")
     finally:
         _ledger_version(ch_client, me, erasure_id, scope_type, value, "completed", 2)
+
+
+async def test_record_fence_read_failure_refuses(
+    me, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ledger that cannot be read fails the read: no record is served on an unread
+    ledger. Fails when the read answers its records without the fence. Sent from this
+    process, where the ledger read can be made to fail."""
+    from server.core.ch import get_client
+    from server.core.past_time import resolve_instants
+    from server.erasure.app import ledger_reads
+    from server.memory.api.models_records import MemoryRecordQueryInput
+    from server.memory.app.past_time_records import query_at
+
+    now = _now()
+    _record(ch_client, me, "svc/a", {"owner": "ana"}, now - _h(3), fields=False)
+    input = MemoryRecordQueryInput(
+        org=me["org"], namespace=me["namespace"], schema_name=SCHEMA, known_as_of=now - _h(1)
+    )
+    instants = resolve_instants(known_as_of=input.known_as_of, now=now)
+    assert instants is not None
+
+    async def _down(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("ledger down")
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        assert len((await query_at(input, instants)).rows) == 1
+        monkeypatch.setattr(ledger_reads, "unfinished_reaching", _down)
+        with pytest.raises(ConnectionError):
+            await query_at(input, instants)
+    finally:
+        await ch.disconnect()
 
 
 async def test_record_stamped_head_is_dropped(client, me, ch_client) -> None:
@@ -639,6 +738,48 @@ async def test_definitions_namespace_erasure_then_read_before_it(admin, me, ch_c
     out = await _definitions(admin, me, known_as_of=k)
     assert out["definitions"] == [] and out["count"] == 0
     assert "ARR-marker" not in json.dumps(out)
+
+
+async def test_definitions_user_erasure_then_read_before_it(admin, me, ch_client) -> None:  # noqa: F811
+    """A definition promoted from a user's row is erased with that user: a read at a
+    time before the erasure lists no entry, no term and no count of it."""
+    now = _now()
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    source = f"{me['org']}/{me['namespace']}/-/{user}/-/definition/arr"
+    _definition(
+        ch_client,
+        me,
+        "definition/arr",
+        {"term": "ARR-marker", "body": "x"},
+        now - _h(3),
+        promoted_from=[source],
+    )
+    k = now - _h(2)
+    listed = await _definitions(admin, me, known_as_of=k)
+    assert [d["term"] for d in listed["definitions"]] == ["ARR-marker"] and listed["count"] == 1
+    request = {"org": me["org"], "scope_type": "user_id", "scope_value": user}
+    await _ok(admin, "erasure.request", {**request, "requester": "ops@loom.test"})
+    held = ch_client.query(
+        "SELECT count() FROM loom.shared_versions WHERE org = {org:String}"
+        " AND namespace = {ns:String}",
+        parameters={"org": me["org"], "ns": me["namespace"]},
+    ).result_rows
+    assert held == [(0,)]  # the erasure finished and removed the copy's history
+    out = await _definitions(admin, me, known_as_of=k)
+    assert out["definitions"] == [] and out["count"] == 0
+    assert "ARR-marker" not in json.dumps(out)
+
+
+async def test_definitions_coverage_counts_no_other_shared_copy(admin, me, ch_client) -> None:  # noqa: F811
+    """A shared copy that is not a definition is not read: a namespace that shares one
+    and no definition answers a complete, empty list at a time before that copy. Fails
+    when the gaps of the list count copies outside the `definition/` prefix."""
+    now = _now()
+    _definition(ch_client, me, "note/office", "opens at nine", now - _h(3), memory_type="semantic")
+    out = await _definitions(admin, me, known_as_of=now - _h(5))
+    assert out["definitions"] == [] and out["count"] == 0
+    assert [gap for gap in out["coverage"]["gaps"] if gap["kind"] == "shared"] == []
+    assert out["coverage"]["complete"] is True
 
 
 @pytest.mark.parametrize("scope_type", ["namespace", "user_id"])

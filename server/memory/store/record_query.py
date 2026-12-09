@@ -4,6 +4,7 @@ active records."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -195,7 +196,7 @@ _DECIDERS = f"""
                if(a.memory_key = '', a.record_id, toUUID('00000000-0000-0000-0000-000000000000'))"""
 
 # What `_live_record` serves, at the bound.
-_SERVED_AT_K = "r.status = 'active' AND r.tombstoned_at IS NULL"
+_SERVED_AT_K = _live_record("r.")
 # The decider is served while it holds: a `rejected` or tombstoned one serves nothing,
 # and its end is half-open.
 _SERVED_AS_OF = (
@@ -254,14 +255,27 @@ def _build_record_query_at(
     return sql, params
 
 
-async def record_history_start(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+async def record_history_start(
+    org: str,
+    namespace: str,
+    fenced_users: Sequence[str] = (),
+    *,
+    ch: _CHClient | None = None,
+) -> int:
     """The oldest version stamp the namespace's record history holds; 0 when it holds
-    none."""
+    none. It reads the namespace's whole range of the history, so a caller reads it only
+    when its answer is needed. `fenced_users` are the users an erasure's fence holds,
+    lowercased: their records are left out, as the read drops them."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    fenced = ""
+    if fenced_users:
+        fenced = " AND lower(user_id) NOT IN {users:Array(String)}"
+        params["users"] = list(fenced_users)
     row = await ch.query_one(
         "SELECT min(version) AS oldest FROM loom.memory_record_versions "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        {"org": org, "ns": namespace},
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{fenced}",
+        params,
     )
     return int(row["oldest"]) if row else 0
 
@@ -270,19 +284,20 @@ async def record_heads(
     org: str,
     namespace: str,
     schema_name: str,
-    record_ids: list[str],
+    records: Sequence[tuple[str, str]],
     *,
     ch: _CHClient | None = None,
 ) -> dict[str, bool]:
-    """The current row of each of `record_ids`, by id: whether it is tombstoned. A
-    record with no current row is absent."""
+    """The current row of each of `records`, a `(memory_key, record_id)` each, by record
+    id: whether it is tombstoned. A record with no current row is absent. The pairs
+    complete the table's sort key, so the read is a keyed one."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, tombstoned_at IS NOT NULL AS retired "
         "FROM loom.memory_records FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
-        "AND record_id IN {ids:Array(UUID)}",
-        {"org": org, "ns": namespace, "schema": schema_name, "ids": record_ids},
+        "AND (memory_key, record_id) IN {pairs:Array(Tuple(String, UUID))}",
+        {"org": org, "ns": namespace, "schema": schema_name, "pairs": list(records)},
     )
     return {str(r["rid"]): bool(r["retired"]) for r in rows}
 
@@ -304,16 +319,22 @@ async def active_record_tally(
 
 
 async def record_field_states(
-    org: str, namespace: str, record_ids: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    schema_name: str,
+    record_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, str]]:
-    """The state of each field of each of `record_ids`, by record id then field name."""
+    """The state of each field of each of `record_ids`, records of `schema_name`, by
+    record id then field name."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, field_name, value_state "
         "FROM loom.memory_record_fields FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
         "AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace, "ids": record_ids},
+        {"org": org, "ns": namespace, "schema": schema_name, "ids": record_ids},
     )
     states: dict[str, dict[str, str]] = {}
     for row in rows:

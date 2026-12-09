@@ -36,6 +36,7 @@ from server.erasure.domain.ledger_sql import (
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -1115,15 +1116,29 @@ _SHARED_KEYS_SQL = """
                minIf(version, version > {k:UInt64}) AS next_after,
                min(version) AS first
         FROM loom.shared_versions
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND namespace = {ns:String}/*prefix*/
         GROUP BY memory_key
         """
 
 _SHARED_HEADS_SQL = """
         SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
         FROM loom.shared FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND namespace = {ns:String}/*prefix*/
         """
+
+# Where the two statements above take a key prefix, which is a prefix of the sort key of
+# both tables.
+_SHARED_PREFIX = "/*prefix*/"
+
+
+def _under_prefix(sql: str, prefix: str, params: dict[str, Any]) -> str:
+    """`sql` narrowed to the shared keys that start with `prefix`, bound into `params`;
+    every key of the namespace for an empty one."""
+    if not prefix:
+        return sql.replace(_SHARED_PREFIX, "")
+    params["prefix"] = prefix
+    return sql.replace(_SHARED_PREFIX, " AND startsWith(memory_key, {prefix:String})")
+
 
 # Every column of a shared row, as `loom.shared` and its history hold them.
 _SHARED_COLUMNS = (
@@ -1164,12 +1179,14 @@ class SharedKey:
 
 
 async def shared_keys(
-    org: str, namespace: str, record_ns: int, *, ch: _CHClient | None = None
+    org: str, namespace: str, record_ns: int, prefix: str = "", *, ch: _CHClient | None = None
 ) -> list[SharedKey]:
-    """Every key the namespace's history of shared copies holds, against `record_ns`.
-    One aggregate statement over the namespace's range of the history; no text is read."""
+    """Every key under `prefix` that the namespace's history of shared copies holds,
+    against `record_ns`. One aggregate statement over that range of the history; no text
+    is read."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_SHARED_KEYS_SQL, {"org": org, "ns": namespace, "k": int(record_ns)})
+    params: dict[str, Any] = {"org": org, "ns": namespace, "k": int(record_ns)}
+    rows = await ch.query_all(_under_prefix(_SHARED_KEYS_SQL, prefix, params), params)
     return [
         SharedKey(
             str(r["memory_key"]),
@@ -1185,12 +1202,14 @@ async def shared_keys(
 
 
 async def shared_heads(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, prefix: str = "", *, ch: _CHClient | None = None
 ) -> dict[str, tuple[int, bool]]:
-    """The current row of each shared key of the namespace: its version, and whether it
-    is retired (a demote's row, or one an erasure stamped in place). No text is read."""
+    """The current row of each shared key of the namespace under `prefix`: its version,
+    and whether it is retired (a demote's row, or one an erasure stamped in place). No
+    text is read."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_SHARED_HEADS_SQL, {"org": org, "ns": namespace})
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    rows = await ch.query_all(_under_prefix(_SHARED_HEADS_SQL, prefix, params), params)
     return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
 
 
@@ -1264,7 +1283,7 @@ async def definition_rows_at(
             "org": org,
             "ns": namespace,
             "pairs": [(key, int(version)) for key, version in pairs],
-            "type": "definition",
+            "type": DEFINITION,
             "redacted": REDACTED_VALUE,
             "ceiling": ceiling,
             "lim": 2 * ceiling,

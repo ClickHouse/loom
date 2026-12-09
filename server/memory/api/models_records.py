@@ -232,7 +232,7 @@ class MemoryRecordQueryInput(BaseModel):
     # version history. With `as_of`, what was recorded by then about that world time.
     # None = what is held now.
     known_as_of: datetime | None = None
-    # At most this many records (1–1000), most recently updated first.
+    # At most this many records (1–1000), most recently recorded first.
     limit: int = Field(default=100, ge=1, le=1000)
 
 
@@ -242,8 +242,9 @@ class MemoryRecordRow(BaseModel):
     memory_id: str = ""
     record: dict[str, Any] = Field(default_factory=dict)
     field_states: dict[str, str] = Field(default_factory=dict)
-    # The version's lifecycle state; memory.record.query selects active rows, history also
-    # shows superseded versions and the tombstoned one a decision retirement wrote.
+    # The version's lifecycle state; memory.record.query selects active rows, or under
+    # `as_of` the record that applied then; history also shows superseded versions and the
+    # tombstoned one a decision retirement wrote.
     status: Literal["active", "superseded", "rejected", "tombstoned"] = "active"
     valid_at: datetime | None = None
     valid_to: datetime | None = None
@@ -263,7 +264,8 @@ class MemoryRecordRow(BaseModel):
 
 
 class MemoryRecordQueryOutput(BaseModel):
-    # Matching active records, most recently updated first.
+    # The matching records, most recently recorded first: active ones, or under `as_of`
+    # the record that applied then, which may be `superseded`.
     rows: list[MemoryRecordRow]
     # True when more records matched than `limit`.
     truncated: bool = False

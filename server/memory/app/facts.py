@@ -53,7 +53,7 @@ def _query_relation(raw: str) -> str:
 
 
 def _dated[T: BaseModel](out: T, input: Any) -> T:
-    """`out` with the coverage block of a graph read that sent `as_of`: the edges are
+    """`out` with the coverage block of a graph read that sent `as_of`: the graph is
     today's, filtered by that date, since the graph keeps no history. `out` itself for a
     read with no `as_of`. The block goes on a copy: a remembered walk is left as it was."""
     if input.as_of is None:
@@ -62,7 +62,7 @@ def _dated[T: BaseModel](out: T, input: Any) -> T:
         input.as_of,
         namespace=input.namespace,
         kind=kind_coverage("graph"),
-        todays=["edges", "access"],
+        todays=["graph", "access"],
         now=utc_now(),
     )
     return out.model_copy(update={"coverage": block})
@@ -280,12 +280,13 @@ def triple_is_stale(statuses: list[str]) -> bool:
 
 
 async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
+    """Return the entities that co-occur with `input.entity` via any
+    relation, ranked by total co_occur (DESC)."""
     return _dated(await _facts_related(input), input)
 
 
 async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
-    """Return the entities that co-occur with `input.entity` via any
-    relation, ranked by total co_occur (DESC).
+    """The neighbours `handle_facts_related` returns, with no coverage block.
 
     Walks `entity_triples` in both directions — subject=entity and
     object=entity — and unions the neighbor sets. Each neighbor

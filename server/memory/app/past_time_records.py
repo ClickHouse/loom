@@ -50,6 +50,7 @@ from server.memory.store.record_query import (
     record_history_start,
 )
 from server.memory.store.rows import version_time
+from server.settings import settings
 
 
 def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool:
@@ -84,12 +85,11 @@ def _item(row: dict[str, Any], states: dict[str, dict[str, str]]) -> MemoryRecor
 
 
 def _coverage(
-    instants: Instants, namespace: str, oldest: int, items: list[MemoryRecordRow]
+    instants: Instants, namespace: str, history: HistoryStart, items: list[MemoryRecordRow]
 ) -> Coverage:
-    """What the answer covers: the record history from its oldest version, `pending`
+    """What the answer covers: the record history against the time asked, `pending`
     inside the settle window, and under a world time how many items took their start
     from the time they were first written."""
-    history = HistoryStart.of(oldest, instants.record_ns)
     gaps: list[Gap] = []
     if history.after_asked:
         gaps.append(Gap(kind="memory", reason="before_retained_history"))
@@ -117,30 +117,46 @@ def _coverage(
     )
 
 
+async def _history_start(
+    org: str, namespace: str, record_ns: int, fence: Fence, *, held: bool
+) -> HistoryStart:
+    """Whether the time asked is before the namespace's record history, and with
+    `past_time_retained_from` where that history starts. `held` says the answer serves
+    a record: the time asked is then inside the history, and without the setting no
+    statement is sent. Otherwise one statement reads the oldest version of the
+    namespace's records, the records of the fenced users left out. A fence over the
+    whole namespace answers as a history that holds nothing."""
+    dated = settings.past_time_retained_from
+    if fence.whole or (held and not dated):
+        return HistoryStart()
+    oldest = await record_history_start(org, namespace, sorted(fence.users))
+    start = HistoryStart.of(oldest, record_ns)
+    return start if dated else HistoryStart(after_asked=start.after_asked)
+
+
 async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryRecordQueryOutput:
-    """The schema's records at `instants`, with what the answer covers. Under the
-    Postgres authority the read first waits at the barrier a read by key waits at. A
-    store or a ledger that fails fails the request: there is no partial answer."""
+    """The schema's records at `instants`, with what the answer covers. A store or a
+    ledger that fails fails the request: there is no partial answer."""
     started_s = int(time.time())
-    org, namespace = input.org, input.namespace
-    await past_time._admit(org, namespace)
+    org, namespace, schema = input.org, input.namespace, input.schema_name
     sql, params = _build_record_query_at(input, instants.record_ns, instants.world)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with sequential_reads(), caller_shaped():
         rows = await get_client().query_all(sql, params=params)
-        oldest = await record_history_start(org, namespace)
     page = [dict(r) for r in rows[: input.limit]]
     # After the content statement: an erasure that started during it is seen.
     fence = await past_time._fence(org, namespace, started_s)
-    ids = [str(r["rid"]) for r in page]
+    pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
-        heads = await record_heads(org, namespace, input.schema_name, ids) if ids else {}
+        heads = await record_heads(org, namespace, schema, pairs) if pairs else {}
         served = [r for r in page if not _withheld(r, fence, heads)]
         kept = [str(r["rid"]) for r in served]
-        states = await record_field_states(org, namespace, kept) if kept else {}
+        states = await record_field_states(org, namespace, schema, kept) if kept else {}
+        history = await _history_start(org, namespace, instants.record_ns, fence, held=bool(served))
     items = [_item(r, states) for r in served]
     return MemoryRecordQueryOutput(
         rows=items,
-        truncated=len(rows) > input.limit,
-        coverage=_coverage(instants, namespace, 0 if fence.whole else oldest, items),
+        # A fence over the whole namespace drops every record, counted nowhere.
+        truncated=not fence.whole and len(rows) > input.limit,
+        coverage=_coverage(instants, namespace, history, items),
     )
