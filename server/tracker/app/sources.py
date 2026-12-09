@@ -343,7 +343,6 @@ def _held(
     most the token's own grant. Any other caller's is its own active grant, else, off a
     restricted namespace, an inheriting service account's creator's (`authz._lookup_grant`);
     a restricted namespace's gate also needs the token to name it. "" for none."""
-    from server.auth.authz import delegated_role, grant_role
     from server.identity.app.namespace_classification import is_restricted_cached
 
     own = (grant or {}).get("role", "")
@@ -351,12 +350,12 @@ def _held(
     creator = None if creator_grants is None else rank_role(creator_grants.rank(namespace) or 0)
     auth = current_auth()
     if auth is not None and auth.creator:
-        role = delegated_role(
+        role = authz.delegated_role(
             auth,
             org,
             namespace,
             creator=creator,
-            own=grant_role(own),
+            own=authz.grant_role(own),
             restricted=restricted,
             code=False,
         )

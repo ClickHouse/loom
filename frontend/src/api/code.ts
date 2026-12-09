@@ -45,8 +45,9 @@ export interface CodeRepoSummary {
    *  is `member` with a live grant, `pending` with a request on file, else `none`. */
   join_policy?: "open" | "approval" | "closed";
   my_status?: "none" | "pending" | "member";
-  /** The caller's active role on the entry ("admin" = maintainer), where the entry came
-   *  from, and a self-service entry's first-index stage (queued → cloning → indexing →
+  /** The caller's active role on the entry ("admin" = maintainer; a delegated token's is
+   *  the role its gate admits it at, so its own grant alone may leave it ""), where the entry
+   *  came from, and a self-service entry's first-index stage (queued → cloning → indexing →
    *  ready | error) with a JSON detail. */
   my_role?: "" | "viewer" | "writer" | "admin";
   source?: "config" | "registry";

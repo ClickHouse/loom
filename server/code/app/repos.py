@@ -506,9 +506,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 """,
                 params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
             )
-            # The gate's rows: every row but the token's own, so any other caller's fold
-            # reads no spelling; one under both counts for both (a token minted for its
-            # creator's own subject).
+            # The gate's rows: every row but the token's own, which is every row spelled as
+            # the creator's, read with no spelling for a caller that is not delegated; one
+            # under both counts for both (a token minted for its creator's own subject).
             theirs, mine = set(subs), set(own_subs)
             gate_rows = [g for g in grants if not _spelled(g, mine) or _spelled(g, theirs)]
             _fold_grants(gate_rows, roles, standing)

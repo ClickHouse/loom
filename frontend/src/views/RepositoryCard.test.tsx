@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isAuthDisabled, storedToken, type CodeRepoSummary, type WhoAmI } from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
@@ -396,8 +396,9 @@ describe("RepositoryCard: the row", () => {
     expect(code.onRequest).toHaveBeenLastCalledWith(master, "admin");
   });
 
-  it("a delegated token is offered no maintainer request off a restricted repository, where its gate reads its creator's grant", async () => {
+  it("a delegated token is offered a maintainer request only on a restricted repository and within an admin claim", async () => {
     const user = userEvent.setup();
+    onTestFinished(() => useStore.setState({ whoami: null }));
     const asks = async (rows: CodeRepoSummary[], whoami: WhoAmI) => {
       useStore.setState({ whoami });
       mount(rows, []);
@@ -410,9 +411,10 @@ describe("RepositoryCard: the row", () => {
     // The creator's admin, capped at a writer claim.
     const capped = branch({ my_role: "writer", classification: "standard" });
     expect(await asks([capped], delegated)).toBe(false);
-    expect(await asks([{ ...capped, classification: "restricted" }], delegated)).toBe(true);
+    const restricted = { ...capped, classification: "restricted" as const };
+    expect(await asks([restricted], { ...delegated, roles: ["admin"] })).toBe(true);
+    expect(await asks([restricted], { ...delegated, roles: ["writer"] })).toBe(false);
     expect(await asks([capped], { ...delegated, delegated: false })).toBe(true);
-    useStore.setState({ whoami: null });
   });
 
   it("the split button's menu half is a named, focusable button that opens from the keyboard", async () => {
@@ -497,6 +499,10 @@ describe("RepositoryCard: the row", () => {
     expect(screen.getByText("22,583 issues · 65,334 PRs · not joined")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Join" }));
     expect(record.onJoin).toHaveBeenCalledWith(must(card.record, "record").namespaces[0], false);
+    cleanup();
+    const held = ns({ namespace: "tracker-widgets", repos: ["Acme/widgets"], member_role: "viewer", held_role: "" });
+    mount([], [source({ namespaces: [held] })], null, { open: false });
+    expect(screen.getByText("22,583 issues · 65,334 PRs · joined, not readable")).toBeInTheDocument();
     cleanup();
     const dry = source({
       configured: false,
@@ -650,6 +656,8 @@ describe("RepositoryCard: the branch table", () => {
       unreadable_reason: "token_scope" as const,
     };
     mount([branch(unnamed), branch({ ...unnamed, namespace: "b", branch: "25.8" })], []);
+    // Nor a card menu: every branch of Choose branches… would be disabled.
+    expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ master" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^More actions|^Join|^Request/ })).toBeNull();
   });
@@ -672,6 +680,7 @@ describe("RepositoryCard: the branch table", () => {
     const user = userEvent.setup();
     const held = { my_status: "member" as const, my_role: "" as const, readable: false };
     const { code, card } = mount([branch(held), branch({ ...held, namespace: "b", branch: "25.8" })], []);
+    expect(screen.getByText(/^2 branches · .* · joined, not readable$/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Actions for ClickHouse/ClickHouse" }));
     await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
     expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
