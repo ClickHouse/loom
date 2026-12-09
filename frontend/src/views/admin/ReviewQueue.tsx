@@ -726,10 +726,9 @@ function ConflictsPanel({
     const dropped = shown.filter((c) => gone.has(c.memory_id)).length;
     const before = (i: number) => shown.slice(0, i).filter((c) => gone.has(c.memory_id)).length;
     setRows((prev) => prev && prev.filter((c) => !gone.has(c.memory_id)));
-    setIndex((i) => {
-      const selectedWasRemoved = shown[i] && gone.has(shown[i].memory_id);
-      return Math.max(Math.min(i - before(i) - (selectedWasRemoved ? 1 : 0), shown.length - dropped - 1), 0);
-    });
+    // Keep the selected row if it survives. Its slot otherwise holds the next row,
+    // or clamps to the previous row when the removal reached the end.
+    setIndex((i) => Math.max(Math.min(i - before(i), shown.length - dropped - 1), 0));
     return dropped;
   };
 
@@ -972,6 +971,7 @@ function ConflictsPanel({
           const winner = rowsNow.current?.find((row) => row.memory_id === memory_id);
           if (winner && !winner.conflict_with?.some((peer) => !retired.has(peer))) gone.add(memory_id);
         }
+        if (gone.has(current.memory_id)) setReason("");
         const dropped = removeResolvedRows(gone);
         setRows(
           (currentRows) =>
@@ -1195,7 +1195,10 @@ function ConflictsPanel({
             type="empty"
             htmlType="button"
             iconLeft="slide-in"
-            onClick={() => setIndex((i) => Math.min(rows.length - 1, i + 1))}
+            onClick={() => {
+              setReason("");
+              setIndex((i) => Math.min(rows.length - 1, i + 1));
+            }}
             disabled={busy || at >= rows.length - 1}
           >
             Skip
@@ -1232,7 +1235,16 @@ function ConflictsPanel({
       />
       <div ref={queueBox}>
         <div ref={queueNav}>
-          <QueueTable rows={rows} current={current.memory_id} onPick={setIndex} busy={loadingMore} picking={!busy} />
+          <QueueTable
+            rows={rows}
+            current={current.memory_id}
+            onPick={(picked) => {
+              if (picked !== at) setReason("");
+              setIndex(picked);
+            }}
+            busy={loadingMore}
+            picking={!busy}
+          />
         </div>
       </div>
       {next !== null && (
