@@ -336,15 +336,15 @@ def _marked_found_nothing(payload: dict[str, Any]) -> bool:
 
 
 class _Hold(NamedTuple):
-    """The cause and notes a held row's stored brief is served with, and for how long."""
+    """The cause and notes a held row's stored brief is served with."""
 
     cause: str
     notes: list[str]
-    ttl_s: float
 
 
 # Rows this process is rebuilding, or whose last rebuild may store later: a read serves
-# the stored brief with the kept cause and notes, for as long as the hold's `ttl_s`.
+# the stored brief with the kept cause and notes. A hold lasts as long as `code.impact`
+# keeps the stage read that held a placement, which outlasts any build.
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
     STAGE_READ_TTL_S, maxsize=4096
 )
@@ -371,11 +371,8 @@ async def _rebuild(
     held = _HELD_REBUILDS.get(held_key)
     if held is not None:
         return _stale_served(stale, held.cause, held.notes)
-    # held before the first await, so a read arriving meanwhile builds nothing; the hold
-    # ends with the build, or is replaced by the one the build returns; its TTL only has
-    # to outlast any build
-    running = _Hold(REBUILD_RUNNING, [], STAGE_READ_TTL_S)
-    _HELD_REBUILDS.put(held_key, running, ttl_s=running.ttl_s)
+    # held before the first await, so a read arriving meanwhile builds nothing
+    _HELD_REBUILDS.put(held_key, _Hold(REBUILD_RUNNING, []))
     try:
         served, hold = await _rebuild_under_hold(
             repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
@@ -383,7 +380,10 @@ async def _rebuild(
     finally:
         _HELD_REBUILDS.pop(held_key)
     if hold is not None:  # replaces the running hold popped above
-        _HELD_REBUILDS.put(held_key, hold, ttl_s=hold.ttl_s)
+        # a failed build's only as long as the namespace probe keeps a failed read's
+        # answer that a sooner build would read back
+        failed = hold.cause == REBUILD_FAILED
+        _HELD_REBUILDS.put(held_key, hold, ttl_s=PROBE_ERROR_TTL_S if failed else None)
     return served
 
 
@@ -435,12 +435,9 @@ async def _rebuild_under_hold(
     if not found_nothing:  # a later build may store it: held, unmarked
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
-            # as long as `code.impact` keeps the stage read that held the placement
-            hold = _Hold(PLACEMENT_PENDING, [], STAGE_READ_TTL_S)
+            hold = _Hold(PLACEMENT_PENDING, [])
         else:
-            # as long as the namespace probe keeps a failed read's answer that a sooner
-            # build would read back
-            hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED], PROBE_ERROR_TTL_S)
+            hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED])
         return _stale_served(stale, hold.cause, hold.notes), hold
     # only a merged PR's rebuild gets here: an open one that finds nothing notes why
     return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
@@ -829,12 +826,9 @@ async def _mirror_facts(
             )
         if facts:
             head = await repo.get_state(org, ns, "git_head")
-            with degradations.scoped() as asked:
-                inside = await history_bound.placement(git_dir, head, facts["merge_sha"])
-            degradations.restore(asked)
-            # unplaced and unnoted: this mirror lacks the indexed head yet; noted, so the
-            # rebuild is held and a later read builds it (a failed git call noted itself)
-            if inside is None and not asked:
+            inside = await history_bound.placement(git_dir, head, facts["merge_sha"])
+            # noted, so a rebuild is held and a read once the mirror places it builds it
+            if inside is None:
                 degradations.partial(
                     "git_mirror", "ancestry_unread", "merge not placed under the indexed head"
                 )

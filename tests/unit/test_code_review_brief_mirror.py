@@ -1323,11 +1323,35 @@ async def test_a_rebuild_whose_mirror_lacks_a_moved_head_marks_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_timed_out_ancestry_read_is_noted_once(
+async def test_a_miss_whose_mirror_lacks_the_indexed_head_notes_the_unread_ancestry(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The ancestry read against a moved head times out: the git error is the one note,
-    and the rebuild writes no marker."""
+    """A read with no stored row, whose indexed head is a commit this mirror has not
+    fetched yet, is missing and notes the unread ancestry; nothing is stored."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    repo = demo["repo"]
+    unfetched = "f" * 40
+
+    async def _head(org: str, ns: str, key: str) -> str:
+        return unfetched if key == "git_head" else SHA
+
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **kw: Any) -> Any:
+        return None if descendant == unfetched else True
+
+    monkeypatch.setattr(repo, "get_state", _head)
+    monkeypatch.setattr(gitrepo_mod, "is_ancestor", _is_ancestor)
+    out, notes = await _read()
+    assert out.source == "missing" and repo.inserted == []
+    assert notes == ["git_mirror: ancestry_unread (merge not placed under the indexed head)"]
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_ancestry_read_notes_the_git_error(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ancestry read against a moved head times out: the git error is noted with the
+    unplaced merge, and the rebuild writes no marker."""
     import server.code.app.index.gitrepo as gitrepo_mod
 
     repo = demo["repo"]
@@ -1347,7 +1371,9 @@ async def test_a_timed_out_ancestry_read_is_noted_once(
     monkeypatch.setattr(gitrepo_mod, "is_ancestor", _is_ancestor)
     out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == [STALE, "git_mirror: ancestry_unread (GitError)"] and repo.inserted == []
+    unread = "git_mirror: ancestry_unread (merge not placed under the indexed head)"
+    assert notes == [STALE, "git_mirror: ancestry_unread (GitError)", unread]
+    assert repo.inserted == []
 
 
 @pytest.mark.asyncio
