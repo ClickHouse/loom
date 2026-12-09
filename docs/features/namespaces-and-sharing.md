@@ -1074,6 +1074,18 @@ current one, and an empty `content` clears the guide. An end user's personal col
 (`col-me-…`) takes no guide. Every revision is kept, so `namespace.guide_get` with a
 `revision` reads any of them.
 
+`namespace.guide_get` with `known_as_of`, a record time, reads the guide as it stood
+then: the newest revision written by that time, with `updated_at` as its record time. A
+revision that cleared the guide answers `found: false` with its number. The answer adds
+`since` (`current` when no later revision exists, `changed` when one does),
+`superseded_at` (when the next revision was written) and a `coverage` block that says
+whether the answer is complete ([past-time reads](memory/past-time-reads.md#skills-and-guides)).
+A time before the first stored revision answers no guide and lists
+`before_retained_history`; `known_as_of` with a `revision` is refused.
+`loom history get --guide --namespace <ns> --known-as-of <time>` prints it, and the
+guide dialog of the dashboard has an **As recorded at** field: with a time set it shows
+the guide of then, read-only, marked **changed since** when a later revision exists.
+
 The guide reaches agents without being asked for:
 
 - **At session start,** `context.pack` renders a `namespace_guide` section: the guide's

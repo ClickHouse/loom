@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.past_time import Coverage
+
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
 RevisionState = Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
@@ -233,6 +235,11 @@ class SkillGetInput(BaseModel):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
     # Fill `history` with every act recorded on a namespace's skill; default false.
     history: bool = False
+    # A record time: read the revision of a namespace's skill that was published at
+    # that time. Its text is under `content` only while it is still the published
+    # revision, and under `unserved_content` otherwise. Not with a `revision`, and not
+    # for a built-in. The answer carries `coverage`.
+    known_as_of: datetime | None = None
 
 
 class SkillFileEntry(BaseModel):
@@ -285,7 +292,8 @@ class SkillBinding(BaseModel):
 
 class SkillGetOutput(BaseModel):
     # Whether the skill exists and the caller may read it; when false, every other
-    # field is empty.
+    # field is empty, except `coverage`, `since` and `superseded_at` on a read with
+    # `known_as_of`.
     found: bool = False
     # The namespace that holds the skill; empty for a built-in.
     namespace: str = ""
@@ -354,8 +362,21 @@ class SkillGetOutput(BaseModel):
     # against this build's registry.
     operations: list[SkillOperation] = Field(default_factory=list)
     # With `history`, every act recorded on the skill, oldest first, each decision with
-    # its note; empty for a caller who may not write to the namespace.
+    # its note; empty for a caller who may not write to the namespace. With
+    # `known_as_of`, the acts recorded by that time.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
+    # With `known_as_of`: when the answered revision became the published one.
+    recorded_at: datetime | None = None
+    # With `known_as_of`: `current` when the revision published then is the published
+    # one now, `changed` when it is not, and `deleted` with `found=false` when it was
+    # deleted since and its text is gone.
+    since: Literal["", "current", "changed", "deleted"] = ""
+    # With `known_as_of`: when the revision published then stopped being served; None
+    # while it is the published one.
+    superseded_at: datetime | None = None
+    # With `known_as_of`: what the answer covers and what it may leave out. `state`
+    # and `revision_state` are today's. A `found=false` answer carries it too.
+    coverage: Coverage | None = None
 
 
 class SkillSaveInput(BaseModel):

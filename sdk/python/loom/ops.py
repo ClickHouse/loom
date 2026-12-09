@@ -6434,6 +6434,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "namespace.guide_get": (("known_as_of",), "coverage"),
     "namespace.history_coverage": (
         (
             "known_as_of",
@@ -6448,6 +6449,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "skill.get": (("known_as_of",), "coverage"),
 }
 
 
@@ -21574,12 +21576,14 @@ class NamespaceGuideGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     revision: NotRequired[int]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class NamespaceGuideGetBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     revision: NotRequired[int]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class NamespaceGuideGetOutput(TypedDict, total=False):
@@ -21590,6 +21594,9 @@ class NamespaceGuideGetOutput(TypedDict, total=False):
     note: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    since: NotRequired[Literal["", "current", "changed"]]
+    superseded_at: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class NamespaceGuideHistoryInput(TypedDict, total=False):
@@ -24545,6 +24552,7 @@ class SkillGetInput(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -24558,6 +24566,7 @@ class SkillGetBody(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -24589,6 +24598,10 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     history: NotRequired[list["SkillHistoryEntry"]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Literal["", "current", "changed", "deleted"]]
+    superseded_at: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class SkillBinding(TypedDict, total=False):

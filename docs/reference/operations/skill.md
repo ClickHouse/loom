@@ -95,10 +95,11 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `path` | `str` | `''` | Answer in `files` only this file, with its text; a path the skill does not hold answers no file, and empty (the default) lists every file. |
 | `revision` | `int` | `0` | The revision of a namespace's skill to read; 0 (the default) reads the published one. |
 | `history` | `bool` | `False` | Fill `history` with every act recorded on a namespace's skill; default false. |
+| `known_as_of` | `datetime \| None` | `None` | A record time: read the revision of a namespace's skill that was published at that time. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | Whether the skill exists and the caller may read it; when false, every other field is empty. |
+| `found` | `bool` | Whether the skill exists and the caller may read it; when false, every other field is empty, except `coverage`, `since` and `superseded_at` on a read with `known_as_of`. |
 | `namespace` | `str` | The namespace that holds the skill; empty for a built-in. |
 | `name` | `str` | The frontmatter's `name`. |
 | `kind` | `Literal['', 'team', 'builtin']` | `builtin` for a skill the server image holds, `team` for one a namespace holds. |
@@ -124,6 +125,10 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft, and for a caller who may not write to the namespace. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
 | `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first, each decision with its note; empty for a caller who may not write to the namespace. |
+| `recorded_at` | `datetime \| None` | With `known_as_of`: when the answered revision became the published one. |
+| `since` | `Literal['', 'current', 'changed', 'deleted']` | With `known_as_of`: `current` when the revision published then is the published one now, `changed` when it is not, and `deleted` with `found=false` when it was deleted since and its text is gone. |
+| `superseded_at` | `datetime \| None` | With `known_as_of`: when the revision published then stopped being served; None while it is the published one. |
+| `coverage` | `Coverage \| None` | With `known_as_of`: what the answer covers and what it may leave out. |
 
 ## `skill.list`
 

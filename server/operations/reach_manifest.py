@@ -1052,6 +1052,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.guide_get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.guide_history": (
@@ -1290,6 +1291,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "skill.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "skill.list": (

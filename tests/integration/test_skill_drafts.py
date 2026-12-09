@@ -187,6 +187,11 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "note": "first cut",
             }
         ],
+        # Filled by a read at a record time alone.
+        "recorded_at": None,
+        "since": "",
+        "superseded_at": None,
+        "coverage": None,
     }
     assert saved_at.startswith(row["at"].strftime("%Y-%m-%dT%H:%M:%S"))
     # No revision named and nothing published: the skill, and no text.

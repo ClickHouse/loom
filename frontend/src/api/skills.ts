@@ -2,7 +2,7 @@
 // the check of a folder against its package rules, and the three writes of a namespace's
 // skill: a save of a draft, a delete and a decision.
 import { post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { WAITING_DRAFTS } from "./skillDrafts";
 
 // The badge's count of the drafts that wait, which the boot chunk holds.
@@ -192,9 +192,22 @@ export interface SkillDetail {
   operations?: SkillOperation[];
   /** With `history`, every act recorded on the skill, oldest first. */
   history?: SkillHistoryEntry[];
+  /** Of a read at a record time: when the answered revision became the published one. */
+  recorded_at?: string | null;
+  /** Of a read at a record time: `current` when the revision published then is the
+   *  published one now, `changed` when it is not, `deleted` (with `found` false) when it
+   *  was deleted since. */
+  since?: string;
+  /** Of a read at a record time: when the revision stopped being served. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's skill from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface SkillGetOpts {
+  /** The record time to read at: the revision that was published then. */
+  knownAsOf?: string;
   /** Answer this file alone, with its text. */
   path?: string;
   /** The revision of a namespace's skill to read; without one, the published revision. */
@@ -223,6 +236,7 @@ export async function getSkill(
       ...(opts.revision ? { revision: opts.revision } : {}),
       ...(opts.history ? { history: true } : {}),
       ...(opts.includeFiles ? { include_files: true } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
     },
     opts.signal,
   );

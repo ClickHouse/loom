@@ -34,6 +34,8 @@ public sealed class LoomClient : IDisposable
         ["memory.ask"] = new[] { "known_as_of", "as_of" },
         ["search.query"] = new[] { "known_as_of", "as_of" },
         ["namespace.history_coverage"] = new[] { "known_as_of", "as_of" },
+        ["namespace.guide_get"] = new[] { "known_as_of" },
+        ["skill.get"] = new[] { "known_as_of" },
     };
 
     private readonly string _baseUrl;
