@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { CodeRepoSummary } from "../api";
 import {
+  branchState,
   buildCards,
   buildCodeFacet,
   buildRecordFacet,
+  leavable,
   maintainsOutOfScope,
   primaryAction,
   verbForState,
@@ -224,6 +226,22 @@ describe("primaryAction: exactly one primary button", () => {
       [],
     );
     expect(primaryAction(c)?.branch?.branch).toBe("master");
+  });
+});
+
+describe("a branch read through an inheriting service account's creator", () => {
+  // code.repos names the creator's role (`my_role`) where the account holds no row of its own.
+  const inherited = branch({ my_role: "admin" });
+  it("is read, so a join would only replace the role; no grant of its own to leave", () => {
+    expect(branchState(inherited)).toBe("member");
+    expect(leavable(inherited)).toBe(false);
+    expect(leavable(branch({ my_status: "member", my_role: "viewer" }))).toBe(true);
+    expect(branchState(branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" }))).toBe("member");
+  });
+  it("opens, and counts as read and maintained", () => {
+    const [c] = buildCards([inherited], []);
+    expect(primaryAction(c)).toMatchObject({ verb: "Open", branch: { branch: "master" } });
+    expect(c.code).toMatchObject({ joinedCount: 1, maintained: true, joinable: [] });
   });
 });
 

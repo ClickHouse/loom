@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
@@ -60,6 +60,9 @@ async def handle_namespace_join(
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
+    An inheriting service account with no grant of its own holds its creator's role there,
+    off a restricted namespace, so asking for it or less writes no grant that would
+    replace it.
     """
     from server.core.errors import ValidationError
 
@@ -201,7 +204,13 @@ async def _join(
     gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    standing = await _standing(input, ch, mine, top, gated=gated, now=now)
+    # An inheriting service account with no grant of its own holds its creator's role here,
+    # but never on a restricted namespace (`authz._lookup_grant`). A grant written now would
+    # replace that role, so a join at or below it changes nothing.
+    held = top.role if top is not None else None
+    if held is None and not restricted:
+        held = await _inherited_role(input, subject)
+    standing = await _standing(input, ch, mine, held, gated=gated, now=now)
     if standing is not None:
         return standing, None
 
@@ -242,9 +251,9 @@ async def _join(
             # A person who holds a grant under another spelling keeps it: the request is
             # an elevation on it, as on the elevation path below.
             return NamespaceJoinOutput(
-                joined=top is not None,
+                joined=held is not None,
                 namespace=input.namespace,
-                role=top.role if top is not None else input.role,
+                role=held or input.role,
                 status="pending",
                 requested_role=input.role,
                 pending_admins=pending_admins,
@@ -314,22 +323,22 @@ async def _standing(
     input: NamespaceJoinInput,
     ch: Any,
     mine: Sequence[GrantState],
-    top: GrantState | None,
+    held: GrantRole | None,
     *,
     gated: bool,
     now: datetime,
 ) -> NamespaceJoinOutput | None:
     """The join's no-op answer, decided over every row of the person's (`mine`, under
-    each of their spellings, whose highest active grant is `top`): they hold the role
-    asked for or more, or a gated join's request for it already waits on one of them;
-    else None."""
+    each of their spellings) and the role they hold (`held`): they hold the role asked
+    for or more, or a gated join's request for it already waits on one of them; else
+    None."""
     asks = [_asked(r) for r in mine]
     asked = next((a for a in asks if a), None)
-    if top is not None and grant_rank(top.role) >= grant_rank(input.role):
+    if held is not None and grant_rank(held) >= grant_rank(input.role):
         return NamespaceJoinOutput(
             joined=False,
             namespace=input.namespace,
-            role=top.role,
+            role=held,
             status="active",
             requested_role=asked,
             pending_admins=(
@@ -341,13 +350,27 @@ async def _standing(
         return NamespaceJoinOutput(
             joined=False,
             namespace=input.namespace,
-            role=top.role if top is not None else input.role,
+            role=held or input.role,
             status="pending",
             requested_role=input.role,
             pending_admins=await _list_namespace_admins(ch, input.org, input.namespace),
             joined_at=now,
         )
     return None
+
+
+async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole | None:
+    """The role `subject` holds on the namespace through its creator's live grant, where
+    it is a service account that inherits (`authz._lookup_grant`); None for anyone else,
+    and after a failed read."""
+    from server.auth.authz import grant_role_for
+    from server.auth.service_accounts import inheriting_creator
+
+    creator = await inheriting_creator(input.org, subject)
+    if creator is None:
+        return None
+    role = await grant_role_for(input.org, input.namespace, creator)
+    return cast(GrantRole, role.name.lower()) if role is not None else None
 
 
 async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:

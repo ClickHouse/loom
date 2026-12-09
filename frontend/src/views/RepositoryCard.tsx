@@ -46,6 +46,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import {
   branchState,
+  leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
   primaryAction,
@@ -413,7 +414,7 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): Ro
     items.push({ label: "Open", icon: "arrow-right", onSelect: () => actions.onOpen(b) });
     const refresh = actions.onRefresh;
     if (refresh) items.push({ label: "Refresh", icon: "refresh", onSelect: () => refresh(b) });
-    items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
+    if (leavable(b)) items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
   } else if (st === "open") items.push({ label: "Join", icon: "users", onSelect: () => actions.onJoin(b) });
   else if (st === "approval")
     items.push({ label: "Request access", icon: "lock", onSelect: () => actions.onRequest(b, "viewer") });
@@ -721,8 +722,9 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
         label: `${openable === 0 ? "Request access to" : "Join"} all ${c.joinable.length} branches`,
         onSelect: () => code.onJoinAll(c.branches),
       });
-    if (c.joined.length > 1)
-      all.push({ label: `Leave all ${c.joined.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
+    const leaving = c.joined.filter(leavable);
+    if (leaving.length > 1)
+      all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
     if (!c.maintained && c.pendingCount === 0 && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });

@@ -566,6 +566,30 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(b257);
   });
 
+  it("a branch read through an inheriting account's creator: Open, Refresh and Re-index for a maintainer's role; no Join, no Leave", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onReindex = vi.fn();
+    const [card] = buildCards(
+      [branch({ my_role: "admin" }), branch({ namespace: "b", branch: "25.8", my_role: "admin" })],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={{ ...a.code, onReindex }} record={a.record} defaultOpen />);
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Open", "Refresh", "Re-index after a commit…"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Re-index after a commit…" }));
+    expect(onReindex).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
+    const all = await openActionMenu(user);
+    const items = within(all)
+      .getAllByRole("menuitem")
+      .map((m) => m.textContent);
+    expect(items).toEqual(["Open master", "Open 25.8", "Choose branches…"]);
+  });
+
   it("a maintainer removes a branch added from the dashboard, and adds one from the table's foot", async () => {
     const user = userEvent.setup();
     const { code, card } = mount([branch({ my_status: "member", my_role: "admin", source: "registry" })], []);

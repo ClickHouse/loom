@@ -46,13 +46,20 @@ export function verbForState(st: TrackerNamespaceState): Verb | null {
 }
 
 /** Where the caller stands on a branch — the one rule tracker namespaces share
- * (`lib/joinActions.ts`). */
-export function branchState(r: Pick<CodeRepoSummary, "my_status" | "join_policy">): JoinState {
+ * (`lib/joinActions.ts`). A role held there makes a member: an inheriting service
+ * account's creator's role too (`my_role` with no grant of its own), which a join would
+ * only replace and a leave cannot end (`leavable`). */
+export function branchState(r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy">): JoinState {
   return joinState({
-    member: r.my_status === "member",
+    member: r.my_status === "member" || !!r.my_role,
     pending: r.my_status === "pending",
     join_policy: r.join_policy,
   });
+}
+
+/** Whether the caller holds a grant of their own on a branch, which Leave ends. */
+export function leavable(r: Pick<CodeRepoSummary, "my_status">): boolean {
+  return r.my_status === "member";
 }
 
 /** master first, then release branches newest first, then the rest. */

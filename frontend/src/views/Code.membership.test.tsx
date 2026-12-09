@@ -66,3 +66,30 @@ it("Request access to all records each request that waits", async () => {
   );
   useStore.setState({ whoami: null });
 });
+
+it("Choose branches keeps a branch read through an inheriting account's creator ticked; Apply leaves only the branch held", async () => {
+  // code.repos names the creator's role (`my_role`) where the account holds no row of its own.
+  const rows = [
+    { ...BRANCHES[0], my_status: "member" as const, my_role: "viewer" as const },
+    { ...BRANCHES[1], my_role: "admin" as const },
+  ];
+  stubCodeFetch(() => rows, { "/v1/namespace.leave": { left: true } });
+  const leaves = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/v1/namespace.leave"))
+      .map(([, init]) => JSON.parse(String(init?.body)).namespace);
+  const user = userEvent.setup();
+  render(<CodeView />);
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Choose branches…" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("1 of 1 selected")).toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "None" }));
+  const kept = dialog.getByRole("checkbox", { name: "dev: reading" });
+  expect(kept).toBeDisabled();
+  expect(kept).toBeChecked();
+  expect(dialog.getByText("0 of 1 selected")).toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "Apply 1 change" }));
+  await waitFor(() => expect(leaves()).toEqual(["code-app-main"]));
+});
