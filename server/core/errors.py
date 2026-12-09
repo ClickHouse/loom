@@ -827,8 +827,8 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, authentication is off,
-    or its provider, model price or credentials are missing. `detail.reason` names
+    """The native assistant cannot answer: it is disabled, or its provider, model
+    price or credentials are missing. `detail.reason` names
     the refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"

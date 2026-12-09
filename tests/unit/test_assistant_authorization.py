@@ -15,7 +15,6 @@ import pytest
 from server.assistant.app import runtime, tools
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
-    AssistantUnavailableError,
     AssistantUpstreamError,
     AuthInsufficientError,
     BackendUnavailableError,
@@ -597,32 +596,55 @@ def test_assistant_ask_over_mcp_on_another_toolset_refuses_an_answer_token(
     assert kw["error_code"] == "ASSISTANT_SELF_CALL"
 
 
-def test_the_chat_route_with_auth_off_says_so(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.assistant.app import routes
-
-    monkeypatch.setattr(
-        routes, "verify_bearer_header", AsyncMock(side_effect=lambda *_a, **_k: None)
-    )
+def test_with_auth_off_an_answer_acts_for_the_single_user(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    http, _rows = client
-    r = http.post(ROUTE, headers={"X-Loom-Namespace": NS}, json={"messages": QUESTION})
-    assert r.status_code == 503
-    assert (r.json()["detail"]["code"], r.json()["detail"]["reason"]) == (
-        "ASSISTANT_UNAVAILABLE",
-        "auth_off",
-    )
+    you = runtime.caller(None)
+    assert (you.subject, you.org) == ("you", settings.self_signup_org)
 
 
-def test_assistant_ask_with_auth_off_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.assistant.api.models import AssistantAskInput
-    from server.assistant.app import ask
+def test_with_auth_off_a_tool_call_passes_the_dns_rebinding_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import Request
 
-    monkeypatch.setattr(ask, "current_auth", lambda: None)
-    with pytest.raises(AssistantUnavailableError) as refused:
-        asyncio.run(
-            ask.handle_assistant_ask(AssistantAskInput(org=ORG, namespace=NS, question="q"))
-        )
-    assert refused.value.to_detail()["reason"] == "auth_off"
+    from server.main import web_refusal
+
+    sent: list[Any] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        sent.append(web_refusal(Request(scope)))
+        await send({"type": "http.response.start", "status": 500, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(tools, "_app", app)
+    with pytest.raises(AssistantUpstreamError):
+        asyncio.run(tools.Tools(ORG, NS, "token", "run")._request("memory_search", {}))
+    assert sent == [None]
+
+
+def test_with_auth_on_an_answer_without_a_token_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    with pytest.raises(HTTPException) as refused:
+        runtime.caller(None)
+    assert refused.value.status_code == 401
+
+
+def test_with_auth_off_the_answer_token_is_viewer_on_the_namespace_for_one_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jwt
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    token = asyncio.run(runtime.answer_token(runtime.caller(None), ORG, NS))
+    claims = jwt.decode(token, options={"verify_signature": False})
+    assert claims["sub"] == "you" and claims["org"] == ORG
+    assert claims["namespaces"] == [NS] and claims["roles"] == ["viewer"]
+    assert claims["consumer"] == ASSISTANT_CONSUMER
+    assert claims["jti"].startswith(runtime.ANSWER_JTI_PREFIX)
+    assert claims["exp"] - claims["iat"] == int(settings.assistant_answer_ttl_s)
 
 
 @pytest.fixture

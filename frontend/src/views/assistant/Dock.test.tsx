@@ -274,14 +274,12 @@ describe("reasons, worded per reader", () => {
     expect(useChat.getState().hint).toBeNull();
   });
 
-  it("auth off, decided without a request, and nothing stored", async () => {
+  it("auth off asks as the single user, and stores nothing", async () => {
     mode.authOff = true;
     signIn("platform");
     show();
-    expect(await unavailable()).toHaveTextContent(
-      "Ask AI answers as the signed-in person, so it needs auth on. An operator turns auth on for this deployment.",
-    );
-    expect(paths).toEqual([]);
+    expect(await screen.findByLabelText("Question")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-unavailable")).toBeNull();
     expect(localStorage.getItem(INDEX_KEY)).toBeNull();
   });
 

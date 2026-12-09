@@ -30,9 +30,11 @@ from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
+from server.auth.bearer import missing_bearer
+from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import delegate
 from server.auth.directory import directory
-from server.auth.jwt import AuthInfo, new_jti
+from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded
 from server.core.ch import set_query_tag
@@ -135,6 +137,22 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
     if not kept or kept[-1]["role"] != "user":
         raise ValidationError("the last message must be the caller's question")
     return kept
+
+
+def caller(auth: AuthInfo | None) -> AuthInfo:
+    """Who an answer acts for: the presented token's principal, or with auth off the
+    single user, who reaches every namespace on this server without one."""
+    if auth is not None:
+        return auth
+    if settings.auth_actually_required():
+        raise missing_bearer()
+    return AuthInfo(
+        subject=auth_off_subject(),
+        org=settings.self_signup_org,
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
 
 
 def refuse_org_wide(auth: AuthInfo) -> None:
@@ -269,7 +287,22 @@ async def _afford(org: str, namespace: str) -> None:
 async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bool = False) -> str:
     """The token one answer's tool calls read under: delegated from the caller's,
     `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
-    with the caller's token, subject or sign-in session."""
+    with the caller's token, subject or sign-in session. With auth off there is one user
+    and no token to delegate from: the answer's token is minted for it, with the same
+    role, namespace and lifetime."""
+    jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
+    if not settings.auth_actually_required():
+        return mint_token(
+            auth.subject,
+            org,
+            [namespace],
+            [Role.VIEWER.name.lower()],
+            ttl_seconds=int(settings.assistant_answer_ttl_s),
+            is_service_account=auth.is_service_account,
+            consumer=ASSISTANT_CONSUMER,
+            jti=jti,
+            session_protection=protected_for(auth),
+        )
     delegated = await delegate(
         auth,
         org=org,
@@ -285,7 +318,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     return delegated.mint(
         auth.subject,
         consumer=ASSISTANT_CONSUMER,
-        jti=f"{ANSWER_JTI_PREFIX}{new_jti()}",
+        jti=jti,
         reads_as_creator=bool(reader and reader == delegated.creator),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),

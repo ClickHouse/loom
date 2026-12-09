@@ -633,10 +633,6 @@ function ReasonBody({
     return <SetupState failing={reason.kind === "failing"} starters={starters} onTryAgain={onTryAgain} />;
   let text: ReactNode;
   switch (reason.kind) {
-    case "auth_off":
-      text =
-        "Ask AI answers as the signed-in person, so it needs auth on. An operator turns auth on for this deployment.";
-      break;
     case "org_wide":
       text = "This token works across every org; Ask AI answers in one. Sign in with a token for one org.";
       break;

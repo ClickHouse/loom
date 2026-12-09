@@ -26,13 +26,12 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.app import runtime, service
 from server.auth.authz import check_acted_for
-from server.auth.bearer import missing_bearer, verify_bearer_header
+from server.auth.bearer import verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo
 from server.core import fail_open, request_tail, request_work, shielded, tenant_slots
 from server.core.errors import (
-    AssistantUnavailableError,
     AuthInsufficientError,
     LoomServerError,
     ValidationError,
@@ -51,7 +50,6 @@ from server.observability.traffic_class import (
     set_current_traffic_class,
 )
 from server.operations.base import Role
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -72,14 +70,7 @@ def _refusal(e: BaseException) -> LoomServerError | HTTPException:
 
 async def _bearer(request: Request) -> AuthInfo:
     auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
-    if auth is None:
-        if not settings.auth_actually_required():
-            # Each answer reads under a token delegated from the caller's.
-            raise AssistantUnavailableError(
-                "the assistant answers as its caller: it needs auth on", reason="auth_off"
-            )
-        raise missing_bearer()
-    return auth
+    return runtime.caller(auth)
 
 
 class _Row:

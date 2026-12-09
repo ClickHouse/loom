@@ -33,7 +33,9 @@ Admission checks the caller's viewer role, narrowed reads, expiry, org model-cal
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
 asker's own subject, for this namespace and answer lifetime, ending with the caller's
-session or revocation. No global service account authorizes a tool call.
+session or revocation. No global service account authorizes a tool call. With auth
+off the asker is the single user, and the answer's token is minted for it with the same
+role, namespace and lifetime, so a tool call still cannot write.
 
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
@@ -656,7 +658,7 @@ ceiling. A zero cost ceiling refuses calls.
 
 ## Who can use it
 
-Authentication and viewer access to the namespace are required. A model-call switch
+Viewer access to the namespace is required; with auth off, the single user has it. A model-call switch
 or an unreadable budget refuses further work. The analysis user remains a separate
 read-only database boundary; a model never receives database credentials.
 
