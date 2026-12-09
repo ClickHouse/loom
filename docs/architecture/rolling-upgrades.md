@@ -2675,6 +2675,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ([knowledge reports](knowledge-reports.md#rolling-upgrades)). The mixed-version
      gate checks it (`check_evidence_across`).
 
+146. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
+     `loom.skills` row, and `forked` and `forked_from` on `skill.get`; no migration):
+     N-1 serves no `skill.fork` and answers an unknown operation. It serves a fork to
+     the writers of its namespace as a draft, answers neither field on `skill.get`, and
+     refuses to publish a fork with 409, "this revision was saved by a newer build;
+     retry", because its set of known `origin` keys does not hold `forked_from`; the
+     retry reaches a replica of N. A save made through N-1 over a fork keeps the
+     lineage, which N reads from the fork's own row. A rollback to N-1 leaves the fork
+     rows in place: a draft is read by its namespace's writers and not published until
+     N serves again, and a fork N published stays served.
+     `tests/unit/test_skill_fork.py` checks that the older key set reports
+     `forked_from` as unknown and `tests/unit/test_skill_state_fold.py` the lineage;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

@@ -9,11 +9,16 @@ other code derives them from the rows by a rule of its own.
 
 It fails closed. An ``archive``, an act this build does not know, and rows that
 share the deciding ``seq`` and disagree all serve nothing, until a decision with
-a higher ``seq`` settles them. Pure, no I/O.
+a higher ``seq`` settles them.
+
+`lineage_of` answers the skill a revision was forked from. It is read from the
+``save`` rows the fold kept, so no row stores a lineage it only inherits. Pure,
+no I/O.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple
@@ -45,6 +50,11 @@ NEVER_DECIDE = (SAVE, REJECT, DELETE)
 # these and from the rows at the highest `seq` of the acts that decide: a read that
 # answers only what is served may leave every other row out.
 VOIDING = (DELETE,)
+
+# The class of a ``save`` row whose text was copied from elsewhere, and the key of
+# its `origin` under which a fork records the skill it copied.
+IMPORTED: Final = "imported"
+FORKED_FROM: Final = "forked_from"
 
 # A row of one skill: `seq`, `act`, `revision`, `content_sha256`, and any column
 # its caller selected, which the fold hands back untouched.
@@ -210,3 +220,26 @@ def _revisions(
             state = SUPERSEDED if served else WITHDRAWN
         revisions[number] = Revision(number, save.sha256, state, save.row)
     return revisions
+
+
+def lineage_of(state: SkillState, revision: int) -> Mapping[str, Any] | None:
+    """The skill `revision` was forked from, as its fork recorded it
+    (`namespace`, `name`, `revision`, `content_sha256`); None for a revision
+    with no fork behind it.
+
+    The nearest revision at or below `revision` whose ``save`` row is `IMPORTED`
+    decides: its `origin` names the lineage under `FORKED_FROM`, or names none. So
+    a save of the writer's own text over a fork keeps the lineage, a save that
+    declares its text imported from elsewhere ends it, a second fork replaces
+    it, and a deleted fork takes its lineage with it. `state` is folded from
+    rows that carry `source_class` and `origin`."""
+    imports = [
+        held
+        for number, held in state.revisions.items()
+        if number <= revision and held.row["source_class"] == IMPORTED
+    ]
+    if revision not in state.revisions or not imports:
+        return None
+    nearest = max(imports, key=lambda held: held.revision)
+    recorded = json.loads(str(nearest.row["origin"]) or "{}").get(FORKED_FROM)
+    return recorded if isinstance(recorded, dict) else None
