@@ -188,6 +188,14 @@ dialog with nothing picked, and **New collection** beside the Destination create
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
+While a source of the place has copies that are withheld, the **Sources** button carries
+a warning mark and its name ends with how many sources have withheld copies; the source's
+row says how many copies, since when nobody verified its connection, and when they are
+deleted
+([how long an unverified source's copies are served](knowledge.md#how-long-an-unverified-sources-copies-are-served)).
+The open section is in the address, so a reload and a copied link show it:
+`/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
+
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
 bound this week; the line is absent when both are zero. A silent source's row says for

@@ -30,6 +30,16 @@ export interface KnowledgeSourceSync {
    *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
   silent?: boolean;
+  /** Only on an assigned source: when its copies stop being served unless its worker
+   *  verifies the connection first; a time in the past has happened. Absent from an older
+   *  server. */
+  copies_withheld_at?: string;
+  /** Only on an assigned source: when its copies are deleted unless its worker verifies
+   *  the connection first. Absent from an older server. */
+  copies_delete_at?: string;
+  /** How many copies of an assigned source are withheld now; null or absent for a source
+   *  that is not withheld or is past its deletion time. */
+  copies_withheld?: number | null;
   /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
   next_due_at?: string;
   documents_seen: number;
@@ -134,13 +144,24 @@ export interface KnowledgeSourceList {
   /** False where the operator turned add and rotate off; absent from an older server. */
   self_service?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
-   *  within seven days, and how many are silent; absent from an older server. */
+   *  within seven days, how many are silent and how many have withheld copies; absent
+   *  from an older server. */
   copy_counts?: CopyCounts;
 }
 
 export interface CopyCounts {
   expired_sources_week: number;
   silent_sources: number;
+  /** Absent from an older server. */
+  withheld_sources?: number;
+}
+
+/** What the Sources toggle adds to its name while sources have withheld copies: "1 source
+ *  has withheld copies"; "" at zero and when the server sent no count. */
+export function withheldSourcesWords(counts: CopyCounts | null | undefined): string {
+  const n = counts?.withheld_sources ?? 0;
+  if (n <= 0) return "";
+  return n === 1 ? "1 source has withheld copies" : `${n} sources have withheld copies`;
 }
 
 /** The line above a namespace's sources: how many are silent and how many lost their
@@ -468,12 +489,40 @@ export function copiesExpired(sync: KnowledgeSourceSync, createdAt: string): str
   return `Copies removed: the connection was not checked for ${unchecked}. They are imported again at the next sync.`;
 }
 
+/** What an assigned source's row says while its copies are withheld and their deletion
+ *  is still ahead: how many, since when nobody verified the connection (from the
+ *  source's creation when nobody ever did), and when they are deleted. "" before the
+ *  withhold time, after the deletion time, when the source holds no copy, and for a
+ *  server that sends no times. The count is the server's; a server time is compared with
+ *  this browser's clock, so a count may be absent, and the line then names none. */
+export function copiesWithheld(sync: KnowledgeSourceSync, createdAt: string, now: number = Date.now()): string {
+  const withheldAt = parseChTime(sync.copies_withheld_at);
+  const deleteAt = parseChTime(sync.copies_delete_at);
+  if (!withheldAt || !deleteAt || withheldAt.getTime() >= now || deleteAt.getTime() < now) return "";
+  const copies = sync.copies_withheld;
+  if (copies === 0) return "";
+  const withheld = copies == null ? "Copies withheld" : `${copies} ${copies === 1 ? "copy" : "copies"} withheld`;
+  const since = listTimeTitle(sync.verified_at) || listTimeTitle(createdAt);
+  const deleted = listTimeTitle(sync.copies_delete_at);
+  return `${withheld}: not verified since ${since}. Deleted on ${deleted} unless the worker verifies them.`;
+}
+
 /** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut
  *  short (the pass bound, an incomplete listing) it reads "Incomplete"; any other note (an
  *  item or a file it could not read) reads "Synced with a note". The next pass goes on. An
  *  assigned source's status says who acts next: nobody (`importing`, `failed`), or a
- *  person where the account was connected or the source was assigned. */
-export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string, maxDocuments = 0): SyncBadge {
+ *  person where the account was connected or the source was assigned. `withheld` is an
+ *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
+ *  `importing`, never run) the badge says the copies are withheld; a status that names
+ *  its own remedy keeps its badge. */
+export function syncBadge(
+  sync: KnowledgeSourceSync,
+  credentialMode?: string,
+  maxDocuments = 0,
+  withheld = "",
+): SyncBadge {
+  if (withheld && ["", "ok", "importing"].includes(sync.status))
+    return { text: "Copies withheld", tone: "warn", tip: withheld };
   switch (sync.status) {
     case "":
       return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };

@@ -501,6 +501,11 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The source list's count of withheld copies: several sources' copies in one
+    # statement, grouped by the source id each address names.
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',
     # which sort by embedding model before address.

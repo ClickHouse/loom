@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  copiesWithheld,
+  withheldSourcesWords,
   copiesExpired,
   detailsHidden,
   credentialLabel,
@@ -150,6 +152,77 @@ describe("syncBadge", () => {
     // A turn that ended after the removal imported again; a source never expired says nothing.
     expect(copiesExpired({ ...gone, last_synced_at: "2026-03-09T09:40:00+00:00" }, created)).toBe("");
     expect(copiesExpired(sync({ status: "ok", verified_at: "2026-03-02T09:00:00+00:00" }), created)).toBe("");
+  });
+
+  // A source verified on March 2 under a 36-hour withhold bound and a seven-day age bound,
+  // read on March 4: withheld since the evening of March 3, deleted on March 9.
+  const CREATED = "2026-03-01 09:00:00";
+  const NOW = Date.parse("2026-03-04T12:00:00Z");
+  const WITHHELD = sync({
+    status: "ok",
+    verified_at: "2026-03-02T09:00:00+00:00",
+    copies_withheld_at: "2026-03-03T21:00:00+00:00",
+    copies_delete_at: "2026-03-09T09:00:00+00:00",
+    copies_withheld: 42,
+  });
+
+  // Fails when the row of a withheld source does not say how many copies, since when and
+  // until when, or counts a source nobody ever verified from anything but its creation.
+  it("a withheld source's line gives the count, the last verified time and the deletion date", () => {
+    expect(copiesWithheld(WITHHELD, CREATED, NOW)).toBe(
+      "42 copies withheld: not verified since Mar 2, 2026, 09:00 UTC. Deleted on Mar 9, 2026, 09:00 UTC unless the worker verifies them.",
+    );
+    expect(copiesWithheld({ ...WITHHELD, verified_at: "" }, CREATED, NOW)).toContain(
+      "not verified since Mar 1, 2026, 09:00 UTC.",
+    );
+  });
+
+  it("one copy is singular and an absent count names none", () => {
+    expect(copiesWithheld({ ...WITHHELD, copies_withheld: 1 }, CREATED, NOW)).toMatch(/^1 copy withheld: /);
+    for (const copies_withheld of [null, undefined])
+      expect(copiesWithheld({ ...WITHHELD, copies_withheld }, CREATED, NOW)).toMatch(
+        /^Copies withheld: not verified since Mar 2, 2026, 09:00 UTC\. Deleted on /,
+      );
+  });
+
+  // Fails when a row says copies are withheld of a source that holds none, that is still
+  // served, whose copies are already deleted, or whose server sent no times.
+  it("a count of zero and a passed deletion time give no line", () => {
+    expect(copiesWithheld({ ...WITHHELD, copies_withheld: 0 }, CREATED, NOW)).toBe("");
+    const at = (time: string) => copiesWithheld(WITHHELD, CREATED, Date.parse(time));
+    // Exactly at the withhold time the copies are still served; exactly at the deletion
+    // time they are still withheld.
+    expect(at("2026-03-03T21:00:00Z")).toBe("");
+    expect(at("2026-03-03T21:00:01Z")).not.toBe("");
+    expect(at("2026-03-09T09:00:00Z")).not.toBe("");
+    expect(at("2026-03-09T09:00:01Z")).toBe("");
+    expect(copiesWithheld(sync({ status: "ok", copies_withheld: 3 }), CREATED, NOW)).toBe("");
+    expect(copiesWithheld({ ...WITHHELD, copies_delete_at: "soon" }, CREATED, NOW)).toBe("");
+  });
+
+  // Fails when a source whose last turn ended ok reads "Synced" while its copies are
+  // withheld, or when a status that names its own remedy loses its badge to the withheld one.
+  it("the badge reads Copies withheld only over a status that asks for nobody", () => {
+    const line = copiesWithheld(WITHHELD, CREATED, NOW);
+    for (const status of ["ok", "importing", ""])
+      expect(syncBadge({ ...WITHHELD, status }, "worker", 0, line)).toEqual({
+        text: "Copies withheld",
+        tone: "warn",
+        tip: line,
+      });
+    const kept = ["needs_reconnect", "blocked", "revoked", "failed"].map(
+      (status) => syncBadge({ ...WITHHELD, status }, "worker", 0, line).text,
+    );
+    expect(kept).toEqual(["Needs reconnecting", "Blocked", "Access withdrawn", "Sync failed"]);
+    expect(syncBadge(WITHHELD, "worker", 0, "").text).toBe("Synced");
+  });
+
+  it("the toggle's words count the sources with withheld copies", () => {
+    const counts = { expired_sources_week: 0, silent_sources: 0 };
+    expect(withheldSourcesWords({ ...counts, withheld_sources: 1 })).toBe("1 source has withheld copies");
+    expect(withheldSourcesWords({ ...counts, withheld_sources: 3 })).toBe("3 sources have withheld copies");
+    for (const none of [{ ...counts, withheld_sources: 0 }, counts, null, undefined])
+      expect(withheldSourcesWords(none)).toBe("");
   });
 });
 
