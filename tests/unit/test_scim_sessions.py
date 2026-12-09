@@ -37,6 +37,7 @@ def session(people, monkeypatch):
 
     async def revoke(value):
         revoked.append(value)
+        return True
 
     async def not_revoked(*args, **kwargs):
         return False
@@ -223,10 +224,10 @@ async def test_native_refresh_row_and_parser_keep_the_optional_email(session, mo
 
     store = oauth_store.ClickHouseStore()
     monkeypatch.setattr(store, "_ch", lambda: Rows())
-    parsed = await store._refresh_grant("unit-id")
+    parsed = await store.refresh_grant("unit-id")
     assert parsed["verified_email"] == EMAIL
     del row["verified_email"]
-    assert (await store._refresh_grant("unit-id"))["verified_email"] == ""
+    assert (await store.refresh_grant("unit-id"))["verified_email"] == ""
 
 
 async def test_refresh_put_back_preserves_held_cas_values_and_email(session):
