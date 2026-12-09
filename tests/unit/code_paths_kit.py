@@ -494,12 +494,13 @@ class MemoryStore:
         )
 
     async def pending_paths_batches(self, org: str = "", ns: str = "") -> list[dict[str, Any]]:
-        """Each namespace's oldest pending batch with every part stored, the oldest
-        first; with `org` and `ns`, that namespace's alone."""
+        """Each namespace's oldest pending batch that has every part stored or a
+        cursor, the oldest first; with `org` and `ns`, that namespace's alone."""
         ready = [
             dict(b)
             for key, b in self.batches.items()
-            if b["status"] == "pending" and len(self.parts.get(key, {})) >= b["total_parts"]
+            if b["status"] == "pending"
+            and (b["cursor"] or len(self.parts.get(key, {})) >= b["total_parts"])
         ]
         oldest: dict[tuple[str, str], dict[str, Any]] = {}
         for b in sorted(ready, key=lambda b: (b["created_at"], str(b["batch_id"]))):

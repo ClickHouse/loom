@@ -1,7 +1,8 @@
 """The staging store of a shipped index (`loom.code_paths_batches`,
 `loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a
 batch row reads back as written, a later version keeps what part 0 fixed, a namespace's
-oldest pending batch is read once every part of it arrived, and parts are read in order."""
+oldest pending batch is read once every part of it arrived or once its apply has begun,
+and parts are read in order."""
 
 from __future__ import annotations
 
@@ -128,12 +129,13 @@ def _ids(rows: list[Any]) -> list[str]:
     return [str(r["batch_id"]) for r in rows]
 
 
-async def test_the_pending_read_gives_each_namespaces_oldest_complete_batch(
+async def test_the_pending_read_gives_each_namespaces_oldest_ready_batch(
     repo: CodeRepo,
 ) -> None:
-    """One statement, two reads: every namespace's oldest pending batch whose parts all
-    arrived (the namespaces the apply worker visits), and one namespace's (the batch it
-    takes under that namespace's lease)."""
+    """One statement, two reads: every namespace's oldest ready batch (the namespaces
+    the apply worker visits), and one namespace's (the batch it takes under that
+    namespace's lease). A pending batch is ready when its parts all arrived, or when its
+    apply has begun."""
     waiting = await _batch(repo, 1, parts=2, at=0)  # the oldest, one part short
     await _part(repo, waiting, 0)
     older = await _batch(repo, 2, at=10)
@@ -172,6 +174,19 @@ async def test_the_pending_read_gives_each_namespaces_oldest_complete_batch(
     await _part(repo, waiting, 1)
     assert _ids(await repo.pending_paths_batches(ORG, NS)) == [waiting]
     assert _ids(await repo.pending_paths_batches()) == [waiting, other]
+
+    # a batch with no part stored is not ready until its apply has begun: its row has a
+    # cursor then, and it is ready whatever parts are stored
+    begun = await _batch(repo, 6, ns="code-w", parts=3, at=2)
+    assert await repo.pending_paths_batches(ORG, "code-w") == []
+    row = await repo.get_paths_batch(ORG, "code-w", begun)
+    await repo.write_paths_batch(row, cursor="0:0:" + "0" * 64)
+    assert _ids(await repo.pending_paths_batches(ORG, "code-w")) == [begun]
+    assert _ids(await repo.pending_paths_batches()) == [waiting, other, begun]
+    # settled, it is not
+    row = await repo.get_paths_batch(ORG, "code-w", begun)
+    await repo.write_paths_batch(row, status="failed", error="VALIDATION_FAILED: why")
+    assert await repo.pending_paths_batches(ORG, "code-w") == []
 
 
 async def test_a_later_batch_whose_apply_has_begun_is_found(repo: CodeRepo) -> None:

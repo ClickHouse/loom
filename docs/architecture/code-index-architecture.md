@@ -628,13 +628,15 @@ apply: rows another build produced are not the rows the stamps recorded after an
 would describe. The refusals and what a client does on each are in
 [the operations](../features/code-index/operations.md#an-index-shipped-by-another-instance).
 
-`code_paths_apply` (`server/code/workers/paths_apply.py`) takes the pending batches whose
-every part has arrived, a namespace's oldest first. A delta applies only while the
+`code_paths_apply` (`server/code/workers/paths_apply.py`) takes a namespace's ready
+batches, its oldest first. A pending batch is ready once every part of it has arrived,
+and one whose apply has begun stays ready whatever parts are stored: if its parts have
+expired, it is taken, fails in the apply and is settled. A delta applies only while the
 entry's `git_head` is the commit it follows; a complete snapshot applies at any head.
 
 A namespace's batches apply in the order they were created. A batch that still lacks a
 part is passed over, so one created before another can become complete after it. Once
-the apply of a later batch has begun (it is applied, or its cursor has moved), the
+the apply of a later batch has begun (it is applied, or its row has a cursor), the
 earlier one is failed, not applied: a complete snapshot would take the head back behind
 an applied batch, or rewrite paths that a half-applied one has written and does not
 visit again. Its `error` says to ship it again, and the entry's `ingest` tier records
@@ -708,10 +710,11 @@ After the last record the apply writes the entry's state; nothing else writes th
 for such an entry. In order: the extractor stamps of the running process, `clone_head`
 (the remote tip the header names), `index_shipment` (the batch id, with what the
 shipment was in its detail), `index_shipment_chain` (the shipment's commit, with the
-header's first-parent chain in its detail), `git_head`, the table counts and coverage,
-`history_until` resolved from that chain (`history_bound.publish_shipped`), and the
-`ingest` tier's record. The shipment row is written before the head, so a pass cut
-between the two finishes the batch instead of refusing it as a delta on another commit.
+header's first-parent chain in its detail), `git_head`, `index_shipment_unfinished`
+(emptied), the table counts and coverage, `history_until` resolved from that chain
+(`history_bound.publish_shipped`), and the `ingest` tier's record. The shipment row is
+written before the head, so a pass cut between the two finishes the batch instead of
+refusing it as a delta on another commit.
 
 The worker resolves `history_until` again on every pass, because the ledger can gain the
 head's own change after the shipment. It reads the chain from the `index_shipment_chain`
@@ -720,18 +723,25 @@ longer than a batch row lasts keeps a bound that follows the ledger. A row of an
 commit than `git_head`, or one without a chain, resolves nothing. `code.index_status`
 returns the row without its detail.
 
+An apply says that it begins before its first round: `index_shipment_unfinished` takes
+the batch's id, with its commit in the detail, and then the batch row takes the cursor
+of the start of its body. The apply empties the row after it has written `git_head`.
+Whatever else ends an apply leaves the row naming the batch: a failure, an entry that
+is removed or turned local, a batch row or parts that expire. The rounds that batch
+applied stay under a head it did not move, so while the row names a batch every other
+delta is refused, and the batch it names goes on. A complete snapshot takes the row
+over as it begins and empties it at its end.
+
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is
 gone or is not the content its hash names, the header no longer fits, a delta does not
-follow the indexed commit, or a complete snapshot's list is not the paths of its
-records. The rounds it applied stay, so the index holds rows of two commits until a
-complete snapshot is applied. The entry's state says so: before the batch row is
-failed, `index_shipment_failed` takes the batch's id, with its commit in the detail,
-unless the batch failed before its apply began. While that row names a batch every
-delta is refused, since the head such a shipment left is not what the index holds. A
-complete snapshot applied to its end empties it. A batch waits at its cursor while its
-namespace is being erased, while its org's model calls are held, and over a ClickHouse
-error that clears on its own.
+follow the indexed commit or arrives while the row names another batch, or a complete
+snapshot's list is not the paths of its records. The rounds it applied stay, so the
+index holds rows of two commits until a complete snapshot is applied. A batch refused
+before its apply began (a delta off its base, a header that no longer fits, an
+overtaken batch) wrote nothing, and neither the row nor its cursor is written. A batch
+waits at its cursor while its namespace is being erased, while its org's model calls
+are held, and over a ClickHouse error that clears on its own.
 
 ## The extractor stamp
 

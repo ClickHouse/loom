@@ -154,10 +154,11 @@ class PathsStagingMixin(CodeRepoBase):
 
     async def later_paths_batch_begun(self, org: str, ns: str, created_at: datetime) -> bool:
         """Whether the apply of a batch the namespace created after `created_at` has
-        begun: one that is applied, or one whose cursor has left the start. A
-        namespace's creation times are distinct, a second or more apart
-        (`code.paths_ingest` starts its batches one at a time), so the strict
-        comparison leaves out exactly the batch asked about and the ones before it."""
+        begun: one that is applied, or one whose row has a cursor, which the apply
+        writes when it begins. A namespace's creation times are distinct, a second or
+        more apart (`code.paths_ingest` starts its batches one at a time), so the
+        strict comparison leaves out exactly the batch asked about and the ones before
+        it."""
         row = await self._ch.query_one(
             """
             SELECT batch_id FROM loom.code_paths_batches FINAL
@@ -173,24 +174,30 @@ class PathsStagingMixin(CodeRepoBase):
     async def pending_paths_batches(
         self, org: str = "", ns: str = "", *, namespaces: int = 150
     ) -> list[PathsBatch]:
-        """Each namespace's oldest pending batch whose every part has arrived, the
-        oldest first: of at most `namespaces` namespaces, or, with `org` and `ns`, of
-        that namespace alone, on the sort-key prefix of both tables. A batch still
-        missing a part is passed over, so an upload that never finishes holds nothing
-        back. The apply worker lists the namespaces to visit with the first form and
-        reads the batch to take, under the namespace's lease, with the second."""
+        """Each namespace's oldest ready batch, the oldest first: of at most
+        `namespaces` namespaces, or, with `org` and `ns`, of that namespace alone, on
+        the sort-key prefix of both tables. The apply worker lists the namespaces to
+        visit with the first form and reads the batch to take, under the namespace's
+        lease, with the second.
+
+        A pending batch is ready once every part of it has arrived: one still missing a
+        part is passed over, so an upload that never finishes holds nothing back. A
+        pending batch whose apply has begun (its row has a cursor) is ready whatever
+        parts are stored: one whose parts expired is then taken, fails in the apply and
+        is settled, where it would stay pending and never be read."""
         rows = await self._ch.query_all(
             """
             SELECT b.*
             FROM loom.code_paths_batches AS b FINAL
-            INNER JOIN (
+            LEFT JOIN (
                 SELECT org, namespace, batch_id, toUInt32(countDistinct(seq)) AS received
                 FROM loom.code_paths_parts
                 WHERE {ns:String} = '' OR (org = {org:String} AND namespace = {ns:String})
                 GROUP BY org, namespace, batch_id
             ) AS parts ON parts.batch_id = b.batch_id
                 AND parts.org = b.org AND parts.namespace = b.namespace
-            WHERE b.status = 'pending' AND parts.received >= b.total_parts
+            WHERE b.status = 'pending'
+              AND (b.cursor != '' OR parts.received >= b.total_parts)
               AND ({ns:String} = '' OR (b.org = {org:String} AND b.namespace = {ns:String}))
             ORDER BY b.created_at, b.batch_id
             LIMIT 1 BY b.org, b.namespace

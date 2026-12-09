@@ -12,13 +12,13 @@ the applies of one namespace. A lease another worker holds, or one the lease sto
 cannot give, leaves the namespace's batches for the next pass.
 
 The list a pass reads before it holds a lease says which namespaces to visit, and
-nothing else. Under the lease the worker reads the namespace's oldest ready batch,
-takes it, and reads again, up to `_BATCHES_PER_PASS` batches a pass. So a batch whose
-last part arrived after the list was read, or while another batch was being applied,
-is taken in its turn, and a batch that another worker settled is not taken at all.
-Under the lease, too, a batch that a later one of its namespace has overtaken is
-failed, and so are the batches of a namespace that the registry, read then, gives no
-externally indexed entry.
+nothing else. Under the lease the worker reads the namespace's oldest ready batch (a
+pending one whose every part is stored, or whose apply has begun), takes it, and reads
+again, up to `_BATCHES_PER_PASS` batches a pass. So a batch whose last part arrived
+after the list was read, or while another batch was being applied, is taken in its
+turn, and a batch that another worker settled is not taken at all. Under the lease,
+too, a batch that a later one of its namespace has overtaken is failed, and so are the
+batches of a namespace that the registry, read then, gives no externally indexed entry.
 
 A delta is refused when the index is not at the commit it follows, and a refused batch
 stays failed. So a delta is not refused while an older batch of its namespace is ready,
@@ -141,10 +141,10 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
 
 
 async def _next_ready(repo: CodeRepo, org: str, ns: str) -> PathsBatch | None:
-    """The namespace's oldest pending batch whose every part is stored, as its row is
-    now; None when it has none. It is read under the namespace's lease, before each
-    batch a pass takes, because an earlier read can be behind in two ways. A batch whose
-    last part arrived since is older than the one that read gave. And another worker may
+    """The namespace's oldest ready batch (`pending_paths_batches`), as its row is now;
+    None when it has none. It is read under the namespace's lease, before each batch a
+    pass takes, because an earlier read can be behind in two ways. A batch whose last
+    part arrived since is older than the one that read gave. And another worker may
     have applied the batch that read gave: a complete snapshot applied again would take
     the index back to its commit. The row carries the cursor the apply continues at."""
     with sequential_reads():
@@ -167,7 +167,12 @@ async def _fail_unowned(repo: CodeRepo, org: str, ns: str, result: CodePathsAppl
     """The batches of a namespace that has no externally indexed entry (it was removed,
     or turned local, since the upload): nothing applies them. They are failed under the
     namespace's lease, each as it is then (`_next_ready`): a worker that still applies
-    one holds the lease, and would write the row it has in memory over the mark."""
+    one holds the lease, and would write the row it has in memory over the failed one.
+
+    The entry's state is left as it is. It names a batch from the moment its apply
+    begins (`SHIPMENT_UNFINISHED_KEY`), so the rounds that a batch failed here had
+    applied stay under its name, and an entry that takes shipments again takes no delta
+    over them."""
     for _ in range(_BATCHES_PER_PASS):
         batch = await _next_ready(repo, org, ns)
         if batch is None:
