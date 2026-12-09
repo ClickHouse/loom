@@ -249,8 +249,9 @@ async def _join(
                     "version": time.time_ns(),
                 }
             )
-            # A person who holds a grant under another spelling keeps it: the request is
-            # an elevation on it, as on the elevation path below.
+            # A person who holds a role under another spelling, or an inheriting account
+            # through its creator, keeps it while the request waits, as on the elevation
+            # path below.
             return NamespaceJoinOutput(
                 joined=held_role is not None,
                 namespace=input.namespace,

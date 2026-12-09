@@ -233,7 +233,7 @@ describe("primaryAction: exactly one primary button", () => {
 describe("a branch read through an inheriting service account's creator", () => {
   // code.repos names the creator's role (`my_role`) where the account holds no grant of its own.
   const inherited = branch({ my_role: "admin" });
-  it("is read, so a join would only replace the role; no grant of its own to leave", () => {
+  it("is read, so the card offers no join; no grant of its own to leave", () => {
     expect(branchState(inherited)).toBe("member");
     expect(leavable(inherited)).toBe(false);
     expect(leavable(branch({ my_status: "member", my_role: "viewer" }))).toBe(true);
