@@ -513,86 +513,84 @@ async def test_the_calibration_of_a_taken_up_namespace_is_read_beside_its_dense_
     assert out.namespaces_searched == [HOME, "t1"]
 
 
-async def test_the_key_axis_of_each_taken_up_namespace_is_probed_beside_the_home_search(
+async def test_a_recency_weight_and_a_hard_tag_add_no_statement_to_a_taken_up_read(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the key-axis probe of a taken-up namespace is not started before the
-    home search answered, so that a cold process spends the namespace's bound on it; when
-    a namespace past the third or the home namespace is probed; when a failed probe is
-    noted by the warm-up; or when a request that names its `key_axis` is probed."""
+    """Fails when the request's recency weight reaches the read of a taken-up namespace:
+    with a recency cue it re-ranks the rows by age, and with a hard tag it sends a second
+    statement for the newest rows."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.app.retrieval.search import vector_search
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_key_axis", "off")
+    world.namespace("t1", ("a", 0.9))
+    row = {
+        "memory_key": "a",
+        "memory_type": "semantic",
+        "content_excerpt": "fact about a",
+        "distance": 0.1,
+        "rank_score": 0.9,
+        "version": 1,
+        "content_sha256": _sha("t1/a"),
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+    }
+    ch = _Statements([row])
+    faked = retrieval.vector_search
+    asked: list[Any] = []
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        if q.namespace != "t1":
+            return await faked(q)
+        asked.append(q)
+        return await vector_search(q, ch=ch)
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    out = await _search(query="what is the latest finding", tags=["x"], recency_pool_weight=0.5)
+    [q] = asked
+    # the request carries what sends the second statement: a cue, a hard tag and a weight
+    assert q.recency_intent and q.tags == ["x"] and not q.tags_soft
+    assert {h.recency_pool_weight for h in world.queries(HOME)} == {0.5}
+    assert q.recency_pool_weight == 0.0
+    assert len(ch.sent) == 1 and "FROM loom.memory_embeddings AS e" in ch.sent[0]
+    assert _keys(out) == [("t1", "a")]
+
+
+async def test_a_namespace_whose_key_axis_probe_never_answers_is_dropped_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the key-axis probe of one taken-up namespace, which its own read
+    sends, holds the reads of the others: the namespace is dropped and named, and the
+    other two answer."""
     import server.memory.app.retrieval as retrieval
     from server.memory.app.retrieval import key_axis
 
-    for ns in ("t1", "t2", "t3", "t4"):
+    for ns in ("t1", "t2", "t3"):
         world.namespace(ns, (f"{ns}-key", 0.9))
+    faked = retrieval.vector_search
     probed: list[str] = []
-    all_probed = asyncio.Event()
 
     async def _probe(org: str, namespace: str, **kw: Any) -> bool:
         probed.append(namespace)
-        if len(probed) == 3:
-            all_probed.set()
-        degradations.partial("memory.search", "key_axis_dropped", "the probe failed")
+        if namespace == "t2":
+            await asyncio.Event().wait()
         return False
 
-    faked = retrieval.vector_search
-
     async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
-        if q.namespace == HOME:  # the home search answers once the three probes started
-            await asyncio.wait_for(all_probed.wait(), 1.0)
+        if q.namespace != HOME:  # the leg decides its key axis before its statement
+            await key_axis.resolve_key_axis(q, ch=None)
         return await faked(q)
 
     monkeypatch.setattr(key_axis, "key_axis_auto", _probe)
     monkeypatch.setattr(retrieval, "vector_search", _leg)
+    _short_budget(monkeypatch)
     out = await _search()
     assert sorted(probed) == ["t1", "t2", "t3"]
-    assert len(out.taken_up_results) == 3
-    assert not any("key_axis_dropped" in n for n in degradations.current())
-
-    probed.clear()
-    monkeypatch.setattr(retrieval, "vector_search", faked)
-    await _search(key_axis=False)
-    await _search("this")
-    assert probed == []
-
-
-async def test_a_taken_up_read_waits_for_the_probe_in_flight(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the read of a taken-up namespace starts while the key-axis probe
-    started beside the home search is still running, so that it sends the probe again;
-    or when a probe that fails drops the namespace."""
-    import server.memory.app.retrieval as retrieval
-    from server.memory.app.retrieval import key_axis
-
-    world.namespace("t1", ("a", 0.9))
-    order: list[str] = []
-    answered = asyncio.Event()
-
-    async def _probe(org: str, namespace: str, **kw: Any) -> bool:
-        await answered.wait()
-        order.append(f"probed {namespace}")
-        raise RuntimeError("the probe failed")
-
-    faked = retrieval.vector_search
-
-    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
-        order.append(f"read {q.namespace}")
-        return await faked(q)
-
-    guarded = taken_up._guarded
-
-    async def _started(*args: Any) -> Any:
-        # the probe answers a moment after the namespace's read started
-        asyncio.get_running_loop().call_later(0.01, answered.set)
-        return await guarded(*args)
-
-    monkeypatch.setattr(key_axis, "key_axis_auto", _probe)
-    monkeypatch.setattr(retrieval, "vector_search", _leg)
-    monkeypatch.setattr(taken_up, "_guarded", _started)
-    out = await _search()
-    assert order == [f"read {HOME}", "probed t1", "read t1"]
-    assert _keys(out) == [("t1", "a")]
+    assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
+    assert out.namespaces_searched == [HOME, "t1", "t3"]
+    assert "memory.search: taken_up_namespace_dropped (t2)" in degradations.current()
 
 
 # --- the early start and the one deadline -------------------------------------------
@@ -666,6 +664,7 @@ class _Deadline:
         self.rows_stuck = False
         self.cancelled: dict[str, float] = {}
         self.entered = self.left = 0.0
+        self.waits: list[float] = []
         answer, finish, heads = retrieval.vector_search, taken_up.finish, taken_up.guidance_heads
 
         async def _leg(q: Any, *, ch: Any = None) -> list[SearchHit]:
@@ -680,6 +679,7 @@ class _Deadline:
             self.entered = self.loop.time()
             await finish(ctx, output)
             self.left = self.loop.time()
+            self.waits.append(self.left - self.entered)
 
         monkeypatch.setattr(retrieval, "vector_search", _leg)
         monkeypatch.setattr(taken_up, "guidance_heads", _heads)
@@ -762,6 +762,65 @@ async def test_a_take_up_read_with_no_answer_at_the_cut_answers_none(
     assert world.queries("t1") == []
     assert run.left - run.entered == pytest.approx(taken_up.BUDGET_S - taken_up.ROW_READ_RESERVE_S)
     assert any(n.startswith("memory.search: taken_up_unread") for n in degradations.current())
+
+
+# --- one taken-up read for a request whose home pool is read again -----------------
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_empty_home_pool_reads_the_taken_up_namespaces_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read of an empty home pool starts a second take-up read or a
+    second read of a taken-up namespace, or when the home answer waits for the taken-up
+    part more than once."""
+    world.env.hits_by_ns[HOME] = []
+    for ns in ("t1", "t2"):
+        world.namespace(ns, (f"{ns}-key", 0.9))
+    run = _Deadline(world, monkeypatch)
+    run.rows_stuck = True
+    out = await run.search()
+    assert out.results == [] and out.taken_up_results == []
+    assert len(world.queries(HOME)) == 2  # the home pool was read again
+    assert world.take_up_reads == 1
+    assert [len(world.queries(ns)) for ns in ("t1", "t2")] == [1, 1]
+    # the re-read pass joins no taken-up read: the one wait is the first pass's
+    assert sum(run.waits) == pytest.approx(taken_up.BUDGET_S)
+
+    run.rows_stuck = False
+    out = await run.search()
+    assert out.results == [] and _keys(out) == [("t1", "t1-key"), ("t2", "t2-key")]
+    assert out.namespaces_searched == [HOME, "t1", "t2"]
+
+
+async def test_an_adopted_reread_carries_the_hits_of_the_one_taken_up_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer of a re-read that found the home rows the first pass missed
+    comes without the taken-up hits, or when the taken-up namespaces are read twice for
+    it."""
+    import server.memory.app.retrieval as retrieval
+
+    world.namespace("t1", ("a", 0.9))
+    faked = retrieval.vector_search
+    home_reads = 0
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        nonlocal home_reads
+        hits = await faked(q)
+        if q.namespace != HOME:
+            return hits
+        home_reads += 1
+        return [] if home_reads == 1 else hits  # the first read lands on a lagging replica
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    out = await _search()
+    assert [r.memory_key for r in out.results] == ["home-1", "home-2"]
+    assert out.retrieval_work["read_your_writes_retry"] is True
+    assert _keys(out) == [("t1", "a")]
+    assert out.namespaces_searched == [HOME, "t1"]
+    assert out.retrieval_work["taken_up_namespaces"] == 1
+    assert world.take_up_reads == 1 and len(world.queries("t1")) == 1
 
 
 # --- chaos: each fails when the search raises or `results` change -------------------

@@ -431,10 +431,10 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
 
     wait_until(answers_all_three, max_wait=60.0, description="a hit of each namespace")
 
-    complete = cut_short = 0
+    complete = cut_short = rows_unread = 0
 
     def p95(scope: str) -> float:
-        nonlocal complete, cut_short
+        nonlocal complete, cut_short, rows_unread
         taken: list[float] = []
         for n in range(_WARM_UP + _MEASURED):
             started = time.perf_counter()
@@ -452,12 +452,14 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
                 assert unread or answered | cut == set(teams), (sorted(answered), notes)
                 complete += answered == set(teams) and not cut
                 cut_short += bool(cut)
+                rows_unread += unread
         return statistics.quantiles(taken, n=20)[18]
 
     this, taken_up = p95("this"), p95("taken_up")
     print(
         f"p95 this={this:.0f} ms taken_up={taken_up:.0f} ms over {_MEASURED} searches each;"
-        f" {complete} answered all three namespaces, {cut_short} named a cut namespace"
+        f" {complete} answered all three namespaces, {cut_short} named a cut namespace,"
+        f" {rows_unread} named unread rows"
     )
     # The taken-up part is held to its bound from the home answer on. The three reads
     # run beside the home search and wait with it for the cores: end to end they are

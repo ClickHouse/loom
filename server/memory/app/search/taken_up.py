@@ -2,8 +2,7 @@
 answered in `taken_up_results`, apart from the home results.
 
 `launch_take_up_read` asks which namespaces the caller took up, beside the pass's other
-scope reads, and `launch_key_axis_warm_up` probes the key axis of each as soon as they
-are named. `launch` reads those namespaces beside the home legs, and `finish` joins the
+scope reads. `launch` reads those namespaces beside the home legs, and `finish` joins the
 read after the home answer's page, trace, knowledge-gap and exposure records are
 written, so those and `results` are the ones of scope `this`. From then on the home
 answer waits `BUDGET_S` at most for the reads still running and the row read together.
@@ -19,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core.background import create_deferred_task
+from server.core.background import create_deferred_task, gather_or_cancel
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import (
     MemorySearchInput,
@@ -74,8 +73,9 @@ class _Read:
 def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | None:
     """Start the read of which memory namespaces the caller took up, for the settled
     `input`. None when the request gets no taken-up hit: another scope, a read below the
-    whole namespace, a promoted-scope read, whose rows have no head `_writers` reads, or a
-    pass its parent merges."""
+    whole namespace, a promoted-scope read, whose rows have no head `_writers` reads, a
+    pass its parent merges, or a re-read of the home pool, whose parent holds the one
+    taken-up read of the request."""
     from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
     if (
@@ -84,6 +84,7 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
         or input.scope == "shared"
         or request_narrowed()
         or input._merged_into_parent
+        or input._pass_depth
     ):
         return None
     task = create_deferred_task(taken_up_memory_namespaces(input.org, input.namespace))
@@ -91,36 +92,8 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
     return task
 
 
-def launch_key_axis_warm_up(
-    input: MemorySearchInput, namespaces: asyncio.Task[list[str]] | None
-) -> asyncio.Task[None] | None:
-    """Start the key-axis decision of the namespaces `namespaces` names once it has
-    answered, while the query is planned and embedded. A namespace's read waits for it
-    and then finds the process's cached answer, instead of sending a probe of its own.
-    None when the request gets no taken-up hit."""
-    if namespaces is None:
-        return None
-    task = create_deferred_task(_warm_key_axis(input, namespaces))
-    task.add_done_callback(_retain_task_result)
-    return task
-
-
-async def _warm_key_axis(input: MemorySearchInput, namespaces: asyncio.Task[list[str]]) -> None:
-    from server.core.ch import get_client
-    from server.memory.app.retrieval.key_axis import key_axis_for
-
-    read = (await namespaces)[:TAKEN_UP_NAMESPACES]  # a failed take-up read is `_read`'s to note
-    # Notes of its own: the namespace's read meets a failed probe itself and names it.
-    with degradations.scoped():
-        await asyncio.gather(
-            *(key_axis_for(input.org, ns, input.key_axis, ch=get_client()) for ns in read)
-        )
-
-
 def launch(
-    ctx: SearchContext,
-    namespaces: asyncio.Task[list[str]] | None,
-    key_axis_warm_up: asyncio.Task[None] | None,
+    ctx: SearchContext, namespaces: asyncio.Task[list[str]] | None
 ) -> asyncio.Task[None] | None:
     """Start the read of the caller's taken-up namespaces, which `namespaces` names, beside
     the home legs; `ctx.taken_up` keeps it for `finish`. None when the request gets no
@@ -128,8 +101,9 @@ def launch(
     if namespaces is None:
         return None
     # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
-    # judge, and no reinforcement weight: the rows are ranked by that cosine, so the leg
-    # is one statement. The request's query vector and filters, and counters of its own.
+    # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
+    # so the leg is one statement. The request's query vector and filters, and counters
+    # of its own.
     nested = replace(
         ctx,
         input=ctx.input.model_copy(
@@ -137,6 +111,7 @@ def launch(
                 "search_mode": "semantic",
                 "include_top_n_unmatched": 0,
                 "reinforcement_weight": 0.0,
+                "recency_pool_weight": 0.0,
                 **_ACCEPTED_ONLY,
             }
         ),
@@ -145,17 +120,14 @@ def launch(
         actual_work={"vector_queries": 0},
     )
     read = _Read(work=nested.actual_work)
-    read.task = create_deferred_task(_read(read, nested, namespaces, key_axis_warm_up))
+    read.task = create_deferred_task(_read(read, nested, namespaces))
     read.task.add_done_callback(_retain_task_result)
     ctx.taken_up = read
     return read.task
 
 
 async def _read(
-    read: _Read,
-    nested: SearchContext,
-    taken_up_namespaces: asyncio.Task[list[str]],
-    key_axis_warm_up: asyncio.Task[None] | None,
+    read: _Read, nested: SearchContext, taken_up_namespaces: asyncio.Task[list[str]]
 ) -> None:
     # Notes of its own until `finish` lists them: the home pool's notes are parked with
     # its pages, and this read runs while that pool is built.
@@ -168,23 +140,19 @@ async def _read(
             return
         asked = read.read = namespaces[:TAKEN_UP_NAMESPACES]
         read.skipped = namespaces[TAKEN_UP_NAMESPACES:]
-        await asyncio.gather(*(_guarded(read, nested, ns, key_axis_warm_up) for ns in asked))
+        await asyncio.gather(*(_guarded(read, nested, ns) for ns in asked))
 
 
-async def _guarded(
-    read: _Read, nested: SearchContext, ns: str, key_axis_warm_up: asyncio.Task[None] | None
-) -> None:
+async def _guarded(read: _Read, nested: SearchContext, ns: str) -> None:
     """One namespace's kept hits, onto `read.answers`; None when its read failed."""
     try:
-        read.answers[ns] = await _namespace_hits(nested, ns, key_axis_warm_up)
+        read.answers[ns] = await _namespace_hits(nested, ns)
     except Exception as e:  # noqa: BLE001 — one namespace's read never fails the search
         log.warning("memory.search: taken-up namespace %s dropped: %r", ns, e)
         read.answers[ns] = None
 
 
-async def _namespace_hits(
-    nested: SearchContext, ns: str, key_axis_warm_up: asyncio.Task[None] | None
-) -> list[_MemorySearchHit]:
+async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchHit]:
     """The hits of one taken-up namespace that its own verdict keeps: none when it
     abstains, else the ones at or above its abstain threshold, less the ones the
     Postgres authority no longer serves."""
@@ -196,14 +164,12 @@ async def _namespace_hits(
     from server.settings import settings
 
     input = nested.input
-    # A probe still in flight is waited for, not sent again; its outcome is the leg's to
-    # read from the cache, and a failed one is the leg's to meet.
-    if key_axis_warm_up is not None:
-        await asyncio.wait([key_axis_warm_up])
-    # The calibration is read while the dense read runs: neither needs the other's answer.
-    (_, leg_hits), calibration = await asyncio.gather(
-        vector_legs._search_one(nested, ns), resolve_calibration(input.org, ns)
-    )
+    # The calibration is read while the dense read runs: neither needs the other's answer,
+    # and neither outlives the other's failure.
+    dense = asyncio.ensure_future(vector_legs._search_one(nested, ns))
+    calibrated = asyncio.ensure_future(resolve_calibration(input.org, ns))
+    await gather_or_cancel(dense, calibrated)
+    (_, leg_hits), calibration = dense.result(), calibrated.result()
     hits = [
         vector_legs._wire_hit(
             nested,

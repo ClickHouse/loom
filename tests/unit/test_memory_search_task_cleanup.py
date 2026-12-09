@@ -97,42 +97,6 @@ async def test_a_failing_stage_cancels_the_take_up_read(
     assert run.taken_up_namespaces_task.cancelled()
 
 
-async def test_a_failing_stage_cancels_the_key_axis_warm_up(
-    launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a pass that fails leaves the key-axis probes of the taken-up
-    namespaces running."""
-
-    async def _taken_up(org: str, home: str) -> list[str]:
-        return ["t1"]
-
-    probing = asyncio.Event()
-
-    async def _probe(*_a: Any, **_k: Any) -> bool:
-        probing.set()
-        await asyncio.sleep(3600)
-        return False
-
-    async def _fail_once_probing(*_a: Any, **_k: Any) -> Any:
-        await asyncio.wait_for(probing.wait(), 1.0)
-        raise RuntimeError("enrichment failed")
-
-    monkeypatch.setattr(
-        "server.identity.app.namespace_membership.taken_up_memory_namespaces", _taken_up
-    )
-    monkeypatch.setattr("server.memory.app.retrieval.key_axis.key_axis_auto", _probe)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
-    monkeypatch.setattr(search_handler, "_resolve_query_enrichment", _fail_once_probing)
-    with pytest.raises(RuntimeError):
-        await search_handler.handle_memory_search(
-            _input().model_copy(update={"namespace_scope": "taken_up"})
-        )
-    (run,) = launched
-    assert run.key_axis_warm_task is not None
-    await asyncio.sleep(0)
-    assert run.key_axis_warm_task.cancelled()
-
-
 class _TakenUpRead:
     """A pass over the search fakes whose taken-up namespace's read never answers: the
     runs it launched, and whether that read started and was cancelled."""
@@ -200,25 +164,6 @@ async def test_a_failing_stage_cancels_the_taken_up_reads(monkeypatch: pytest.Mo
     monkeypatch.setattr(search_handler, "_run_retrieval_stages", _fail_once_reading)
     with pytest.raises(RuntimeError):
         await reading.search()
-    assert await reading.left_nothing_running()
-
-
-async def test_a_pass_that_serves_a_reread_cancels_its_taken_up_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a pass that returns another pass's answer leaves the read of a
-    taken-up namespace it started running."""
-    from types import SimpleNamespace
-
-    reading = _TakenUpRead(monkeypatch)
-    reread = SimpleNamespace(top_k_ceiling=0)
-
-    async def _reread_once_reading(*_a: Any, **_k: Any) -> Any:
-        await asyncio.wait_for(reading.started.wait(), 1.0)
-        return reread
-
-    monkeypatch.setattr(search_handler, "_consistency_reread", _reread_once_reading)
-    assert await reading.search() is reread
     assert await reading.left_nothing_running()
 
 
