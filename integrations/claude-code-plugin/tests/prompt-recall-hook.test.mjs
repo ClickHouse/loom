@@ -8,7 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { repoIdentity } from "../lib/loom-client.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
@@ -49,10 +51,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
     LOOM_HOOK_DEBUG: "on",
     ...switches,
   });
-  /** Start `hook` for `event` with `payload` as the session's next call. */
-  const start = (hook, event, payload) =>
+  /** Start `hook` for `event` with `payload` as the session's next call, as `client` runs it (none: Claude Code). */
+  const start = (hook, event, payload, client = "") =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [hook, event], { cwd: tmp, env });
+      const child = spawn(process.execPath, [hook, event, ...(client ? [client] : [])], { cwd: tmp, env });
       let out = "";
       let err = "";
       child.on("error", reject);
@@ -470,4 +472,40 @@ test("a record of another repository that has a file at the same path is recalle
     JSON.stringify(entry),
   );
   assert.match(recalled(await other.run(QUESTIONS[0])), /dropped the last row of a file with no final newline/);
+});
+
+test("the recall asks the pack to leave out the repository's rows that the session has in the plugin's own lines", async (t) => {
+  const origin = "https://git.example/acme/app.git";
+  const repo = repoIdentity(origin).id;
+  const cost = `repo:${repo}/test-cost/pytest`;
+  // The session is told the command conventions on a POSIX host only (`conventionsOn`).
+  const flags = process.platform === "win32" ? [] : [`repo:${repo}/command-flags/shell`];
+  /** The keys a first prompt of a session in a checkout of the repository asks the pack to leave out. */
+  const excluded = async (prompt, { client = "", report = false, switches = {}, payload = {} } = {}) => {
+    const { requests, start, tmp } = await fixture(t, PACK, "first", { LOOM_REPO_REMOTE: origin, ...switches });
+    execFileSync("git", ["init", "-q"], { cwd: tmp });
+    if (report) {
+      const state = sessionStatePath("test-report", "session", { tmp });
+      fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
+    }
+    await start(HOOK, "UserPromptSubmit", { prompt, ...payload }, client);
+    assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [3, 600]);
+    return requests[0].body.exclude_keys ?? null;
+  };
+  const bug = "the loader raises an error on a file with no final newline";
+  // A bug report of a Claude Code session: the command conventions row, and the test cost row where it has the report.
+  assert.deepEqual(await excluded(bug, { report: true }), [cost, ...flags]);
+  assert.deepEqual(await excluded(bug), flags.length ? flags : null);
+  // No line of the rows hook: another client, a prompt that is no bug report, the test report off, no session id.
+  assert.equal(await excluded(bug, { client: "codex", report: true }), null);
+  assert.equal(await excluded("which test should I run?", { report: true }), null);
+  assert.equal(await excluded(bug, { report: true, switches: { LOOM_TEST_REPORT: "off" } }), null);
+  assert.equal(await excluded(bug, { payload: { session_id: "" } }), null);
+});
+
+test("a checkout whose repository has no id asks the pack to leave nothing out", async (t) => {
+  const { requests, run, tmp } = await fixture(t, PACK);
+  execFileSync("git", ["init", "-q"], { cwd: tmp });
+  await run("the loader raises an error on a file with no final newline");
+  assert.equal("exclude_keys" in requests[0].body, false);
 });
