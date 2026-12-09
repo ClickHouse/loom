@@ -59,6 +59,19 @@ KINDS: tuple[Kind, ...] = (
         row=False,
     ),
     Kind(
+        kind="report",
+        reason=(
+            "Someone reported that knowledge is missing, incorrect or outdated, and the "
+            "report is open, taken or waits for evidence. A namespace admin takes it, then "
+            "resolves it with the revision that corrected the target or dismisses it with "
+            "a reason."
+        ),
+        settle_op="knowledge.reports.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="stale_verification",
         reason=(
             "The row's verification went stale: its content changed after someone "

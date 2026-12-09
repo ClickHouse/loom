@@ -58,6 +58,7 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
@@ -577,6 +578,8 @@ export function MemoryInspector({
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   const redactReason = why("memory.redact");
+  // Shown only to a role that can send it: the form is a rare, deliberate write.
+  const mayAmend = why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
@@ -1629,6 +1632,15 @@ export function MemoryInspector({
                           const at = history.findIndex((h) => h.version_text === version);
                           return at < 0 ? null : `v${history.length - at}`;
                         }}
+                      />
+                    </div>
+                  )}
+                  {mayAmend && detail && (
+                    <div className="mb-3">
+                      <AmendPastPeriod
+                        id={rowIdentity(identity, detail)}
+                        memoryKey={memoryKey}
+                        onAmended={rereadHistory}
                       />
                     </div>
                   )}

@@ -484,6 +484,7 @@ class Scenario:
         self.past_time_search_across()
         self.past_time_skills_across()
         self.memory_changes_across()
+        self.memory_amend_across()
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -687,6 +688,44 @@ class Scenario:
         self.check(
             bool(old.get("rows")) and ({"since", "until"} <= ignored or not ignored),
             "N-1 lists the key's history, and names since and until when it does not read them",
+        )
+
+    def memory_amend_across(self) -> None:
+        """A correction of a past period on each build. N writes the correction and the
+        head's copy above it. A base build with no `memory.amend` answers 404, which a
+        caller reads as nothing written, and serves the head N amended with its text
+        unchanged: both rows are ordinary versions to it."""
+        now = datetime.now(UTC)
+        key = {**self.ident, "memory_key": "facts/amended"}
+        held = "the owner is A"
+        start = (now - timedelta(days=30)).isoformat()
+        self.call("N", "memory.set", {**key, "value": held, "valid_at": start})
+        span = {
+            "valid_from": (now - timedelta(days=20)).isoformat(),
+            "valid_to": (now - timedelta(days=10)).isoformat(),
+        }
+        body = {**key, "value": "the owner was B", **span}
+        new = self.call("N", "memory.amend", body)
+        self.check(
+            bool(new.get("amended")) and new.get("head_version") == new["correction_version"] + 2,
+            "N amends a past period with a correction and the head's copy two stamps above",
+        )
+        self.check(
+            self.get("N-1", "facts/amended").get("value") == held,
+            "N-1 serves the head N amended, with its text unchanged",
+        )
+        try:
+            old = self.call("N-1", "memory.amend", body)
+        except AssertionError as refusal:
+            self.check(
+                _no_such_op(refusal, "memory.amend"),
+                "N-1 answers an amend it does not have as 404",
+            )
+        else:
+            self.check(bool(old.get("amended")), "N-1 amends a past period as N does")
+        self.check(
+            self.get("N", "facts/amended").get("value") == held,
+            "N serves the amended key's current text after N-1 was asked to amend it",
         )
 
     def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:

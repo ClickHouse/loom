@@ -1448,9 +1448,10 @@ A version is a wall-clock nanosecond, and `memory.set` and `memory.bulk_set` dra
 before their slow work (the embed). A delete of the key that commits in that window draws
 a higher version, and its tombstone would hide the write that finished after it. Right
 before the insert, when every committed version of the key above the write's version is a
-delete's tombstone (read from `memory_versions`, which a merge does not thin), the write's
-rows below the newest move just above it, in their own order and without any row moving
-down, and so do their embedding rows (`memory/app/write_fence.py`). A write whose version
+delete's tombstone (read from `memory_versions`, where a merge removes a version only past
+the retention window), the write's rows below the newest move just above it, in their own
+order and without any row moving down, and so do their embedding rows
+(`memory/app/write_fence.py`). A write whose version
 is above the tombstone's by more than about a microsecond stays above them, and a write
 the key had moved past before the delete (a later version came and went) stays deleted.
 Two writes lifted over one delete rarely share a version (each is offset by a hash of its
@@ -1572,6 +1573,23 @@ projection.
 Table-level retention and tiering are operator TTLs, off by default
 ([ClickHouse](clickhouse.md#partitioning-and-ttl)).
 
+The memory window is the one TTL that removes durable memory. It is the request of the
+operator (`retention_memory_days`) or of a namespace's administrator (`retention_days`)
+to remove memory older than N days, and it removes a key from `loom.memory` and
+the key's versions from `loom.memory_versions`. Without the second, a window would leave
+every value it removed in the history, where `memory.history` and a read at another time
+reach it. The history's TTL is `created_at + N days`, not the head's
+`coalesce(expires_at, created_at + N days)`. A version's `expires_at` is its own, so the
+head's expression would delete a short-lived version alone and split a key; `created_at`
+is the key's first write on every version of one life (`preserved_created_at` in
+`server/memory/app/write.py`), so the versions share one expiry and one partition. The
+reads of history apply the same expression (`aged_out` in
+`server/memory/app/past_time.py`): a version stops being served when the window passes,
+and its row leaves at a later merge. Setting the TTL is a metadata change, and no
+statement is added to a write. The history has no warm tier: a move would fail the
+`ALTER` where the warm volume is absent. Under the Postgres authority no window applies
+to memory, so the history gets no TTL there.
+
 ## History, snapshot, restore and rollback
 
 | Operation              | Reads                                                                                                                                                                                 | Writes                                                                                                                                                                                                                                                                                                                                      |
@@ -1598,9 +1616,56 @@ Rollback restores heads, not exact state. `version` is a wall-clock stamp, so th
 at T is the largest version at or before T. The cutoff is computed with integer
 epoch arithmetic, preserving each datetime microsecond without floating-point rounding.
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
+With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before
+the window's start is refused: every version of a key leaves one window after the key's
+first write, so no version from before the start is retained. The plan and the check that
+T is not before the namespace's history read no version past the window, whether or not a
+merge has removed its row, and test the window at the handler's one instant, bound in
+both statements. The plan leaves out a live head first written longer ago than the window
+when the history holds no version of its key at or before T, or when the head's own
+version is at or before T: its history is gone, and its `created_at` is at or before T.
+That `created_at` is the key's first write for a row a write op stored. A row that
+`namespace.restore` or an import wrote carries its source's `created_at`, and a head a
+rollback reinstated from an earlier life of its key carries that life's, so once that
+`created_at` is past the window the plan leaves such a key when the history retains no
+version of it at or before T, even if the row reached the namespace after T. With a
+retained version, the plan reinstates that version over a head written after T.
 Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).
+
+### A correction of a past period
+
+`memory.amend` (`memory/app/amend.py`) is a Revise of a bounded past span that never
+replaces the current belief. After a revision's checks (ownership, lock, expiry, hash
+precondition, size, refused value) it writes two version rows of the key in one insert
+over the head it read (`insert_versions_over_heads(..., exact=True)`): on ClickHouse
+one committed insert under the key's write fence, under the Postgres authority one
+commit. A head that moved since the read answers 503 `ADMISSION_CONTENDED` with
+nothing written.
+
+- **The correction** holds the corrected text with `valid_at` and `valid_to` set to the
+  span. Its `source_trace` is the caller's trace behind the `amend:` prefix
+  (`memory/domain/delete_marks.py`), its `actor` the caller and its `source_class` the
+  class of the caller's trace. It keeps the head's entities that its own text names,
+  as a revision does. No caller may store the prefix on a plain write, and a
+  later version that carries the trace forward drops it, so only the row `memory.amend`
+  wrote reads as a correction. `past_time.decide` lets such a row decide only for a
+  world time inside its span.
+- **The head's copy** is the head re-emitted two stamps above the correction, with the
+  head's own `actor` and `source_class`. The head is re-emitted because the newest
+  version of a key is its head in `loom.memory` and for every read with no time field:
+  without the copy the correction would become the current text. When the span ends
+  after the head's world start, the copy states `valid_at` at the span's end, and the
+  search document, which copies `valid_at`, is re-emitted at the copy's version with no
+  embedding call.
+
+Both stamps are drawn in one microsecond (`rows.amend_versions`), the unit a record
+time is asked in, so no `known_as_of` holds the correction without the copy; the stamp
+between them stays free for a judged retirement. The head's text does not change, so
+the write makes no embedding call, conflict read, supersession, graph projection or
+webhook event. The transport writes the audit row from the answer: the key, the span,
+the reason, both versions and the hash.
 
 ### A decision's record in a redaction
 
@@ -2003,8 +2068,9 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 - Writes are not transactional across tables; bulk writes and cross-namespace promotion
   are not atomic.
 - Loom deletes only what its writer asked to delete
-  ([retention](../concepts/memory.md#retention)). One path retires documents nobody
-  asked it to: the copies of a source assigned to a worker subject, once nobody has
+  ([retention](../concepts/memory.md#retention)). The memory retention window is a
+  removal the operator or a namespace's administrator asks for. One path retires
+  documents nobody asked it to: the copies of a source assigned to a worker subject, once nobody has
   verified its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its

@@ -1145,10 +1145,17 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
     calls nobody made, once a pass."""
     from server.observability import audit, events
 
-    ch = RecordingCH(strict=False).install(
-        monkeypatch,
-        "server.identity.app.namespace_audit",
-        "server.identity.app.namespace_validate",
+    # The open-report count is an aggregate with no GROUP BY: ClickHouse answers it one
+    # row over a namespace that holds no report.
+    no_report = {"missing": 0, "incorrect": 0, "outdated": 0, "oldest_at": None}
+    ch = (
+        RecordingCH(strict=False)
+        .on("countIf(kind = 'missing') AS missing", [no_report])
+        .install(
+            monkeypatch,
+            "server.identity.app.namespace_audit",
+            "server.identity.app.namespace_validate",
+        )
     )
     emitted: list[str] = []
 

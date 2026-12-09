@@ -11,8 +11,10 @@ record, so a run store that drops every row cannot pass it.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -146,9 +148,11 @@ async def test_the_run_function_reads_no_request_state(
         raise AssertionError("the run read the request's principal or scope")
 
     for module in (copy_rules, copy_ops):
-        for name in ("current_auth", "request_scope", "writer_actor"):
+        for name in ("request_scope", "acting_actor"):
             monkeypatch.setattr(module, name, request_state)
+    monkeypatch.setattr(copy_rules, "current_auth", request_state)
     monkeypatch.setattr(copy_rules, "person", request_state)
+    # copy_ops reads the caller through `single_user.acting_subject`, which reads this.
     monkeypatch.setattr("server.auth.context.current_auth", request_state)
     inserted, audits, scopes = [], [], []
 
@@ -382,6 +386,160 @@ async def test_a_run_row_that_is_not_stored_fails_the_run_and_keeps_the_earlier_
     assert [r["started_at"] for r in world.runs] == [NOW]
     world.insert_fails = False
     assert (await unattended(world, now=NOW + timedelta(days=2))).state == "recorded"
+
+
+async def test_a_failed_attempt_is_made_again_only_when_retries_allow(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attempt that ends `failed` is made again `retries` times after a wait, and
+    the run leaves one row whatever the attempts: the second attempt's when it did not
+    fail, the failure when every attempt failed. A run with no retry is one attempt,
+    and an outcome that is not `failed` is never tried again."""
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        # The owner's standing is readable by the second attempt.
+        world.standing = after
+
+    # The module's own wait, not the event loop's.
+    waiting = SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    monkeypatch.setattr(copy_rule_unattended, "asyncio", waiting)
+
+    async def run_with(retries: int, first: str, then: str, at: datetime) -> Any:
+        nonlocal after
+        world.standing, after = first, then
+        del world.asked_standing[:], waits[:]
+        return await run_unattended(
+            world.rules["runbooks"],
+            trigger="request",
+            requester="sa:scheduler",
+            now=at,
+            retries=retries,
+        )
+
+    after = ""
+    world.read = [_memory("a")]
+    once = await run_with(0, "unverified", "ok", NOW)
+    assert (once.outcome, len(world.asked_standing), waits, len(world.runs)) == ("failed", 1, [], 1)
+    hour = timedelta(hours=1)
+    mended = await run_with(1, "unverified", "ok", NOW + hour)
+    assert (mended.outcome, mended.output.applied) == ("ran", 1)
+    assert (len(world.asked_standing), waits) == (2, [copy_rule_unattended.RETRY_WAIT_S])
+    assert [_recorded(r) for r in world.runs[1:]] == [("ran", "", 1, 0, 1)]
+    both = await run_with(1, "unverified", "unverified", NOW + timedelta(days=2))
+    assert (both.outcome, both.reason) == ("failed", "standing_unverified")
+    assert (len(world.asked_standing), len(waits), len(world.runs)) == (2, 1, 3)
+    # A refusal is the owner's to mend, not the server's: one attempt.
+    refused = await run_with(1, "owner_lost_access", "ok", NOW + timedelta(days=2) + hour)
+    assert (refused.outcome, len(world.asked_standing), waits) == ("refused", 1, [])
+    assert len(world.runs) == 4
+
+
+async def test_a_slow_failed_attempt_is_recorded_and_not_made_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's row is stored under the rule's claim, whose work time is bounded. An
+    attempt that failed after more than one statement's bound of it leaves no room for
+    a second one and the row: the failure is recorded, and the rule is due in an hour.
+    A second attempt there would be cut with the claim and leave the rule due at every
+    pass."""
+    clock = [0.0]
+    bound = copy_rule_unattended.leases.statement_bound(copy_rules.RUN_CLAIM_TTL_S)
+
+    async def slow(*asked: Any) -> str:
+        world.asked_standing.append(asked)
+        clock[0] += bound + 1
+        return "unverified"
+
+    monkeypatch.setattr(copy_rule_unattended, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(copy_rule_unattended, "standing", slow)
+    world.read = [_memory("a")]
+    done = await run_unattended(
+        world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
+    )
+    assert (done.state, done.outcome, len(world.asked_standing)) == ("recorded", "failed", 1)
+    assert [_recorded(r) for r in world.runs] == [("failed", "standing_unverified", 0, 0, 0)]
+
+
+async def test_a_second_attempt_that_outlasts_its_bound_is_cut_and_the_failure_recorded(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second attempt gets one statement's bound of the claim's work time. One that
+    does not end in it is cut, and the first attempt's failure is recorded under the
+    claim. Left to run, it would be cut with the claim and nothing would be recorded."""
+    never = asyncio.Event()
+
+    async def hangs_the_second_time(*asked: Any) -> str:
+        world.asked_standing.append(asked)
+        if len(world.asked_standing) > 1:
+            await never.wait()
+        return "unverified"
+
+    monkeypatch.setattr(copy_rule_unattended.leases, "statement_bound", lambda _: 0.2)
+    monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(copy_rule_unattended, "standing", hangs_the_second_time)
+    world.read = [_memory("a")]
+    done = await asyncio.wait_for(
+        run_unattended(
+            world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
+        ),
+        5,
+    )
+    assert (done.state, done.outcome, len(world.asked_standing)) == ("recorded", "failed", 2)
+    assert [_recorded(r) for r in world.runs] == [("failed", "standing_unverified", 0, 0, 0)]
+
+
+async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does_not(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No request ends a scheduled run, so the run writes its `memory.copy_rule.run`
+    row: after the run row is stored, under what started it, with the subject a
+    requested run's row holds. A requested run writes none: the transport does."""
+    audits: list[tuple[Any, ...]] = []
+
+    async def emit(event: str, **named: Any) -> str:
+        audits.append((event, len(world.runs), named))
+        return ""
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory("a"), _memory("b")]
+    asked = await unattended(world)
+    assert (asked.state, audits) == ("recorded", [])
+    world.rules["runbooks"] = _scheduled(schedule_hours=1)
+    done = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW + timedelta(hours=2),
+    )
+    assert (done.state, done.outcome) == ("recorded", "ran")
+    [(event, stored_before, named)] = audits
+    # Written once the run's row is stored: both of the two runs' rows are.
+    assert (event, stored_before) == ("memory.copy_rule.run", 2)
+    subject = named.pop("subject")
+    assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
+    assert subject == copy_rules._whole_subject(done.output, world.rules["runbooks"], "schedule")
+    assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
+        "trigger": "schedule",
+        "executed_as": "copy_rule:runbooks@3",
+        "authorized_by": "alice",
+    }
+    assert set(RUN_SUBJECT_KEPT) | set(RUN_SUBJECT_WITHHELD) <= set(subject)
+    # A recorded refusal is audited too: the row says the schedule ran and wrote nothing.
+    world.standing = "owner_revoked"
+    refused = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW + timedelta(hours=4),
+    )
+    assert (refused.outcome, len(audits)) == ("refused", 2)
+    assert (audits[1][2]["subject"]["applied"], audits[1][2]["subject"]["trigger"]) == (
+        0,
+        "schedule",
+    )
 
 
 # ---------------------------------------------------------------- a service account's run

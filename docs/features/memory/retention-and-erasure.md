@@ -152,17 +152,18 @@ when more than 1,000 rows match.
 
 All off by default (0 = keep forever).
 
-| Where                        | Set by                                                                                                     | Effect                                                                                                                                                   |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.   |
-| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                      |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept. |
-| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                              |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                  |
+| Where                        | Set by                                                                                                     | Effect                                                                                                                                                             |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.             |
+| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.           |
+| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                        |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`. |
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
-`memory`, `memory_embeddings` or `documents`: it would delete ClickHouse's copy of rows
-Postgres still serves, so the boot refuses `LOOM_RETENTION_MEMORY_DAYS`,
+`memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
+ClickHouse's copy of rows Postgres still serves, so the boot refuses
+`LOOM_RETENTION_MEMORY_DAYS`,
 `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` and `LOOM_RETENTION_DOCUMENTS_DAYS`
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
@@ -187,6 +188,32 @@ wins.
   and retire that pair again.
 - **Tiering needs a volume.** `LOOM_TIERING_WARM_VOLUME_NAME` must name a volume in the
   storage policy, and the warm age must be below the retention age.
+
+**The version history follows the memory window.** The window that expires `loom.memory`
+(`LOOM_RETENTION_MEMORY_DAYS`, or a namespace's `retention_days`) puts a TTL of
+`created_at + N days` on `loom.memory_versions`. Every version of a key carries the
+`created_at` of the key's first write, so a key's versions leave together, N days after
+that write. A key deleted and written again starts a new `created_at`, and the versions of
+its earlier life leave first. A version's own `expires_at` plays no part, and the history
+has no warm tier.
+
+- **A head kept by its own expiry has no history.** A head whose writer set an
+  `expires_at` later than the window is still served by a read with no time field.
+  `memory.history` lists nothing for it, and a
+  [read at another time](past-time-reads.md) answers `not_retained` with the
+  `retention_window` gap.
+- **Reads apply the same expression.** A version past the window is not served from the
+  moment the window passes, whether or not a merge has removed its row. Setting a window
+  is a metadata change: a row already past it leaves at its part's next merge, or when an
+  operator runs `ALTER TABLE loom.memory_versions MATERIALIZE TTL`.
+- **Removing the window removes the TTL** at the next `retention_reconcile` pass.
+  Versions no merge had removed are served again, and the coverage of a read at another
+  time names no window. A `namespace.rollback` then plans the removal of a head whose
+  history the window had removed.
+- **A rollback keeps the TTL.** A build that does not manage the history's TTL neither
+  sets nor removes it, and serves by the same read rule. After a rollback to such a build
+  the table keeps its TTL until an operator runs
+  `ALTER TABLE loom.memory_versions REMOVE TTL`.
 
 ## Erasure
 
