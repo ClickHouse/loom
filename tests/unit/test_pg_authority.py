@@ -6356,6 +6356,80 @@ async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
     assert [r.split(":")[0] for r in reasons] == [error.code]
 
 
+async def _report_while_the_authority_is_down(op: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The answer of the report `op` for o/ns, read through the stand-ins its own unit
+    file reads it through, with the authority on and its barrier read refused."""
+    from server.identity.api.models_inventory import NamespaceInventoryInput
+    from server.identity.api.models_worklist import NamespaceWorklistInput
+    from server.identity.app import (
+        namespace_audit,
+        namespace_inventory,
+        namespace_tune,
+        namespace_validate,
+        namespace_worklist,
+    )
+    from server.memory.api.models_curator import CuratorStatusInput
+    from server.memory.app import curator_status
+    from tests.unit import test_namespace_audit as audit_case
+    from tests.unit import test_namespace_tune as tune_case
+    from tests.unit import test_namespace_validate as validate_case
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise pg.PostgresUnavailableError("down")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "unsearchable_through", down)
+    if op == "namespace.audit":
+        monkeypatch.setattr(namespace_audit, "get_client", lambda: audit_case._CH({}))
+        return await namespace_audit.handle_namespace_audit(audit_case._inp())
+    if op == "namespace.validate":
+        monkeypatch.setattr(namespace_validate, "get_client", lambda: validate_case._CH({}))
+        return await namespace_validate.handle_namespace_validate(validate_case._inp())
+    if op == "namespace.tune":
+        tune_case.World().install(monkeypatch)
+        return await namespace_tune.handle_namespace_tune(tune_case._inp())
+    body = {"org": "o", "namespace": "ns"}
+    if op == "namespace.inventory":
+        return await namespace_inventory.handle_namespace_inventory(NamespaceInventoryInput(**body))
+    if op == "namespace.worklist":
+        return await namespace_worklist.handle_namespace_worklist(NamespaceWorklistInput(**body))
+    return await curator_status.handle_curator_status(CuratorStatusInput(**body))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "refuses"),
+    [
+        ("namespace.inventory", True),
+        ("namespace.worklist", True),
+        ("curator.status", True),
+        ("namespace.audit", False),
+        ("namespace.validate", False),
+        ("namespace.tune", False),
+    ],
+)
+async def test_every_report_op_refuses_or_names_the_projection_when_the_authority_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, op: str, refuses: bool
+) -> None:
+    """With the authority on and Postgres refusing the barrier's read, a report with
+    nowhere to say what it did not read answers that 503, before any read of ClickHouse
+    (the three stand in none); a diagnostic report reads on and names `projection` in
+    `skipped`, and the audit and the validation then do not report complete coverage."""
+    from server.memory.app.search import pg_validation
+
+    if refuses:
+        with pytest.raises(pg.PostgresUnavailableError) as raised:
+            await _report_while_the_authority_is_down(op, monkeypatch)
+        assert raised.value.status_code == 503 and raised.value.code == "POSTGRES_UNAVAILABLE"
+        return
+    out = await _report_while_the_authority_is_down(op, monkeypatch)
+    named = [s for s in out.skipped if s.split(":")[0] == pg_validation.PROJECTION]
+    assert len(named) == 1 and pg.PostgresUnavailableError.code in named[0], out.skipped
+    if op != "namespace.tune":
+        assert pg_validation.PROJECTION in out.coverage.rules_skipped
+        assert out.coverage.complete is False
+
+
 @pytest.mark.asyncio
 async def test_a_findings_citation_is_the_head_the_authority_serves(
     monkeypatch: pytest.MonkeyPatch,

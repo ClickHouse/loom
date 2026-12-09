@@ -1421,6 +1421,48 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
     assert not evidence.verify(text, [])[0].verified
 
 
+def test_a_head_the_authority_does_not_serve_is_never_a_verified_citation():
+    """Receipts as the citable reads answer under the Postgres authority after it lost
+    commits ClickHouse holds: `kept` at the version the authority serves, and no row of
+    `gone`. A citation of the lost version of `kept`, or of `gone`, is unverified with
+    its reason, and the answer is not `supported`."""
+    served, lost, born = 1796831003868681647, 1796831004201869016, 1796831004827207655
+    head = {"version": served, "version_text": str(served), "value": "as first written"}
+    receipts = [
+        Receipt("memory.get", {"memory_key": "kept"}, {"found": True, **head}, "model_tool", 1),
+        Receipt("memory.get", {"memory_key": "gone"}, {"found": False}, "model_tool", 1),
+        Receipt(
+            "memory.search",
+            {"query": "first written"},
+            {"results": [{"memory_key": "kept", **head}]},
+            "model_tool",
+            2,
+        ),
+        Receipt(
+            "memory.history",
+            {"memory_key": "kept"},
+            {"rows": [{**head, "redacted_at": None}]},
+            "model_tool",
+            3,
+        ),
+        Receipt("memory.history", {"memory_key": "gone"}, {"rows": []}, "model_tool", 3),
+    ]
+    # The control: the head the authority serves is a verified citation of these receipts.
+    current = f"It reads as first written [memory:kept@v{served}]."
+    assert [c.verified for c in evidence.verify(current, receipts)] == [True]
+    assert evidence.support(current, receipts, evidence.verify(current, receipts)) == "supported"
+
+    for cited in (f"[memory:kept@v{lost}]", f"[memory:gone@v{born}]"):
+        text = f"It was rewritten {cited}."
+        citations = evidence.verify(text, receipts)
+        assert [(c.text, c.verified) for c in citations] == [(cited, False)]
+        assert citations[0].reason == "this answer did not read this source"
+        assert evidence.support(text, receipts, citations) != "supported"
+    # A verified citation beside it does not verify the lost one.
+    both = f"{current} It was rewritten [memory:kept@v{lost}]."
+    assert [c.verified for c in evidence.verify(both, receipts)] == [True, False]
+
+
 @pytest.mark.parametrize("rows", [[], [{"version": 1, "value": "prior value"}]])
 def test_uncited_history_is_citable_evidence(rows):
     receipt = Receipt("memory.history", {"memory_key": "policy"}, {"rows": rows}, "model_tool", 1)

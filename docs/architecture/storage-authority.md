@@ -951,8 +951,11 @@ the highest flush position, which a strict HA manager does
 ([Postgres operations](../operations/postgres.md#self-hosted-postgres)). A manager that
 is not strict empties `synchronous_standby_names` when its standby drops; commits are
 then the primary's alone, as under `LOOM_PG_DURABILITY=local` with no standby named: a
-failover may lose acknowledged writes, ClickHouse may keep their rows, and the reconcile
-after a restore removes them.
+failover may lose acknowledged writes and ClickHouse keeps their rows: the reconcile
+after a restore removes none of them
+([backup and recovery](../operations/backup-and-recovery.md)), and a read judged by
+its key's head in the authority does not serve them (the paragraph on the reports
+under [Erasure](#erasure) says what each read serves).
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its
@@ -1094,8 +1097,9 @@ so a delete ClickHouse has not published, or never will (a parked delivery), is 
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
 revision committed so far, at the same barrier as a search (503 `PROJECTION_BEHIND` past
 its wait), and then read it sequentially; a parked delivery is not waited for.
-`namespace.worklist` reads at the same barrier and fails the same way; after its
-per-kind limit it lists a row only while the row is its key's live head at the version
+`namespace.worklist` and `curator.status` read at the same barrier and fail the same
+way; after its per-kind limit the worklist lists a row only while the row is its key's
+live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
 leaves the list and stays in its kind's `total`. A call that waited at the barrier
 shares the read of a kind of entries only with calls that waited too, so two reads of
@@ -1108,7 +1112,21 @@ audit and validate also in `coverage`, which then is not `complete`. As a search
 the wait may publish another writer's lapsed deliveries. A finding cites a sampled row
 only while it is its key's live head at the version ClickHouse read, in the same
 redaction state, with the hash of the value `memory.get` serves there; a row rewritten,
-deleted or redacted since is not cited. A `memory.set` of a key with no live head, a
+deleted or redacted since is not cited.
+
+After a failover that lost acknowledged commits, ClickHouse holds revisions the
+authority no longer has, and `loom reconcile` removes none of them. A report then
+lists and cites only what the authority's head still shows: a lost proposal leaves the
+worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
+or a lost version number. Its counts may include a row ClickHouse kept (a kind's
+`total`, the audit's summary, the inventory's sections), and an audit finding's
+`samples`, which are the rows ClickHouse matched, can name the key of one. `memory.get`
+answers from the authority, and `memory.list` and `memory.inspect` return no row of a
+lost revision. `memory.search` drops a hit whose key has no live head; for a key the
+authority still holds, a hit and `memory.history` show ClickHouse's copy, the lost
+revision included. The reconcile changes none of these answers.
+
+A `memory.set` of a key with no live head, a
 copy of a head its writer read (`lifecycle.insert_versions_over_heads`: a tombstone, a
 status, a pin, a touch, the supersessions and cascades of any write), `memory.reject`,
 `memory.clear` and a period digest's row are done once committed, even when their
