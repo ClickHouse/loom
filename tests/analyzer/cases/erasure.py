@@ -32,7 +32,7 @@ _ID = "00000000-0000-0000-0000-0000000000a1"
 _ROWS = rows_by_substring(
     {
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so
-        # the residue census carries on to the reads after it.
+        # the drive carries on to the reads after the census.
         "FROM loom.authority_copy": [{"m": []}],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.

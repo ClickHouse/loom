@@ -52,10 +52,13 @@ FINGERPRINTED: Mapping[str, str] = {
     "memory_versions": f"{_IDENTITY}, version",
 }
 
-# not a setting: rows per ClickHouse page and Postgres batch, which bounds the mover's memory
+# Rows per ClickHouse page and Postgres batch, which bounds the mover's memory.
+# not a setting: a bound on one command-line run, not on serving
 PAGE_ROWS = 1000
 VERIFY_TRIES = 3  # a scope failing verification this many times in a row stops the run
-# not a setting: between tries of a torn read, a replica's fetch of the revision's part
+# The pause between tries of a torn read, long enough for a replica to fetch the
+# revision's part.
+# not a setting: a pause of one command-line run, not of serving
 TORN_WAIT_S = 30.0
 HEADROOM = 1.3  # the sizing estimate's margin over the bytes ClickHouse reports
 
@@ -739,7 +742,8 @@ _INSERT_HEADS = (
 )
 
 
-# not a setting: how long one run's copy waits for a mutation to finish on its server
+# How long a copy waits for a mutation to finish on its server.
+# not a setting: a wait of one command-line run, not of serving; a pass that gave up is rerun
 MUTATION_WAIT_S = 600.0
 # The usage fold's ALTER UPDATE where lightweight updates are off, as
 # `system.mutations.command` spells it: it sets only the recall counters, which no
@@ -758,7 +762,8 @@ COUNTERS_ONLY = (
     rf"last_recalled_at = multiIf\({_WHEN} = toDateTime\(0\), last_recalled_at, "
     rf"last_recalled_at IS NULL, {_WHEN}, greatest\(last_recalled_at, {_WHEN}\)\) WHERE "
 )
-_MUTATION_POLL_S = 2.0  # not a setting: between two reads of that mutation's state
+# not a setting: one run's pause between two reads of the pending mutations
+_MUTATION_POLL_S = 2.0
 
 
 async def pending_mutations(ch: Any, pin: ServerPin) -> dict[str, Any]:
