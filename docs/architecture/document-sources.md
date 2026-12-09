@@ -1629,8 +1629,8 @@ the proof to the others; a group whose requests have all left before its proof s
 runs none, and a proof that has started finishes, answering nobody. A request under an
 analyst identity, or inside a coordination session, is refused with the 409 before it
 joins a group. A proof task that ends without a decision, as when the process
-disconnects from ClickHouse, answers its requests the 503. Because requests add no
-proofs, a process runs at most four proofs at a time at any request rate, and
+disconnects from ClickHouse, answers its requests the 503. Because a proof needs one of
+the four slots, a process runs at most four proofs at a time at any request rate, and
 `loom.knowledge.session_proof.members` records the requests each proof was started for
 that still waited when it decided ([why it drops while traffic does
 not](../features/observability/telemetry.md#session-protection)).

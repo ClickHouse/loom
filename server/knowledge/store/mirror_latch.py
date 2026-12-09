@@ -10,9 +10,9 @@ began last, running or done, the heartbeat's `ensure` included.
 A request takes the answer of the kept proof of its own kind when the latest request
 that proof was started for arrived less than `KEPT_SECONDS` before it. An `enabled`
 proof answers absent or set, an `ensure` proof only set: `ensure` never takes an absence.
-`ensure(fresh=True)`, the heartbeat's, always writes. After `KEPT_WAIT_SECONDS` of
-waiting for a kept proof still running, a request joins a proof of its own, which
-answers it. A refusal is never kept.
+`ensure` writes unless the caller asks for the kept answer with `kept=True`, as the
+request gate does. After `KEPT_WAIT_SECONDS` of waiting for a kept proof still running,
+a request joins a proof of its own, which answers it. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -328,8 +328,9 @@ def _keeper(row: dict[str, Any]) -> int:
 
 
 class _Group:
-    """The requests one proof answers, held in the client's `proof_waiting` until that
-    proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
+    """The requests one proof was started for, held in `proof_waiting` until the proof
+    takes a slot and in `kept_proofs` from then until a later proof of its kind begins or
+    it refuses. `answer` is the proof's outcome as the histograms name it, or
     `lost` for a proof task that ended without one. `last_arrival` is the monotonic
     arrival of the latest request that joined."""
 
@@ -346,10 +347,10 @@ async def enabled(*, ch: CHClient | None = None) -> bool:
     return await _member(ch or get_client(), "enabled", fresh=False) == "set"
 
 
-async def ensure(*, ch: CHClient | None = None, fresh: bool = False) -> None:
-    """Set the real positive state; a racing identical insert is confirmed afresh. A
-    kept `set` inside its window is enough, unless `fresh` asks for the write."""
-    await _member(ch or get_client(), "ensure", fresh=fresh)
+async def ensure(*, ch: CHClient | None = None, kept: bool = False) -> None:
+    """Set the real positive state; a racing identical insert is confirmed afresh. With
+    `kept`, a kept `set` inside its window answers instead of a write."""
+    await _member(ch or get_client(), "ensure", fresh=not kept)
 
 
 async def _member(ch: CHClient, proof: str, *, fresh: bool) -> str:

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 async def reassert_local_switch(ch: CHClient) -> None:
     """A process observes its on switch only with durable protection in place."""
     if settings.knowledge_mirrored_sources_enabled:
-        await mirror_latch.ensure(ch=ch, fresh=True)
+        await mirror_latch.ensure(ch=ch)
 
 
 async def require(auth: AuthInfo | None) -> None:
@@ -25,7 +25,7 @@ async def require(auth: AuthInfo | None) -> None:
     declared = protected_for(auth)
     try:
         if settings.knowledge_mirrored_sources_enabled:
-            await mirror_latch.ensure()
+            await mirror_latch.ensure(kept=True)
             if declared:
                 return
         elif declared or not await mirror_latch.enabled():

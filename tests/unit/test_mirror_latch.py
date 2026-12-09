@@ -554,10 +554,10 @@ async def test_ensure_never_takes_an_enabled_proofs_absence(monkeypatch):
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     world = KeeperWorld()
     assert not await store.enabled(ch=world)
-    await store.ensure(ch=world)
+    await store.ensure(ch=world, kept=True)
     assert world.counts["set"] == 1 and world.enabled
-    # The `set` that write confirmed answers the next `ensure`.
-    await store.ensure(ch=world)
+    # The `set` that write confirmed answers the next `ensure` that asks for it.
+    await store.ensure(ch=world, kept=True)
     assert world.counts["set"] == 1 and not world.leases
 
 
@@ -745,8 +745,8 @@ async def test_positive_enablement_is_confirmed_without_a_negative_barrier(racin
     await store.ensure(ch=world)
     assert world.enabled and world.visible[A]
     assert world.counts["set"] == 1 and not world.counts["barrier"]
-    # The heartbeat's ensure writes again inside the window.
-    await store.ensure(ch=world, fresh=True)
+    # A plain `ensure`, the heartbeat's, writes again inside the window.
+    await store.ensure(ch=world)
     assert world.counts["set"] == 2
 
 
