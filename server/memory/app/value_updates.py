@@ -35,7 +35,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.identity.domain.read_scope import scope_and
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     VALUE_UPDATE,
@@ -48,7 +47,6 @@ from server.memory.app.auto_resolution import (
 from server.memory.app.conflicts import _writer_scope
 from server.memory.domain.conflicts import values_differ
 from server.memory.domain.memory_types import is_definition
-from server.memory.store.conflict_candidates import vector_param, vector_params
 
 log = logging.getLogger(__name__)
 
@@ -174,131 +172,6 @@ def _supersession_update(
     return _update
 
 
-def _peers_sql_many(n: int, in_scope: str = "") -> str:
-    """Batched form of `_peers_joined`: one namespace read for `n`
-    freshly written rows, one `cosineDistance` term per row (an `arrayMap`
-    over the vector column replicates it per row per fact), `LIMIT 8 BY qidx`
-    for the per-row `LIMIT 8`."""
-    terms = ", ".join(
-        f"({i}, 1 - cosineDistance(e.embedding, {vector_param(i)}))" for i in range(1, n + 1)
-    )
-    return f"""
-        SELECT hit.1 - 1 AS qidx,
-               toString(m.memory_id) AS memory_id, m.memory_key AS memory_key,
-               m.value AS value, m.valid_at AS valid_at, m.created_at AS created_at,
-               hit.2 AS cos
-        FROM loom.memory m FINAL
-        JOIN loom.memory_embeddings e FINAL
-          ON  e.org = m.org AND e.namespace = m.namespace
-          AND e.memory_key = m.memory_key
-          AND e.user_id = m.user_id AND e.session_id = m.session_id
-          AND e.agent = m.agent
-        ARRAY JOIN arrayFilter(
-            x -> x.2 >= {{min_cos:Float32}}
-                 AND {{types:Array(String)}}[x.1] = m.memory_type
-                 AND {{keys:Array(String)}}[x.1] != m.memory_key,
-            [{terms}]) AS hit
-        WHERE m.org = {{org:String}}
-          AND m.namespace = {{ns:String}}
-          AND m.tombstoned_at IS NULL
-          AND m.status IN ('active', 'conflicted')
-          AND e.tombstoned_at IS NULL
-          AND e.embedding_dim = {{dim:UInt16}}
-          AND length(e.embedding) = {{dim:UInt16}}{in_scope}
-        ORDER BY qidx ASC, cos DESC
-        LIMIT 8 BY qidx
-        """
-
-
-async def _peers_many(
-    ch: Any,
-    *,
-    org: str,
-    namespace: str,
-    items: list[tuple[str, str, list[float]]],
-    min_cosine: float,
-    user_id: str = "",
-) -> dict[int, list[dict[str, Any]]]:
-    """Peers for many rows in one statement; keyed by index into `items`
-    (`(memory_type, memory_key, embedding)`); every item gets a key."""
-    if not items:
-        return {}
-    dim = len(items[0][2])
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        **vector_params([it[2] for it in items]),
-        "types": [it[0] for it in items],
-        "keys": [it[1] for it in items],
-        "dim": dim,
-        "min_cos": float(min_cosine),
-    }
-    scope = _writer_scope(user_id)
-    if scope is None:
-        return {i: [] for i in range(len(items))}
-    in_scope = scope_and(scope, params, "m")
-    rows = await ch.query_all(_peers_sql_many(len(items), in_scope), params=params)
-    out: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(items))}
-    for r in rows:
-        q = int(r.get("qidx") or 0)
-        if 0 <= q < len(items):
-            out[q].append(dict(r))
-    return out
-
-
-async def _peers_joined(
-    ch: Any,
-    *,
-    org: str,
-    namespace: str,
-    memory_type: str,
-    memory_key: str,
-    embedding: list[float],
-    min_cosine: float,
-    user_id: str = "",
-) -> list[dict[str, Any]]:
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "mt": memory_type,
-        "self_key": memory_key,
-        "emb": embedding,
-        "dim": len(embedding),
-        "min_cos": float(min_cosine),
-    }
-    scope = _writer_scope(user_id)
-    if scope is None:
-        return []
-    in_scope = scope_and(scope, params, "m")
-    rows = await ch.query_all(
-        f"""
-        SELECT toString(m.memory_id) AS memory_id, m.memory_key AS memory_key,
-               m.value AS value, m.valid_at AS valid_at, m.created_at AS created_at,
-               1 - cosineDistance(e.embedding, {{emb:Array(Float32)}}) AS cos
-        FROM loom.memory m FINAL
-        JOIN loom.memory_embeddings e FINAL
-          ON  e.org = m.org AND e.namespace = m.namespace
-          AND e.memory_key = m.memory_key
-          AND e.user_id = m.user_id AND e.session_id = m.session_id
-          AND e.agent = m.agent
-        WHERE m.org = {{org:String}}
-          AND m.namespace = {{ns:String}}
-          AND m.memory_type = {{mt:String}}
-          AND m.memory_key != {{self_key:String}}
-          AND m.tombstoned_at IS NULL
-          AND m.status IN ('active', 'conflicted')
-          AND e.tombstoned_at IS NULL
-          AND e.embedding_dim = {{dim:UInt16}}
-          AND length(e.embedding) = {{dim:UInt16}}{in_scope}
-        HAVING cos >= {{min_cos:Float32}}
-        ORDER BY cos DESC
-        LIMIT 8
-        """,
-        params=params,
-    )
-    return [dict(r) for r in rows]
-
-
 async def _peers_codes_first(
     ch: Any,
     *,
@@ -378,77 +251,27 @@ async def link_value_updates(
             return None
         return emb
 
-    # Under LOOM_MEMORY_BULK_PEER_READ=batched, peers for a batch of rows come from one
-    # statement (`_peers_many`), rows grouped by embedding dimension so one statement's
-    # `dim` holds for all of them. A row the batch did not cover (batch = 0, a failed
-    # batch) reads its own peers: the joined statement under `batched`, codes-first under
-    # `per_fact`.
-    from server.settings import settings as _s
-
-    batch = int(_s.memory_write_candidate_batch)
-    per_fact = _s.memory_bulk_peer_read == "per_fact"
-    read_one = _peers_codes_first if per_fact else _peers_joined
-    prefetched: dict[int, list[dict[str, Any]]] = {}
-    if batch > 0 and not per_fact:
-        by_group: dict[tuple[int, str], list[int]] = {}
-        for i, row in enumerate(rows):
-            emb = _eligible(row)
-            if emb:
-                by_group.setdefault((len(emb), str(row.get("user_id") or "")), []).append(i)
-
-        async def _batch(idxs: list[int], user_id: str) -> None:
-            items = [
-                (
-                    str(rows[i].get("memory_type") or "semantic"),
-                    str(rows[i].get("memory_key") or ""),
-                    _eligible(rows[i]) or [],
-                )
-                for i in idxs
-            ]
-            async with sem:
-                got = await _peers_many(
-                    ch,
-                    org=org,
-                    namespace=namespace,
-                    items=items,
-                    min_cosine=min_cosine,
-                    user_id=user_id,
-                )
-            for j, i in enumerate(idxs):
-                prefetched[i] = got.get(j, [])
-
-        jobs = [
-            _batch(idxs[k : k + batch], user_id)
-            for (_dim, user_id), idxs in by_group.items()
-            for k in range(0, len(idxs), batch)
-        ]
-        for res in await asyncio.gather(*jobs, return_exceptions=True):
-            if isinstance(res, Exception):
-                log.warning("value_updates: batched peer lookup failed (per-row): %s", res)
-
-    async def _one(i: int, row: dict[str, Any]) -> list[UpdateLink]:
+    async def _one(row: dict[str, Any]) -> list[UpdateLink]:
         key = str(row.get("memory_key") or "")
         emb = _eligible(row)
         if not emb:
             return []
-        peers = prefetched.get(i)
-        if peers is None:
-            async with sem:
-                try:
-                    peers = await read_one(
-                        ch,
-                        org=org,
-                        namespace=namespace,
-                        memory_type=str(row.get("memory_type") or "semantic"),
-                        memory_key=key,
-                        embedding=emb,
-                        min_cosine=min_cosine,
-                        user_id=str(row.get("user_id") or ""),
-                    )
-                except Exception as e:  # noqa: BLE001 — never block an ingest
-                    log.warning("value_updates: peer lookup failed (open): %s", e)
-                    report.errors += 1
-                    return []
+        async with sem:
+            try:
+                peers = await _peers_codes_first(
+                    ch,
+                    org=org,
+                    namespace=namespace,
+                    memory_type=str(row.get("memory_type") or "semantic"),
+                    memory_key=key,
+                    embedding=emb,
+                    min_cosine=min_cosine,
+                    user_id=str(row.get("user_id") or ""),
+                )
+            except Exception as e:  # noqa: BLE001 — never block an ingest
+                log.warning("value_updates: peer lookup failed (open): %s", e)
+                report.errors += 1
+                return []
         return decide_links(
             str(row.get("memory_id") or ""),
             key,
@@ -458,7 +281,7 @@ async def link_value_updates(
             peers,
         )
 
-    results = await asyncio.gather(*(_one(i, r) for i, r in enumerate(rows)))
+    results = await asyncio.gather(*(_one(r) for r in rows))
     report.checked = len(rows)
     links = [ln for sub in results for ln in sub]
     # One write per older row; if several newer rows supersede it, the latest

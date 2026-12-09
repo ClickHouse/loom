@@ -121,7 +121,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
     namespace's `conflict_threshold`, else the embedder calibration, else
     `LOOM_CONFLICT_THRESHOLD`. An `append_only` policy and allowlisted pairs skip the
-    check. In order:
+    check. Each fact of a bulk write takes this check and its peer read on its own,
+    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
