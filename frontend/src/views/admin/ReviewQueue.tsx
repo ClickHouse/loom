@@ -726,7 +726,10 @@ function ConflictsPanel({
     const dropped = shown.filter((c) => gone.has(c.memory_id)).length;
     const before = (i: number) => shown.slice(0, i).filter((c) => gone.has(c.memory_id)).length;
     setRows((prev) => prev && prev.filter((c) => !gone.has(c.memory_id)));
-    setIndex((i) => Math.max(Math.min(i - before(i), shown.length - dropped - 1), 0));
+    setIndex((i) => {
+      const selectedWasRemoved = shown[i] && gone.has(shown[i].memory_id);
+      return Math.max(Math.min(i - before(i) - (selectedWasRemoved ? 1 : 0), shown.length - dropped - 1), 0);
+    });
     return dropped;
   };
 
