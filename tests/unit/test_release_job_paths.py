@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.workflow_expressions import expression_value
+
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\(\)")
@@ -36,30 +38,6 @@ def _upstream(name: str) -> set[str]:
     return seen
 
 
-def expression_value(expression: str, context: dict[str, object]) -> object:
-    """The expression's value, worked out as Python: `&&`, `||`, `!`, `==`/`!=` on
-    strings, the contexts as lookups. `&&` and `||` answer one of their operands, as
-    on GitHub. A missing output reads as '' and inputs on a push as None, as on
-    GitHub."""
-    text = expression.strip()
-    if text.startswith("${{"):
-        text = text[3:].removesuffix("}}")
-    text = re.sub(
-        r"\bneeds\.([\w-]+)\.(result|outputs\.\w+)",
-        lambda m: f"N({m.group(1)!r}, {m.group(2)!r})",
-        text,
-    )
-    text = re.sub(r"\b(inputs|github)\.([\w]+)", lambda m: f"C({m.group(0)!r})", text)
-    text = text.replace("cancelled()", "False").replace("&&", " and ").replace("||", " or ")
-    text = re.sub(r"!(?!=)", " not ", text)
-    # eval of our own workflow file's expressions, rewritten to Python above.
-    return eval(text, {"N": context["N"], "C": context["C"]})
-
-
-def _evaluate(expression: str, context: dict[str, object]) -> bool:
-    return bool(expression_value(expression, context))
-
-
 def run(
     *,
     event: str,
@@ -69,7 +47,9 @@ def run(
     prerelease: bool = False,
     engine: str = "true",
 ) -> set[str]:
-    """The jobs that run, every one that runs succeeding unless named in `fail`."""
+    """The jobs that run, every one that runs succeeding unless named in `fail`.
+
+    A missing output reads as '' and inputs on a push as None, as on GitHub."""
     result: dict[str, str] = {}
     outputs = {
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
@@ -92,7 +72,7 @@ def run(
         condition = JOBS[name].get("if", "")
         implicit = not STATUS.search(str(condition))
         ready = all(result[up] == "success" for up in _upstream(name)) if implicit else True
-        runs = ready and (not condition or _evaluate(str(condition), context))
+        runs = ready and (not condition or bool(expression_value(str(condition), context)))
         result[name] = ("failure" if name in fail else "success") if runs else "skipped"
     return {name for name, state in result.items() if state != "skipped"}
 
@@ -203,7 +183,7 @@ def test_a_failed_lite_before_its_engine_is_published_holds_only_lite() -> None:
     # lite's engine job answered false, so the SDK does not wait on a Lite that no
     # final publishes yet, whichever later lite.yml job failed.
     ran = run(event="push", dry_run=None, published=False, engine="false", fail=frozenset({"lite"}))
-    assert {"pypi", "sdk-check"} <= ran and "pypi-lite" not in ran
+    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {"pypi-lite"}
 
 
 def test_when_pypi_did_not_say_whether_lites_engine_is_out_a_final_holds_its_sdk() -> None:
