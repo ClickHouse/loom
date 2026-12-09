@@ -1109,6 +1109,8 @@ const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl)\s/;
 // stepwise run, a deselected test, a collection or a fixture set-up only, and
 // the ones that print what pytest knows and exit (its fixtures, markers,
 // cache, help or version).
+// The options whose value is a path pytest leaves out.
+const LEAVES_OUT = ["--ignore", "--ignore-glob"];
 const PARTIAL =
   /^(?:-[kmhV]|--(?:lf|last-failed|sw|stepwise|deselect|co|collect-only|setup-only|setup-plan|fixtures|fixtures-per-test|markers|cache-show|help|version)\b)/;
 /** True when `head`, a command's text up to a pytest run, shows the run
@@ -1121,7 +1123,8 @@ const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&
  *  `pytest -q -rf <path>`, `pytest -n auto <path>`, `pytest <path> -x`, the
  *  forms the line itself gives among them. A run of a part of the file is
  *  not a run of it (`pytest <path>::test_one`, a run with one of `PARTIAL`),
- *  and a path that is the value of `--ignore` is left out, not run. Any
+ *  and a path that is the value of `--ignore` or `--ignore-glob` is left out,
+ *  not run. Any
  *  other runner's command is run when it stands in `command` whole. */
 export function runsHere(command, run) {
   const plain = PLAIN_PYTEST.exec(run);
@@ -1134,7 +1137,7 @@ export function runsHere(command, run) {
     return (
       ranHere(command.slice(0, found.index)) &&
       !words.some((word) => PARTIAL.test(word)) &&
-      words.some((word, i) => word === plain[1] && words[i - 1] !== "--ignore")
+      words.some((word, i) => word === plain[1] && !LEAVES_OUT.includes(words[i - 1]))
     );
   });
 }
@@ -1640,10 +1643,10 @@ export function runsWhole(command, file) {
     const words = (run[1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
     return (
       ranHere(text.slice(0, run.index)) &&
-      // The value of `--ignore` (`--ignore=<path>`, `--ignore <path>`) is not a file the run names.
+      // The value of `--ignore` or `--ignore-glob` (`--ignore=<path>`, `--ignore <path>`) is not a file the run names.
       words.some(
         (word, i) =>
-          (word === file || word.endsWith(`/${file}`)) && !word.startsWith("-") && words[i - 1] !== "--ignore",
+          (word === file || word.endsWith(`/${file}`)) && !word.startsWith("-") && !LEAVES_OUT.includes(words[i - 1]),
       ) &&
       !words.some((word) => PARTIAL.test(word) || CLUSTER.test(word))
     );
