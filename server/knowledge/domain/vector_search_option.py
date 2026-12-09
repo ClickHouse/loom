@@ -25,6 +25,7 @@ Reason = Literal[
     "building",
     "merging",
     "page_size",
+    "filtered",
     "unverified",
     "erasure",
     "fleet_upgrading",
@@ -55,7 +56,7 @@ RETENTION: Final = (
 STATE_UNREAD: Final = "The organization's indexed namespaces could not be read."
 CACHE_UNREAD: Final = "The size of ClickHouse's vector index cache could not be read."
 
-# One sentence for each reason an index does not serve an unfiltered search.
+# One sentence for each reason a search that sets only its query does not read the index.
 DETAIL: Final[dict[str, str]] = {
     vi.SKIP_BUILDING: "The index is being built. Searches use brute force until it is ready.",
     vi.SKIP_MERGING: (
@@ -67,6 +68,10 @@ DETAIL: Final[dict[str, str]] = {
         "searches a graph for, because of the deployment's reranker head "
         "(knowledge_search_rerank_top). A search that takes no reranker can use a "
         "ready index."
+    ),
+    vi.SKIP_FILTERED: (
+        "A source of this namespace has not been verified within the withhold bound, or "
+        "its state could not be read. Searches use brute force until its worker verifies it."
     ),
     vi.SKIP_UNVERIFIED: (
         "The index has not been verified in the last ten minutes. Searches use brute "
@@ -198,10 +203,11 @@ def state(index: vi.IndexState, *, model: str, width: int, disabled: bool = Fals
 def not_serving(
     index: vi.IndexState, skip: str, *, disabled: bool, fleet_ready: bool, below_age_ms: int | None
 ) -> str:
-    """Why an unfiltered search of a namespace whose method is `hnsw` does not use the
-    index, as one word of `Reason`; '' when it does. `skip` is the read path's answer
-    for such a search ('' when it reads the index), and `below_age_ms` the age of the
-    newest beat of a process below the state table's migration, None when unread."""
+    """Why a search of a namespace whose method is `hnsw` that sets only its query does
+    not use the index, as one word of `Reason`; '' when it does. `skip` is the read
+    path's answer for such a search ('' when it reads the index), and `below_age_ms`
+    the age of the newest beat of a process below the state table's migration, None
+    when unread."""
     if disabled:
         return REASON_DISABLED
     if not skip:
@@ -221,6 +227,10 @@ def not_serving(
         # The plan refuses the request before it reads the build, so this is the word
         # that search is skipped with whatever the build holds.
         return vi.SKIP_PAGE_SIZE
+    if skip == vi.SKIP_FILTERED:
+        # The plan's word for a ready, verified index of a namespace that holds a
+        # withheld source: the search that sets only its query sets no filter.
+        return vi.SKIP_FILTERED
     if skip == vi.SKIP_MERGING:
         return vi.SKIP_MERGING
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):

@@ -6902,7 +6902,7 @@ export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
   serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
   detail?: string;
   embedding_model: string;
   embedding_dim: number;
@@ -6931,7 +6931,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
   serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
   detail?: string;
   embedding_model: string;
   embedding_dim: number;

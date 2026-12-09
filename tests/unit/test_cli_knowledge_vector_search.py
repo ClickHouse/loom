@@ -149,6 +149,17 @@ def test_status_of_an_index_prints_its_state_and_its_checked_recall(
     assert "7.0 GiB on disk, 1.0 GiB loaded" in out and "0.993" in out
 
 
+def test_status_of_a_serving_index_says_which_searches_it_serves(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`serving` is decided for the search that sets only its query, and the line says so."""
+    calls.answer = _answer(method="hnsw", state="ready", serving=True)
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == "State: ready, serving searches that set only their query"
+
+
 def test_a_width_without_a_benchmark_row_prints_no_figure(
     calls: _Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -12,8 +12,8 @@ the state cache period, and the index build drops the partitions.
 serve an index of the namespace (`server/knowledge/domain/vector_search_option.py`).
 A fact that cannot be read refuses it. `brute_force` is never refused.
 
-The status says whether an unfiltered search of the namespace reads the index now by
-asking the read path's own plan (`vector_index_read.default_search_skip`).
+The status says whether a search of the namespace that sets only its query reads the
+index now by asking the read path's own plan (`vector_index_read.default_search_skip`).
 """
 
 from __future__ import annotations

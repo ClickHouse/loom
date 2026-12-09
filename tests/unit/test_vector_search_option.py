@@ -29,6 +29,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
 )
 from server.knowledge.app import (
+    copy_freshness,
     knowledge_search,
     search,
     search_legs,
@@ -515,6 +516,49 @@ async def test_a_reranker_head_too_large_for_the_index_is_the_status_reason(
     assert answer.detail == rules.DETAIL.get(reason, "")
     if head == 42:
         assert plan.skipped == {NS: vi.SKIP_PAGE_SIZE}
+
+
+@pytest.mark.parametrize(
+    ("held", "build", "state", "reason"),
+    [
+        (copy_freshness.Withheld(unread=frozenset({NS})), vi.READY, "ready", "filtered"),
+        (copy_freshness.Withheld(pairs=frozenset({(NS, "s1")})), vi.READY, "ready", "filtered"),
+        (copy_freshness.Withheld(pairs=frozenset({("other", "s1")})), vi.READY, "ready", ""),
+        (copy_freshness.Withheld(unread=frozenset({NS})), vi.BUILDING, "building", "building"),
+    ],
+)
+async def test_a_withheld_source_is_the_status_reason_of_a_ready_index(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    held: copy_freshness.Withheld,
+    build: str,
+    state: str,
+    reason: str,
+) -> None:
+    """A namespace with a source past the withhold bound, or whose stamps could not be
+    read, is scanned by a search that sets only its query, and skipped with
+    `filtered`: the status of its ready index answers that word and its sentence. An
+    index that is not ready keeps its own reason, and another namespace's source
+    changes nothing."""
+    world.indexed(build)
+    client = object()
+    monkeypatch.setattr(option, "get_client", lambda: client)
+    read: list[Any] = []
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        read.append((org, tuple(namespaces), ch))
+        return held
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    plan = await vector_index_read.plan(_default_search(), client)
+
+    answer = await _status()
+
+    assert (answer.state, answer.serving, answer.reason) == (state, not reason, reason)
+    assert answer.detail == rules.DETAIL.get(reason, "")
+    assert plan.skipped == ({NS: reason} if reason else {})
+    # The status reads the sources through the handler's client, as the search does.
+    assert read == [(ORG, (NS,), client)] * 2
 
 
 async def test_an_index_of_another_width_than_the_embedders_is_not_serving(

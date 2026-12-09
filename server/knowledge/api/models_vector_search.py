@@ -76,8 +76,8 @@ class VectorSearchStatusOutput(BaseModel):
     # Whether a search of the namespace that sets only its query uses the index now.
     serving: bool
     # Why that search does not use the index, for a namespace whose method is 'hnsw':
-    # '' when it serves, else building, merging, page_size, unverified, erasure,
-    # fleet_upgrading, recall_check_failed, cache_too_small or disabled.
+    # '' when it serves, else building, merging, page_size, filtered, unverified,
+    # erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled.
     reason: Reason = ""
     # One sentence on what `reason` means and what ends it; '' when the index serves.
     detail: str = ""

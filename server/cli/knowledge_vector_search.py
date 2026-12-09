@@ -81,7 +81,7 @@ def _show_status(out: dict[str, Any]) -> None:
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
     state = f"State: {out['state']}"
     if out["serving"]:
-        state += ", serving unfiltered searches"
+        state += ", serving searches that set only their query"
     elif out["reason"]:
         state += f" ({out['reason']}): {out['detail']}"
     lines.append(state)
