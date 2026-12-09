@@ -227,7 +227,8 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
         "revision": 3,
         "from_namespace": SOURCE,
         "conditions_sha256": copy_rules.hashlib.sha256(CONDITIONS.encode()).hexdigest(),
-        # The owner reads the source, so every count is served.
+        # A preview is refused to a caller who cannot read the source, so it withholds
+        # no count.
         "source_counts": "served",
         "matched": 14,
         "would_apply": 3,
