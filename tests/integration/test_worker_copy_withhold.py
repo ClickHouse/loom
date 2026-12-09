@@ -656,14 +656,23 @@ def _withheld_copy(
 
 
 async def _withhold(ch_client: Any, base: str, reader: str, org: str, uri: str) -> None:
-    """Leave the source `notes` two days unverified and wait until the server withholds
-    its copies: at once when no process holds a stamp of the namespace."""
+    """Leave the source `notes` two days unverified and wait until every process of the
+    server withholds its copies. A process that read the namespace's stamps before this
+    call serves from them for `STAMP_CACHE_SECONDS`, and an answer does not name the
+    process that gave it: one withheld answer shows that one process read the stamps
+    again, not that each did. So the wait lasts the life of a kept stamp, after which
+    no process holds one it read before the source was left."""
+    from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
+
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
+    left_at = time.monotonic()
 
     def withheld() -> bool:
         return not _op(base, reader, "knowledge.get", org, source_uri=uri)[1]["found"]
 
     assert await within_cache_life(withheld)
+    await asyncio.sleep(max(0.0, STAMP_CACHE_SECONDS + 1 - (time.monotonic() - left_at)))
+    assert withheld()
 
 
 @pytest.mark.asyncio
