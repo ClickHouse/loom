@@ -175,6 +175,49 @@ async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
     await _read_through_the_index(conn, sent)
 
 
+async def test_a_keys_owed_revisions_are_read_through_the_index_once(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    """Namespace "a" owes one memory row, at version 1, and one search document. The lookup
+    finds the first by its key, and a help claim for its seq takes it alone, though the
+    other is due too; rolled back, so the other tests see the seeded rows."""
+    conn, generations = seeded
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    owing = settled + parked + 1
+    key, through, owed = ("ag", "us", "se", "k"), generations[ORG, "a"], pg_memory.MEMORY_ROW
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        # A distinct value per identity field, so a field read against another's
+        # placeholder finds nothing; a trigger copies the payload's fields to their columns.
+        await conn.execute(
+            "UPDATE loom.memory_revisions SET user_id = 'us', "
+            'row = \'{"agent": "ag", "session_id": "se", "memory_key": "k"}\' '
+            "WHERE org = $1 AND namespace = 'a' AND seq IN ($2::bigint, $2::bigint + 1)",
+            ORG,
+            owing,
+        )
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, key) == [owing]
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, key, except_version=1) == []
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, ("se", "us", "ag", "k")) == []
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, ("ag", "us", "se", "x")) == []
+        assert await pg_memory.owed_seqs(ORG, "b", generations[ORG, "b"], owed, key) == []
+        assert await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing])
+        assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing + 1])
+        assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[1])
+        await conn.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
+            "WHERE org = $1 AND namespace = 'a' AND seq IN ($2::bigint, $2::bigint + 1)",
+            ORG,
+            owing,
+        )
+        claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing])
+    finally:
+        await transaction.rollback()
+    assert [(c.org, c.namespace, c.seq) for c in claims] == [(ORG, "a", owing)], claims
+    await _read_through_the_index(conn, sent)
+
+
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:

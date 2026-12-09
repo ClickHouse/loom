@@ -1087,6 +1087,7 @@ async def _pack_memories(st: _PackState) -> None:
         read_scope=input.read_scope,
         query=input.query,
         top_k=input.top_k,
+        exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
         bodies="full",  # the pack budgets tokens itself, not the excerpt tier

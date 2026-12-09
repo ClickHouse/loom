@@ -2822,6 +2822,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<ContextPackInputReadScope>,
     #[serde(
         default,
@@ -2915,6 +2921,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            exclude_keys: None,
             read_scope: None,
             mode: None,
             include_knowledge: None,
@@ -2976,6 +2983,13 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn exclude_keys(
+        mut self,
+        exclude_keys: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_keys = Some(exclude_keys.into_iter().map(Into::into).collect());
         self
     }
     pub fn read_scope(mut self, read_scope: ContextPackInputReadScope) -> Self {
@@ -11060,6 +11074,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_budget: Option<Integer>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -11082,6 +11102,7 @@ impl CodeEditContextInput {
             include_related_source: None,
             at_commit: None,
             diff: None,
+            token_budget: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -11137,6 +11158,10 @@ impl CodeEditContextInput {
     }
     pub fn diff(mut self, diff: impl Into<String>) -> Self {
         self.diff = Some(diff.into());
+        self
+    }
+    pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
+        self.token_budget = Some(token_budget.into());
         self
     }
     pub async fn send(
@@ -12928,6 +12953,8 @@ pub struct CodeIndexStatusOutput {
     pub provider: String,
     #[serde(default = "default_code_index_status_output_profile")]
     pub profile: String,
+    #[serde(default = "default_code_index_status_output_indexer")]
+    pub indexer: String,
     #[serde(default = "default_code_index_status_output_compiler_candidates")]
     pub compiler_candidates: Vec<String>,
     #[serde(default = "default_code_index_status_output_quality_warnings")]
@@ -15169,6 +15196,12 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub stage_detail: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub indexer: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -56518,6 +56551,8 @@ pub struct NamespaceGetOutput {
     pub conflict_threshold: Option<f64>,
     #[serde(default = "default_namespace_get_output_retention_days")]
     pub retention_days: Option<Integer>,
+    #[serde(default = "default_namespace_get_output_effective_retention_conversations_days")]
+    pub effective_retention_conversations_days: Option<Integer>,
     #[serde(default = "default_namespace_get_output_warm_days")]
     pub warm_days: Option<Integer>,
     #[serde(default = "default_namespace_get_output_visibility")]
@@ -57635,6 +57670,8 @@ pub struct MineEntry {
     pub is_new: bool,
     #[serde(default = "default_mine_entry_inherited")]
     pub inherited: bool,
+    #[serde(default = "default_mine_entry_in_sessions")]
+    pub in_sessions: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76940,6 +76977,9 @@ fn default_code_index_status_output_provider() -> String {
 fn default_code_index_status_output_profile() -> String {
     serde_json::from_str("\"generic\"").expect("schema default")
 }
+fn default_code_index_status_output_indexer() -> String {
+    serde_json::from_str("\"local\"").expect("schema default")
+}
 fn default_code_index_status_output_compiler_candidates() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -82718,6 +82758,9 @@ fn default_namespace_get_output_conflict_threshold() -> Option<f64> {
 fn default_namespace_get_output_retention_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_effective_retention_conversations_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_warm_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -82929,6 +82972,9 @@ fn default_mine_entry_is_new() -> bool {
 }
 fn default_mine_entry_inherited() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_mine_entry_in_sessions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")

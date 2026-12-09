@@ -78,6 +78,7 @@ server/code/app/index/risk_fit.py::refit_namespace::1                           
 server/code/app/index/sandbox.py::_kill_group::timeout::1                              logged_only_nonanswer  # reaping a killed job: its pipes are closed on our side and it is awaited
 server/code/app/index/scip_delta.py::_declaration_line_test::1                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
+server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
@@ -97,8 +98,8 @@ server/code/app/prose_candidates.py::discover_candidates::1                     
 server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
+server/code/app/review_brief.py::_mark_found_nothing::1                                write  # the marker of a rebuild that found nothing; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
-server/code/app/review_brief.py::_rebuild::2                                           write  # the marker of a rebuild that failed; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)

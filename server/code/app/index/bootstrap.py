@@ -37,6 +37,7 @@ from server.code.app.index.mirror_locks import (
     partial_temp_dir,
 )
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, set_repo_dir_mode
+from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
     SANDBOX_REQUIRED_REFUSAL,
@@ -253,11 +254,14 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     """Clone `cfg`'s remote into its bare mirror; '' on success (or when another
     clone got there first), else why not. The processes of one host share the
     mirror directory, so one clones while the others wait on its lock file. With
-    `pin`, a clone this call made then pins the ledger merges it lacks."""
+    `pin`, a clone this call made then pins the ledger merges it lacks. An entry
+    another Loom instance indexes is not cloned: no lock is taken and no directory made."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import auth_env, remote_access, upload_pack_args
     from server.code.app.index.sandbox import SandboxRequiredError, run_job
 
+    if externally_indexed(cfg):
+        return INDEXED_ELSEWHERE
     git_dir = cfg.git_dir
     tmp = partial_temp_dir(git_dir)
     lock = -1
@@ -322,9 +326,12 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
 
 
 async def fetch_mirror(cfg: Any) -> str:
-    """Bring `cfg`'s mirror up to its remote branch; '' on success, else why not."""
+    """Bring `cfg`'s mirror up to its remote branch; '' on success, else why not. An
+    entry another Loom instance indexes is not fetched."""
     from server.code.app.index import gitrepo
 
+    if externally_indexed(cfg):
+        return INDEXED_ELSEWHERE
     try:
         async with fetch_lock(cfg.git_dir):
             await gitrepo.fetch(

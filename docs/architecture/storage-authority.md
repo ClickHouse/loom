@@ -83,8 +83,7 @@ next pass. Only accepted rows produce search mirrors and webhook events. Other c
 writers that do not request exact-head admission fence only their insert: a write with
 a lower version between their source read and the fence is still overtaken.
 Under Postgres the copy commits only
-over the head it read (`heads_unchanged(exact=True)`), and a head written since refuses
-it.
+over the head it read (`heads_unchanged`), and a head written since refuses it.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 Keeper holders until every admitted send has finished or expired. Batches admit keys in
@@ -450,13 +449,28 @@ sequenceDiagram
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
      ([admission](#admission-under-concurrency));
-   - each written key's head is locked and rechecked against the row the write read:
-     never a delete, a pin, a lock, a status or a redaction the write did not see;
-     with `if_match_sha256`, and for every `memory.update` and `memory.update_by_id`,
-     also that very version (compare-and-set); any other write may find a newer value
-     there (two unconditional `memory.set` writes of a key: the newer version wins, as in
-     ClickHouse); else a `memory.set` starts over and a revision answers 503
-     `ADMISSION_CONTENDED`;
+   - each written key's head is locked and rechecked against the row the write read: never a
+     delete, a pin, a lock, a status or a redaction the write did not see. A `memory.set` or
+     `memory.bulk_set` that found no live row is held to the tombstone it read, if any: a
+     tombstone since, which its version would land under, sends it back. A plain write of
+     either op may find a newer value there: of two unconditional writes of a key, the newer
+     version wins, as in ClickHouse. A write of either op that restates a pinned row with no
+     `if_match_sha256` (a pin or a plain write) keeps the pin and is held to the value and
+     pin it read, so restatements do not refuse each other. A `memory.set` with
+     `if_match_sha256`, a pin of either op that changes the value or adds the pin, and every
+     write that commits over the heads it read (`insert_versions_over_heads`: a revision, a
+     delete, an unpin, an Undo and the conflict resolver among them) are held to that very
+     version (compare-and-set). A writer of `insert_versions_over_heads` that read no head
+     is held only to there being no live head, so a tombstone committed since does not send
+     it back. When the recheck fails, a `memory.set` or `memory.bulk_set` starts over, a
+     `memory.delete_version` handles it as [lifecycle](memory-architecture.md#lifecycle)
+     describes, and any other write answers 503 `ADMISSION_CONTENDED`;
+   - with these rechecks, the compare-and-set orders a conditional `memory.set`, a pin and
+     a `memory.delete_version` (its tombstone, and a row it copies back above it only over
+     that tombstone) against the other writes of the key. They also hold the key's lock,
+     which an older build relies on during a rolling upgrade ([rolling-upgrade rule
+     151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
+     writers are ordered by the namespace's generation row lock taken above;
    - the rows are admitted over the locked heads (`admission.admit`): the
      pending-content permit, then the required suite's answer read before the
      transaction, which refuses new served content under a covered key with 409
@@ -733,7 +747,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
   `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
   Writes committed after the capture do not move the barrier: it promises coverage through
-  it, not a snapshot across the two stores.
+  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
+  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one
+  pass over the namespace's owed deliveries through the same index, each matched to its
+  revision by primary key, lists the key's owed revisions; the wait then reads and claims
+  only those, by primary key.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
@@ -972,11 +990,20 @@ a parked delivery is waited for by its `fenced_until`, the last moment a holder 
 longer holds it may send (the lease of its last holder when a claim parks it, or the
 time of a failed publish). The ClickHouse steps run after that wait, which is part of
 `erasure.request`'s answer when it runs the saga: about 80 s past the latest such lease
-with the default settings. Each removed id's evidence in `loom.erased_memories` keeps
-`quiet_at`, when no publisher of what that run removed can still land a row: a run
-that finds the rows already gone (an earlier one deleted them and stopped before its
-wait) waits until then: for a namespace scope, that namespace's evidence; for a user's,
-the org's, which names no user, so another erasure's wait in the org is waited out too.
+with the default settings. Between the wait and those steps, `memory.refusals.delivered`
+records refusals again from the scope's memory rows and search documents in ClickHouse,
+which a send that started before the refusal step's read may have landed after it. A
+replay after a restore does not run it; a resumed saga that runs `pg_memory.delete`
+again runs it again too, and an erasure requeued after a Postgres restore runs both
+captures again, which record only what ClickHouse still holds, so a refusal the restore
+undid whose source rows the saga already removed stays lost
+([rolling-upgrade rule 153](rolling-upgrades.md#the-rules) says why, and names the
+replay that loses refusals the same way). Each removed id's evidence in
+`loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
+still land a row: a run that finds the rows already gone (an earlier one deleted them
+and stopped before its wait) waits until then: for a namespace scope, that namespace's
+evidence; for a user's, the org's, which names no user, so another erasure's wait in
+the org is waited out too.
 The idempotency step fences the org's claims in flight (a new token: none of them
 stores an answer) and records when in `loom.idempotency_fences`, holding the org's claim
 lock for those two statements only; a request that meets the lock answers

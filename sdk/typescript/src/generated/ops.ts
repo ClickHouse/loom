@@ -837,6 +837,7 @@ export interface CodeEditContextInput {
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
+  token_budget?: number;
 }
 
 export interface CodeUnit {
@@ -1303,6 +1304,7 @@ export interface CodeIndexStatusOutput {
   namespace: string;
   provider?: string;
   profile?: string;
+  indexer?: string;
   compiler_candidates?: string[];
   quality_warnings?: string[];
   git_head?: string;
@@ -1719,6 +1721,7 @@ export interface CodeRepoSummary {
   source?: string;
   stage?: string;
   stage_detail?: string;
+  indexer?: string;
   chunks_total?: number;
   chunks_embedded?: number;
   embedding_coverage?: number;
@@ -2495,6 +2498,7 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  exclude_keys?: string[];
   read_scope?: "namespace" | "own_user" | "own_session";
   mode?: "startup" | "task" | "debug" | "handoff";
   include_knowledge?: boolean;
@@ -10766,6 +10770,7 @@ export interface NamespaceGetOutput {
   reminder_inbox?: string | null;
   conflict_threshold?: number | null;
   retention_days?: number | null;
+  effective_retention_conversations_days?: number | null;
   warm_days?: number | null;
   visibility?: "private" | "public" | null;
   requires_approval?: boolean | null;
@@ -11003,6 +11008,7 @@ export interface MineEntry {
   joined_at?: string | null;
   is_new?: boolean;
   inherited?: boolean;
+  in_sessions?: boolean | null;
 }
 
 export interface NamespaceListMineOutput {

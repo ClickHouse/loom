@@ -115,11 +115,12 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
     through callers) is not exact while one is. One bounded read per query (a sample of
     the marked files, enough to say whether any is and to name a few), never cached: a
     delta may mark a file at any time. Fail-open to UNPROVEN: a failed read counts as
-    a mark."""
+    a mark and is named in `degraded`."""
     try:
         return await repo.scip_stale_sample(org, ns)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
         logger.debug("scip stale-marks read skipped: %s", e)
+        degradations.partial("code_index", "stale_marks_unread", e)
         return {MARKS_UNREAD}
 
 
@@ -200,9 +201,9 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     a file at any time, and a cached yes would outlive the mark. Both reads are every
     request's, so they run outside a best-effort block, as `_ctor_state` does: a full
     lane would otherwise refuse the marks read and report incomplete coverage for a
-    namespace with no mark. A failed marks read says no, for that call only; a failed
-    state read says no to both and is named in `degraded` on every answer that serves
-    it."""
+    namespace with no mark. A failed marks read says no, for that call only, and is
+    named in `degraded`; a failed state read says no to both and is named in `degraded`
+    on every answer that serves it."""
     scip_bit, ts_ok = await _ctor_state(repo, org, ns)
     if not scip_bit:
         return False, ts_ok
@@ -211,6 +212,7 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
             marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
     except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
         logger.debug("scip stale-marks read skipped: %s", e)
+        degradations.partial("code_index", "constructor_coverage_unread", e)
         return False, ts_ok
     return not marked, ts_ok
 

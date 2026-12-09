@@ -1756,3 +1756,22 @@ def test_drop_pre_rebuild_checks_that_cannot_run_keep_the_copy_without_a_rollbac
     assert "the checks could not run (Not enough privileges)" in out
     summary = json.loads(out.rsplit("summary ", 1)[1])
     assert "--rollback" not in summary["next"] and "--drop-pre-rebuild" in summary["next"]
+
+
+class _ChdbCH(_CH):
+    """chDB (Loom Lite): it starts no async insert queue and refuses to flush one."""
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        if stmt.startswith("SYSTEM FLUSH ASYNC INSERT QUEUE"):
+            raise RuntimeError("Code: 36. Cannot flush asynchronous insert queue")
+        super().command(stmt, parameters, settings)
+
+
+def test_lite_rebuilds_with_no_async_queue_to_flush(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The preflight's drain, the drain before the swap and the swap skip the flush on
+    chDB: an async insert there was written when it returned."""
+    monkeypatch.setattr(loom_settings, "storage", "chdb")
+    ch = _ChdbCH(memory_chunks=_live())
+    assert _run(ch, "--yes") == tr.OK
+    assert "EXCHANGE TABLES loom.memory_chunks AND loom.memory_chunks_rebuild" in ch.sequence
+    assert not any(s.startswith("SYSTEM FLUSH") for s in ch.sequence)

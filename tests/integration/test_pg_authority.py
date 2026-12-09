@@ -801,6 +801,620 @@ async def test_two_updates_from_one_read_land_once(call: Any, pg_conn: Any) -> N
     assert all(c in (200, 409) for c in codes), codes
 
 
+async def _head(pg_conn: Any, org: str, ns: str, key: str) -> Any:
+    return await pg_conn.fetchrow(
+        "SELECT content_sha256, row->>'pinned' AS pinned, row->>'tombstoned_at' AS gone "
+        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND memory_key = $3",
+        org,
+        ns,
+        key,
+    )
+
+
+def _pause_commit(monkeypatch: pytest.MonkeyPatch, held: Any) -> tuple[Any, Any]:
+    """Hold the first commit whose memory row `held` picks, after the write's read, its
+    checks and its version draw, until `release` is set; `reached` is set once it waits."""
+    from server.memory.store import pg_publish
+
+    commit = pg_publish.commit
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def paused(rows: Any, **kw: Any) -> Any:
+        if not reached.is_set() and held(rows[0]):
+            reached.set()
+            await release.wait()
+        return await commit(rows, **kw)
+
+    monkeypatch.setattr(pg_publish, "commit", paused)
+    return reached, release
+
+
+async def _outcome(write: Any) -> Any:
+    """A write's answer, or the code of the 409 it raised."""
+    from fastapi import HTTPException
+
+    try:
+        return await write
+    except HTTPException as e:
+        return e.detail["code"]
+
+
+def _pause_precondition(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """Hold the first memory.set after its guards' read, before its if_match_sha256 check,
+    until `release` is set; `reached` is set once it waits."""
+    from server.memory.app import write
+
+    check = write._set_check_if_match
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def paused(w: Any) -> None:
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+        await check(w)
+
+    monkeypatch.setattr(write, "_set_check_if_match", paused)
+    return reached, release
+
+
+async def _held(event: asyncio.Event, task: Any, what: str) -> None:
+    """Wait until `event` is set; fails with `task`'s outcome when it ended first."""
+    waiting = asyncio.create_task(event.wait())
+    await asyncio.wait([task, waiting], timeout=60, return_when=asyncio.FIRST_COMPLETED)
+    waiting.cancel()
+    assert event.is_set(), task.result() if task.done() else f"no {what} was held"
+
+
+async def _race(pause: tuple[Any, Any], paused: Any, other: Any) -> Any:
+    """`paused` waits at its `pause` while `other` runs to its end, then goes on: the other
+    write lands inside the paused one. Both outcomes, in that order."""
+    reached, release = pause
+    first = asyncio.create_task(_outcome(paused))
+    try:
+        await _held(reached, first, "write")
+        second = await asyncio.wait_for(_outcome(other), 60)
+    finally:
+        release.set()
+    return await asyncio.wait_for(first, 60), second
+
+
+def _in(org: str, ns: str, value: str, **extra: Any) -> Any:
+    from server.memory.api.models_crud import MemorySetInput
+
+    return MemorySetInput(org=org, **_set(ns, "k", value, **extra))
+
+
+def _delete_of(org: str, ns: str, version: int) -> Any:
+    from server.memory.api.models_crud import MemoryDeleteVersionInput
+
+    return MemoryDeleteVersionInput(
+        org=org, namespace=ns, agent="a", memory_key="k", version=version
+    )
+
+
+def _pinned(row: Any) -> bool:
+    return bool(row.get("pinned"))
+
+
+def _tombstone(row: Any) -> bool:
+    return row.get("tombstoned_at") is not None
+
+
+def _live_unpinned(row: Any) -> bool:
+    return not _pinned(row) and not _tombstone(row)
+
+
+@pytest.fixture
+async def in_process(process_ch: None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Writes run in this process against the server's stores, with the key lock off: the
+    commit alone orders them, as between this build and one that takes no lock
+    (rolling-upgrades rule 151). The pool closes after."""
+    from server.core import pg
+    from server.memory.app import after_write
+    from server.memory.store import key_write_lock
+
+    monkeypatch.setattr(
+        key_write_lock.key_write_locks, "hold", lambda *args: contextlib.nullcontext()
+    )
+    try:
+        yield
+    finally:
+        await after_write.drain(timeout_s=60)
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("in_process")
+@pytest.mark.parametrize("pin_commits_first", [True, False])
+async def test_a_pin_and_a_compare_and_set_write_from_one_read_leave_the_pin_the_head(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch, pin_commits_first: bool
+) -> None:
+    """With the key lock off, each commits only over the very head it read. Held at its
+    commit, the writer finds the pin's head and starts over into its refusal; held there,
+    the pin, whose version was drawn before its read and so below the writer's, starts
+    over above the writer."""
+    from server.core.hashing import sha256_value
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    pin = handlers.handle_memory_pin(_in(org, ns, "the deploy window is monday"))
+    write = handle_memory_set(
+        _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
+    )
+    if pin_commits_first:
+        # It starts over and finds the pin, which refuses another value.
+        wrote, pinned = await _race(_pause_commit(monkeypatch, _live_unpinned), write, pin)
+        assert wrote == "PINNED_CONFLICT", wrote
+    else:
+        pinned, wrote = await _race(_pause_commit(monkeypatch, _pinned), pin, write)
+        assert wrote.content_sha256 == sha256_value("release trains leave hourly"), wrote
+    assert pinned.pinned and pinned.content_sha256 == sha256_value("the deploy window is monday")
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["pinned"]) == (pinned.content_sha256, "1")
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_a_same_value_pin_inside_a_compare_and_set_write_refuses_the_write(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin of the value the writer read keeps its hash. The writer, held after its guards'
+    read, commits only over the row those guards checked, so it starts over, finds the pin
+    and is refused instead of writing an unpinned value over it."""
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    write = handle_memory_set(
+        _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
+    )
+    pin = handlers.handle_memory_pin(_in(org, ns, "the deploy window is friday"))
+    wrote, pinned = await _race(_pause_precondition(monkeypatch), write, pin)
+    assert wrote == "PINNED_CONFLICT", wrote
+    assert pinned.pinned and pinned.content_sha256 == first.content_sha256, pinned
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["pinned"]) == (first.content_sha256, "1")
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_a_restatement_of_a_pinned_row_does_not_write_over_an_update(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain write of a pinned row's value keeps the pin, so it commits only over the row
+    it read. A memory.update that keeps the pin draws its version and is held at its commit;
+    the restatement starts after it, so its version is the higher, reads the old value and
+    is held at its commit until the update lands. Held only to the head's protection, it
+    would write the old value back over the update; it starts over instead, finds the new
+    pinned value and is refused."""
+    from server.core.hashing import sha256_value
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app import handlers
+    from server.memory.app.update import handle_memory_update
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    old, new = "the deploy window is friday", "the deploy window is monday"
+    await handlers.handle_memory_pin(_in(org, ns, old))
+    at_update, update_commit = _pause_commit(
+        monkeypatch, lambda r: r.get("content_sha256") == sha256_value(new)
+    )
+    at_restated, restated_commit = _pause_commit(
+        monkeypatch, lambda r: r.get("content_sha256") == sha256_value(old)
+    )
+    revision = MemoryUpdateInput(org=org, namespace=ns, memory_key="k", value=new)
+    update = asyncio.create_task(_outcome(handle_memory_update(revision)))
+    try:
+        await _held(at_update, update, "update")
+        restate = asyncio.create_task(_outcome(handle_memory_set(_in(org, ns, old))))
+        await _held(at_restated, restate, "restatement")
+        update_commit.set()
+        updated = await asyncio.wait_for(update, 60)
+    finally:
+        update_commit.set()
+        restated_commit.set()
+    restated = await asyncio.wait_for(restate, 60)
+    assert updated.updated and updated.content_sha256 == sha256_value(new), updated
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["pinned"]) == (sha256_value(new), "1")
+    assert restated == "PINNED_CONFLICT", restated
+
+
+@pytest.mark.usefixtures("in_process")
+@pytest.mark.parametrize("delete_commits_first", [True, False])
+async def test_a_compare_and_set_write_and_a_delete_of_the_version_it_read_let_one_land(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch, delete_commits_first: bool
+) -> None:
+    """Whichever commits second finds the head moved: a writer then fails its precondition
+    and a delete answers `version_changed`, so exactly one of them takes effect."""
+    from server.core.hashing import sha256_value
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    delete = handlers.handle_memory_delete_version(_delete_of(org, ns, first.version))
+    write = handle_memory_set(
+        _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
+    )
+    head_of = sha256_value("release trains leave hourly")
+    if delete_commits_first:
+        wrote, deleted = await _race(_pause_commit(monkeypatch, _live_unpinned), write, delete)
+        assert wrote == "PRECONDITION_FAILED", wrote
+        assert deleted.tombstoned, deleted
+        assert (await _head(pg_conn, org, ns, "k"))["gone"] is not None
+    else:
+        deleted, wrote = await _race(_pause_commit(monkeypatch, _tombstone), delete, write)
+        assert wrote.content_sha256 == head_of, wrote
+        assert (deleted.tombstoned, deleted.reason) == (False, "version_changed"), deleted
+        head = await _head(pg_conn, org, ns, "k")
+        assert (head["content_sha256"], head["gone"]) == (head_of, None)
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_a_pin_landing_while_a_delete_finds_the_key_moved_on_stays_the_head(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain write drawn before a delete's version commits between the delete's read and
+    its tombstone, so the tombstone is refused and the delete finds the key moved on, the
+    write below its tombstone's version. A pin of that write, landing before the delete
+    copies the write back, stays the head: the copy goes only over the delete's own
+    tombstone."""
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    write_above = handlers._write_above
+    at_copy, copy = asyncio.Event(), asyncio.Event()
+
+    async def held_copy(*args: Any, **kw: Any) -> None:
+        at_copy.set()
+        await copy.wait()
+        await write_above(*args, **kw)
+
+    monkeypatch.setattr(handlers, "_write_above", held_copy)
+    at_write, write = _pause_commit(monkeypatch, _live_unpinned)
+    at_tombstone, tombstone = _pause_commit(monkeypatch, _tombstone)
+    later = asyncio.create_task(handle_memory_set(_in(org, ns, "the deploy window is monday")))
+    try:
+        await asyncio.wait_for(at_write.wait(), 60)
+        delete = asyncio.create_task(
+            handlers.handle_memory_delete_version(_delete_of(org, ns, first.version))
+        )
+        await asyncio.wait_for(at_tombstone.wait(), 60)
+        write.set()
+        wrote = await asyncio.wait_for(later, 60)
+        tombstone.set()
+        await _held(at_copy, delete, "copy")
+        pinned = await handlers.handle_memory_pin(_in(org, ns, "the deploy window is monday"))
+    finally:
+        write.set()
+        tombstone.set()
+        copy.set()
+    deleted = await asyncio.wait_for(delete, 60)
+    assert (deleted.tombstoned, deleted.reason) == (False, "version_changed"), deleted
+    assert pinned.pinned and pinned.content_sha256 == wrote.content_sha256, pinned
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["pinned"], head["gone"]) == (
+        wrote.content_sha256,
+        "1",
+        None,
+    )
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One creator is held inside its commit, its head written but not committed, until the
+    other waits on a lock. No head row existed to lock: the namespace's generation row
+    (`pg_memory._BUMP`) orders them, so the second's recheck finds the first's head and it
+    starts over into its 409. Without that order the second would find no head, wait at
+    its own head upsert and then write over the first."""
+    from server.core import pg
+    from server.core.hashing import sha256_value
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    transaction = pg.transaction
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    class HeldAfterUpsert:
+        def __init__(self, conn: Any) -> None:
+            self.conn = conn
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.conn, name)
+
+        async def execute(self, sql: str, *args: Any) -> Any:
+            out = await self.conn.execute(sql, *args)
+            if sql == pg_memory._UPSERT_HEADS and not reached.is_set():
+                reached.set()
+                await release.wait()
+            return out
+
+    @contextlib.asynccontextmanager
+    async def held_transaction() -> AsyncIterator[Any]:
+        async with transaction() as conn:
+            yield HeldAfterUpsert(conn)
+
+    async def lock_waits() -> int:
+        return await pg_conn.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+            "AND wait_event_type = 'Lock' AND query ~ 'loom\\.(scope_generations|memory_current)'"
+        )
+
+    monkeypatch.setattr(pg, "transaction", held_transaction)
+    first = asyncio.create_task(
+        _outcome(handle_memory_set(_in(org, ns, "created first", if_match_sha256="absent")))
+    )
+    try:
+        await _held(reached, first, "commit")
+        second = asyncio.create_task(
+            _outcome(handle_memory_set(_in(org, ns, "created second", if_match_sha256="absent")))
+        )
+        await eventually(lock_waits, max_wait=60, description="the second commit waits")
+    finally:
+        release.set()
+    won, lost = await asyncio.wait_for(asyncio.gather(first, second), 60)
+    assert won.content_sha256 == sha256_value("created first"), won
+    assert lost == "PRECONDITION_FAILED", lost
+    assert (await _head(pg_conn, org, ns, "k"))["content_sha256"] == won.content_sha256
+
+
+@pytest.mark.usefixtures("in_process")
+@pytest.mark.parametrize("check_first", [False, True])
+async def test_a_write_that_found_no_live_row_lands_above_a_delete_after_its_read(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch, check_first: bool
+) -> None:
+    """A creator reads no head while another is in flight, and its version is drawn above
+    the other's. The other commits, and a delete of that version tombstones it above the
+    creator's version. The creator then commits after the delete's check or while it is
+    held, before the check reads the key's history: either way the tombstone it did not
+    read sends it back, and it lands above it and stays the head. Its flush is lost, so
+    when the check runs after it, the check first waits until the write's lease runs out
+    and the row is published, then finds the key moved on."""
+    from server.core.hashing import sha256_value
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    sooner, later = "the deploy window is friday", "the deploy window is monday"
+    monkeypatch.setattr(settings, "pg_request_lease_seconds", 1)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 30_000)
+    publish, lost = pg_publish.publish, asyncio.Event()
+
+    async def flush_lost(committed: Any, **kw: Any) -> None:
+        if lost.is_set() or committed.rows[0].get("content_sha256") != sha256_value(later):
+            await publish(committed, **kw)
+        else:
+            lost.set()  # the creator's own flush, dropped
+
+    monkeypatch.setattr(pg_publish, "publish", flush_lost)
+    at_later, later_commit = _pause_commit(
+        monkeypatch, lambda r: r.get("content_sha256") == sha256_value(later)
+    )
+    at_sooner, sooner_commit = _pause_commit(
+        monkeypatch, lambda r: r.get("content_sha256") == sha256_value(sooner)
+    )
+    history = handlers._history_in_clickhouse
+    at_check, check = asyncio.Event(), asyncio.Event()
+
+    async def held_check(row: Any, **kw: Any) -> None:
+        at_check.set()
+        await check.wait()
+        await history(row, **kw)
+
+    monkeypatch.setattr(handlers, "_history_in_clickhouse", held_check)
+    created = asyncio.create_task(handle_memory_set(_in(org, ns, sooner)))
+    try:
+        await _held(at_sooner, created, "first creator")
+        write = asyncio.create_task(handle_memory_set(_in(org, ns, later)))
+        await _held(at_later, write, "second creator")
+        sooner_commit.set()
+        first = await asyncio.wait_for(created, 60)
+        delete = asyncio.create_task(
+            handlers.handle_memory_delete_version(_delete_of(org, ns, first.version))
+        )
+        await _held(at_check, delete, "check")
+        if check_first:
+            check.set()
+            deleted = await asyncio.wait_for(delete, 60)
+        later_commit.set()
+        wrote = await asyncio.wait_for(write, 60)
+        if not check_first:
+            check.set()
+            deleted = await asyncio.wait_for(delete, 60)
+    finally:
+        sooner_commit.set()
+        later_commit.set()
+        check.set()
+    assert lost.is_set(), "the creator's flush was not dropped"
+    if check_first:
+        assert deleted.tombstoned, deleted
+    else:
+        assert (deleted.tombstoned, deleted.reason) == (False, "version_changed"), deleted
+    tombstone = await pg_conn.fetchval(
+        "SELECT max(version) FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 "
+        "AND row->>'tombstoned_at' IS NOT NULL",
+        org,
+        ns,
+    )
+    assert first.version < tombstone < wrote.version, (first.version, tombstone, wrote.version)
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["gone"]) == (wrote.content_sha256, None)
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_a_delete_whose_own_tombstone_is_unpublished_answers_tombstoned(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete's own tombstone loses its flush and keeps its writer's lease past the
+    check's wait: the check does not wait for it, and the delete answers tombstoned."""
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    monkeypatch.setattr(settings, "pg_request_lease_seconds", 60)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 500)
+    publish, lost = pg_publish.publish, asyncio.Event()
+
+    async def flush_lost(committed: Any, **kw: Any) -> None:
+        if lost.is_set() or not _tombstone(committed.rows[0]):
+            await publish(committed, **kw)
+        else:
+            lost.set()  # the tombstone's own flush, dropped
+
+    monkeypatch.setattr(pg_publish, "publish", flush_lost)
+    deleted = await handlers.handle_memory_delete_version(_delete_of(org, ns, written.version))
+    assert lost.is_set(), "the tombstone's flush was not dropped"
+    assert deleted.tombstoned, deleted
+    head = await _head(pg_conn, org, ns, "k")
+    assert head["gone"] is not None, head
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_an_absent_creator_lands_above_a_write_and_its_delete_after_its_read(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the key lock off, an `if_match_sha256='absent'` creator reads an empty key and
+    is held at its commit while a plain write and a delete_version of it complete, both
+    drawn above the creator's version. The key is absent again when the creator commits,
+    but under a tombstone it did not read: it starts over and lands above it, never hidden
+    under it."""
+    from server.core.hashing import sha256_value
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    reached, release = _pause_commit(
+        monkeypatch, lambda r: r.get("content_sha256") == sha256_value("created")
+    )
+    creator = asyncio.create_task(
+        _outcome(handle_memory_set(_in(org, ns, "created", if_match_sha256="absent")))
+    )
+    try:
+        await _held(reached, creator, "creator")
+        plain = await handle_memory_set(_in(org, ns, "written between"))
+        deleted = await handlers.handle_memory_delete_version(_delete_of(org, ns, plain.version))
+    finally:
+        release.set()
+    created = await asyncio.wait_for(creator, 60)
+    assert deleted.tombstoned, deleted
+    assert created.version > deleted.version, (created, deleted)
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["gone"]) == (created.content_sha256, None)
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_a_delete_check_waits_for_its_own_key_alone(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another key's row whose flush was lost stays unpublished for its lease. The delete's
+    check reads only its own key's history, so it waits for that key's rows alone and the
+    delete stands; waiting for the whole namespace, it ran out of time and answered 503."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(settings, "pg_request_lease_seconds", 120)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 1000)
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    publish, lost = pg_publish.publish, asyncio.Event()
+
+    async def flush_lost(committed: Any, **kw: Any) -> None:
+        if committed.rows[0].get("memory_key") == "other":
+            lost.set()
+        else:
+            await publish(committed, **kw)
+
+    monkeypatch.setattr(pg_publish, "publish", flush_lost)
+    await handle_memory_set(MemorySetInput(org=org, **_set(ns, "other", "release trains")))
+    assert lost.is_set(), "the other key's flush was not dropped"
+    deleted = await handlers.handle_memory_delete_version(_delete_of(org, ns, first.version))
+    assert deleted.tombstoned, deleted
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_a_retried_delete_reads_its_tombstone_once_published(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tombstone's flush is lost and the check's first history read fails, so the
+    delete answers 503. The retry waits for the key's rows before it reads the key's
+    history: it finds its own tombstone once published and the delete stands, where reading
+    first it took that tombstone for another remover's and answered found=False."""
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(settings, "pg_request_lease_seconds", 3)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 30_000)
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    publish, lost = pg_publish.publish, asyncio.Event()
+    moved_on, failed = handlers._key_moved_on, asyncio.Event()
+
+    async def flush_lost(committed: Any, **kw: Any) -> None:
+        if lost.is_set() or not _tombstone(committed.rows[0]):
+            await publish(committed, **kw)
+        else:
+            lost.set()  # the tombstone's own flush, dropped
+
+    async def read_fails_once(*args: Any, **kw: Any) -> Any:
+        if failed.is_set():
+            return await moved_on(*args, **kw)
+        failed.set()
+        raise BackendUnavailableError("the history read failed")
+
+    monkeypatch.setattr(pg_publish, "publish", flush_lost)
+    monkeypatch.setattr(handlers, "_key_moved_on", read_fails_once)
+    with pytest.raises(BackendUnavailableError, match="did not finish"):
+        await handlers.handle_memory_delete_version(_delete_of(org, ns, first.version))
+    assert lost.is_set(), "the tombstone's flush was not dropped"
+    retried = await handlers.handle_memory_delete_version(_delete_of(org, ns, first.version))
+    assert retried.tombstoned, retried
+
+
+@pytest.mark.usefixtures("in_process")
+async def test_two_deletes_of_one_version_tombstone_it_once(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete that commits second is refused over the other's tombstone, which aims at
+    the same version: it counts as the same delete, as a retry's would, and both answer
+    with that one tombstone."""
+    from server.memory.app import handlers
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    later, sooner = await _race(
+        _pause_commit(monkeypatch, _tombstone),
+        handlers.handle_memory_delete_version(_delete_of(org, ns, first.version)),
+        handlers.handle_memory_delete_version(_delete_of(org, ns, first.version)),
+    )
+    assert sooner.tombstoned and later == sooner, (later, sooner)
+    tombstones = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 "
+        "AND row->>'tombstoned_at' IS NOT NULL",
+        org,
+        ns,
+    )
+    assert tombstones == 1
+    assert (await _head(pg_conn, org, ns, "k"))["gone"] is not None
+
+
 async def test_concurrent_restatements_under_other_keys_see_each_other(
     call: Any, pg_conn: Any
 ) -> None:
@@ -7111,3 +7725,70 @@ async def test_user_erasure_covers_every_appended_occurrence(
         },
     )
     assert got.status_code == 200 and not got.json()["found"], got.text
+
+
+def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: str) -> None:
+    """A memory row (copied into `loom.memory_versions` by its view) or a search document
+    of the scope, as a delivery's send lands it."""
+    identity = [org, ns, "a", user, "-", "late", "fact"]
+    columns = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+    if table == "loom.memory_versions":
+        ch_client.insert(
+            "loom.memory",
+            [[*identity, json.dumps(text), 1]],
+            column_names=[*columns, "value", "version"],
+        )
+        return
+    vector = [0.0] * 3072
+    ch_client.insert(
+        "loom.memory_embeddings",
+        [[*identity, "m", vector, 3072, vector, 3072, text]],
+        column_names=[
+            *columns,
+            "embedding_model",
+            "embedding",
+            "embedding_dim",
+            "memory_key_embedding",
+            "memory_key_embedding_dim",
+            "content_excerpt",
+        ],
+    )
+
+
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("table", ["loom.memory_versions", "loom.memory_embeddings"])
+@pytest.mark.parametrize("kind", ["namespace", "user_id"])
+async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, kind: str, table: str
+) -> None:
+    """A memory row or search document of the scope landed after the refusal step read
+    history is refused once `pg_memory.delete` and `memory.refusals.delivered` have run.
+    The unit order test pins `memory.refusals.delivered` right after `pg_memory.delete`."""
+    from server.core import pg
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:8]}"
+    text = f"a fact that landed late {uuid.uuid4().hex}"
+    scope = user if kind == "user_id" else ns
+    steps = authority_steps(USER_STEPS if kind == "user_id" else NAMESPACE_STEPS)
+    try:
+        assert steps[0][0] == "memory.refusals"
+        assert await steps[0][1](org, scope) == 0
+        _land_late(ch_client, table, org, ns, user, text)
+        run = dict(steps)
+        await run["pg_memory.delete"](org, scope)
+        await run["memory.refusals.delivered"](org, scope)
+    finally:
+        await pg.close_pool()
+    recorded = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_refusals WHERE org = $1 AND scope_kind = $2 "
+        "AND scope_value = $3",
+        org,
+        kind,
+        scope,
+    )
+    assert recorded > 0
+    target = "future" if kind == "user_id" else ns
+    returned = await call("memory.set", _set(target, "again", text, user_id=user, classify=False))
+    assert returned.status_code == 422, returned.text
+    assert returned.json()["detail"]["reason"] == "forgotten"

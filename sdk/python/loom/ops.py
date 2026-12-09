@@ -7721,6 +7721,7 @@ class CodeEditContextInput(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7737,6 +7738,7 @@ class CodeEditContextBody(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -8311,6 +8313,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     namespace: Required[str]
     provider: NotRequired[str]
     profile: NotRequired[str]
+    indexer: NotRequired[str]
     compiler_candidates: NotRequired[list[str]]
     quality_warnings: NotRequired[list[str]]
     git_head: NotRequired[str]
@@ -8987,6 +8990,7 @@ class CodeRepoSummary(TypedDict, total=False):
     source: NotRequired[str]
     stage: NotRequired[str]
     stage_detail: NotRequired[str]
+    indexer: NotRequired[str]
     chunks_total: NotRequired[int]
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
@@ -10179,6 +10183,7 @@ class ContextPackInput(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
@@ -10225,6 +10230,7 @@ class ContextPackBody(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
@@ -21961,6 +21967,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
+    effective_retention_conversations_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
     visibility: NotRequired[Optional[Literal["private", "public"]]]
     requires_approval: NotRequired[Optional[bool]]
@@ -22284,6 +22291,7 @@ class MineEntry(TypedDict, total=False):
     joined_at: NotRequired[Optional[str]]
     is_new: NotRequired[bool]
     inherited: NotRequired[bool]
+    in_sessions: NotRequired[Optional[bool]]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):

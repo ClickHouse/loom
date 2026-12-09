@@ -35,22 +35,26 @@ def _make_ch_client_for_otel() -> Any:
 
     from server.core.ch_target import connection_kwargs
 
+    # async_insert=0: rows visible immediately in HyperDX.
+    # insert_deduplicate=0: identical events aren't dropped.
+    client_settings = {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        "insert_deduplicate": 0,
+        # This client bypasses server.core.ch, so it carries its own tag: every
+        # exporter insert is attributed in system.query_log. Gauge probes
+        # override it per query (`otel_probe_client._ProbeClient._call`).
+        "log_comment": OTEL_EXPORTER_QUERY_TAG,
+    }
     # The OTel tables are named in full (`otel_table`); a probe through this client
     # that reads Loom's tables names the `loom` alias, which the wrapper maps.
+    if settings.storage == "chdb":
+        from server.core.chdb import sync_client
+
+        return NamedClient(sync_client(database=otel_database(), client_settings=client_settings))
     return NamedClient(
         clickhouse_connect.get_client(
-            **connection_kwargs(database=otel_database()),
-            # async_insert=0: rows visible immediately in HyperDX.
-            # insert_deduplicate=0: identical events aren't dropped.
-            settings={
-                "async_insert": 0,
-                "wait_for_async_insert": 1,
-                "insert_deduplicate": 0,
-                # This client bypasses server.core.ch, so it carries its own tag: every
-                # exporter insert is attributed in system.query_log. Gauge probes
-                # override it per query (`otel_probe_client._ProbeClient._call`).
-                "log_comment": OTEL_EXPORTER_QUERY_TAG,
-            },
+            **connection_kwargs(database=otel_database()), settings=client_settings
         )
     )
 

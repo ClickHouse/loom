@@ -144,6 +144,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `reminder_inbox` | `str \| None` | Task inbox owned by this namespace that receives its weekly reminder; empty for none. |
 | `conflict_threshold` | `float \| None` | Cosine at which a write is flagged `conflicted`; None inherits the server threshold. |
 | `retention_days` | `int \| None` | Rows older than this many days are deleted, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention. |
+| `effective_retention_conversations_days` | `int \| None` | Effective conversation TTL in days: namespace `retention_days` when non-zero, otherwise deployment `retention_conversations_days` (0 = forever). |
 | `warm_days` | `int \| None` | Rows older than this many days move to the warm tier; 0 inherits the global tiering. |
 | `visibility` | `Literal['private', 'public'] \| None` | `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`). |
 | `requires_approval` | `bool \| None` | Read only under `inherit`: true makes every self-join, viewer included, wait for an admin. |

@@ -31,6 +31,9 @@ Neither reads the registration, so its name and the opaque id a result holds are
 of it an answer can carry, and no answer carries a content hash. A check's state
 changes no read, rank, approval or review of its target.
 
+The weekly reminder of a namespace counts its checks that need a person
+(`failing_count`), from the derivation `list` serves.
+
 Every statement on the table runs under `own_write_reads()`: a call that lands on
 another replica than the last write still reads it.
 """
@@ -44,7 +47,7 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.auth.context import current_auth
 from server.core import lease_writes, leases
@@ -103,17 +106,27 @@ _OWN_STATEMENTS_S = 15
 # time, and another target's insert should not lose it.
 # not a setting: it is part of the op's latency budget, which is the knob.
 _RESULT_FENCE_WAIT_S = 5.0
+# The states the weekly reminder counts: a check that failed, one nobody has an answer
+# from, and one that stopped running because its content changed. `missing` is not
+# among them: a check whose target is gone asks for no investigation of guidance.
+FAILING_STATES: Final = frozenset({"drift", "unable", "out_of_date"})
 # A target as the table keys it: (target_kind, target_key, agent). A document's key is
 # its `source_uri` and its agent is '-': the address of a document names no agent.
 _Target = tuple[rules.TargetKind, str, str]
 
 
+async def _fleet_holds_the_table() -> bool:
+    """Whether every live replica has the migration that makes the table; an unread
+    fleet answers no."""
+    from server.auth.machines import fleet_at
+
+    return await fleet_at(get_client(), SCHEMA_CHECKS_MIGRATION)
+
+
 async def require_fleet() -> None:
     """Refuse a write while a live replica predates the table: its erasure has no step
     for the rows, and an unread fleet refuses."""
-    from server.auth.machines import fleet_at
-
-    if not await fleet_at(get_client(), SCHEMA_CHECKS_MIGRATION):
+    if not await _fleet_holds_the_table():
         raise OverloadedError(
             "not every replica records schema checks; retry after the rollout", retry_after_s=30
         )
@@ -422,7 +435,29 @@ async def handle_schema_checks_list(input: SchemaCheckListInput) -> SchemaCheckL
     target_key, agent), each with its state. The counts cover every attached check;
     `state` filters the items alone. A result that reaches the read's bound fails the
     call: a cut list is never served as the whole."""
-    org, ns = input.org, input.namespace
+    items = await _attached(input.org, input.namespace)
+    keep = set(input.state)
+    return SchemaCheckListOutput(
+        items=[i for i in items if not keep or i.state in keep],
+        counts=SchemaCheckCounts(total=len(items), by_state=dict(Counter(i.state for i in items))),
+    )
+
+
+async def failing_count(org: str, namespace: str) -> int | None:
+    """How many attached checks of the namespace have a state in `FAILING_STATES`, by
+    the derivation `list` serves, so the two cannot disagree. None while a live replica
+    predates the table: an unfinished rollout is not a failed read, and not a zero. It
+    raises what the derivation raises. It authorizes nothing: the reminder pass calls
+    it for a namespace that passed the pass's gates."""
+    if not await _fleet_holds_the_table():
+        return None
+    return sum(1 for item in await _attached(org, namespace) if item.state in FAILING_STATES)
+
+
+async def _attached(org: str, ns: str) -> list[SchemaCheckSummary]:
+    """Every attached check of the namespace with its state, in the statement's order:
+    one statement on the table, then the heads of the targets it found. A namespace
+    with no attached check reads no head."""
     with own_write_reads():
         rows = await store.attached(org, ns, rules.MAX_CHECKS + 1)
     if len(rows) > rules.MAX_CHECKS:
@@ -430,12 +465,7 @@ async def handle_schema_checks_list(input: SchemaCheckListInput) -> SchemaCheckL
     # A kind a newer build wrote is no target this build can read a head of.
     rows = [r for r in rows if r["target_kind"] in rules.TARGET_KINDS]
     heads = await _heads(org, ns, [_row_target(r) for r in rows])
-    items = [_summary(r, heads[_row_target(r)]) for r in rows]
-    keep = set(input.state)
-    return SchemaCheckListOutput(
-        items=[i for i in items if not keep or i.state in keep],
-        counts=SchemaCheckCounts(total=len(items), by_state=dict(Counter(i.state for i in items))),
-    )
+    return [_summary(r, heads[_row_target(r)]) for r in rows]
 
 
 def _row_target(row: dict[str, Any]) -> _Target:

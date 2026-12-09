@@ -20,7 +20,7 @@ from server.code.app.index import gitrepo
 from server.code.app.spans import code_span
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
-from server.code.domain.lines_since import Hunk, hunks, placed
+from server.code.domain.lines_since import Hunk, HunkIndex, hunks
 from server.core.errors import ValidationError
 
 _OP = "code.edit_context"
@@ -82,8 +82,10 @@ async def names_at_head(
 
         # a refused or failed file cancels the other files' diffs, which kill their git;
         # a refusal already raised is answered before a retry raised beside it
-        diffs = await gather_edit_reads(lined, diff_file, first_raised=ValidationError)
-    hunks_by_path = dict(zip(lined, diffs, strict=True))
+        hunks_by_file = await gather_edit_reads(lined, diff_file, first_raised=ValidationError)
+    index_by_path = {
+        path: HunkIndex(hunks) for path, hunks in zip(lined, hunks_by_file, strict=True)
+    }
     out: list[str] = []
     differs: list[dict[str, Any]] = []
     for name in names:
@@ -96,18 +98,23 @@ async def names_at_head(
         status, head_path = since[path]
         if status in _GONE:
             out.append("")
-            differs.append({"name": name, "at_head": "", "line_changed_since_at": bool(line)})
+            differs.append(at_head_row(name, "", bool(line)))
             continue
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
         if line:
-            line, changed = placed(hunks_by_path[path], line)
+            line, changed = index_by_path[path].placed(line)
         at_head = f"{head_path}:{local or line}"
         # a symbol anchored: the head path is the file's own, not a suffix to place
         out.append(f"./{at_head}" if local else at_head)
         if at_head != spelled_at or changed:
-            differs.append({"name": name, "at_head": at_head, "line_changed_since_at": changed})
+            differs.append(at_head_row(name, at_head, changed))
     return out, differs
+
+
+def at_head_row(name: str, at_head: str, line_changed: bool = False) -> dict[str, Any]:
+    """The `at_commit.names` row of a name read at the head as `at_head`."""
+    return {"name": name, "at_head": at_head, "line_changed_since_at": line_changed}
 
 
 async def _hunks(at: at_commit.AtCommit, path: str, head_path: str) -> list[Hunk]:
