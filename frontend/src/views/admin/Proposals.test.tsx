@@ -2271,4 +2271,49 @@ describe("a proposal's citations", () => {
     // The text read beside the citations is still on screen.
     expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
   });
+
+  it.each<[string, Listed | Error]>([
+    ["a failure", new Error("unreachable")],
+    ["older counts", { proposals: [{ ...P, citation_check: OWN }], total: 1 }],
+  ])("%s that answers late for an earlier opening of the same row is dropped", async (_what, late) => {
+    // Fails when a row opened, closed and opened again shows what its first opening read,
+    // which answers after the second's: the list keeps one object for the row.
+    const reads: { resolve: (answer: Listed) => void; reject: (e: Error) => void }[] = [];
+    await showCiting([CITING], () => new Promise<Listed>((resolve, reject) => void reads.push({ resolve, reject })));
+    const first = await open();
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const dialog = await open();
+    expect(reads).toHaveLength(2);
+    const own: ProposalCitationCheck = { checked: true, verdict_counts: { found: 4 } };
+    await act(async () => reads[1].resolve({ proposals: [{ ...P, citation_check: own }], total: 1 }));
+    const line = within(fact(dialog, "Citations")).getByRole("status");
+    expect(line).toHaveTextContent(/^4 found$/);
+    await act(async () => (late instanceof Error ? reads[0].reject(late) : reads[0].resolve(late)));
+    expect(line).toHaveTextContent(/^4 found$/);
+    expect(within(fact(dialog, "Citations")).queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("a text read that fails late for an earlier opening of the same row is dropped", async () => {
+    // Fails when the failure of the first opening's read replaces the text the second
+    // opening read, and holds both decisions.
+    const reads: { resolve: (row: MemoryById) => void; reject: (e: Error) => void }[] = [];
+    vi.mocked(api.getMemoryById).mockImplementation(
+      () => new Promise<MemoryById>((resolve, reject) => void reads.push({ resolve, reject })),
+    );
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    const first = await screen.findByRole("dialog", { name: "Review proposal" });
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[1].resolve(whole(P)));
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+    await act(async () => reads[0].reject(new Error("unreachable")));
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
+  });
 });

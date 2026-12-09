@@ -158,7 +158,13 @@ export function ProposalsPanel() {
   // decision, or with no row behind it (the address opened it), the panel takes it.
   const focusPanel = useRef(false);
 
+  // Counts the reviews opened. A read lands only on the review of its own opening: a row
+  // closed and opened again is the same object, so the proposal does not tell them apart.
+  const openings = useRef(0);
   const openReview = async (proposal: MemoryProposal, fromAddress = false) => {
+    const opening = ++openings.current;
+    const land = (read: Partial<Review>) =>
+      setReview((current) => (current && openings.current === opening ? { ...current, ...read } : current));
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
@@ -169,13 +175,9 @@ export function ProposalsPanel() {
     setReview({ proposal, citations: fromAddress ? proposal.citation_check : undefined });
     setViewParam("key", proposal.memory_key);
     // A list row's check is its page's, so a row that cites reads its own beside its text.
-    // The answer for a review that is no longer the open one is dropped, as the text's is.
     if (!fromAddress && proposal.citation_check)
-      void readCitations(scope, proposal).then((citations) =>
-        setReview((current) => (current?.proposal === proposal ? { ...current, citations } : current)),
-      );
-    const read = await readProposal(scope, proposal);
-    setReview((current) => (current?.proposal === proposal ? { ...current, ...read } : current));
+      void readCitations(scope, proposal).then((citations) => land({ citations }));
+    land(await readProposal(scope, proposal));
   };
   const closeReview = () => {
     setReview(null);
