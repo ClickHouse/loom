@@ -351,7 +351,9 @@ async def test_a_pr_the_mirror_cannot_read_is_left_out_and_the_others_fill(
     _mirror_reads(monkeypatch, tip="c" * 40, failing=failing)
     written, to_github, result = await _fill_heads(monkeypatch)
     assert [r["number"] for r in written] == [2] and written[0]["base_sha"] == "b" * 40
-    assert to_github == [1] and result.errors == []
+    assert to_github == [1] and result.errors == [
+        f"{_Cfg().label} pr heads: 1 not read from the mirror"
+    ]
 
 
 @pytest.mark.asyncio

@@ -537,16 +537,17 @@ async def _fill_from_mirror(
     rows: list[dict[str, Any]],
     local: dict[int, str],
     branch_tip: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(rewritten rows, rows the mirror cannot serve). A row is rewritten
-    only when the mirror's tip differs from its `head_sha`: base = the
-    merge-base with `branch_tip`, the entry's branch (none when the mirror
-    lacks the branch), files = the range's paths. A row whose read fails is
-    one the mirror cannot serve."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """(rewritten rows, rows the mirror cannot serve, how many of those its reads
+    failed). A row is rewritten only when the mirror's tip differs from its
+    `head_sha`: base = the merge-base with `branch_tip`, the entry's branch (none
+    when the mirror lacks the branch), files = the range's paths. A row whose
+    read fails is one the mirror cannot serve."""
     from server.code.app.index import gitrepo
 
     out: list[dict[str, Any]] = []
     missing: list[dict[str, Any]] = []
+    unread = 0
     for it in rows:
         n = int(it["number"])
         tip = local.get(n, "")
@@ -561,11 +562,12 @@ async def _fill_from_mirror(
         except gitrepo.GitError as e:
             logger.info("code_gh_items: PR %d not read from the mirror: %s", n, e)
             missing.append(it)
+            unread += 1
             continue
         out.append(
             _row_from_item(cfg.org, cfg.namespace, it, head_sha=tip, base_sha=base, files=files)
         )
-    return out, missing
+    return out, missing, unread
 
 
 async def _fill_from_github(
@@ -636,9 +638,11 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
             logger.info("code_gh_items: %s mirror heads unread: %s", cfg.label, e)
             result.errors.append(f"{cfg.label} pr heads: {caller_text(e)}")
             local = {}
-    filled, missing = (
-        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip) if local else ([], rows)
+    filled, missing, unread = (
+        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip) if local else ([], rows, 0)
     )
+    if unread:
+        result.errors.append(f"{cfg.label} pr heads: {unread} not read from the mirror")
     if cfg.github_token and missing:
         filled.extend(
             await _fill_from_github(cfg, missing, limit=settings.code_gh_items_head_github_batch)

@@ -1479,6 +1479,23 @@ def test_a_branch_that_moved_is_not_served_the_overlay_of_its_old_tip(
     assert after.diff == FIRST_HUNK_ONLY
 
 
+def test_unrelated_histories_are_no_merge_base_and_no_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """git's quiet exit 1 is an answer: the overlay is off with `no_merge_base`, and
+    nothing is noted."""
+    _Mirror(monkeypatch)
+
+    async def unrelated(git_dir: str, head: str, ref: str) -> str:
+        return ""
+
+    monkeypatch.setattr(gitrepo, "merge_base", unrelated)
+    with degradations.unit():
+        ov = _load(_Repo())
+        assert degradations.current() == []
+    assert (ov.ok, ov.disclosure()["overlay_note"]) == (False, po.NO_MERGE_BASE)
+
+
 def test_an_overlay_whose_diff_git_could_not_read_is_off_and_not_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1499,6 +1516,42 @@ def test_an_overlay_whose_diff_git_could_not_read_is_off_and_not_cached(
     monkeypatch.setattr(gitrepo, "run", mirror.run)
     read = _load(repo)
     assert read is not failed and read.ok and _shape(read) == ON_MASTER
+
+
+def test_a_changed_file_git_could_not_read_turns_the_overlay_off_and_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A post-image read git died on raises out of the load, so nothing is cached; the op
+    reading the overlay answers `error` and names it, and the next load reads again."""
+    from server.code.app.symbol import edges
+
+    mirror = _Mirror(monkeypatch)
+
+    async def dead(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
+        raise gitrepo.GitError(f"git cat-file {path}: no reply")
+
+    monkeypatch.setattr(gitrepo, "show_file", dead)
+    repo = _Repo()
+    with pytest.raises(gitrepo.GitError):
+        _load(repo)
+
+    async def overlay(*a: Any, **kw: Any) -> po.PrOverlay:
+        return await po.load_pr_overlay(
+            repo, "acme", "code-ch", git_dir="/m", pr_number=7, branch="master"
+        )
+
+    monkeypatch.setattr(po, "overlay_for_namespace", overlay)
+
+    async def read() -> tuple[po.PrOverlay, list[str]]:
+        with degradations.unit():
+            ov = await edges._pr_overlay(repo, "acme", "code-ch", 7)
+            return ov, degradations.current()
+
+    off, notes = asyncio.run(read())
+    assert off.disclosure()["overlay_note"] == po.LOAD_FAILED
+    assert notes == ["code_index: pr_overlay_unread (GitError)"]
+    monkeypatch.setattr(gitrepo, "show_file", mirror.show)
+    assert _shape(_load(repo)) == ON_MASTER
 
 
 class _MovingIndex(_Repo):

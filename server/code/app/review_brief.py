@@ -595,7 +595,7 @@ async def _pr_diff(
     img = po.posted(pr_number) if is_open else None
     if img is not None:
         if not img.diff:
-            degradations.partial("code.review_brief", "diff_unread", "no pr_diff posted")
+            degradations.partial("code.review_brief", "diff_unread", po.NO_DIFF_POSTED)
             return None, False
         return img.diff[: rb.MAX_DIFF_CHARS], len(img.diff) > rb.MAX_DIFF_CHARS
     if payload.get("overlay"):

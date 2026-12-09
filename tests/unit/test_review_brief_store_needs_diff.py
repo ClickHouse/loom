@@ -129,13 +129,21 @@ def test_a_merge_whose_diff_reads_empty_is_held_back_as_its_paths_say(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A merge that adds nothing over its first parent (its change landed first by another
-    commit) reads an empty diff. Its paths section says `diff_unread` as a failed read, so
-    the brief is not stored with a cause no later build would clear."""
+    commit) reads an empty diff. Its paths section says `diff_unread` as a failed read: the
+    brief is not of the PR's change, so it is not stored as whole."""
     repo, payload, notes = _build(
         monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="", paths_section=True
     )
     assert notes == [] and repo.inserted == [] and payload[rb.HELD_BACK]
-    assert payload["sections"]["paths"]["failed"] == ["diff_unread"]
+    paths = payload["sections"]["paths"]
+    assert paths["failed"] == ["diff_unread"] and "diff_unread" in paths["causes"]
+
+
+def test_a_merge_that_changed_no_file_has_no_failed_paths_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, payload, _ = _build(monkeypatch, git_ok=True, changed=[], diff="", paths_section=True)
+    assert len(repo.inserted) == 1 and "failed" not in payload["sections"]["paths"]
 
 
 def test_a_merge_with_its_diff_has_no_failed_paths_read(monkeypatch: pytest.MonkeyPatch) -> None:

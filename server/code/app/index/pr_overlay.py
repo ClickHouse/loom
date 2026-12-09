@@ -66,6 +66,8 @@ NO_GIT_HISTORY = "no_git_history"
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
+# Why a brief of a posted post-image with changed files has no diff
+NO_DIFF_POSTED = "no pr_diff posted"
 # In an open brief's `overlay_note`: the overlay parsed another head than the brief's diff.
 HEAD_MOVED = "head moved"
 
@@ -429,11 +431,12 @@ async def load_pr_overlay(
     path_prefixes: tuple[str, ...] = (),
     diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
-    """The overlay of one PR from the mirror. Never raises: a head the
-    mirror lacks, a PR merged after the indexed head (`history_bound.pull_tips`: the
-    same answer), or a range with no merge-base, returns an overlay whose
-    `reason` says so and whose `ok` is False; a failed head, merge-base or diff read
-    returns one whose `reason` is `error` (`LOAD_FAILED`), noted and not cached. Cached for
+    """The overlay of one PR from the mirror. A head the mirror lacks, a PR merged after
+    the indexed head (`history_bound.pull_tips`: the same answer), or a range with no
+    merge-base, returns an overlay whose `reason` says so and whose `ok` is False; a
+    failed head, merge-base or diff read returns one whose `reason` is `error`
+    (`LOAD_FAILED`), noted and not cached. A failed read of a changed file raises, and
+    the caller answers `error` for it (`edges._pr_overlay`). Cached for
     `code_pr_overlay_cache_ttl_s` under everything the result depends on (`_CACHE`), so
     the brief's impact read parses once, unless it left changed files unreached. The
     branches of one repository share the mirror, so the key carries the namespace the

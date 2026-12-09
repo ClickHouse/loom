@@ -71,6 +71,10 @@ def test_a_value_that_is_no_revision_is_no_read(
     assert asyncio.run(gitrepo.merge_base("/g", "a" * 40, value)) == ""
 
 
+def test_a_grep_timeout_is_a_git_timeout() -> None:
+    assert issubclass(gitrepo.GrepTimedOut, gitrepo.GitTimedOut)
+
+
 def test_a_branch_tip_is_empty_for_a_missing_branch_and_raises_on_a_failed_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -84,8 +88,9 @@ def test_a_branch_tip_is_empty_for_a_missing_branch_and_raises_on_a_failed_read(
 
 
 def _repo(tmp_path) -> tuple[str, dict[str, str]]:
-    """A real repository: two commits on `main` (`mid`, `main`, holding `f`) and an
-    unrelated root (`other`). (its git dir, the commits by name)"""
+    """A real repository: `root`, `mid`, `main` (adding `f`, whose blob is `blob`) on
+    `main`, `side` branching from `mid`, and an unrelated root `other`. (its git dir, the
+    objects by name)"""
     import subprocess
 
     def git(*args: str) -> str:
@@ -95,35 +100,49 @@ def _repo(tmp_path) -> tuple[str, dict[str, str]]:
         cmd = ["git", "-C", str(tmp_path), *args]
         return subprocess.run(cmd, check=True, capture_output=True, text=True, env=env).stdout
 
+    def commit(message: str) -> str:
+        git("commit", "-q", "--allow-empty", "-m", message)
+        return git("rev-parse", "HEAD").strip()
+
     tmp_path.mkdir(parents=True, exist_ok=True)
     git("init", "-q", "-b", "main")
-    git("commit", "-q", "--allow-empty", "-m", "a")
-    shas = {"mid": git("rev-parse", "HEAD").strip()}
+    shas = {"root": commit("a"), "mid": commit("b")}
     (tmp_path / "f").write_text("x\n")
     git("add", "f")
-    git("commit", "-q", "-m", "b")
-    shas["main"] = git("rev-parse", "HEAD").strip()
+    shas["main"] = commit("c")
+    shas["blob"] = git("rev-parse", "HEAD:f").strip()
+    git("checkout", "-q", "-b", "side", shas["mid"])
+    shas["side"] = commit("d")
     git("checkout", "-q", "--orphan", "other")
-    git("rm", "-q", "-r", "--cached", ".")
-    git("commit", "-q", "--allow-empty", "-m", "c")
-    shas["other"] = git("rev-parse", "HEAD").strip()
+    shas["other"] = commit("e")
     return str(tmp_path / ".git"), shas
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
 def test_a_merge_base_git_could_not_read_is_a_failed_read_not_an_absence(tmp_path) -> None:
-    """Unrelated histories exit 1 with nothing on stderr; a commit whose object cannot be
-    read exits 1 too, and says so."""
+    """Unrelated histories exit 1 with nothing on stderr; a walk that meets an ancestor it
+    cannot read exits 1 too, and says so on stderr."""
     gd, shas = _repo(tmp_path)
     assert asyncio.run(gitrepo.merge_base(gd, shas["main"], shas["other"])) == ""
+    assert asyncio.run(gitrepo.merge_base(gd, shas["main"], shas["side"])) == shas["mid"]
     mid = shas["mid"]
     obj = tmp_path / ".git" / "objects" / mid[:2] / mid[2:]
     obj.chmod(0)
     try:
-        with pytest.raises(gitrepo.GitError):
-            asyncio.run(gitrepo.merge_base(gd, shas["main"], mid))
+        with pytest.raises(gitrepo.GitError) as failed:
+            asyncio.run(gitrepo.merge_base(gd, shas["main"], shas["side"]))
+        assert failed.value.returncode == 1 and failed.value.stderr.strip()
     finally:
         obj.chmod(0o444)
+
+
+def test_a_commit_rev_parse_does_not_find_is_absent_whatever_it_prints(tmp_path) -> None:
+    """`rev-parse --verify -q` exits 1 with a message for an object of another type, as
+    it would for one it could not read: exit 1 is absence there, stderr or not."""
+    gd, shas = _repo(tmp_path)
+    assert asyncio.run(gitrepo.holds_commit(gd, shas["main"])) is True
+    assert asyncio.run(gitrepo.holds_commit(gd, "f" * 40)) is False
+    assert asyncio.run(gitrepo.holds_commit(gd, shas["blob"])) is False
 
 
 def test_a_capped_read_git_never_answered_raises(tmp_path, monkeypatch) -> None:
@@ -135,6 +154,8 @@ def test_a_capped_read_git_never_answered_raises(tmp_path, monkeypatch) -> None:
     read = gitrepo.show_file(gd, shas["main"], "f", max_bytes=1 << 20)
     assert asyncio.run(read) == b"x\n"
     assert asyncio.run(gitrepo.show_file(gd, shas["main"], "nope", max_bytes=1 << 20)) is None
+    for relative in ("./f", "../f"):  # git refuses these with no reply: no such file here
+        assert asyncio.run(gitrepo.show_file(gd, shas["main"], relative, max_bytes=1 << 20)) is None
     shim = tmp_path / "bin" / "git"
     shim.parent.mkdir()
     real = shutil.which("git")
@@ -143,5 +164,6 @@ def test_a_capped_read_git_never_answered_raises(tmp_path, monkeypatch) -> None:
     )
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
-    with pytest.raises(gitrepo.GitError):
+    with pytest.raises(gitrepo.GitError) as failed:
         asyncio.run(gitrepo.show_file(gd, shas["main"], "f", max_bytes=1 << 20))
+    assert not isinstance(failed.value, gitrepo.GitTimedOut)  # a failed read, not a limit

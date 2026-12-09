@@ -51,8 +51,8 @@ class PathsTooLong(ArgumentsTooLong):
 
 
 class GitTimedOut(GitError):
-    """A git call that ran past its time limit: a limit the same call meets again, not
-    a failed read."""
+    """A git call that ran past its time limit; whether that is a limit or a failed read
+    is the caller's to say."""
 
 
 class GrepTimedOut(GitTimedOut):
@@ -894,6 +894,8 @@ async def branch_tip(git_dir: str, branch: str) -> str:
 
 
 async def head_sha(git_dir: str, branch: str) -> str:
+    """The tip of `refs/heads/<branch>`; a missing branch raises GitError (`branch_tip`
+    answers '' for it)."""
     return (await _git(git_dir, "rev-parse", f"refs/heads/{branch}")).strip()
 
 
@@ -1323,6 +1325,8 @@ async def _capped_blob(
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
+    if path.startswith(("./", "../")):  # git's relative syntax, refused in a bare mirror
+        return None
     env = auth_env() if env is None else env
     spec = f"{sha}:{path}"
     if "\n" in spec or spec.endswith("\r"):  # --batch reads lines, a CR before LF dropped

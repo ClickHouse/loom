@@ -11,7 +11,12 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import HEAD_MOVED, NO_GIT_MIRROR, note_may_change
+from server.code.app.index.pr_overlay import (
+    HEAD_MOVED,
+    NO_DIFF_POSTED,
+    NO_GIT_MIRROR,
+    note_may_change,
+)
 from server.code.app.index.review_brief import (
     DRIFT_PLACED,
     DRIFTED,
@@ -394,7 +399,8 @@ def _paths_section(
     for r in rows:
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
-    # no diff for changed files: unread, or read empty, and a later build may read one
+    # changed files with no diff (unread, or read empty): a brief not of the PR's change,
+    # never stored as whole
     unread_diff = ["diff_unread"] if inp.changed_paths and not inp.diff else []
     causes = list(unread_diff)
     cut = _cut_paths(diff)
@@ -1798,7 +1804,7 @@ async def build_for_open(
 
         sent = diff is not None
         if sent and changed_paths and not diff:
-            degradations.partial("code.review_brief", "diff_unread", "no pr_diff posted")
+            degradations.partial("code.review_brief", "diff_unread", NO_DIFF_POSTED)
         if not sent and not git_dir:
             diff = ""  # no mirror here to read it from
             if changed_paths:

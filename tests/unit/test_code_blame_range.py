@@ -732,6 +732,8 @@ _BAD = GitError("bad pack", 128)
         ("rev-parse", "a" * 40, _BAD, [_WINDOW_UNREAD], "window_unresolved"),
         # git's own answers: no such commit, unrelated histories
         ("rev-parse", "a" * 40, GitError("", 1), [], "window_unresolved"),
+        # rev-parse prints why for an object of another type too: still no such commit
+        ("rev-parse", "a" * 40, GitError("", 1, "error: expected commit"), [], "window_unresolved"),
         ("merge-base", "", GitError("", 1), [], "window_unresolved"),
         ("blame", "", _BAD, ["git_mirror: blame_unread (GitError)"], "blame_failed"),
     ],

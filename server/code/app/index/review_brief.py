@@ -645,9 +645,10 @@ def section(
     note: str = "",
     failed: list[str] | None = None,
 ) -> dict[str, Any]:
-    """One section. `failed` names the reads of it that raised (`failure_cause`), which are
-    among its `causes` too unless no verdict rests on the read (`code.test_home`,
-    `code.test_gate`); the key rides only when there are any."""
+    """One section. `failed` names the reads of it that raised (`failure_cause`), or whose
+    input a later build may read again (the PR's diff), which are among its `causes` too
+    unless no verdict rests on the read (`code.test_home`, `code.test_gate`); the key rides
+    only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
