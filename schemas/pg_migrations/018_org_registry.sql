@@ -24,8 +24,9 @@ CREATE TABLE IF NOT EXISTS loom.org_registry_state (
     required_at timestamptz NOT NULL
 );
 
--- Each process's last read of the cell state, on this Postgres's clock, and the org
--- change_seq it had applied before that read: the acknowledgement a fence waits on.
+-- Each process's last acknowledged cell-state read, on this Postgres's clock, and the org
+-- change_seq it has applied: the acknowledgement a fence waits on. A process writes its
+-- row before its first read, at change_seq 0.
 CREATE TABLE IF NOT EXISTS loom.cell_readers (
     participant text COLLATE "C" PRIMARY KEY,
     read_at timestamptz NOT NULL,

@@ -1,9 +1,9 @@
 """The org registry a cell's processes hold (server/core/org_registry.py): the load and
-its cursor, the delta inside the cell-state read and the acknowledgement after it, reads
-run one at a time, the early read, the gate's answers in `tenancy.ensure_held`, the router's placement
-read, the CLI's point read, `loom cell place` under the required registry, the
-acknowledgement sweep, and the marker migration (docs/architecture/cells.md, "The org
-registry")."""
+its cursor, the enrollment before the first read, the delta inside the cell-state read
+and the acknowledgement after it, reads run one at a time, the early read, the gate's
+answers in `tenancy.ensure_held`, the router's placement read, the CLI's point read,
+`loom cell place` under the required registry, the acknowledgement sweep, and the marker
+migration (docs/architecture/cells.md, "The org registry")."""
 
 from __future__ import annotations
 
@@ -56,7 +56,9 @@ class _Orgs:
         self.seq = 0
         self.required = False
         self.acks: list[tuple[str, int]] = []
+        self.readers: dict[str, int] = {}  # loom.cell_readers: participant -> orgs_seq
         self.statements: list[str] = []  # every execute, in order
+        self.transactions: list[list[str]] = []  # the executes of each transaction
         self.held: set[str] = set()  # loom.tenancy
         self.cell_reads = 0
         # Run after the max read and after each load page: a write landing between them.
@@ -98,10 +100,16 @@ class _Orgs:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.statements.append(sql)
+        if self.transactions:
+            self.transactions[-1].append(sql)
         if sql in ("RESET ALL", org_registry.LOCAL_COMMIT):
             return "SET"
+        if sql == org_registry._ENROLL:
+            self.readers[args[0]] = 0
+            return "INSERT 0 1"
         assert sql == org_registry._ACK
         self.acks.append((args[0], args[1]))
+        self.readers[args[0]] = args[1]
         return "INSERT 0 1"
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
@@ -133,6 +141,7 @@ def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
 
     @contextlib.asynccontextmanager
     async def _transaction() -> AsyncIterator[_Orgs]:
+        fake.transactions.append([])
         yield fake
 
     monkeypatch.setattr(pg, "transaction", _transaction)
@@ -224,19 +233,67 @@ async def test_the_cell_state_read_writes_nothing_and_the_ack_commits_locally(
     orgs: _Orgs,
 ) -> None:
     """The read's transaction only reads. The acknowledgement is a transaction of its own,
-    committed after the local flush, so a stalled synchronous standby cannot hold it."""
+    committed after the local flush, so a stalled synchronous standby cannot hold it. The
+    enrollment before the first read commits as every write does."""
     assert await cell.refresh()
-    assert orgs.statements == ["RESET ALL", org_registry.LOCAL_COMMIT, org_registry._ACK]
+    assert await cell.refresh()
+    ack = [org_registry.LOCAL_COMMIT, org_registry._ACK]
+    enroll = [org_registry._ENROLL]
+    assert orgs.transactions == [enroll, ["RESET ALL"], ack, ["RESET ALL"], ack]
 
 
 @pytest.mark.asyncio
-async def test_a_failed_acknowledgement_keeps_the_read(
+async def test_a_fence_that_reads_during_the_first_read_waits_for_its_process(
+    orgs: _Orgs,
+) -> None:
+    """A writer commits seq S while a new process's first read is between its delta and its
+    acknowledgement, and its fence then reads `loom.cell_readers`. Fails when the process
+    has no row until it acknowledges: the fence would not wait for it, and the process
+    would serve the org's old state until its next read."""
+    orgs.write("acme", "active")
+    orgs.paused = asyncio.Event()
+    first_read = asyncio.create_task(cell.refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    orgs.write("acme", "suspended")  # seq S = 2, after the read's delta
+    fence_reads = dict(orgs.readers)
+    assert len(fence_reads) == 1 and min(fence_reads.values()) < orgs.seq  # the fence waits
+    orgs.paused.set()
+    assert await first_read
+    assert orgs.seqs_acknowledged() == [1]  # the read did not see S: still waited for
+    orgs.paused = None
+    assert await cell.refresh()
+    assert list(orgs.readers.values()) == [orgs.seq]
+    assert await _state("acme") == "suspended"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_enrollment_fails_the_first_read(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process a fence cannot see never reads: it stays gated and enrolls again."""
+
+    async def _refused(sql: str, *_a: Any) -> str:
+        if sql == org_registry._ENROLL:
+            raise RuntimeError("cannot execute INSERT in a read-only transaction")
+        return "SET"
+
+    monkeypatch.setattr(orgs, "execute", _refused)
+    assert not await cell.refresh()
+    assert orgs.cell_reads == 0 and not org_registry._loaded
+
+
+@pytest.mark.asyncio
+async def test_a_failed_acknowledgement_fails_the_read(
     orgs: _Orgs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A cell Postgres that answers reads but refuses writes: the process applies the
-    fresh map and keeps serving, and only a fence waits."""
+    fresh map but keeps the last view, so its gate closes at the stale bound counted from
+    the last read a fence can see. Fails when the read stands: the gate would stay open
+    while the fence's window passes this process's last acknowledgement."""
     orgs.write("acme", "active")
     assert await cell.refresh()
+    acknowledged = cell._view
 
     async def _read_only(sql: str, *_a: Any) -> str:
         if sql == org_registry._ACK:
@@ -245,8 +302,8 @@ async def test_a_failed_acknowledgement_keeps_the_read(
 
     monkeypatch.setattr(orgs, "execute", _read_only)
     orgs.write("acme", "suspended")
-    assert await cell.refresh()
-    assert not cell._view.error
+    assert not await cell.refresh()
+    assert cell._view.read_at == acknowledged.read_at and cell._view.error
     assert await _state("acme") == "suspended"
     assert "acknowledgement not written" in caplog.text
 
@@ -407,6 +464,7 @@ def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> 
     orgs.held = {"acme", "off", "home", "gone"}
     monkeypatch.setattr(tenancy, "_held", set())
     monkeypatch.setattr(tenancy, "_elsewhere", {})
+    monkeypatch.setattr(tenancy, "_absent", {})
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(return_value=("eu-1", "dep-a")))
     monkeypatch.setattr(pg, "execute", AsyncMock(return_value="INSERT 0 1"))
     monkeypatch.setattr(cell, "_deployment_id", "dep-a")
@@ -451,6 +509,24 @@ async def test_an_org_created_inside_the_early_read_window_serves(held_cell: _Or
         await tenancy.ensure_held("gone", _auth("gone"))  # one early read, then 404
     held_cell.write("fresh", "active")
     await tenancy.ensure_held("fresh", _auth("fresh"))
+    assert held_cell.cell_reads == 3
+
+
+@pytest.mark.asyncio
+async def test_an_org_an_early_read_found_absent_costs_one_read_a_window(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every call naming a deleted org waits for an early read of its own."""
+    held_cell.required = True
+    held_cell.write("gone", "deleted")
+    assert await cell.refresh()
+    for _ in range(3):
+        with pytest.raises(OrgNotFoundError):
+            await tenancy.ensure_held("gone", _auth("gone"))
+    assert held_cell.cell_reads == 2  # the first, and one early read
+    tenancy._absent["gone"] -= settings.tenancy_mode_cache_s  # the window has passed
+    with pytest.raises(OrgNotFoundError):
+        await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 3
 
 
@@ -658,6 +734,7 @@ async def test_a_cli_declaring_an_org_the_registry_refuses_is_refused_and_places
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(tenancy, "_held", set())
     monkeypatch.setattr(tenancy, "_elsewhere", {})
+    monkeypatch.setattr(tenancy, "_absent", {})
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(side_effect=AssertionError("placed")))
     monkeypatch.setattr(org_registry, "_read_row", AsyncMock(return_value=answer))
     reads: list[str] = []

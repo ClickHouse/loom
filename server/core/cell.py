@@ -564,38 +564,45 @@ async def read_state_if_present(conn: Any) -> tuple[str, str]:
 async def refresh() -> bool:
     """Read the state rows and the session's marker (`_read_state`), one read at a time, so
     an early read (`read_again`) never lands before an older one; in a process that holds
-    the org registry, apply its delta and then acknowledge it. A failed read, or rows that
-    do not decode, keeps the last view and the map and is retried on schedule."""
+    the org registry, apply what its read found and then acknowledge it. A failed read, or
+    rows that do not decode, keeps the last view and the map and is retried on schedule. A
+    failed acknowledgement keeps the last view too, so the gate's stale bound runs from
+    the last read a fence can see."""
     async with _reading:
-        return await _refresh_held()
+        return await _read_and_apply()
 
 
-async def _refresh_held() -> bool:
+async def _read_and_apply() -> bool:
     """`refresh`'s read, for a caller that holds `_reading`."""
     global _view
     try:
-        row, delta = await _read_state()
-        _view = _decoded(row)
+        row, found = await _read_state()
+        view = _decoded(row)
     except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
         # The reason reaches callers in a 503: only what a caller may see.
         _view = dataclasses.replace(_view, error=caller_text(e))
         log.warning("cell state: read failed, keeping the last rows: %s", e)
         return False
-    if delta is not None:
-        org_registry.apply(delta)
-        await org_registry.acknowledge()
+    if found is not None:
+        org_registry.apply(found)
+        if not await org_registry.acknowledge():
+            _view = dataclasses.replace(_view, error="the org registry read is not acknowledged")
+            return False
+    _view = view
     return True
 
 
-async def _read_state() -> tuple[Any, org_registry.Delta | None]:
-    """`READ`'s row, and the org registry's delta in a process that holds the registry. On
-    a cell the row is read after RESET ALL in the same transaction, so the marker read is
-    the startup value of the server connection the read ran on; with LOOM_CELL unset it is
-    a plain read, where no marker is sent and `marked` reads false. Nothing is written."""
+async def _read_state() -> tuple[Any, org_registry.RegistryRead | None]:
+    """`READ`'s row, and what the org registry read found in a process that holds the
+    registry, enrolled before its first read. On a cell the row is read after RESET ALL in
+    the same transaction, so the marker read is the startup value of the server connection
+    the read ran on; with LOOM_CELL unset it is a plain read, where no marker is sent and
+    `marked` reads false. The read writes nothing."""
     if not settings.cell:
         return await pg.fetchrow(READ), None
     if not org_registry.holds():
         return await pg.fetchrow_reset(READ), None
+    await org_registry.enroll()
     async with pg.transaction() as conn:
         await conn.execute("RESET ALL")
         return await conn.fetchrow(READ), await org_registry.read(conn)
@@ -621,7 +628,7 @@ async def _read_early() -> bool:
         # The read starts now: every caller until here shares it, a later one waits for
         # the next.
         _early, _early_at = None, _now()
-        return await _refresh_held()
+        return await _read_and_apply()
 
 
 def _early_done(task: asyncio.Task[bool]) -> None:

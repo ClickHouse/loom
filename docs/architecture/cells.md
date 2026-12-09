@@ -1316,17 +1316,22 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   failed read keeps the map, and the cell gate's stale bound applies to it as to the state
   rows. A writer must take each `change_seq` from one sequence under one lock held to
   commit, so a reader that has seen seq N has seen every commit below N.
-- **Acknowledgement.** The cell-state read writes nothing. Once its delta is applied, the
-  process upserts its `loom.cell_readers` row in a transaction of its own: `read_at` on the
-  cell Postgres's clock and `orgs_seq`, the seq it has just applied. The participant is the
-  process identity, so a server process and its workers child are two. It commits with
-  `synchronous_commit = local`, so a stalled standby never holds it, and a failover can
-  lose the last one. A failed acknowledgement is logged and the read stands: the process
-  holds the fresh map. What bounds a stale map is the cell gate's stale bound, so a
-  writer's fence waits, for each participant, for an acknowledgement at or past its seq, or
-  for the participant's last `read_at` to be older than a window that covers
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` plus one `LOOM_TENANCY_MODE_CACHE_S`. The
-  heartbeat leader deletes rows not read for a day, in a task apart from its beat.
+- **Acknowledgement.** The cell-state read writes nothing. Before its first read a process
+  writes its `loom.cell_readers` row at `orgs_seq` 0 and commits it, and a failed write
+  fails the read, so the process stays gated. A fence that reads the table after its write
+  committed either finds the process, or missed a row that committed later, and the
+  process's first read then starts after the write. Once each read's delta is applied, the
+  process upserts its row in a transaction of its own: `read_at` on the cell Postgres's
+  clock and `orgs_seq`, the seq it has just applied. The participant is the process
+  identity, so a server process and its workers child are two. An acknowledgement commits
+  with `synchronous_commit = local`, so a stalled standby never holds it, and a failover can
+  lose the last one, leaving the older row. A failed acknowledgement fails the read: the
+  process keeps the fresh map but not the read's time, so its gate closes at the stale bound
+  counted from its last acknowledged read. A writer's fence therefore waits, for each
+  participant, for an acknowledgement at or past its seq, or for the participant's last
+  `read_at` to be older than a window that covers `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+  plus one `LOOM_TENANCY_MODE_CACHE_S`. The heartbeat leader deletes rows not read for a
+  day, in a task apart from its beat.
 - **The gate.** `tenancy.ensure_held` asks the registry about the org every verified call
   acts in, held orgs included. A row in any state but `active` answers 403 `ORG_SUSPENDED`,
   so a state a later build adds is refused here. A cross-org caller (a platform admin, a `*`
@@ -1344,15 +1349,17 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   remembers the placement; placed here or nowhere, 404. Requests for one org share one read.
   Before a 404 the process reads the cell state once more, shared by the calls waiting and
   at most once a second, waiting for the next permitted read rather than answering from the
-  map, so an org created a moment ago serves; a read that fails answers 503.
+  map, so an org created a moment ago serves; a read that fails answers 503. An org that
+  read finds with no row, a deleted one included, answers 404 with no early read for one
+  `LOOM_TENANCY_MODE_CACHE_S`, so a deleted org's callers cost one read a window; the map
+  keeps no tombstones, as they only grow.
 - **Required is a Postgres fact.** `required_at` is set once and never cleared. A CLI's org
   declaration (`check_orgs`) and an instance import reach `ensure_held` and are refused for
   an org with no row, and `loom cell place` refuses every org while it is set.
 - **Calls, not workers.** The registry refuses calls and the paths above. Background workers
   ask it only through a crawl's authority check, so a crawl source's sync is refused for a
   suspended org. Other work already queued for one (extraction, curation, profile
-  consolidation, webhook deliveries, syncs of other sources) keeps running. A check before
-  each worker claim comes with org offboarding, behind a marker migration of its own.
+  consolidation, webhook deliveries, syncs of other sources) keeps running.
 
 A build ships the gate one release before anything writes `loom.orgs`: its ClickHouse
 migration `162_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, and a writer

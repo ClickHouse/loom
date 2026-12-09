@@ -2,9 +2,9 @@
 the load reads live rows only and starts its cursor below a write that lands between
 pages; one `cell.refresh` through the pool reads the delta in the transaction of its
 cell-state read, which writes nothing, then acknowledges on the database's clock in a
-transaction of its own, and a database that refuses writes keeps the read; the sweep drops
-rows not read for a day; and the point read a CLI makes, a deleted row read
-as none. Each test runs in a database of its own (`_pg_database`)."""
+transaction of its own, and a database that refuses writes fails the read once its map is
+applied; the sweep drops rows not read for a day; and the point read a CLI makes, a
+deleted row read as none. Each test runs in a database of its own (`_pg_database`)."""
 
 from __future__ import annotations
 
@@ -130,17 +130,22 @@ async def test_a_refresh_reads_the_delta_writing_nothing_then_acknowledges(
     assert row["read_at"] > read_in[0]["now"]
 
 
-async def test_a_database_that_refuses_writes_keeps_the_read(writer: Any) -> None:
-    """Fails when the acknowledgement rides the read: every read would fail, and the cell
-    would refuse every org once the stale bound passed."""
+async def test_a_database_that_refuses_writes_applies_the_map_but_keeps_the_view(
+    writer: Any,
+) -> None:
+    """The read lands and its map is applied, but the acknowledgement is refused, so the
+    process keeps the last read a fence can see: its gate closes at the stale bound from
+    there, before a fence's window passes the row."""
     await writer.execute(_WRITE, "a", "active")
     assert await cell.refresh()
+    acknowledged = cell._view
     database = await writer.fetchval("SELECT current_database()")
     await writer.execute(f'ALTER DATABASE "{database}" SET default_transaction_read_only = on')
     await pg.close_pool()  # new sessions start read-only
     await writer.execute(_WRITE, "a", "suspended")
-    assert await cell.refresh()
+    assert not await cell.refresh()
     assert await _state("a") == "suspended"
+    assert cell._view.read_at == acknowledged.read_at
     assert await writer.fetchval("SELECT orgs_seq FROM loom.cell_readers") == 1
 
 

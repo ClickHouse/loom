@@ -73,6 +73,11 @@ _elsewhere: dict[str, str] = {}
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
 _not_held: dict[str, float] = {}
+# Orgs an early read found with no row in the required registry, and when (monotonic):
+# for LOOM_TENANCY_MODE_CACHE_S a call naming one answers 404 with no early read, so the
+# callers of a deleted org cost one read a window, not one each. The map, refreshed as
+# often, still serves an org created since. Tombstones stay out of the map: they only grow.
+_absent: dict[str, float] = {}
 # The placement call, and the placement read, running in this process for each org:
 # requests arriving together for one org share one router call.
 _placing: dict[str, asyncio.Task[tuple[str, str]]] = {}
@@ -104,8 +109,7 @@ async def is_held(org: str, *, unread_raises: bool = False) -> bool:
         return True
     if org in _elsewhere:
         return False
-    read_at = _not_held.get(org)
-    if read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s:
+    if _read_lately(_not_held, org):
         return False
     from server.core import pg
 
@@ -120,11 +124,23 @@ async def is_held(org: str, *, unread_raises: bool = False) -> bool:
         _held.add(org)
         _not_held.pop(org, None)
     else:
-        _not_held.pop(org, None)  # re-read: it goes to the back, by its last read
-        if len(_not_held) >= _ORG_CACHE_MAX:
-            _not_held.pop(next(iter(_not_held)))
-        _not_held[org] = time.monotonic()
+        _note_read(_not_held, org)
     return held
+
+
+def _read_lately(reads: dict[str, float], org: str) -> bool:
+    """Whether `reads` noted `org` within the last LOOM_TENANCY_MODE_CACHE_S."""
+    read_at = reads.get(org)
+    return read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s
+
+
+def _note_read(reads: dict[str, float], org: str) -> None:
+    """Note `org` as read now; a re-read goes to the back, and past the bound the oldest
+    is forgotten."""
+    reads.pop(org, None)
+    if len(reads) >= _ORG_CACHE_MAX:
+        reads.pop(next(iter(reads)))
+    reads[org] = time.monotonic()
 
 
 async def check_registry(org: str) -> None:
@@ -275,16 +291,18 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
 async def _require_active(org: str, found: org_registry.RegistryAnswer) -> None:
     """Refuse an org the registry does not admit: 403 for a row that is not active, 404 for
     no row in the required registry. Before a 404, a process that holds the map reads the
-    cell state once more (`cell.read_again`), so an org created a moment ago serves; a row
-    found then is judged by its state, and a read that fails answers 503, as the map
-    cannot tell."""
-    if found.missing and org_registry.holds():
+    cell state once more (`cell.read_again`), unless such a read found no row for the org
+    within the window (`_absent`), so an org created a moment ago serves; a row found then
+    is judged by its state, and a read that fails answers 503, as the map cannot tell."""
+    if found.missing and org_registry.holds() and not _read_lately(_absent, org):
         if not await cell.read_again():
             raise BackendUnavailableError(
                 f"this cell could not read its org registry for org {org!r}",
                 operation="org_registry",
             )
         found = await org_registry.lookup(org)
+        if found.missing:
+            _note_read(_absent, org)
     if found.suspended:
         raise OrgSuspendedError(org, str(found.state))
     if found.missing:

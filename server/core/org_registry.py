@@ -2,13 +2,14 @@
 registry").
 
 On a cell (LOOM_CELL set), every server process and the workers child hold the live rows
-of `loom.orgs` in memory. `cell.refresh` reads the registry in its cell-state transaction
-(`read`), which writes nothing: the first read loads the map, and each read returns the
-rows whose `change_seq` passed the cursor. `apply` installs what the read found once its
-transaction commits, and `acknowledge` then records, in `loom.cell_readers`, when this
-process read and which `change_seq` it has applied (the acknowledgement a writer's fence
-waits on). A CLI holds no map and reads the one row it needs, a deleted row reading as
-none, as in the map.
+of `loom.orgs` in memory. Before its first cell-state read a process writes its
+`loom.cell_readers` row (`enroll`), so a writer's fence can see it. `cell.refresh` reads
+the registry in its cell-state transaction (`read`), which writes nothing: the first read
+loads the map, and each read returns the rows whose `change_seq` passed the cursor.
+`apply` installs what the read found once its transaction commits, and `acknowledge` then
+records when this process read and which `change_seq` it has applied (the
+acknowledgement a writer's fence waits on). A CLI holds no map and reads the one row it
+needs, a deleted row reading as none, as in the map.
 
 `lookup` answers what the registry says about one org, and `server.auth.tenancy` turns
 the answer into a refusal: a row that is not `active` (a state this build does not know
@@ -37,9 +38,7 @@ log = logging.getLogger(__name__)
 GATE_MIGRATION = 162
 
 PAGE = 5_000  # not a setting: rows per load page and per delta page
-# How long a stopped process's acknowledgement row is kept: far past any fence's window,
-# which covers the cell-state read's stale bound plus one refresh (about 11 minutes).
-READER_ROW_DAYS = 1  # not a setting: a day is far past that window
+READER_ROW_DAYS = 1  # not a setting: far past a fence's window (the stale bound plus one refresh)
 SWEEP_EVERY_S = 600.0  # not a setting: the rows it deletes are a day old
 
 _MAX_SEQ = "SELECT coalesce(max(change_seq), 0) FROM loom.orgs"
@@ -56,6 +55,10 @@ _ACK = (
     "ON CONFLICT (participant) DO UPDATE SET read_at = excluded.read_at, "
     "orgs_seq = excluded.orgs_seq"
 )
+_ENROLL = (
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq) VALUES ($1, now(), 0) "
+    "ON CONFLICT (participant) DO UPDATE SET read_at = excluded.read_at, orgs_seq = 0"
+)
 _ROW = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state) AS required, "
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
@@ -64,13 +67,14 @@ _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
 # The acknowledgement and the sweep commit after the local flush only, so a stalled
-# synchronous standby holds neither. An acknowledgement a failover loses only makes a
-# fence wait longer.
+# synchronous standby holds neither. An acknowledgement a failover loses leaves the
+# process's older row, which only makes a fence wait longer. The row `enroll` writes
+# commits as every write does: a fence that lost it would not wait for the process.
 LOCAL_COMMIT = "SET LOCAL synchronous_commit = local"
 
 
 @dataclasses.dataclass(frozen=True)
-class Delta:
+class RegistryRead:
     """What one cell-state read found in the registry."""
 
     loaded: dict[str, str] | None  # the first read's map of live orgs; None after it
@@ -142,7 +146,7 @@ async def _load(conn: Any) -> tuple[dict[str, str], int]:
     return orgs, cursor
 
 
-async def read(conn: Any) -> Delta:
+async def read(conn: Any) -> RegistryRead:
     """The registry's part of a cell-state read, on its transaction: the load on the
     first read, then the rows past the cursor."""
     loaded, cursor = (None, _cursor) if _loaded else await _load(conn)
@@ -154,36 +158,51 @@ async def read(conn: Any) -> Delta:
         if len(page) < PAGE:
             break
         after = page[-1]["change_seq"]
-    return Delta(loaded, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
+    return RegistryRead(loaded, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
 
 
-def apply(delta: Delta) -> None:
+def apply(found: RegistryRead) -> None:
     """Install what a read found once its transaction committed; `cell.refresh` runs one
     read at a time. A deleted row leaves the map."""
     global _orgs, _cursor, _required, _loaded
-    if delta.loaded is not None:
-        _orgs, _cursor, _loaded = delta.loaded, delta.cursor, True
+    if found.loaded is not None:
+        _orgs, _cursor, _loaded = found.loaded, found.cursor, True
         log.info("org registry: %d live orgs loaded at change_seq %d", len(_orgs), _cursor)
-    for r in delta.rows:
+    for r in found.rows:
         if r["state"] == "deleted":
             _orgs.pop(r["org"], None)
         else:
             _orgs[r["org"]] = r["state"]
         _cursor = int(r["change_seq"])
-    _required = delta.required
+    _required = found.required
 
 
-async def acknowledge() -> None:
+async def enroll() -> None:
+    """Before the first cell-state read, write this process's `loom.cell_readers` row at
+    seq 0 and commit it. A fence that reads the table after its write committed then
+    either finds this process and waits for its acknowledgement, or missed the row because
+    it committed later, and the read then starts after the write. Raises when the row is
+    not written, failing the read: the process stays gated."""
+    if _loaded:
+        return
+    async with pg.transaction() as conn:
+        await conn.execute(_ENROLL, str(process_identity()))
+
+
+async def acknowledge() -> bool:
     """Record that this process read the cell state just now and has applied the registry
-    up to its cursor, in a transaction of its own after `apply`. A failure is logged and
-    the read stands: the process holds the fresh map, and a fence waits for the next
-    acknowledgement or for this process's last one to age out of its window."""
+    up to its cursor, in a transaction of its own after `apply`, and return whether it was
+    written. On a failure the process keeps the fresh map, but `cell.refresh` keeps the
+    last view, so the gate closes at the stale bound before a fence's window passes this
+    process's last acknowledgement."""
     try:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
             await conn.execute(_ACK, str(process_identity()), _cursor)
-    except Exception as e:  # noqa: BLE001 — a missed acknowledgement only makes a fence wait
+    except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)
+        return False
+    return True
 
 
 async def lookup(org: str) -> RegistryAnswer:
