@@ -416,6 +416,50 @@ async def test_a_set_read_by_an_earlier_proof_replaces_a_later_absence(
     assert world.counts["head"] == 2 and not world.leases
 
 
+async def test_a_later_absence_never_replaces_a_set_an_earlier_proof_read(
+    monkeypatch, kept_clock, mirror_latch_world
+):
+    """Fails when a later proof that read the latch absent, deciding after an earlier
+    proof read it set, replaces that set inside its window: the process would admit on
+    an absence it has seen overturned."""
+    world = mirror_latch_world
+    query_one, execute = world.query_one, world.execute
+    head_held, head_released = asyncio.Event(), asyncio.Event()
+    release_held, release_released = asyncio.Event(), asyncio.Event()
+
+    async def held_head(sql, params=None):
+        # The first proof stops before its head read.
+        if sql == mirror_latch._HEAD and not head_held.is_set():
+            head_held.set()
+            await head_released.wait()
+        return await query_one(sql, params)
+
+    async def held_release(sql, params=None):
+        # The second proof stops before its release, after its ordered read found the
+        # latch absent.
+        if sql.startswith("ALTER TABLE loom._migration_lock DELETE") and not release_held.is_set():
+            release_held.set()
+            await release_released.wait()
+        await execute(sql, params)
+
+    monkeypatch.setattr(world, "query_one", held_head)
+    monkeypatch.setattr(world, "execute", held_release)
+    first = asyncio.create_task(mirror_latch.enabled())
+    await head_held.wait()
+    kept_clock.advance(0.5)
+    second = asyncio.create_task(mirror_latch.enabled())
+    await release_held.wait()
+    # Another process sets the latch; the first proof's head reads it.
+    world.enabled = True
+    head_released.set()
+    assert await first
+    release_released.set()
+    assert not await second
+    assert world.kept_answers == {"enabled": (1000, "set")}
+    assert await mirror_latch.enabled()
+    assert world.counts["head"] == 2 and not world.leases
+
+
 async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_beat(
     monkeypatch, kept_clock, mirror_latch_world
 ):

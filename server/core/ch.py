@@ -22,7 +22,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
@@ -205,7 +205,7 @@ class KeptAnswer(NamedTuple):
     """A decided latch answer and the arrival its window counts from."""
 
     arrival: float
-    answer: str
+    answer: Literal["absent", "set"]
 
 
 class CoordinationSessionLost(RuntimeError):
