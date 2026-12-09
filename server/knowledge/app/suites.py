@@ -288,13 +288,10 @@ async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, 
             if await gate.admits(namespace, Role.VIEWER)
         }
         pairs = {pair for pair in pairs if pair[0] in readable}
-    runs: set[tuple[str, str]] = set()
-    reports: dict[str, list[str]] = {}
-    for namespace, stored in sorted(pairs):
-        if stored.startswith(suites.REPORT_PREFIX):
-            reports.setdefault(namespace, []).append(stored.removeprefix(suites.REPORT_PREFIX))
-        else:
-            runs.add((namespace, stored))
+    runs = {pair for pair in pairs if not pair[1].startswith(suites.REPORT_PREFIX)}
+    reports = {
+        (namespace, stored.removeprefix(suites.REPORT_PREFIX)) for namespace, stored in pairs - runs
+    }
     served = set(await existing_run_ids(org, runs))
     if reports:
         found = await readable_by_caller(org, reports)

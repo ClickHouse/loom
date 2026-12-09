@@ -394,7 +394,7 @@ def test_an_origin_the_caller_cannot_read_is_left_out(
 REPORT, OTHER_REPORT = "0123456789abcdef0123456789abcdef", "f" * 32
 LEAD = "lead@example.com"
 # The statement itself: the `reports` fixture replaces it on the module the read uses.
-_LATEST_MANY = reports_app.reports_store.latest_many
+_REPORTERS = reports_app.reports_store.reporters
 
 
 def _report(namespace: str, report_id: str = REPORT) -> dict[str, str]:
@@ -425,16 +425,12 @@ class _Reports:
         self.person: str | Exception = LEAD
         self.ungranted: set[str] = set()
         self.administers: set[str] = set()
-        self.reads: list[tuple[str, list[str]]] = []
+        self.reads: list[list[tuple[str, str]]] = []
         self.admin_asks: list[str] = []
 
-    async def latest_many(self, org: str, namespace: str, ids: list[str], **_: Any) -> Any:
-        self.reads.append((namespace, list(ids)))
-        return [
-            {"report_id": i, "reporter": self.rows[namespace, i]}
-            for i in ids
-            if (namespace, i) in self.rows
-        ]
+    async def reporters(self, org: str, pairs: list[tuple[str, str]], **_: Any) -> Any:
+        self.reads.append(list(pairs))
+        return {pair: self.rows[pair] for pair in pairs if pair in self.rows}
 
     async def who(self, org: str) -> str:
         if isinstance(self.person, Exception):
@@ -459,7 +455,7 @@ def reports(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> _Reports:
             return namespace not in held.ungranted
 
     monkeypatch.setattr(suites_app, "CachedGate", _Gate)
-    monkeypatch.setattr(reports_app.reports_store, "latest_many", held.latest_many)
+    monkeypatch.setattr(reports_app.reports_store, "reporters", held.reporters)
     monkeypatch.setattr(reports_app.record_writes, "person", held.who)
     monkeypatch.setattr(reports_app.record_writes, "maintainer", held.maintainer)
     return held
@@ -573,16 +569,16 @@ def test_a_report_pair_is_never_asked_of_the_run_ledger(
         "refund-window": [_as_report("team"), {**run, "report_id": ""}],
     }
     assert asked == [{("team", "run-1")}] * 2
-    assert reports.reads == [("team", [REPORT])] * 2
+    assert reports.reads == [[("team", REPORT)]] * 2
 
 
-def test_report_origins_are_read_in_one_statement_a_namespace(
+def test_report_origins_are_read_in_one_statement(
     stored: _Suites, reports: _Reports, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the read asks once a case or once a report, or reads a namespace the
-    caller holds no grant on."""
+    """Fails when the read asks once a case, once a report or once a namespace, or reads
+    a namespace the caller holds no grant on."""
     ch = RecordingCH().on("FROM loom.knowledge_reports", []).install(monkeypatch)
-    monkeypatch.setattr(reports_app.reports_store, "latest_many", _LATEST_MANY)
+    monkeypatch.setattr(reports_app.reports_store, "reporters", _REPORTERS)
     ids = [f"{n:032x}" for n in range(12)]
     cases = [
         _case("a", origin=[_report("team", i) for i in ids[:8]]),
@@ -594,21 +590,24 @@ def test_report_origins_are_read_in_one_statement_a_namespace(
     _publish(0, cases)
     reports.ungranted = {"closed"}
     out = _get()
-    statements = ch.statements("loom.knowledge_reports")
-    assert [s.params for s in statements] == [
-        {"org": "o", "ns": "desk", "ids": [ids[0]]},
-        {"org": "o", "ns": "team", "ids": ids},
-    ]
-    for statement in statements:
-        sql = " ".join(statement.sql.split())
-        assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
-        assert "AND report_id IN {ids:Array(String)}" in sql
-    # no report exists: every case loads with its run entries only
+    [statement] = ch.statements("loom.knowledge_reports")
+    assert statement.params == {
+        "org": "o",
+        "pairs": [("desk", ids[0]), *(("team", i) for i in ids)],
+    }
+    sql = " ".join(statement.sql.split())
+    # the columns the read rule needs, and none of a report's words
+    assert sql.startswith("SELECT namespace, report_id, reporter FROM loom.knowledge_reports FINAL")
+    assert "WHERE org = {org:String}" in sql
+    assert "AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" in sql
+    assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+    # no report exists: every case loads with its run entries only, and no grant is read
     assert _origins(out) == {
         "a": [],
         "b": [],
         "c": [{"namespace": "x", "run_id": "r", "report_id": ""}],
     }
+    assert reports.admin_asks == []
     # a caller with no grant on any origin namespace reads no report
     ch.calls.clear()
     reports.ungranted = {"closed", "team", "desk"}
@@ -646,6 +645,37 @@ def test_an_unresolved_person_is_served_only_as_a_maintainer(
     assert _origins(_get()) == {"refund-window": []}
 
 
+def test_the_admin_grant_is_asked_once_for_a_namespace_that_holds_another_person_report(
+    stored: _Suites, reports: _Reports
+) -> None:
+    """Fails when the grant is read once a report, or for a namespace whose reports are
+    all the caller's or do not exist."""
+    mine = "a" * 32
+    reports.rows = {
+        ("team", REPORT): LEAD,
+        ("desk", REPORT): "other@example.com",
+        ("desk", OTHER_REPORT): "third@example.com",
+        ("desk", mine): LEAD,
+    }
+    origin = [
+        _report("team"),
+        _report("team", OTHER_REPORT),
+        _report("gone"),
+        *(_report("desk", i) for i in (REPORT, OTHER_REPORT, mine)),
+    ]
+    _publish(0, [_case(origin=origin)])
+    assert _origins(_get()) == {"refund-window": [_as_report("desk", mine), _as_report("team")]}
+    assert reports.admin_asks == ["desk"]
+    reports.administers = {"desk"}
+    assert _origins(_get()) == {
+        "refund-window": [
+            *(_as_report("desk", i) for i in (REPORT, mine, OTHER_REPORT)),
+            _as_report("team"),
+        ]
+    }
+    assert reports.admin_asks == ["desk"] * 2 and len(reports.reads) == 2
+
+
 def test_a_stored_entry_as_an_older_build_republished_it_is_served_as_a_report(
     stored: _Suites, reports: _Reports
 ) -> None:
@@ -676,7 +706,7 @@ def test_a_stored_entry_as_an_older_build_republished_it_is_served_as_a_report(
             {"namespace": "team", "run_id": "run-1", "report_id": ""},
         ],
     }
-    assert reports.reads == [("team", [REPORT, "nightly"])]
+    assert reports.reads == [[("team", REPORT), ("team", "nightly")]]
     again = _publish(2, [c.model_dump() for c in out.cases])
     assert (again.written, again.conflict, again.revision) == (False, False, 2)
     assert len(stored.rows) == 1

@@ -94,6 +94,23 @@ async def latest_many(
     return [dict(r) for r in rows]
 
 
+async def reporters(
+    org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """The reporter of each `(namespace, report_id)` pair that exists, read with
+    sequential consistency: one statement for a record that names reports of several
+    namespaces."""
+    if not pairs:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, report_id, reporter FROM {TABLE} FINAL"
+        " WHERE org = {org:String}"
+        " AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" + _SEQUENTIAL,
+        params={"org": org, "pairs": pairs},
+    )
+    return {(str(r["namespace"]), str(r["report_id"])): str(r["reporter"]) for r in rows}
+
+
 async def list_reports(
     org: str,
     namespace: str,

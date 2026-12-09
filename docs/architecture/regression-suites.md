@@ -196,10 +196,9 @@ case's origin before it answers, in this order:
 3. A report entry is served when `knowledge.reports.get` would answer the caller for
    that report: the caller filed it, or administers the report's namespace. The
    caller's person is resolved once, and the reports are read in one statement over
-   `loom.knowledge_reports` for each namespace that holds a report entry and passed
-   step 1: at most 16 for the cases of a revision, and at most 8 more for each pending
-   draft, which a read of the current revision serves. A caller whose person the
-   directory cannot name matches no reporter and is served as an administrator only.
+   `loom.knowledge_reports` for all the report entries that passed step 1. A caller
+   whose person the directory cannot name matches no reporter and is served as an
+   administrator only.
 
 So a reporter whose grant on the report's namespace was removed is served nothing, and
 neither is an administrator of the suite's namespace who did not file the report and

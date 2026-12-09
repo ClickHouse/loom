@@ -282,24 +282,26 @@ async def _readable_reports(
     return found
 
 
-async def readable_by_caller(
-    org: str, ids_by_namespace: dict[str, list[str]]
-) -> set[tuple[str, str]]:
-    """The `(namespace, report id)` pairs of `ids_by_namespace` that `get` would answer
-    this caller, for a record that names reports of several namespaces: one read a
-    namespace, in name order. A person the directory cannot resolve matches no reporter,
-    so only a maintainer of the report's namespace is served; a report that does not
-    exist is in no answer."""
+async def readable_by_caller(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The `(namespace, report id)` pairs of `pairs` that `get` would answer this caller,
+    for a record that names reports of several namespaces: one statement for all of
+    them. A person the directory cannot resolve matches no reporter, so only a maintainer
+    of the report's namespace is served; a report that does not exist is in no answer."""
     person: str | None
     try:
         person = await record_writes.person(org)
     except (AuthInsufficientError, BackendUnavailableError):
         person = None
-    found: set[tuple[str, str]] = set()
-    for namespace in sorted(ids_by_namespace):
-        ids = sorted(set(ids_by_namespace[namespace]))
-        readable = await _readable_reports(org, namespace, ids, person)
-        found |= {(namespace, report_id) for report_id in readable}
+    reporters = await reports_store.reporters(org, sorted(pairs))
+    found = {
+        pair
+        for pair, reporter in reporters.items()
+        if person is not None and _is_reporter({"reporter": reporter}, person)
+    }
+    # The admin check reads grants: it is asked only where the answer depends on it.
+    for namespace in sorted({namespace for namespace, _ in reporters.keys() - found}):
+        if await record_writes.maintainer(org, namespace):
+            found |= {pair for pair in reporters if pair[0] == namespace}
     return found
 
 
