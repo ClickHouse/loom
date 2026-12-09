@@ -1032,9 +1032,9 @@ def _part_rates_after(ch: Any, t0: float, t1: float) -> dict[str, dict[str, floa
 
 
 def _sampled_run[T](
-    ch: Any, env: dict[str, str], settle: float, drive: Callable[[], tuple[float, float, T]]
+    ch: Any, env: dict[str, str], settle: float, run_window: Callable[[], tuple[float, float, T]]
 ) -> tuple[float, float, T, dict[str, Any]]:
-    """Run `drive` (which returns its window's start, end and result) between the parts
+    """Run `run_window` (which returns its window's start, end and result) between the parts
     sampled before it and `settle` seconds after it, sampling about once a second on a
     client of its own; return the window, the result and the backlog figures every run
     reports."""
@@ -1050,7 +1050,7 @@ def _sampled_run[T](
         daemon=True,
     )
     watcher.start()
-    t0, t1, result = drive()
+    t0, t1, result = run_window()
     # Merges go on after the writes stop: the settle shows whether they drain the backlog.
     time.sleep(settle)
     stop.set()
@@ -1112,7 +1112,7 @@ def publish_parts(args: argparse.Namespace) -> None:
             due += args.interval_ms / 1000
             publishers_stop.wait(max(0.0, due - time.monotonic()))
 
-    def drive() -> tuple[float, float, None]:
+    def run_window() -> tuple[float, float, None]:
         # Each publisher connects before the window starts, so a slow connect is not counted
         # as time it could have sent in; daemon threads: an interrupted run takes its
         # publishers down with it.
@@ -1135,7 +1135,7 @@ def publish_parts(args: argparse.Namespace) -> None:
             t.join()
         return t0, time.time(), None
 
-    t0, t1, _, figures = _sampled_run(ch, env, args.settle, drive)
+    t0, t1, _, figures = _sampled_run(ch, env, args.settle, run_window)
     rates = _after_run(lambda: _part_rates_after(ch, t0, t1))
     sent = sum(counts, Counter())
     out = {
@@ -1205,12 +1205,14 @@ def fleet(args: argparse.Namespace) -> None:
             await c.aclose()
         return lat, errors, skipped, sent_for
 
-    def drive() -> tuple[float, float, tuple[list[float], Counter[str], int, float]]:
+    def run_window() -> tuple[float, float, tuple[list[float], Counter[str], int, float]]:
         t0 = time.time()
         result = asyncio.run(drive_open_loop())
         return t0, time.time(), result
 
-    t0, t1, (lat, errors, skipped, sent_for), figures = _sampled_run(ch, env, args.settle, drive)
+    t0, t1, (lat, errors, skipped, sent_for), figures = _sampled_run(
+        ch, env, args.settle, run_window
+    )
     # The run's keys in ClickHouse at the settle's end (the org had none before it), read
     # before the part-log flush can wait: below the writes served, publication fell behind.
     keys_published = _after_run(lambda: published(ch, args.org))

@@ -326,8 +326,8 @@ def test_a_run_writes_only_under_a_new_harness_org(
     for org in ("fleet-r1", "scale-", "scale-x'; DROP", "scale-X", "scale-a_b"):
         with pytest.raises(SystemExit, match="scale-"):
             command(argparse.Namespace(org=org, env=".env", rate=8.0, seconds=1.0))
-    # an org with keys already: `published` would count an earlier run's writes
-    monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[3]]))
+    # an org with keys already, one is enough: `published` would count an earlier run's writes
+    monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[1]]))
     with pytest.raises(SystemExit, match="already has keys"):
         command(argparse.Namespace(org="scale-fleet", env=".env", rate=8.0, seconds=1.0))
     # or, under the Postgres authority, heads not yet published
@@ -783,19 +783,22 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
     stops = _fake_watcher(monkeypatch, events, _sample({"memory": (4, 6)}, {}))
     real_sleep = time.sleep
     now = [1000.0]  # `time.time`, moved by the sleeps alone
+    moving = threading.Lock()  # the main thread and the held insert's timer both move it
 
     def sleep(s: float) -> None:  # the run's wait is real, the settle's recorded
         events.append(("sleep", s, "stopped" if stops and stops[0].is_set() else "sampling"))
         if s < 1:
-            two_sent.wait(5)
+            assert two_sent.wait(5)
             holding.set()
             real_sleep(s)
-            entered.wait(5)
+            assert entered.wait(5)
             threading.Timer(0.05, held_insert_ends).start()  # done just after the stop
-        now[0] += s
+        with moving:
+            now[0] += s
 
     def held_insert_ends() -> None:  # 0.25 s after the stop, so the window is 0.5 s
-        now[0] += 0.25
+        with moving:
+            now[0] += 0.25
         release.set()
 
     def clock() -> float:
@@ -992,13 +995,17 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         path=ch.path,
     )
     assert shared == [{"n": 0}]
-    # `published` counts the org's keys alone, a key published twice (a flush and then the
-    # delivery worker) once
-    ch.command(batch[0].replace("numbers(0, 4)", "numbers(0, 1)"))  # a block of its own
+    # `published` counts the org's keys alone, and a key once however many of its rows
+    # ClickHouse holds apart: here one in a second namespace, which no merge collapses
+    ch.command(
+        batch[0]
+        .replace("numbers(0, 4)", "numbers(0, 1)")
+        .replace("'big' AS namespace", "'big2' AS namespace")
+    )
     again = clickhouse_local.run(
         [], "SELECT count() AS n FROM loom.memory WHERE org = 'scale-parts-t'", path=ch.path
     )
-    assert int(again[0]["n"]) == 5  # landed, not deduplicated
+    assert int(again[0]["n"]) == 5
     orgs = ("t", "u", "v", "v1")
     assert [published(ch, f"scale-parts-{o}") for o in orgs] == [4, 4, 2, 1]
 
@@ -1063,16 +1070,23 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
     monkeypatch.setattr(scale_load, "time", clock)
     args = argparse.Namespace(
         env=".env",
-        org="scale-parts-t",
+        org="scale-parts-r",
         publishers=2,
         interval_ms=50.0,
-        keys=4,
+        keys=3,
         seconds=0.3,
         settle=0.0,
         out=str(tmp_path / "out.json"),
     )
     publish_parts(args)
-    sent = json.loads((tmp_path / "out.json").read_text())["sent"]
+    out = json.loads((tmp_path / "out.json").read_text())
+    sent = out["sent"]
+    # the run's own org, pace and batch size, and what the two publishers were offered
+    assert (out["org"], out["interval_ms"], out["keys_per_insert"]) == ("scale-parts-r", 50.0, 3)
+    assert out["offered_batches_per_s"] == 40.0
+    # the rate sent counts the landed batches alone, not the refused one or the failed connect
+    batches = out["sent_batches_per_s"] * out["seconds"]
+    assert abs(batches - sent["batches"]) < 1.5
     # the publisher that connected went on past its refused insert
     assert sent.pop("connect: ConnectionError") == 1 and sent.pop("TimeoutError") == 1
     assert set(sent) == {"batches"} and sent["batches"] >= 1
