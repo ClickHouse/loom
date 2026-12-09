@@ -78,6 +78,7 @@ are on `agent.account` and `agent.deployment`.
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                       | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                                           |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                            | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                          | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                                              |
+| Extraction rules of a namespace   | `loom call extraction_policy.get scope=namespace --namespace <ns>` ([who reads them](../features/memory/extraction.md#operator-extraction-policy))   | `agent.client.extraction_policy.get(...)`                                                                                                                |
 | Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                              | `agent.client.namespace.join(...)`                                                                                                                       |
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                  | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                               |
 | Members and grants                | `grants.list`, `grants.invite` (a person), `grants.create` (anyone else), `grants.revoke`                                                            | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                      |
@@ -95,7 +96,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
 | Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))        | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
-| Bulk change, protected rows       | `loom memory apply --tag <t> --pinned no --verified no --action ...` ([bulk expire](../features/memory/retention-and-erasure.md#writer-set-expiry))  | `agent.memory.apply("expire", filter={"tags_all": [...], "pinned": False, "verified": False}, limit=..., expire={...}, reason=...)`                      |
+| Bulk change, protected rows       | `loom memory apply --tag <t> --pinned no --verified no --action ...` ([bulk expire](../features/memory/retention-and-erasure.md#writer-set-expiry))  | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
@@ -136,6 +137,41 @@ that namespace. The admin views need an org or platform admin.
 
 Give a shared credential only what the collection's least-privileged reader may read:
 everyone who can see the collection reads the copies it imports.
+
+## Apply a reviewed bulk change
+
+`memory.apply` writes only the rows a preview showed, at the versions it showed. Preview by
+keys, a filter or a search, read the rows, then send back the ones to change:
+
+```python
+from loom.memory import MemoryClient
+
+expire = {"ttl_seconds": 86400}
+preview = await agent.memory.apply(
+    "expire",
+    reason="old notes",
+    filter={"tags_all": ["old"], "pinned": False, "verified": False},
+    limit=100,
+    expire=expire,
+)
+rows = MemoryClient.rows_of(preview)  # the rows that would apply, each {memory_key, version}
+if rows:
+    done = await agent.memory.apply(
+        "expire", reason="old notes", rows=rows, dry_run=False, expire=expire
+    )
+```
+
+`rows_of` takes each row's `version_text`, the version as exact decimal text, and raises
+`ValueError` when a row carries none: that server cannot apply a reviewed preview. Drop a
+row from `rows` to leave it as it is. In `done`, a row written since the preview is
+`refused` and is not written over
+([what each row answers](../features/memory/writing.md#changing-and-retiring-facts)).
+`loom memory apply ... --apply` makes the same two calls.
+
+The write is idempotent: a retry with the same idempotency key returns the stored answer,
+and the SDKs draw a new key for each call. A client that sets its own key sends none with
+a preview, or a new one each time: a preview repeated under one key returns the stored
+preview, not the rows as they are now.
 
 ## Work the report queue
 

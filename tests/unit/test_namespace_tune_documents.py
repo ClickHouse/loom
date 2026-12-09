@@ -450,7 +450,7 @@ async def test_the_handler_names_each_document_draft_by_its_value(
     async def policy(org: str, ns: str) -> Any:
         from server.memory.app.extraction_policy import CallerPolicy
 
-        return CallerPolicy(None, "only an org admin reads it", "")
+        return CallerPolicy(None, "the caller reads no extraction rules", "")
 
     monkeypatch.setattr(namespace_tune.extraction_policy, "for_caller", policy)
     inp = NamespaceTuneInput(org="o", namespace="ns")

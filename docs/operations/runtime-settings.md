@@ -55,11 +55,12 @@ and goes back when the override is reset: `assistant_provider=vertex` routes the
 assistant's model (`gemini-3.1-flash-lite` runs as `vertex:gemini-3.1-flash-lite`), and the
 listing shows that model's source as `inferred`. A provider set live away from a Vertex
 provider the environment set keeps the routed model it started with, so set
-`assistant_model` with it. A value that holds a URL with userinfo, `***` included, is
-refused: a live value is stored and audited, so a credential stays in the environment. A
-listing, the audit and a refusal show a URL's userinfo as `***` (`http://***@host/v1`),
-whichever source set it. The check uses the values in force in the
-process that runs it: a `loom settings set` from a CLI whose environment differs from the
+`assistant_model` with it. A value with an `@` after a URL's `//`, before the next `/` or
+whitespace, whichever comes later, is refused, `***@` included: it may end the URL's
+userinfo, so `http://host/v1?user=a@b` counts too. A live value is stored and audited, so
+a credential stays in the environment. A listing, the audit and a refusal show a URL up
+to that `@` as `***` (`http://***@host/v1`), whichever source set it. The check uses the values in force in
+the process that runs it: a `loom settings set` from a CLI whose environment differs from the
 servers' is judged against the CLI's values, and each server judges the stored overrides
 again when it adopts them. The override is one row of `loom.runtime_overrides`. The process
 that stores it applies it at once; every other process, the workers included, applies it
@@ -74,10 +75,9 @@ writes a `setting.changed` audit row with the value before and after.
 `--expect <value>` (`expected` over HTTP) changes nothing unless that is the value in
 force after a fresh read of the stored overrides, and answers `409 PRECONDITION_FAILED`
 with the value it found: a change made since through another replica or the CLI is not
-overwritten unseen. Two changes sent in the same instant can still both pass. A URL's
-userinfo shows as `***` in a listing, and the value shown matches as `--expect` (the
-dashboard sends it): it hides only a credential from the environment, since no override
-holds one.
+overwritten unseen. Two changes sent in the same instant can still both pass. A URL
+masked in a listing (above) matches as `--expect` (the dashboard sends it): it hides only
+a credential from the environment, since no override holds one.
 
 ## See and undo past changes
 

@@ -172,6 +172,9 @@ class _BulkWriteState:
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
     # Each memory type's (conflict threshold, reach), read once per call.
     floors: dict[str, tuple[float, float]] = field(default_factory=dict)
+    # The namespace's write-time conflict columns, read once by the verdicts; None when not
+    # read or the read failed (each step then reads its own).
+    namespace_row: dict[str, Any] | None = None
     # A commit whose publication is left to the delivery worker: raised once the batch's
     # follow-ups ran.
     unpublished: PublicationPending | None = None

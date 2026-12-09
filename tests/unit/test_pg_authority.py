@@ -26,6 +26,7 @@ from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
+from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -1513,16 +1514,17 @@ async def test_a_batch_whose_scope_moves_more_often_than_the_rounds_still_commit
 
     _bulk_postgres(monkeypatch)
     passes: list[int] = []
+    committed = MemoryBulkSetOutput(written=[])
 
     async def _once(input: object, embedder: object, retry: Any, **_: object) -> object:
         passes.append(1)
         retry.start()
         if len(passes) <= 5:
             raise pg_memory.AdmissionMoved({("o", "n"): len(passes)})
-        return "committed"
+        return committed
 
     monkeypatch.setattr(bulk_set, "_bulk_set_once", _once)
-    assert await bulk_set.handle_memory_bulk_set(_bulk_input()) == "committed"
+    assert await bulk_set.handle_memory_bulk_set(_bulk_input()) is committed
     assert len(passes) == 6
 
 
@@ -1962,17 +1964,21 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     from server.settings import settings
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    assert [name for name, _ in authority_steps(USER_STEPS)][:2] == [
+    # The refusals are captured again once `pg_memory.delete` has waited out its
+    # deliveries' publishers, before any ClickHouse step removes what they sent.
+    assert [name for name, _ in authority_steps(USER_STEPS)][:3] == [
         "memory.refusals",
         "pg_memory.delete",
+        "memory.refusals.delivered",
     ]
     # A namespace's sources stop first, so no sync turn writes into what the steps erase.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
-    assert names[:5] == [
+    assert names[:6] == [
         "memory.refusals",
         "knowledge_sources.retire",
         "knowledge_source_push.delete",
         "pg_memory.delete",
+        "memory.refusals.delivered",
         "pg_knowledge.delete",
     ]
     assert set(PG_CENSUS) <= set(census_tables("namespace"))
@@ -1980,7 +1986,9 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     assert set(PG_CENSUS) - set(census_tables("user_id")) == PG_NAMESPACE_ONLY
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     for steps in (USER_STEPS, NAMESPACE_STEPS):
-        assert all(not name.startswith("pg_") for name, _ in authority_steps(steps))
+        names = [name for name, _ in authority_steps(steps)]
+        assert all(not name.startswith("pg_") for name in names)
+        assert "memory.refusals.delivered" not in names
     assert not set(PG_CENSUS) & set(census_tables("user_id"))
 
 

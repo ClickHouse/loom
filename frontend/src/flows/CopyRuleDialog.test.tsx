@@ -247,6 +247,49 @@ describe("CopyRuleDialog", () => {
     expect(vi.mocked(setCopyRule).mock.calls[0][1].conditions).toEqual(spaced.conditions);
   });
 
+  const DAILY = { every_hours: 24, revision: 3, consented_at: "2026-03-06T09:00:00", live: true };
+  const SCHEDULED: CopyRule = { ...RUNBOOKS, schedule: DAILY };
+  const ENDS = "Editing the conditions turns the schedule off";
+
+  // Fails if the owner of a scheduled rule revises it without being told the schedule ends,
+  // or a rule with no schedule, or a new one, is told so.
+  it("revising a scheduled rule says the schedule turns off", () => {
+    open(SCHEDULED, [SCHEDULED]);
+    expect(screen.getByText(ENDS)).toBeInTheDocument();
+    cleanup();
+    // A paused rule keeps its schedule, and loses it the same way.
+    const paused: CopyRule = { ...RUNBOOKS, enabled: false, schedule: { ...DAILY, live: false } };
+    open(paused, [paused]);
+    expect(screen.getByText(ENDS)).toBeInTheDocument();
+    cleanup();
+    for (const rule of [RUNBOOKS, { ...RUNBOOKS, schedule: null }, null]) {
+      open(rule, []);
+      expect(screen.queryByText(ENDS)).toBeNull();
+      cleanup();
+    }
+  });
+
+  // Fails if a save from the dialog names a schedule: the server keeps the stored one for a
+  // save that leaves it out, and a consent is given in the preview alone.
+  it("a save from the dialog sends no schedule", async () => {
+    const user = userEvent.setup();
+    open(SCHEDULED, [SCHEDULED]);
+    await save(user, "Save changes");
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    // The keys the body holds, so a schedule sent as undefined is not missed.
+    const keys = () => Object.keys(vi.mocked(setCopyRule).mock.calls[0][1]).sort();
+    expect(keys()).toEqual(["conditions", "enabled", "from_namespace", "rule_id"]);
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toMatchObject({ rule_id: "runbooks", enabled: true });
+    cleanup();
+    vi.mocked(setCopyRule).mockClear();
+    // Nor does a save that changes the conditions.
+    open(SCHEDULED, [SCHEDULED]);
+    await user.click(screen.getByRole("checkbox", { name: "Pinned only" }));
+    await save(user, "Save changes");
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(keys()).toEqual(["conditions", "enabled", "from_namespace", "rule_id"]);
+  });
+
   // Fails if a failed read of the caller's namespaces is worded as having none, or the
   // dialog asks for a choice it does not offer.
   it("says a failed read of the namespaces under From", async () => {

@@ -452,6 +452,10 @@ export interface SkillDecideResponse {
   revision_state: string;
   /** The served revision's number after the call; 0 when none is served. */
   published_revision: number;
+  /** The operations and tools the published revision named when it was saved, against
+   *  the serving build; empty for a reject and an archive, absent from a server one
+   *  release behind. */
+  operations?: SkillOperation[];
 }
 
 /** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own

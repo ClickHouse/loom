@@ -306,7 +306,12 @@ def _mirror_reads(
     monkeypatch.setattr(gitrepo, "branch_tip", branch_tip)
     monkeypatch.setattr(gitrepo, "merge_base", merge_base)
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
-    monkeypatch.setattr(w, "_isdir", lambda p: True)
+    from server.code.app.index import mirrors
+
+    async def on_disk(cfg: Any) -> str:
+        return cfg.git_dir
+
+    monkeypatch.setattr(mirrors, "dir_on_disk", on_disk)
 
 
 async def _fill_heads(

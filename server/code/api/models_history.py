@@ -588,6 +588,10 @@ class CodeSymbolHistoryInput(_CodeIdentity):
     symbol_id: str = Field(default="", max_length=200)
     # At most this many PR rows, newest first (1–120, the PRs the op reads).
     limit: int = Field(default=15, ge=1, le=PR_WINDOW)
+    # Read the record as it stood at this time (ISO-8601 or `7 days ago`): PRs merged,
+    # review comments left and traced issues opened before it; no open issues. "" = up to
+    # the indexed head.
+    before: str = Field(default="", max_length=40)
     # "name or symbol_id is required" is the handler's check, raised after
     # the namespace gate
 
@@ -595,7 +599,8 @@ class CodeSymbolHistoryInput(_CodeIdentity):
 class CodeSymbolHistoryOutput(BaseModel):
     # history | no_history | unknown
     verdict: str = "unknown"
-    # symbol_unresolved | symbol_ambiguous | tracker_unavailable
+    # symbol_unresolved | symbol_ambiguous | tracker_unavailable | issue_times_unread (with
+    # `before`: the traced issues' opening times were not read, so none is counted)
     causes: list[str] = Field(default_factory=list)
     # Always `lower_bound`: the PRs are those the ledger holds over the definition's file.
     epistemic: str = "lower_bound"
@@ -626,6 +631,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     tracker_namespace: str = ""
     # True when a tracker is bound but its read failed.
     tracker_unavailable: bool = False
+    # The `before` the record was read under, in UTC (`2024-05-01T12:00:00Z`); "" when it
+    # was read up to the indexed head.
+    before: str = ""
     # Id of this call's trace row; pass it to `code.outcome`. Empty on an unresolved
     # or ambiguous name.
     trace_run_id: str = ""

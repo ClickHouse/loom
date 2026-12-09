@@ -581,6 +581,46 @@ next request. A request that cannot read them, or whose namespaces not yet kept 
 than 10,000 assigned sources, leaves out every address under `source-doc:` in the
 namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
 
+The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
+counts the sources whose copies are withheld and gives the earliest time a deletion is
+due (`sources_withheld` and `sources_delete_at` in the task's `waiting` map). One such
+source causes the week's task. The task names no source and no document.
+
+`knowledge.source.list` and `knowledge.source.inspect` say when each bound is reached and
+what is withheld now, in the `sync` block of an assigned source whose assignment decodes,
+paused or not and whatever its status:
+
+| Field                | Value                                                                                                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `copies_withheld_at` | When the copies stop being served unless the worker verifies the connection first: the time the bounds count from plus the smaller bound, ISO UTC to the second. A time in the past has happened. |
+| `copies_delete_at`   | When the copies are deleted unless the worker verifies the connection first: the same time plus the copy age bound. Once it has passed, `copies_expired_at` says when the retirement was queued.  |
+| `copies_withheld`    | How many live copies of the source are withheld now, 0 when it holds none. `null` for a source that is not withheld, for one past its deletion time and for every other kind of source.           |
+
+In `copies_withheld`, and in the list's `copy_counts.withheld_sources`, a source is
+withheld while `copies_withheld_at` has passed and `copies_delete_at` has not. A source
+past its deletion time is told by `copies_expired_at`: counted as withheld, it would stay
+marked for as long as it exists, for copies that are gone. A withhold bound at or above
+the copy age bound gives two equal times, and no source is then withheld: its copies are
+served until they are deleted. The fields say what a person is shown and decide nothing
+about serving: a read leaves out the copies of a source past either time until a turn
+verifies it or the queue retires them.
+
+`copy_counts.withheld_sources` counts by time alone, so a withheld source that holds no
+copy counts, with `copies_withheld` 0. The numbers of one list come from one statement
+over the withheld sources' own key ranges, grouped by the source id each address names:
+what it reads follows the withheld sources, the granules their key ranges lie in, and
+does not grow with the copies a served source holds. A list with more than 500 withheld
+sources runs one such statement for each 500, and a list with none runs none; `inspect`
+counts its one source's key range. The number is of the copies the worker wrote: a
+member's document under the source's address prefix is withheld with them and is not in
+it.
+
+Both times are derived on each request from the registry row, the sync state and the two
+live settings, so a changed bound moves them on the next call and nothing is kept on a
+replica. The list reads the states itself, and a served read compares the stamps its
+process kept for up to 30 s: for that long after a worker verifies, the list can show a
+source as served while a search on another process still leaves its copies out.
+
 This is the one exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the
@@ -709,7 +749,7 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
 `sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
-list shows.
+list shows, beside `copy_counts.withheld_sources`.
 
 ### Many sources in one org
 
@@ -2093,8 +2133,11 @@ requests. That design has to answer what this page found:
   a source to a worker subject
   ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
   answer its `uri_prefix`, the start of its copies' addresses
-  ([a worker subject's turn](#a-worker-subjects-turn)). Python and TypeScript
-  SDKs are regenerated.
+  ([a worker subject's turn](#a-worker-subjects-turn)), and in its `sync` block
+  `copies_withheld_at`, `copies_delete_at` and `copies_withheld`; `list` answers
+  `copy_counts.withheld_sources`
+  ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
+  Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign`,
   `loom connect gdrive|notion|linear`,
@@ -2118,7 +2161,10 @@ requests. That design has to answer what this page found:
   `knowledge.source.add` only, and each is authorized on the place it names. Settings → Connected
   accounts: connect, see, disconnect. The repository card keeps its own sources. A
   connected source's details word its listing state in a Permissions row, to its owner
-  alone; any other reader is told the owner sees it.
+  alone; any other reader is told the owner sees it. An assigned source whose copies are
+  withheld says so on its row, with how many, since when and when they are deleted; the
+  Library's Sources button carries a warning mark while a source of the place is
+  withheld, and `?sources=open` opens the section.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
   with `links` on the caller's connected source for that store, or `add` one; with no

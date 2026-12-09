@@ -3237,6 +3237,7 @@
           "keys",
           "filter",
           "search",
+          "rows",
           "limit",
           "dry_run",
           "expire",
@@ -3520,6 +3521,9 @@
           "if_superseded_by",
           "only_if_superseded"
         ],
+        "rows_of": [
+          "preview"
+        ],
         "search": [
           "query",
           "memory_type",
@@ -3764,7 +3768,8 @@
         "list": [
           "active_only",
           "tags",
-          "limit"
+          "limit",
+          "cursor"
         ],
         "list_categories": [
           "namespace"

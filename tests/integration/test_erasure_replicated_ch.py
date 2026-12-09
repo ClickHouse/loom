@@ -15,6 +15,10 @@ from server.core.ch import describe_cache_clear
 from server.settings import settings
 from tests.integration._resources import ch_client_from_env, unique_org
 
+pytestmark = pytest.mark.lite_differs(
+    "Replicated tables need a replicated cluster; Lite is one node"
+)
+
 NS = "repl"
 USER = "u1"
 # The tables the steps below read and mutate: a step that reads one outside this list

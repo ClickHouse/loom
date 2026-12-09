@@ -108,10 +108,10 @@ new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expi
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
 keeps a live expiry.
 
-`memory.apply` expires every row a filter selects, up to `limit`. Its dry run marks each
-row that is pinned, verified or carries file rules and totals them in `protected`, and
-`pinned: false` with `verified: false` in the filter leaves pinned and verified rows out
-of the change:
+`memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
+expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
+file rules and totals them in `protected`, and `pinned: false` with `verified: false` in
+the filter leaves pinned and verified rows out of the change:
 
 ```bash
 loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
@@ -120,7 +120,7 @@ loom memory apply --namespace team --agent bot --tag old --pinned no --verified 
 
 The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
 without the two flags), then a line a row, and writes nothing until it is given `--apply`.
-It sends this `memory.apply` body with the session's org, and `dry_run: false` under `--apply`:
+It sends this `memory.apply` body with the session's org:
 
 ```json
 {
@@ -137,16 +137,40 @@ It sends this `memory.apply` body with the session's org, and `dry_run: false` u
 }
 ```
 
-The enforcing call selects again: a row pinned or verified after the preview is left
-out, and a row that matches since is taken in. A pin does not refuse a delete or an
-expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
+Under `--apply` the command sends the same dry run and then one write that names the
+rows the dry run answered as `would_apply`, each with its `version_text`:
 
-On the dashboard, **Expire by filter** on the Memories page sends the same request for one
-agent's memories that are filed under no user and no session. A tag, a type, a key prefix
-or a creation date (before the start of that day in UTC) selects; **Preview** shows the
-totals and each row with its marks, and pinned and verified rows are left out unless their
-boxes are unticked. The write is offered only for the request that was previewed, and not
-when more than 1,000 rows match.
+```json
+{
+  "namespace": "team",
+  "agent": "bot",
+  "target": {
+    "rows": [
+      { "memory_key": "note/a", "version": "1765000000000000001" },
+      { "memory_key": "note/b", "version": "1765000000000000002" }
+    ]
+  },
+  "action": "expire",
+  "expire": { "ttl_seconds": 86400 },
+  "reason": "old notes",
+  "dry_run": false
+}
+```
+
+The write does not select again. A row edited, pinned, verified or locked after the
+preview carries a new version and is refused, a row deleted since is refused as not
+found, and a row that matches the filter since is not taken in
+([what each row answers](./writing.md#changing-and-retiring-facts)). A pin does not
+refuse a delete or an expiry that names the row at its current version;
+[`memory.lock`](./writing.md#changing-and-retiring-facts) does.
+
+On the dashboard, **Expire by filter** on the Memories page sends the same two requests for
+one agent's memories that are filed under no user and no session. A tag, a type, a key
+prefix or a creation date (before the start of that day in UTC) selects; **Preview** shows
+the totals and each row with its marks, and pinned and verified rows are left out unless
+their boxes are unticked. The write names the previewed rows that would expire and then
+lists each with what happened to it: a row that changed since the preview is shown as
+refused, in the server's words. It is not offered when more than 1,000 rows match.
 
 ### Configured retention
 

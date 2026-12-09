@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import claims, revocation, scim, scim_people, subject_revocation
+from server.auth import claims, oauth_store, revocation, scim, scim_people, subject_revocation
 from server.auth.scim_routes import scim_settings_problem
 from server.cli import cell_control
 from server.core import cell, ch, principals
@@ -190,8 +190,8 @@ async def _current_session(client: Any, identity: tuple[Any, ...], deadline: flo
         raise _refuse("a refresh session has unreadable current state")
     if parts[0] == str(generation) and len(parts) == 4 and parts[1] == "spending":
         return True  # A put-back or takeover can still restore this grant.
-    if int(parts[0]) > int(generation) or (len(parts) == 2 and parts[1] == "ended"):
-        return False
+    if int(parts[0]) > int(generation) or oauth_store.names_no_current_token(current):
+        return False  # a later grant is current, or none is
     raise _refuse("a refresh grant is ahead of its session state")
 
 

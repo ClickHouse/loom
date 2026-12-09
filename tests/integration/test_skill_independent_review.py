@@ -103,6 +103,8 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
         "state": "published",
         "revision_state": "published",
         "published_revision": 1,
+        # The draft's text names no operation.
+        "operations": [],
     }
     # The same decision again writes nothing and answers the same.
     assert space.publish(reviewer, name, saved).json() == published.json()

@@ -41,7 +41,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    brings it back there. A move N makes builds the row with every column; its chunks and
    table rows are copied with `SELECT *` and keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
-     every 2 s in the background and then re-reads the column lists.
+     in the background each time it renews its acknowledgement (every 7.5 s, below),
+     and then re-reads the column lists.
    - A write that took the lists before the `ALTER` would still drop the column. So
      each process acknowledges the lists it carries by in `loom.carry_acks` (a
      fingerprint per carried table), once no write that took older lists is in flight,
@@ -1124,7 +1125,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     memory is folded again only at its next event. N counts the compensations, writes the
     base back and keeps as the last activity the later of the last recall, the newest credit
     that still counts, and the memory's own last write. N saves its watermark as the fold's
-    cursor at the end of every complete pass that pending mutations did not skip, so an N
+    cursor at the end of every complete pass, so an N
     leader that starts cold folds what the last one had not reached; an N-1 leader reads
     that cursor as a partial scan's and resumes from it too, and N reads the reset an N-1
     pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
@@ -1472,7 +1473,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     selects more rows than the caller wrote, and a block that lost a key acts on its
     defaults. While both builds serve, the same call is refused by one replica and run
     by another, so a client sends only the documented keys of `target`,
-    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    `target.filter`, `target.search`, an entry of `target.rows`, `expire`, `lock`,
+    `label` and `demote`. Rule 12
     does not hold inside these objects: a field a later build adds to one of them is
     refused by the build before, not ignored. A field removed from one of them is
     refused from then on, not served and named in `ignored_args`. No gate holds the
@@ -1764,17 +1766,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
-     lower version on read and stores it under the same key, and once, the same way, a
-     merged brief of its own version stored drifted without `drift_placed`, or without
-     `history_ranked` with history verdict `regressions` or a `not_read` history cause; any
-     other brief keeps the read order it was stored with. Every merged build of N writes
-     these keys (the change that raises the version deletes them and these rebuilds). N also
-     writes `history_named`, which a build before `history_ranked` checks in its place, so
-     such a build serves N's briefs as stored; the release after N deletes that write. N-1
-     serves a brief of N's higher version as it is, answering its verdict (where N-1 has
-     one) by its own rules, and never rewrites a row of its own version or higher, or one a
-     newer build marked. So a bump that adds a cause N-1 does not know ships N-1's reading
-     of that cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief
+     lower version on read and stores it under the same key; a brief of its own version
+     keeps what it was built with. N-1 serves a brief of N's higher version as it is,
+     answering its verdict (where N-1 has one) by its own rules, and never rewrites a row of
+     its own version or higher, or one a newer build marked under `rebuilt_for`. So a bump
+     that adds a cause N-1 does not know ships N-1's reading of that cause first (rule 3),
+     or N-1 can settle a brief N leaves `unsettled`. N-1 serves only the stored sections
+     and the payload keys it knows, and budgets only a section's `rows`, so a list N adds
+     that a budget must trim is stored beside the sections and put in its section by N's
+     `serve` (the symbols section's `not_read` is stored as `symbols_not_read`). A brief
      N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
      rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
      the brief lists, or of any file when it lists none or may list only part
@@ -1783,19 +1783,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a brief N builds then whose build names `placement_pending` is not stored. On a
      rebuild, that server process then serves the old brief for five minutes without
      building it; a later read once placement runs builds it. Which files N holds during its
-     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
-     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
-     one, so any build stored later replaces it, and neither build tries that row again
-     until a higher version serves, whatever made the build fail, with one exception in N; a
-     row whose marker could not be written is built again by the next read. The exception: N
-     writes no marker for a build refused with `OVERLOADED`, and that server process does
-     not build it again for 30 seconds; N builds again a marker whose notes name
-     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1 keeps
-     honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its
-     host's clock: on a host whose clock runs behind the stale row's writer by more than the
-     time since that write, the stored rebuild loses to the row, and reads build again until
-     the clock passes it. Both builds read the same rows, so a rollback leaves rebuilt
-     briefs as newer rows N-1 serves as they are
+     re-extraction is rule 4's. A build that finds nothing and notes nothing writes the old
+     brief again with `found_nothing_for` set to its version, with the replaced row's
+     `version` column plus one, so any build stored later replaces it, and no build that
+     reads `found_nothing_for`, of that version or lower, tries the row again; a row whose
+     marker could not be written is built again by the next read. A build that raises, notes
+     a failed read, or comes back unstored for a cause other than placement pending writes no
+     marker, and its server process serves the old brief for 30 seconds without building it;
+     while a build of the row runs, that process serves the old brief too. A build before
+     `found_nothing_for` marks a failed build under `rebuilt_for`, unless the build was
+     refused with `OVERLOADED`, and builds again a `rebuilt_for` marker whose notes name
+     `OVERLOADED`. N does not read `rebuilt_for`, so N builds a row such a build marked.
+     Such a build rebuilds a row N marked once and then marks it (or holds it, after a
+     refusal), unless it had marked it before N did: N's marker keeps `rebuilt_for` and its
+     notes, so that build reads the row as it marked it. The release after N deletes this
+     rule's `rebuilt_for` text: no build it runs beside writes that marker. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
      ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
@@ -2601,24 +2607,43 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
      and the mixed-version gate does not check this rule.
-142. **The usage fold's counter rows** (`loom.memory_usage_counters`, Postgres migration
-     `020_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
-     memory's `evidence_count`, `recall_count` and `last_recalled_at` in that table and
-     leaves the head's row alone; N-1's fold still merges them into the row. N's head reads
-     serve the greater of the two, so N loses nothing either fold raised. N-1's head reads
-     see the row alone: while an N replica leads the fold, a count it raised is missing from
-     an N-1 head read and from a revision N-1 builds from that head; N's reads of that head
-     still serve it. Delivered, that revision's `loom.memory` row holds the lower counts at
-     a newer version, and `memory.list`'s score order and the auto-promote gate read them
-     until the fold's next pass, which finds the lower counts against the usage totals and
-     raises them again. `memory.get`, `memory.list` and `memory.bulk_get` on either build
-     lay ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
-     its row last held until N-1's fold next folds the memory, at its next usage event. An
-     N-1 erasure leaves the scope's counter rows, which hold no content. N's sweep of their
-     ids' deletion evidence removes them; once N-1 has swept that evidence, they stay until
-     N erases the namespace, and a snapshot restore that brings one of those ids back serves
-     its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
-     and the mixed-version gate does not check this rule.
+142. **The usage counters are read beside the row** (`loom.memory_usage_counters`, Postgres
+     migration `020_memory_usage_counters.sql`, and `server/core/usage_counters.py`): N's
+     fold writes no `loom.memory` row and no Postgres head. Under the Postgres authority it
+     raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in that
+     table, and every ClickHouse read of the counters on N serves the greater of the row's
+     and those `memory_usage_totals` sums. N-1's fold still raises the counters in the
+     `loom.memory` row with a lightweight `UPDATE` and merges them into the Postgres head,
+     and N-1's reads see the row alone. While an N replica leads the fold, a count it raised
+     is missing from N-1's reads, from a revision N-1 builds from that head, and from
+     `memory.list`'s score order and the auto-promote gate on N-1; N's reads of the same
+     rows still serve it. `memory.get`, `memory.list`, `memory.bulk_get` and
+     `memory.outcome` on N take the greater of the head's counts and the totals too; on N-1
+     they serve the totals' sums where those are not zero, one evidence fewer than N for a
+     memory with evidence events. A row N-1's fold raised keeps those counts as the floor N
+     serves: a retraction on N lowers the totals but not the row, so `memory.get` and
+     `memory.outcome` on N serve no less than the row's count, and under the Postgres
+     authority each revision built from a head carries the head's folded counts into its
+     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
+     only raise counts N already serves, and both builds read the same cursor in
+     `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
+     their totals and raise them again. N's fold also copies the totals it folds into the
+     memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
+     which N's `memory.list` by score and stack read for their order; a row N-1's fold
+     writes there names no memory, so N orders that memory by its `loom.memory` row, which
+     N-1's fold raised. The same migration stamps the totals' `bumped_at` with the time an
+     event arrived: N-1's fold takes that as a memory's last activity, seconds after the
+     event's own time and later for an event that lands late, where N's takes the event's
+     time. The authority mover still lets N-1's counter `UPDATE` through without passing
+     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
+     has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
+     settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the
+     scope's counter rows, which hold no content. N's sweep of their ids' deletion evidence
+     removes them; once N-1 has swept that evidence, they stay until N erases the namespace,
+     and a snapshot restore that brings one of those ids back serves its old counts until
+     then. `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py`
+     and `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
      whoami lists, beside `roles` as minted, the flat roles the checks count, where a
@@ -2787,6 +2812,110 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_pg_authority.py` checks the orders with the lease off,
      `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
      gate does not check this rule.
+
+152. **An entry indexed by another Loom instance** (`indexer` on an entry of
+     `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
+     and treats the entry as its own. Its ingest worker clones the remote, fetches it
+     each pass and indexes the entry from its indexed commit once it has one; its
+     serving processes clone the mirror for history reads; its compiler tiers take the
+     entry up; and its `code.refresh` runs a pass. The key is process configuration:
+     name it only in the configuration of processes that run N, once every replica
+     does. N-1 answers a `code.repos` call whose `fields` names `indexer` with a 422, as
+     for any field it does not know. A status snapshot a process of N-1 published
+     carries no `indexer` and parses as `local` on N until a process of N publishes the
+     next; `code.repos` takes the field from the entry and `code.index_status` reads no
+     snapshot, so neither answers from it. Nothing is written differently, so nothing
+     is gated. After a rollback N-1 clones the entry's remote and indexes it as above,
+     or reports its fetch tier failing where it cannot reach the remote: remove the
+     entry from `LOOM_CODE_REPOS_JSON` before the rollback to avoid the clone
+     ([rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
+     migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
+     `memory.refusals.delivered`, which records refusals again from the scope's
+     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
+     document of either build that lands after the `memory.refusals` step read history is
+     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
+     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
+     what was written after the erasure, and a replay after a ClickHouse restore runs no
+     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
+     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
+     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
+     again too. An open erasure requeued after a Postgres restore runs both captures again:
+     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
+     lists them, and the scope's intake is still blocked, so the rerun refuses no later
+     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
+     undid is lost once the saga has run the ClickHouse steps after the captures
+     (`memory_versions.delete` among them), and so is every refusal a completed erasure
+     recorded after the restore's point, since its Postgres-restore replay runs no
+     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
+     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
+     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
+     step waits only for those fences and N-1 does not run the capture.
+     `tests/unit/test_pg_authority.py` checks the step's place,
+     `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
+     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
+     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
+     runs it again and that a Postgres-restore requeue reruns both captures, and
+     `tests/integration/test_pg_authority.py` a memory row and a search document that land
+     after the refusal step.
+
+154. **A session ended in its key** (`family:<id>` in `loom.oauth_signin_state`, no
+     migration and no gate). `jwt_leeway_seconds` now accepts at most 300, so a
+     deployment that sets `LOOM_JWT_LEEWAY_SECONDS` above that lowers it to 300 or less
+     before the roll starts; otherwise N fails settings validation at boot and the roll
+     stalls while N-1 serves. N ends a session by moving its key to
+     `<generation>:ended:<at>:<nonce>`, never undone, and writes the session's
+     revocation row for about a day instead of 30. N-1 compares the exact
+     `<generation>:ended` a refusal writes, so it reads N's value as a later generation:
+     its refresh of the current token raises a replay, which answers "this session has
+     ended" while the row exists and otherwise ends the session again with a 30-day row
+     and the replay's answer. Both refuse. N-1's code or device grant whose first save
+     meets an ended key answers 503 until the code or device grant expires and mints
+     nothing, as before. N reads the value an N-1 refusal writes as before. When an N-1
+     replay or access-token logout left the key current with a 30-day row, N retires the
+     key (`retire_refresh`, the refusal form) at the current token's next refresh or
+     logout, and that row covers the session. A subject revocation on N-1 counts a
+     session a logout ended more than a day earlier as ended by it, which only raises
+     the count it reports. The SCIM provisioning census (`server/cli/cell_scim.py`) on N
+     reads both ended forms as naming no current token. Run from N-1, it refuses while a
+     refresh grant whose save met an ended key is unexpired (up to 30 days); run it from
+     N. N-1 never reads the `idp_revoked:<id>` marks N writes. After a rollback the
+     ended keys keep refusing until they are swept. `tests/unit/test_session_end.py`
+     checks how each form of an ended key answers on N and, through a copy of N-1's
+     comparisons, on N-1; the mixed-version gate does not check this rule.
+
+155. **An enforcing `memory.apply` names the rows a preview showed** (`target.rows` on
+     the request and `version_text` on each row of the answer; no migration): N accepts
+     `dry_run: false` only with `target.rows`, each `{memory_key, version}`, and refuses
+     an enforcing call by `keys`, a filter or a search with 422 `VALIDATION_FAILED`.
+     N-1 refuses `rows` as an unknown key of `target` (rule 88), with the same 422. So
+     while both builds serve, an enforcing call in either form is refused by the
+     replicas of one build, and a refusal writes nothing: a client previews and applies
+     against one build, or sends the call again until a replica of its own build
+     answers. A preview N-1 serves carries no `version_text`; the Python SDK's
+     `MemoryClient.rows_of`, `loom memory apply --apply` and the dashboard's **Expire by
+     filter** build no rows from it and write nothing. N stores the answer of an
+     enforcing call under its idempotency key and N-1 does not read it: a repeat that
+     reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
+     holds the rollout, nothing is stored for it, and a rollback leaves nothing behind.
+     `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py` and
+     `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
+     check this rule.
+
+156. **The ids a consolidation run records** (`source_memory_ids`, `output_memory_id` and
+     a server-written `ran_at` on `loom.consolidation_runs`; no migration, the columns
+     exist): N-1 writes a run row with no ids and the column's own time, and reads the
+     columns only to answer `consolidations.list`, which answers the ids N wrote. N's
+     reader of merged ids (`live_or_merged` in `server/memory/app/id_liveness.py`) follows
+     a tombstoned memory only through a `written` row that names its id at the
+     tombstone's second, so a memory N-1 merged reads as gone on N and never as
+     existing. A rollback needs no step: N-1 ignores the ids N stored.
+     `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
+     followed, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -9,7 +9,7 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -37,7 +37,14 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
-from server.memory.app import after_write, blacklist_guard, pg_admission, suite_holds, webhooks
+from server.memory.app import (
+    after_write,
+    blacklist_guard,
+    pg_admission,
+    scan_ceiling,
+    suite_holds,
+    webhooks,
+)
 from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
@@ -83,6 +90,7 @@ from server.memory.domain.conflicts import APPEND_ONLY_POLICY, ConflictResult, k
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
+from server.memory.store import conflicts as conflicts_store
 from server.memory.store import identity_key, pg_memory, pg_publish
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -407,6 +415,15 @@ async def _bulk_verdicts(
         state.generations = await pg_admission.catch_up(
             input.org, input.namespace, state.generations, current
         )
+    # The namespace's conflict row: read once when the call has rows to judge (an append
+    # judges none); later steps resolve from it, or read their own when it is None.
+    if state.memory_rows and not state.strict_append:
+        try:
+            state.namespace_row = await conflicts_store.namespace_write_row(
+                input.org, input.namespace, ch=get_client()
+            )
+        except Exception as e:  # noqa: BLE001 — each step reads its own instead
+            log.warning("bulk_set: namespace write config read failed: %s", e)
     verdicts = await _bulk_conflict_verdicts(
         input,
         state.memory_rows,
@@ -415,6 +432,7 @@ async def _bulk_verdicts(
         value_vectors,
         cap=state.conflict_check_cap,
         floors=state.floors,
+        ns_row=state.namespace_row,
     )
     clock.mark("verdicts")
     plan = _apply_verdicts(state, emb_idx_of, verdicts)
@@ -473,7 +491,6 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     key live (outside `newest_wins`, which retires the older row itself after the
     insert; `keys_held_elsewhere`). Not under `append_only`, and never for a definition,
     whose key is its identity. Fail-open."""
-    from server.memory.app.conflicts import namespace_conflict_policy
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -482,7 +499,7 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
         return
     try:
-        policy = await namespace_conflict_policy(input.org, input.namespace, ch=ch)
+        policy = await _batch_policy(ch, input, state)
         if policy == "append_only":
             return
         rows = state.embedding_rows
@@ -521,9 +538,8 @@ async def _bulk_intra_batch_pairs(
     _intra_pairs: list[tuple[str, str]] = []
     if state.memory_rows:
         try:
-            from server.memory.app.conflicts import namespace_conflict_policy
-
-            if await namespace_conflict_policy(input.org, input.namespace, ch=ch) == "newest_wins":
+            policy = await _batch_policy(ch, input, state)
+            if policy == "newest_wins":
                 from server.memory.domain.conflicts import (
                     intra_batch_supersessions,
                     stamp_intra_batch_supersessions,
@@ -818,7 +834,9 @@ async def _reach_of(state: _BulkWriteState) -> list[tuple[str, str, list[float],
             continue
         mt = str(r["memory_type"])
         if mt not in state.floors:
-            state.floors[mt] = await resolve_conflict_floor(str(r["org"]), str(r["namespace"]), mt)
+            state.floors[mt] = await resolve_conflict_floor(
+                str(r["org"]), str(r["namespace"]), mt, ns_row=state.namespace_row
+            )
         out.append((mt, str(r["memory_key"]), list(r["embedding"]), state.floors[mt][1]))
     return out
 
@@ -899,6 +917,7 @@ async def _bulk_post_insert_links(
             new_rows=state.memory_rows,
             ch=ch,
             follows=same_key_pairs,
+            policy=_row_policy(state.namespace_row),
             agent=input.agent,
         )
 
@@ -1424,6 +1443,28 @@ async def handle_memory_bulk_set(
     reinforce: bool = True,
     strict_append: bool = False,
 ) -> MemoryBulkSetOutput:
+    """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
+    as memory.set flags its write."""
+    out = await _write_batch(
+        input,
+        dry_run=dry_run,
+        conflict_check_cap=conflict_check_cap,
+        reinforce=reinforce,
+        strict_append=strict_append,
+    )
+    if not dry_run and any(r.memory_id for r in out.written):
+        scan_ceiling.flag_write(input.org, input.namespace)
+    return out
+
+
+async def _write_batch(
+    input: MemoryBulkSetInput,
+    *,
+    dry_run: bool,
+    conflict_check_cap: int | None,
+    reinforce: bool,
+    strict_append: bool,
+) -> MemoryBulkSetOutput:
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.
 
@@ -1648,23 +1689,30 @@ def _supersede_pairs(plan: BulkVerdictPlan) -> list[tuple[str, str]]:
     ]
 
 
-async def _namespace_policy(org: str, namespace: str) -> str | None:
-    """The namespace's conflict policy, or None when it cannot be read."""
+def _row_policy(ns_row: Mapping[str, Any] | None) -> str | None:
+    """The conflict policy of the call's namespace row; None when the row was not read."""
+    from server.memory.app.conflicts import policy_from
+
+    return policy_from(ns_row) if ns_row is not None else None
+
+
+async def _batch_policy(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> str:
+    """The call's conflict policy: from its namespace row, or read now when it has none."""
     from server.memory.app.conflicts import namespace_conflict_policy
 
-    try:
-        return await namespace_conflict_policy(org, namespace, ch=get_client())
-    except Exception as e:  # noqa: BLE001 — each fact's check reads it again
-        log.warning("bulk_set: conflict policy read failed: %s", e)
-        return None
+    return _row_policy(state.namespace_row) or await namespace_conflict_policy(
+        input.org, input.namespace, ch=ch
+    )
 
 
-async def _type_floor(org: str, namespace: str, memory_type: str) -> tuple[float, float] | None:
+async def _type_floor(
+    org: str, namespace: str, memory_type: str, *, ns_row: Mapping[str, Any] | None
+) -> tuple[float, float] | None:
     """The type's (conflict threshold, reach), or None when it cannot be read."""
     from server.memory.app.conflicts import resolve_conflict_floor
 
     try:
-        return await resolve_conflict_floor(org, namespace, memory_type)
+        return await resolve_conflict_floor(org, namespace, memory_type, ns_row=ns_row)
     except Exception as e:  # noqa: BLE001 — each fact's check resolves it again
         log.warning("bulk_set: threshold lookup failed for %r: %s", memory_type, e)
         return None
@@ -1714,6 +1762,7 @@ async def _bulk_conflict_verdicts(
     *,
     floors: dict[str, tuple[float, float]],
     cap: int | None = None,
+    ns_row: Mapping[str, Any] | None,
 ) -> dict[int, Any]:
     """check_on_commit for every searchable entry but a definition, which is clear without
     a check, concurrency-bounded. Keys are indexes into memory_rows; values are
@@ -1724,7 +1773,7 @@ async def _bulk_conflict_verdicts(
     holds (`customer.HOLDS`), which the write answers as its own embeds would."""
     import asyncio
 
-    from server.memory.app.conflicts import check_on_commit
+    from server.memory.app.conflicts import check_on_commit, duplicate_threshold_from
     from server.settings import settings as _settings
 
     if not pending or not value_vectors:
@@ -1748,17 +1797,21 @@ async def _bulk_conflict_verdicts(
     pairs = pairs[:cap]
     if not pairs:
         return out
-    # The namespace's policy and each type's (threshold, reach), read once for the batch
-    # (`floors` stays on the call's state for the Postgres gap check); one that cannot be
-    # read is left to each fact's check, which reads it again.
-    policy = await _namespace_policy(input.org, input.namespace)
+    # The policy and duplicate threshold come from the call's namespace row and each type's
+    # floor is read once; a value not read here is read by each fact's check.
+    policy = _row_policy(ns_row)
+    dup_threshold = None
     prefetched: dict[int, list[dict[str, Any]]] = {}
     # Under append_only no fact reads peers (`check_on_commit` answers clear first), and
     # the Postgres gap check reads its own reach.
     if policy != APPEND_ONLY_POLICY:
+        if ns_row is not None:
+            dup_threshold = await duplicate_threshold_from(ns_row, input.org, input.namespace)
         types = dict.fromkeys(str(entry_metas[idx][0].memory_type) for (idx, *_), _v in pairs)
         for mt in types:
-            if mt not in floors and (floor := await _type_floor(input.org, input.namespace, mt)):
+            if mt not in floors and (
+                floor := await _type_floor(input.org, input.namespace, mt, ns_row=ns_row)
+            ):
                 floors[mt] = floor
         prefetched = await _batched_peers(input, entry_metas, pairs, floors)
 
@@ -1771,6 +1824,7 @@ async def _bulk_conflict_verdicts(
                     candidate_rows=candidate_rows,
                     resolved_policy=policy,
                     resolved_threshold=floor[0] if floor else None,
+                    resolved_duplicate_threshold=dup_threshold,
                     org=input.org,
                     namespace=input.namespace,
                     agent=input.agent,

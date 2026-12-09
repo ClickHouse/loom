@@ -42,6 +42,7 @@ vi.mock("../api", async (importOriginal) => {
         {
           memory_key: "notes/a",
           status: body.dry_run ? "would_apply" : "applied",
+          version_text: "1790000000000000001",
           detail: "",
           pinned: true,
           verified: true,
@@ -346,6 +347,25 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Propose 2 memories" }));
     await waitFor(() => expect(status).toHaveTextContent("2 proposed. 0 could not be written. 2 were held back."));
     await expectLabelledAndClean("CopyRulePreviewDialog, after a run");
+  });
+
+  // Fails when the preview opened as a consent has an unnamed control or an axe violation.
+  it("CopyRulePreviewDialog, as the consent to a schedule", async () => {
+    const rule = {
+      rule_id: "runbooks",
+      from_namespace: "other",
+      conditions: { key_prefix: "runbooks/" },
+      enabled: true,
+      revision: 2,
+      owner: "op@example.com",
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-02T00:00:00",
+      readable: true,
+    };
+    render(<CopyRulePreviewDialog rule={rule} consent onClose={noop} onRule={noop} />);
+    await screen.findByRole("table", { name: "Memories the rule selects" });
+    expect(screen.getByRole("button", { name: "Schedule daily" })).toBeEnabled();
+    await expectLabelledAndClean("CopyRulePreviewDialog, consent");
   });
 
   it("CreateNamespaceDialog", async () => {

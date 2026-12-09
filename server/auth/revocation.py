@@ -133,19 +133,29 @@ def snapshot_age_seconds() -> float:
     return time.monotonic() - _loaded_at if _loaded else math.inf
 
 
+def token_state_error(loaded: bool, age_s: float, what: str) -> str:
+    """Why state every token check reads would refuse a token: not loaded, or
+    older than `jwt_revocation_max_stale_seconds`; '' when it would not."""
+    from server.settings import settings
+
+    if not loaded:
+        return f"{what} not loaded"
+    max_stale = float(settings.jwt_revocation_max_stale_seconds)
+    if age_s > max_stale:
+        return f"{what} {age_s:.0f} s old (> {max_stale:.0f} s)"
+    return ""
+
+
 def token_state_ready(loaded: bool, age_s: float, what: str) -> readiness.CheckResult:
-    """Readiness of state every token check reads: loaded, and no older than
-    `jwt_revocation_max_stale_seconds`. Always ready with auth off."""
+    """Readiness of state every token check reads (`token_state_error`). Always
+    ready with auth off: the assistant reports it for its own answer tokens
+    (`server.assistant.app.service.configuration_error`)."""
     from server.settings import settings
 
     if not settings.auth_actually_required():
         return readiness.CheckResult(True, "auth off")
-    if not loaded:
-        return readiness.CheckResult(False, f"{what} not loaded")
-    max_stale = float(settings.jwt_revocation_max_stale_seconds)
-    if age_s > max_stale:
-        return readiness.CheckResult(False, f"{what} {age_s:.0f} s old (> {max_stale:.0f} s)")
-    return readiness.CheckResult(True)
+    error = token_state_error(loaded, age_s, what)
+    return readiness.result(not error, error)
 
 
 def readiness_check() -> readiness.CheckResult:
@@ -208,7 +218,7 @@ async def refresh() -> None:
         ch = get_client()
         # A session whose revocation could not be written gets a
         # revocation_owed row instead (oauth_store.owe_revocation), which
-        # stands in for it as long as a session revocation lasts (30 days).
+        # stands in for it for 30 days, the longest a session revocation lasts.
         rows = await ch.query_all(
             """
             SELECT jti, issued_before, version FROM loom.revoked_tokens FINAL

@@ -7,7 +7,7 @@ on-demand store is the caller's `store` flag — never for a measurement consume
 
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
-`history_bound.holds`. One outside the head answers `missing`, as a PR nobody knows. An
+`history_bound.placement`. One outside the head answers `missing`, as a PR nobody knows. An
 open PR (`open: true`) is by definition outside it and is briefed against it."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.code.api.models_conventions import CodeSettingFactsInput
 from server.code.api.models_history import CodeBlameRangeInput, CodeSymbolHistoryInput
@@ -42,8 +42,9 @@ from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
+from server.code.domain.time_window import iso_z
 from server.code.store.index import CodeRepo
-from server.core import request_work
+from server.core.datetimes import to_naive_utc
 from server.core.errors import ValidationError
 from server.memory.app.recall_credit import is_measurement_label
 from server.observability import degradations
@@ -53,6 +54,14 @@ logger = logging.getLogger(__name__)
 
 Source = Literal["precomputed", "built", "built_from_mirror", "missing"]
 Ledger = Literal["", "present", "absent"]
+
+
+class _Served(NamedTuple):
+    """A read's brief (None when it has none), its source, and why an open PR has none."""
+
+    payload: dict[str, Any] | None
+    source: Source
+    no_brief_note: str = ""
 
 
 async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -88,13 +97,11 @@ async def handle_code_review_brief(input: Any) -> Any:
     pr_number = int(input.pr_number or 0)
     merge_sha = str(input.merge_sha or "").strip().lower()
     is_open = bool(getattr(input, "open", False))
-    if is_open and not pr_number:
-        raise ValidationError("pr_number is required with open: true")
-    if not pr_number and not merge_sha:
-        raise ValidationError("pr_number or merge_sha is required")
+    history_at_merge = bool(input.history_at_merge)
+    _check_input(pr_number, merge_sha, is_open, history_at_merge)
     # The store is the caller's, and a measurement label (`eval-*` and the bench sentinels)
     # never fills the cache it measures.
-    store = bool(input.store) and not is_measurement_label(input.consumer)
+    store = bool(input.store) and not history_at_merge and not is_measurement_label(input.consumer)
 
     # An open PR is keyed by its head — the point read asks for (pr_number, head); a head
     # the mirror lacks is `missing` with a note.
@@ -113,7 +120,7 @@ async def handle_code_review_brief(input: Any) -> Any:
                 head_sha, overlay_note = await _open_head(repo, org, ns, pr_number)
             span_attrs(sp, results=int(bool(head_sha)))
 
-    payload, source = await _payload_for(
+    payload, source, no_brief_note = await _payload_for(
         repo,
         org,
         ns,
@@ -122,6 +129,7 @@ async def handle_code_review_brief(input: Any) -> Any:
         is_open=is_open,
         head_sha=head_sha,
         store=store,
+        history_at_merge=history_at_merge,
     )
     provenance = dict((payload or {}).get("provenance") or {})
 
@@ -163,7 +171,7 @@ async def handle_code_review_brief(input: Any) -> Any:
             "overlay": bool(payload and payload.get("overlay")),
             "overlay_head_sha": str((payload or {}).get("head_sha") or head_sha or ""),
             "overlay_added": _overlay_added(payload),
-            "overlay_note": overlay_note
+            "overlay_note": (overlay_note or no_brief_note)
             if payload is None
             else str(payload.get("overlay_note") or ""),
         }
@@ -228,6 +236,16 @@ async def handle_code_review_brief(input: Any) -> Any:
     )
 
 
+def _check_input(pr_number: int, merge_sha: str, is_open: bool, history_at_merge: bool) -> None:
+    """The input rules the model does not state, checked after the namespace gate."""
+    if is_open and not pr_number:
+        raise ValidationError("pr_number is required with open: true")
+    if not pr_number and not merge_sha:
+        raise ValidationError("pr_number or merge_sha is required")
+    if is_open and history_at_merge:
+        raise ValidationError("history_at_merge is for a merged PR, not with open: true")
+
+
 def _ledger_of(source: Source, provenance: dict[str, Any]) -> Ledger:
     """What the ledger said about this PR: `present` when this call built
     from its row, `absent` when the brief (this build or a stored one) came
@@ -253,13 +271,15 @@ async def _payload_for(
     is_open: bool,
     head_sha: str,
     store: bool,
-) -> tuple[dict[str, Any] | None, Source]:
-    """(payload, source): the point read — keyed (pr_number, merge_sha), or (pr_number,
-    head) for an open PR — then the build on a miss or of a stored brief that is
-    `_outdated`."""
+    history_at_merge: bool,
+) -> _Served:
+    """The point read — keyed (pr_number, merge_sha), or (pr_number, head) for an open PR —
+    then the build on a miss or of a stored brief that is `_outdated`. With
+    `history_at_merge`, the build alone: a stored brief's history is not bounded at the
+    merge."""
     with code_span("review_brief.point_read") as sp:
         try:
-            if is_open and not head_sha:
+            if (is_open and not head_sha) or history_at_merge:
                 row = None
             else:
                 row = await repo.review_brief(
@@ -289,9 +309,9 @@ async def _payload_for(
         sha = head_sha if is_open else str(payload.get("merge_sha") or "")
         return await _rebuild(repo, org, ns, payload, sha, is_open=is_open, store=store)
     if payload is not None:
-        return payload, "precomputed"
+        return _Served(payload, "precomputed")
     with code_span("review_brief.build") as sp:
-        payload, source = await _build_at(
+        built = await _build_at(
             repo,
             org,
             ns,
@@ -299,56 +319,70 @@ async def _payload_for(
             pr_number=pr_number,
             sha=head_sha if is_open else merge_sha,
             store=store,
+            history_at_merge=history_at_merge,
         )
-        span_attrs(sp, results=int(payload is not None))
-    return payload, source
+        span_attrs(sp, results=int(built.payload is not None))
+    return built
 
 
 async def _build_at(
-    repo: CodeRepo, org: str, ns: str, *, is_open: bool, pr_number: int, sha: str, store: bool
-) -> tuple[dict[str, Any] | None, Source]:
-    """The brief built afresh at `sha`: an open PR's head, or the merge commit."""
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    is_open: bool,
+    pr_number: int,
+    sha: str,
+    store: bool,
+    history_at_merge: bool,
+) -> _Served:
+    """The brief built afresh at `sha` (an open PR's head, or the merge commit)."""
     if not is_open:
-        return await _build_on_miss(repo, org, ns, pr_number=pr_number, merge_sha=sha, store=store)
-    built = (
-        await _build_open(repo, org, ns, pr_number=pr_number, head_sha=sha, store=store)
-        if sha
-        else None
-    )
-    return built, "built" if built is not None else "missing"
+        return await _build_on_miss(
+            repo,
+            org,
+            ns,
+            pr_number=pr_number,
+            merge_sha=sha,
+            store=store,
+            history_at_merge=history_at_merge,
+        )
+    if not sha:
+        return _Served(None, "missing")
+    return await _build_open(repo, org, ns, pr_number=pr_number, head_sha=sha, store=store)
 
 
-# What an outdated stored brief (`_outdated`) records of the one build that tried to replace
-# it: the version that build was of, and the notes of why its brief was not stored.
-REBUILT_FOR = "rebuilt_for"
-REBUILD_NOTES = "rebuild_notes"
+# On an outdated stored brief (`_outdated`): the version of a build that tried to replace
+# it and found nothing. A read of such a brief serves `BRIEF_MISSING`.
+FOUND_NOTHING_FOR = "found_nothing_for"
+# The note of a stale serve whose rebuild found nothing (a marked row).
+BRIEF_MISSING = "code.review_brief: brief_missing"
+# The note of a stale serve whose held rebuild noted nothing.
+BRIEF_UNSTORED = "code.review_brief: brief_unstored"
 REBUILD_FAILED = "rebuild failed"
-# `code.impact` may place no line of the PR's files now (`placement_pending`): a build then
-# is not stored, and the marker it writes would stop the rebuild once placement runs
+REBUILD_RUNNING = "rebuild running"
 PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 
 
-# Stored briefs this server process serves stale without building, keyed by org, namespace,
-# PR, the row's commit (an open PR's head or the merge commit) and payload version, with the
-# cause and notes to serve: after a `placement_pending` build for `impact.STAGE_READ_TTL_S`;
-# after a refused one for `PROBE_ERROR_TTL_S`, as long as a probe keeps the refusal that a
-# sooner build would read back.
-_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], tuple[str, list[str] | None]] = TtlCache(
-    STAGE_READ_TTL_S
+def _marked_found_nothing(payload: dict[str, Any]) -> bool:
+    """A build of this or a newer version found nothing to replace the stored brief with."""
+    return int(payload.get(FOUND_NOTHING_FOR) or 0) >= rb.PAYLOAD_VERSION
+
+
+class _Hold(NamedTuple):
+    """The cause and notes a held row's stored brief is served with."""
+
+    cause: str
+    notes: list[str]
+
+
+# Rows this process is rebuilding, or whose last rebuild may store later: a read serves
+# the stored brief with the kept cause and notes. By default a hold lasts `code.impact`'s
+# STAGE_READ_TTL_S, which outlasts any build; a failed build's hold is shorter (`_rebuild`).
+_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
+    STAGE_READ_TTL_S, maxsize=4096
 )
-
-
-def _overloaded(notes: Any) -> bool:
-    """Whether a build's notes name an OVERLOADED refusal (`caller_text`'s form)."""
-    return any("(OVERLOADED:" in str(n) for n in notes or [])
-
-
-def _marker_holds(payload: dict[str, Any]) -> bool:
-    """A build of this or a newer version marked the row, for a cause other than an
-    OVERLOADED refusal: a marker whose notes name one is built again."""
-    marked = int(payload.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION
-    return marked and not _overloaded(payload.get(REBUILD_NOTES))
 
 
 async def _rebuild(
@@ -360,35 +394,60 @@ async def _rebuild(
     *,
     is_open: bool,
     store: bool,
-) -> tuple[dict[str, Any], Source]:
-    """Build a stored brief again at `sha`, its row's key (an open PR's head or the merge
-    commit), when it is `_outdated`, and store it in its place. When the stored one is
-    served instead: docs/features/code-index/history-and-prs.md."""
-    from server.code.domain.index.repos import repo_for_namespace
-
+) -> _Served:
+    """Build an `_outdated` stored brief again at `sha` and store it in its place;
+    docs/features/code-index/history-and-prs.md says when the stored one is served instead."""
     pr_number = int(stale.get("pr_number") or 0)
-    if _marker_holds(stale):
-        return _stale_served(stale, REBUILD_FAILED, stale.get(REBUILD_NOTES))
+    if _marked_found_nothing(stale):
+        return _stale_served(stale, REBUILD_FAILED, [BRIEF_MISSING])
     if not store:
         return _stale_served(stale, "not stored by this read")
-    git_dir = await present_dir(repo_for_namespace(org, ns))
-    if not git_dir:
-        return _stale_served(stale, "no mirror on this host")
-    gap = "" if is_open else await _merge_gap(git_dir, sha)
-    if gap:  # no build and no marker: a read once a mirror holds the merge builds it
-        return _stale_served(stale, gap)
-    # nor here while a hold stands (placement pending or a refused build), nor until
-    # placement runs on the PR's files
     held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
     held = _HELD_REBUILDS.get(held_key)
     if held is not None:
-        return _stale_served(stale, *held)
+        return _stale_served(stale, held.cause, held.notes)
+    # held before the first await, so a read arriving meanwhile builds nothing
+    _HELD_REBUILDS.put(held_key, _Hold(REBUILD_RUNNING, []))
+    try:
+        served, hold = await _rebuild_under_hold(
+            repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
+        )
+    finally:
+        _HELD_REBUILDS.pop(held_key)
+    if hold is not None:  # replaces the running hold popped above
+        # a failed build is held only as long as the namespace probe keeps the failed
+        # read a sooner build would read back
+        failed = hold.cause == REBUILD_FAILED
+        _HELD_REBUILDS.put(held_key, hold, ttl_s=PROBE_ERROR_TTL_S if failed else None)
+    return served
+
+
+async def _rebuild_under_hold(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    stale: dict[str, Any],
+    sha: str,
+    *,
+    pr_number: int,
+    is_open: bool,
+) -> tuple[_Served, _Hold | None]:
+    """`_rebuild` once it holds the row: the brief served, and what to hold the row with
+    after the build (None drops the hold)."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    git_dir = await present_dir(repo_for_namespace(org, ns))
+    if not git_dir:
+        return _stale_served(stale, "no mirror on this host"), None
+    gap = "" if is_open else await _merge_gap(git_dir, sha)
+    if gap:  # no build and no marker: a read once a mirror holds the merge builds it
+        return _stale_served(stale, gap), None
+    # no build while placement is pending on the PR's files
     if await placement_held(repo, org, ns, _brief_paths(stale)):
-        return _stale_served(stale, PLACEMENT_PENDING)
-    refused_before = request_work.ch_refused()
+        return _stale_served(stale, PLACEMENT_PENDING), None
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
-            fresh, source = await _build_at(
+            built = await _build_at(
                 repo,
                 org,
                 ns,
@@ -396,49 +455,52 @@ async def _rebuild(
                 pr_number=pr_number,
                 sha=sha,
                 store=True,
+                history_at_merge=False,  # a stored brief is rebuilt as it was stored
             )
         except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
             logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
             degradations.partial("code.review_brief", "brief_missing", e)
-            fresh = None
+            built = _Served(None, "missing")
+        fresh = built.payload
         span_attrs(sp, results=int(fresh is not None))
-        notes = degradations.current() or [
-            "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
-        ]
+        found_nothing = fresh is None and degradations.keepable()
+        notes = degradations.current()
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
-        return fresh, source
-    if fresh is not None:
-        symbols = (fresh.get("sections") or {}).get("symbols") or {}
+        return _Served(fresh, built.source), None
+    if not found_nothing:  # a later build may store it: held, unmarked
+        symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
-            # a file the stored brief does not list was held: no marker, as above
-            _HELD_REBUILDS.put(held_key, (PLACEMENT_PENDING, None))
-            return _stale_served(stale, PLACEMENT_PENDING)
-    # A busy pool is not the brief's fault: no marker, and a read after the hold builds
-    # again. The notes test also sees what the count cannot: a probe's cached refusal, one
-    # counted on another request's bag, and the stream and heartbeat gates.
-    overloaded = request_work.ch_refused() > refused_before or _overloaded(notes)
-    if overloaded:
-        _HELD_REBUILDS.put(held_key, (REBUILD_FAILED, notes), ttl_s=PROBE_ERROR_TTL_S)
+            hold = _Hold(PLACEMENT_PENDING, [])
+        else:
+            hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED])
+        return _stale_served(stale, hold.cause, hold.notes), hold
+    # only a merged PR's rebuild gets here: an open one that finds nothing notes why
+    return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
+
+
+async def _mark_found_nothing(
+    repo: CodeRepo, org: str, ns: str, stale: dict[str, Any], sha: str, pr_number: int
+) -> _Served:
+    """Mark a row whose merged rebuild found nothing and noted nothing, unless another
+    build stored or marked it meanwhile; serve the stored brief."""
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
-            return _stale_served(stale, REBUILD_FAILED, notes)  # deleted while the build ran
+            return _stale_served(stale, REBUILD_FAILED, [BRIEF_MISSING])  # deleted meanwhile
         latest = json.loads(str(row.get("payload") or "{}"))
         if not _outdated(latest):
-            return latest, "precomputed"  # another replica stored the rebuilt brief
-        if _marker_holds(latest):
+            return _Served(latest, "precomputed")  # another replica stored the rebuilt brief
+        if _marked_found_nothing(latest):
             # a build of this or a newer version marked it meanwhile
-            return _stale_served(latest, REBUILD_FAILED, latest.get(REBUILD_NOTES))
+            return _stale_served(latest, REBUILD_FAILED, [BRIEF_MISSING])
         stale = latest
-        if overloaded:
-            return _stale_served(stale, REBUILD_FAILED, notes)
         marked = review_brief_build.brief_row(
-            org, ns, {**latest, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_NOTES: notes}
+            org, ns, {**latest, FOUND_NOTHING_FOR: rb.PAYLOAD_VERSION}
         )
-        # The row it replaces keeps its key and build time (an open PR's payload names no
-        # merge commit), and its version plus one, below any build's, which is stamped with
-        # the time it is stored: a rebuild another replica stores after this read wins.
+        # The row it replaces keeps its key and build time, and its version plus one, below
+        # any build's, which is stamped with the time it is stored: a rebuild another
+        # replica stores after this read wins.
         marked["merge_sha"] = sha_text(row["merge_sha"])
         marked["built_at"] = row["built_at"]
         marked["version"] = int(row["version"]) + 1
@@ -449,30 +511,12 @@ async def _rebuild(
             pr_number,
             e,
         )
-    return _stale_served(stale, REBUILD_FAILED, notes)
+    return _stale_served(stale, REBUILD_FAILED, [BRIEF_MISSING])
 
 
 def _outdated(payload: dict[str, Any]) -> bool:
-    """Whether a stored brief is built again on read: one of an older payload version, or a
-    merged one of this version (no `overlay`) stored by a build that predates a rule it
-    needs: drifted without `rb.DRIFT_PLACED`, or without `rb.HISTORY_RANKED` with history
-    verdict `regressions`, to rank its rows, or a `not_read` cause, where a hub may have
-    taken a changed function's slot."""
-    version = int(payload.get("v") or 0)
-    if version < rb.PAYLOAD_VERSION:
-        return True
-    if version > rb.PAYLOAD_VERSION or payload.get("overlay"):
-        # a newer build's brief is never rewritten; an open PR's is rebuilt only by a
-        # version bump or a push
-        return False
-    sections = payload.get("sections") or {}
-    causes = (sections.get("symbols") or {}).get("causes") or []
-    drifted = any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
-    history = sections.get("history") or {}
-    regressions = history.get("verdict") == "regressions"
-    cut = any(str(c).startswith(f"{rb.NOT_READ}:") for c in history.get("causes") or [])
-    ranked = payload.get(rb.HISTORY_RANKED)
-    return (drifted and not payload.get(rb.DRIFT_PLACED)) or ((regressions or cut) and not ranked)
+    """Whether a stored brief is built again on read: one of an older payload version."""
+    return int(payload.get("v") or 0) < rb.PAYLOAD_VERSION
 
 
 def _brief_paths(payload: dict[str, Any]) -> list[str] | None:
@@ -499,15 +543,13 @@ async def _merge_gap(git_dir: str, sha: str) -> str:
     return "" if held else "merge not on this host's mirror"
 
 
-def _stale_served(
-    stale: dict[str, Any], cause: str, notes: Any = None
-) -> tuple[dict[str, Any], Source]:
+def _stale_served(stale: dict[str, Any], cause: str, notes: list[str] | None = None) -> _Served:
     """The stored brief, served with why it was not rebuilt and then the notes of the build
     that tried, each listed as it was. The stale note goes first: notes are capped, and a
     build that filled the cap must not hide that the brief is stale."""
     degradations.partial("code.review_brief", "stale_brief_served", cause)
     degradations.restore(notes or [])
-    return stale, "precomputed"
+    return _Served(stale, "precomputed")
 
 
 async def _stored_inside_head(repo: CodeRepo, org: str, ns: str, payload: dict[str, Any]) -> bool:
@@ -653,18 +695,19 @@ async def _build_open(
     pr_number: int,
     head_sha: str,
     store: bool,
-) -> dict[str, Any] | None:
-    """The brief of an open PR's head against its merge-base, title and author from the
-    items ledger when it has the number and does not record it as merged after the indexed
-    head (`gh_pr_head`), whether the head is the mirror's or a posted post-image. A host
-    without the mirror builds a posted post-image's brief with no git read and no clone
-    started for it, and the brief names why (`gap`)."""
+) -> _Served:
+    """Build the brief of an open PR's head, the mirror's or a posted post-image, against
+    its merge-base, with the title and author of the items ledger's row (`gh_pr_head`)
+    unless the ledger records the PR as merged after the indexed head. A host without the
+    mirror builds a posted post-image's brief with no git read and no clone started for it,
+    and the brief names why (`gap`). A miss names `no_merge_base` when no mirror here
+    places the head against its branch."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
-        return None
+        return _Served(None, "missing", po.NO_REPO)
     img = po.posted(pr_number)
     git_dir, gap = await history_dir(cfg, clone=img is None)
     if img is not None:
@@ -675,10 +718,13 @@ async def _build_open(
             tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if git_dir else ""
             base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
         except gitrepo.GitError as e:
+            # noted, so a rebuild is held, not marked
             degradations.partial("git_mirror", "merge_base_unread", e)
-            return None
+            return _Served(None, "missing")
+        # no branch or unrelated histories: noted, so a rebuild is held, not marked
         if not base:
-            return None
+            degradations.partial("git_mirror", "brief_missing", po.NO_MERGE_BASE)
+            return _Served(None, "missing", po.NO_MERGE_BASE)
         files, diff = [], None
     title = author = ""
     try:
@@ -711,11 +757,11 @@ async def _build_open(
         )
         if not store:  # the build sets `stored` only for a store it was asked for
             payload["stored"] = False
-        return payload
+        return _Served(payload, "built")
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: open build failed for PR %s: %s", pr_number, e)
         degradations.partial("code.review_brief", "brief_missing", e)
-        return None
+        return _Served(None, "missing")
 
 
 async def _build_on_miss(
@@ -726,7 +772,8 @@ async def _build_on_miss(
     pr_number: int,
     merge_sha: str,
     store: bool,
-) -> tuple[dict[str, Any] | None, Source]:
+    history_at_merge: bool,
+) -> _Served:
     """The brief for a PR the ingest never briefed (older than the feature,
     or merged while it was off): the ledger's title / file list / merge
     commit and the mirror's diff, through the same builder. Without a
@@ -735,21 +782,30 @@ async def _build_on_miss(
     merge its first-parent chain names for the PR number, and the reviewers from the
     tracker record. A PR the ledger names is briefed on a host without the mirror too,
     from the ledger's facts with no git read: that brief names why and is not stored.
-    (None, "missing") when neither names the PR inside the indexed head, or the namespace
-    has no mirror."""
+    A miss (source `missing`) when neither names the PR inside the indexed head, or the
+    namespace has no mirror. `history_at_merge` bounds the history at the ledger's merge
+    time, so a PR the ledger does not hold inside the indexed head is refused."""
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
         logger.info("code.review_brief: no repo entry for %s/%s", org, ns)
-        return None, "missing"
+        return _Served(None, "missing")
     facts = await repo.pr_merge_facts(org, ns, pr_number=pr_number, merge_sha=merge_sha)
     source: Source = "built"
     provenance: dict[str, Any] | None = None
+    history_before = ""
+    if history_at_merge:
+        if facts is None:
+            raise ValidationError(
+                "history_at_merge needs the PR in the PR ledger inside the indexed head",
+                code="NOT_IN_LEDGER",
+            )
+        history_before = iso_z(to_naive_utc(facts["merged_at"]))
     if not facts or not sha_text(facts.get("merge_sha")):
         facts = await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha=merge_sha)
         if not facts:
-            return None, "missing"
+            return _Served(None, "missing")
         source = "built_from_mirror"
         provenance = await review_brief_sources.mirror_provenance(org, ns, facts)
     git_dir, gap = await history_dir(cfg, clone=False)
@@ -769,12 +825,13 @@ async def _build_on_miss(
             store=store,
             provenance=provenance,
             author=str(facts.get("author") or ""),
+            history_before=history_before,
         )
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: on-demand build failed for PR %s: %s", pr_number, e)
         degradations.partial("code.review_brief", "brief_missing", e)
-        return None, "missing"
-    return payload, source
+        return _Served(None, "missing")
+    return _Served(payload, source)
 
 
 async def _mirror_facts(
@@ -783,8 +840,8 @@ async def _mirror_facts(
     """The facts of the named merge commit, or of the merge the mirror names for the PR
     when no commit is named; None on a miss, a commit whose subject names another PR than
     the one asked for, a merge the indexed head does not contain (the mirror's branch runs
-    ahead of an index of an older commit), a git failure (a miss, logged) or no mirror
-    here."""
+    ahead of an index of an older commit) or that this mirror cannot place under it yet
+    (noted), a git failure (a miss, noted) or no mirror here."""
     git_dir, gap = await history_dir(cfg)
     if gap:
         logger.info("code.review_brief: mirror lookup for PR %s skipped: %s", pr_number, gap)
@@ -803,8 +860,16 @@ async def _mirror_facts(
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number
             )
-        if facts and not await history_bound.holds(repo, org, ns, git_dir, str(facts["merge_sha"])):
-            return None
+        if facts:
+            head = await repo.get_state(org, ns, "git_head")
+            inside = await history_bound.placement(git_dir, head, facts["merge_sha"])
+            # noted, so a rebuild is held and a read once the mirror places it builds it
+            if inside is None:
+                degradations.partial(
+                    "git_mirror", "ancestry_unread", "merge not placed under the indexed head"
+                )
+            if not inside:
+                return None
         return facts
     except Exception as e:  # noqa: BLE001 — the mirror not answering is a miss
         logger.info(

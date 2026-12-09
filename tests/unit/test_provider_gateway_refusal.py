@@ -179,7 +179,7 @@ async def test_a_reset_needing_a_rebuild_takes_over_a_refusals_hold(
 
     reached: list[bool] = []
 
-    async def coordinate_once() -> None:
+    async def coordinate_once(_rows: Any) -> None:
         reached.append(True)
         raise asyncio.CancelledError  # one refresh is enough
 

@@ -39,7 +39,9 @@ sends before deleting content. Postgres stores policy beside canonical memory. N
 writers share the organization policy lock before namespace, user, generation and head
 locks. Erasure takes its scope's lock exclusively; a user erasure also takes the
 organization lock exclusively, and a namespace erasure shares it, including when it spans
-several namespaces.
+several namespaces. Under Postgres, once the erasure has waited out the publishers of the
+deliveries it removed, its next step captures the scope's memory rows and search documents
+again, so a send that lands after the first capture is refused too.
 
 An unfinished erasure blocks the new intake it may reach until it completes or is
 abandoned. A namespace erasure blocks writes to its own namespaces. A user erasure

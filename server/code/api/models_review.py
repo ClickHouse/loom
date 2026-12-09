@@ -112,6 +112,10 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # read (added functions are seeds). Keyed by the head: a pushed head is a miss and a
     # rebuild. `merge_sha` is ignored; `pr_number` is required.
     open: bool = False
+    # Build an unstored brief whose `history` reads the record as it stood at the PR's merge
+    # in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside
+    # the indexed head; false by default, not with `open`.
+    history_at_merge: bool = False
 
 
 class CodeReviewBriefOutput(BaseModel):
@@ -129,9 +133,11 @@ class CodeReviewBriefOutput(BaseModel):
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""
-    # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
-    # `rationale_check`), or each check that did not run in full, decide or rest on more
-    # than a co-change, as `<section>:<verdict or cause>` (`tests:not_claimed:3`,
+    # Under gaps, the gap names (`uncovered_symbol`, `symbol_with_regressions`,
+    # `randomized_setting`, `rationale_check`), then what the brief did not read in full,
+    # then the tests, history and settings causes; under unsettled, what was not read in
+    # full, or else each check that did not run in full, decide or rest on more than a
+    # co-change, as `<section>:<cause>` (`symbols:not_read:46`, `tests:not_claimed:3`,
     # `tests:cooccurrence_only:2`, `rationale:not_requested`).
     verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
@@ -164,21 +170,21 @@ class CodeReviewBriefOutput(BaseModel):
     # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
     # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's
     # `base_sha`); `overlay_note` names why it could not be or what its overlay did not
-    # fully read.
+    # fully read (see the field).
     # `merge_sha` is '' on an open brief.
     overlay: bool = False
     # The open PR's head the brief was read or built at; '' when the mirror lacks it.
     overlay_head_sha: str = ""
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
-    # With no brief: why (`head_not_in_mirror`, `no_repo_entry`, a mirror gap such as
-    # `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed head read,
-    # which `degraded` names), or '' when the head was read and no brief was built from it.
-    # With a brief: '', why its overlay was off (the same reasons or `no_merge_base`), or
-    # how many changed files the overlay did not fully read. A brief whose overlay was off,
-    # left files unreached or parsed another head is not stored; one that left a file
-    # unparsed for a limit every build meets again (over `code_ingest_max_file_bytes`, a
-    # parse that raised or ran past its limits) is.
+    # With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
+    # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed
+    # head read, which `degraded` names), or '' when the head was read and no brief was
+    # built from it. With a brief: '', why its overlay was off (the same reasons), or how
+    # many changed files the overlay did not fully read. A brief whose overlay was off, left
+    # files unreached or parsed another head is not stored; one that left a file unparsed
+    # for a limit every build meets again (over `code_ingest_max_file_bytes`, a parse that
+    # raised or ran past its limits) is.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
@@ -197,10 +203,13 @@ class CodeReviewBriefOutput(BaseModel):
     # deleted_lines_blamed
     decisions: dict[str, bool] = Field(default_factory=dict)
     # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
-    # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the
-    # reads of a section that raised, or the PR's diff when its changed files have none
-    # (`paths`: unread or read empty), among its causes except the advice reads
-    # (`code.test_home`, `code.test_gate`); `symbols` adds `collapsed` ({registration |
+    # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
+    # the reads of a section that raised, or the PR's diff when the brief needed it and did
+    # not read it (`paths`), among its causes except the advice reads (`code.test_home`,
+    # `code.test_gate`). `symbols` adds `not_read`, the touched definitions it did not read
+    # ([{path, definitions_left_out, definitions: [[qualified_name, start_line], ...]}]; a
+    # budget drops `definitions` and counts each row it trims in its file's group, adding a
+    # group without `definitions` for a file not there yet), `collapsed` ({registration |
     # factory | constructor | one_line: count}) for the wiring the PR adds that it lists as
     # counts, not rows, and marks a function an open PR's overlay adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)

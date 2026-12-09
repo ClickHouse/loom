@@ -796,7 +796,7 @@ async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch
 
     async def build(repo, org, ns, *, pr_number, head_sha, store):
         assert head_sha == HEAD and store is False  # `eval-*` consumers never fill the cache
-        return payload
+        return h._Served(payload, "built")
 
     monkeypatch.setattr(h, "_open_head", head)
     monkeypatch.setattr(h, "_build_open", build)
@@ -840,8 +840,8 @@ async def test_review_brief_merged_read_is_byte_for_byte_what_it_was(monkeypatch
         async def review_brief(self, org, ns, *, pr_number, merge_sha):
             return None
 
-    async def miss(repo, org, ns, *, pr_number, merge_sha, store):
-        return None, "missing"
+    async def miss(repo, org, ns, **kw):
+        return h._Served(None, "missing")
 
     monkeypatch.setattr(h, "_build_on_miss", miss)
     with patch.object(h, "CodeRepo", return_value=_BriefRepo()):
@@ -863,9 +863,21 @@ def test_touched_wire_keeps_every_added_seed_behind_the_index_rows() -> None:
         {"qualified_name": f"a{i}", "path": "q", "start_line": i, "tier": "overlay", "via": "added"}
         for i in range(3)
     ]
-    wire = h._touched_wire(rows)
+    wire, left_out = h._touched_wire(rows)
     assert len(wire) == 203 and [r["qualified_name"] for r in wire[-3:]] == ["a0", "a1", "a2"]
-    assert h._touched_wire(rows[:250]) == wire[:200]  # a merged input: the first 200, as before
+    assert left_out == 50
+    # a merged input of one file: its first 200 rows
+    assert h._touched_wire(rows[:250]) == (wire[:200], 50)
+    # the extent and ids ride only for a caller that asks for them (the review brief)
+    assert not any("end_line" in r or "symbol_id" in r for r in wire)
+    # `tier_ids` only on a row the store joined, as it served them
+    one, joined = [
+        {**rows[0], "symbol_id": "f0"},
+        {**rows[1], "symbol_id": "f1", "tier_ids": ["f1"]},
+    ]
+    (row, row_joined), _ = h._touched_wire([one, joined], ids=True)
+    assert row == {**one, "end_line": 0}
+    assert row_joined == {**joined, "end_line": 0}
 
 
 def test_overlay_call_puts_the_pr_on_the_impact_read_only() -> None:
@@ -895,7 +907,14 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
     from server.code.app.index import review_brief_build
 
     inp = rb.BriefInputs(
-        org=ORG, ns=NS, pr_number=1, merge_sha="", title="", changed_paths=[], diff=""
+        org=ORG,
+        ns=NS,
+        pr_number=1,
+        merge_sha="",
+        title="",
+        changed_paths=[],
+        diff="",
+        diff_unread=False,
     )
     impact = {
         "touched_symbols": [
@@ -913,13 +932,12 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
         "causes": [],
         "by_hop_counts": {},
     }
-    sec, _ = asyncio.run(
+    sec, _, _ = asyncio.run(
         review_brief_build._symbols_section(
             impact,
             impact["touched_symbols"],
             inp,
             None,
-            [],
             facts=rb.DiffFacts(),
             diff="",
             failed=[],
@@ -987,7 +1005,9 @@ async def test_ingest_fetches_only_open_pr_heads_the_mirror_lacks(monkeypatch) -
     assert await ingest_fetch.fetch_pr_heads(_Cfg(git_fetch_pr_heads=False), "/g", _R(), res) == 0
 
 
-async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(monkeypatch) -> None:
+async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
+    monkeypatch, mirror_here
+) -> None:
     from server.code.workers import pr_history as w
 
     monkeypatch.setattr(settings, "code_gh_items_enabled", True)
@@ -1065,7 +1085,6 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(m
     monkeypatch.setattr(gitrepo, "branch_tip", tip)
     monkeypatch.setattr(gitrepo, "merge_base", mb)
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
-    monkeypatch.setattr(w, "_isdir", lambda p: True)
 
     @dataclass
     class _Cfg:

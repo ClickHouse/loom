@@ -1,0 +1,603 @@
+"""Loom Lite: the chDB backend (`server.core.chdb`) and the settings it refuses
+(`loom lite`'s supervisor: test_lite_launcher.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import os
+import tempfile
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.external import ExternalData
+from pydantic import ValidationError
+
+from server.core import ch, chdb
+from server.core.ch_errors import is_throw_if_refusal
+from server.settings import Settings
+
+
+@pytest.mark.parametrize(
+    ("overrides", "refusal"),
+    [
+        (
+            {"storage_authority": "postgres", "pg_dsn": "postgresql:///loom"},
+            "LOOM_STORAGE_AUTHORITY=postgres",
+        ),
+        ({"cell": "c1"}, "LOOM_CELL"),
+        ({"replica_count": 2}, "LOOM_REPLICA_COUNT"),
+        ({"web_workers": 2}, "set LOOM_WEB_WORKERS=1"),
+        # auto workers in the deployment run in a child process by default (Lite's
+        # default, on, runs them in the server's)
+        ({"deployment": True, "background_workers": "auto"}, "set LOOM_WORKERS_PROCESS=inline"),
+        # chDB runs every statement as its one user.
+        ({"ch_reader_user": "loom_reader"}, "LOOM_CH_READER_USER"),
+    ],
+)
+def test_chdb_refuses_a_team_or_a_second_process(overrides: dict[str, Any], refusal: str) -> None:
+    Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError, match=refusal):
+        Settings(_env_file=None, storage="chdb", **overrides)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "identity"),
+    [
+        ({}, "single-user"),
+        # Sign-in turned on: people sign up in the dashboard, with no gateway in front.
+        ({"auth_required": True}, "trust-network"),
+        ({"auth_required": True, "self_signup": "off"}, "gateway"),  # the setting wins
+        ({"deployment": True, "workers_process": "inline"}, "single-user"),
+    ],
+)
+def test_chdb_takes_one_user_with_or_without_sign_in(
+    overrides: dict[str, Any], identity: str
+) -> None:
+    s = Settings(_env_file=None, storage="chdb", **overrides)  # type: ignore[call-arg]
+    assert s.effective_identity_provider() == identity
+
+
+def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
+    options = chdb.prepare(tmp_path)
+    system_sql = tmp_path / "metadata" / "system.sql"
+    first = system_sql.read_text()
+    assert first.startswith("ATTACH DATABASE _ UUID '") and "ENGINE = Atomic" in first
+    assert options == {"embedded_keeper": 1, "config-file": str(tmp_path / "loom-lite.xml")}
+    assert "<query_log>" in Path(options["config-file"]).read_text()
+    chdb.prepare(tmp_path)
+    assert system_sql.read_text() == first
+
+
+class _Engine:
+    """Answers the capability probes as an engine with `server_uuid` would."""
+
+    def __init__(self, server_uuid: str) -> None:
+        self.server_uuid = server_uuid
+
+    def query(self, sql: str) -> Any:
+        rows = {"serverUUID()": [(self.server_uuid,)], "zookeeper_connection": [(1,)]}
+        found = next((r for key, r in rows.items() if key in sql), [("running", "ä")])
+        return type("Result", (), {"result_rows": found})()
+
+
+def test_capabilities_refuse_an_engine_without_a_server_uuid() -> None:
+    chdb.require_capabilities(_Engine("6f1d1b8e-3f7a-4c2b-9d4e-0a1b2c3d4e5f"))
+    with pytest.raises(chdb.ChdbUnavailable, match="reports no server UUID"):
+        chdb.require_capabilities(_Engine("00000000-0000-0000-0000-000000000000"))
+
+
+@pytest.mark.parametrize(
+    ("method", "kwargs"),
+    [
+        ("query", {}),
+        ("raw_query", {}),
+        ("command", {}),
+        ("command", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
+        ("raw_stream", {}),
+    ],
+)
+async def test_a_statement_sent_as_another_user_is_refused_before_the_engine(
+    method: str, kwargs: dict[str, Any]
+) -> None:
+    # chDB ignores a login: the statement would run with the engine's one user's rights.
+    client = chdb.AsyncChdbClient(size=1)
+    client._client = lambda: pytest.fail("the engine was reached")  # type: ignore[method-assign]
+    login = {"transport_settings": {"Authorization": "Basic YW5hbHlzdDpw"}}
+    with pytest.raises(chdb.ChdbUnavailable, match="one ClickHouse user"):
+        await getattr(client, method)("SELECT 1", **kwargs, **login)
+
+
+async def test_a_guarded_insert_carries_its_callers_query_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # So a cancelled caller's insert is killed, and the carry finds it while it runs.
+    client = chdb.AsyncChdbClient(size=1)
+    seen: dict[str, Any] = {}
+
+    async def run(fn: Any, executor: Any = None, statement: Any = None) -> None:
+        seen.update(statement=statement, settings=fn.args[-1])
+
+    monkeypatch.setattr(client, "_run", run)
+    await client.fenced_insert(
+        "loom.t",
+        [[1]],
+        column_names=["k"],
+        column_type_names=["UInt8"],
+        condition="1",
+        settings={"query_id": "loom-carry/p1/q1"},
+    )
+    assert seen["statement"].query_id == "loom-carry/p1/q1"
+    assert seen["settings"][chdb.QUERY_ID] == "loom-carry/p1/q1"
+
+
+class _Recording:
+    """A chDB connection that records each statement's text and settings."""
+
+    def __init__(
+        self, on_insert: Any = None, on_create: Any = None, fail: dict[str, Exception] | None = None
+    ) -> None:
+        self.sent: list[tuple[str, dict[str, Any] | None]] = []
+        self._on_insert = on_insert
+        self._on_create = on_create
+        # The first word of each statement that raises, and what it raises.
+        self._fail = fail or {}
+        self.closed = False
+
+    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
+        self.sent.append((sql, settings))
+        if sql.startswith("CREATE") and self._on_create:
+            self._on_create()
+        if (error := self._fail.get(sql.split(" ", 1)[0])) is not None:
+            raise error
+
+    def close(self) -> None:
+        self.closed = True
+
+    def insert(
+        self, table: str, data: Any, settings: dict[str, Any] | None = None, **_: Any
+    ) -> None:
+        self.sent.append((f"insert {table}", settings))
+        if self._on_insert:
+            self._on_insert()
+
+
+@pytest.mark.parametrize("cancelled_while_staging", [False, True])
+def test_every_statement_of_a_guarded_insert_carries_its_id(cancelled_while_staging: bool) -> None:
+    # A kill or the carry looks for the id in system.processes: staging the rows under no
+    # id would hide the step that runs longest, and the INSERT could start after a cancel.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({"query_id": "loom-carry/p1/q1"})
+    statement = chdb._Statement(query_id)
+    conn = _Recording(lambda: setattr(statement, "cancelled", cancelled_while_staging))
+    client._client = lambda: conn  # type: ignore[method-assign]
+    client._fenced_insert(statement, "loom.t", [[1]], ["k"], ["UInt8"], "1", settings)
+    staged = [sql for sql, _ in conn.sent if "INSERT INTO loom.t" not in sql]
+    assert staged[:2] == [
+        "CREATE TEMPORARY TABLE _loom_fenced_rows (`k` UInt8)",
+        "insert _loom_fenced_rows",
+    ]
+    assert any("INSERT INTO loom.t" in sql for sql, _ in conn.sent) is not cancelled_while_staging
+    for sql, sent in conn.sent:
+        if not sql.startswith("DROP"):
+            assert sent is not None and sent[chdb.QUERY_ID] == "loom-carry/p1/q1", sql
+
+
+def test_a_guarded_insert_cancelled_while_its_table_is_made_stages_nothing() -> None:
+    # The kill matched the CREATE and stopped there: the staging insert must not run,
+    # and the table is dropped so the connection goes back to the pool without it.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    statement = chdb._Statement(query_id)
+    conn = _Recording(on_create=lambda: setattr(statement, "cancelled", True))
+    client._client = lambda: conn  # type: ignore[method-assign]
+    assert (
+        client._fenced_insert(statement, "loom.t", [[1]], ["k"], ["UInt8"], "1", settings) is None
+    )
+    assert [sql.split(" (")[0] for sql, _ in conn.sent] == [
+        "CREATE TEMPORARY TABLE _loom_fenced_rows",
+        "DROP TEMPORARY TABLE IF EXISTS _loom_fenced_rows",
+    ]
+
+
+def test_a_guarded_insert_whose_create_fails_drops_the_table_and_reuses_the_connection() -> None:
+    # A CREATE killed once it ran may have made the table: the DROP still runs, and the
+    # caller sees the CREATE's own error.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    created = DatabaseError("CREATE failed")
+    conn = _Recording(fail={"CREATE": created})
+    client._client = lambda: conn  # type: ignore[method-assign]
+    with pytest.raises(DatabaseError) as raised:
+        client._fenced_insert(
+            chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
+        )
+    assert raised.value is created
+    assert conn.sent[-1][0] == "DROP TEMPORARY TABLE IF EXISTS _loom_fenced_rows"
+    assert list(client._idle) == [conn]
+    assert not conn.closed
+
+
+def test_a_connection_whose_drop_fails_is_closed_and_never_reused() -> None:
+    # It may still hold the staged table, which the next caller's CREATE would meet.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    conn = _Recording(fail={"DROP": DatabaseError("DROP failed")})
+    client._open.append(conn)
+    client._client = lambda: conn  # type: ignore[method-assign]
+    client._fenced_insert(
+        chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
+    )
+    assert conn.closed
+    assert conn not in client._idle
+    assert conn not in client._open
+
+
+def test_a_failed_drop_after_the_client_closed_raises_the_statements_own_error() -> None:
+    # A close empties the open connections while a statement still runs on a worker:
+    # its failure must reach the caller, not a ValueError for a connection already gone.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    inserted = DatabaseError("INSERT failed")
+    conn = _Recording(fail={"INSERT": inserted, "DROP": DatabaseError("DROP failed")})
+    client._client = lambda: conn  # type: ignore[method-assign]
+    assert client._open == []
+    with pytest.raises(DatabaseError) as raised:
+        client._fenced_insert(
+            chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
+        )
+    assert raised.value is inserted
+    assert conn.closed
+
+
+def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from server.assistant.app.service import current_definition
+    from server.assistant.app.tools import Tools
+    from server.assistant.domain.instructions import INSTRUCTIONS
+    from server.core.errors import AnalysisUnavailableError
+    from server.insights.api.models_analysis import InsightsQueryInput
+    from server.insights.app import analysis
+
+    monkeypatch.setattr(analysis.settings, "storage", "chdb")
+    with pytest.raises(AnalysisUnavailableError, match="full server"):
+        asyncio.run(
+            analysis.handle_insights_query(
+                InsightsQueryInput(org="o", namespace="n", sql="SELECT 1")
+            )
+        )
+    assert "insights.query" not in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    # Nor told to call it: a model that did would fail the whole answer.
+    assert "loom_insights_query" not in current_definition().instructions
+    monkeypatch.setattr(analysis.settings, "storage", "clickhouse")
+    assert "insights.query" in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    assert current_definition().instructions == INSTRUCTIONS
+
+
+_REAL_ENGINE = pytest.mark.skipif(
+    importlib.util.find_spec("chdb") is None, reason="chdb-core is not installed"
+)
+# A crash's insert file, left in the directory's temporary files before the engine opens.
+_LEFT_BEHIND = "tmpcrash.native"
+
+
+@pytest.fixture(scope="module")
+def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """The data directory of every test here that opens the engine: chDB runs one engine
+    per process, so they share it. The temporary directory it sets is restored."""
+    path = tmp_path_factory.mktemp("lite")
+    (path / "tmp").mkdir(mode=0o755)
+    (path / "tmp" / _LEFT_BEHIND).write_bytes(b"a memory's text")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chdb.settings, "storage", "chdb")
+        patch.setattr(chdb.settings, "chdb_path", str(path))
+        patch.setattr(chdb, "_temp_dir", None)
+        patch.setattr(tempfile, "tempdir", tempfile.tempdir)
+        yield path
+
+
+async def _running(client: chdb.AsyncChdbClient, marker: str) -> list[tuple[Any, ...]]:
+    """`Settings['loom_query_id']` of each other running statement whose text has `marker`."""
+    result = await client.query(
+        "SELECT Settings['loom_query_id'] FROM system.processes "
+        "WHERE initial_query_id != currentQueryID() AND position(query, {m:String}) > 0",
+        parameters={"m": marker},
+    )
+    return list(result.result_rows)
+
+
+@_REAL_ENGINE
+async def test_async_client_round_trips_through_the_engine(engine: Path) -> None:
+    client = chdb.AsyncChdbClient(size=2, client_settings={"session_timezone": "UTC"})
+    try:
+        await client.command("CREATE TABLE t (k UInt64, s String) ENGINE = MergeTree ORDER BY k")
+        await client.insert("t", [[1, "a"], [2, "b"]], column_names=["k", "s"])
+        result = await client.query("SELECT s FROM t WHERE k = {k:UInt64}", parameters={"k": 2})
+        assert result.result_rows == [("b",)]
+        # An ALTER returns before its mutation ends, as on a ClickHouse server.
+        result = await client.query("SELECT getSetting('mutations_sync')")
+        assert result.result_rows == [(0,)]
+        stream = await client.raw_stream("SELECT k FROM t ORDER BY k FORMAT TSV")
+        with stream:
+            assert b"".join([chunk async for chunk in stream]) == b"1\n2\n"
+        # External data, which chDB does not take, as the embedding rebuild sends it;
+        # twice, so the second finds the first's table gone from the reused connection.
+        await client.command("CREATE TABLE u (k UInt64, s String) ENGINE = MergeTree ORDER BY k")
+        for text in ("x", "y"):
+            updates = ExternalData(
+                file_name="updates",
+                data=f'{{"k": 2, "s": "{text}"}}'.encode(),
+                fmt="JSONEachRow",
+                structure=["k UInt64", "s String"],
+            )
+            await client.command(
+                "INSERT INTO u SELECT t.k, updates.s FROM t INNER JOIN updates ON t.k = updates.k",
+                external_data=updates,
+            )
+        result = await client.query("SELECT k, s FROM u ORDER BY s")
+        assert result.result_rows == [(2, "x"), (2, "y")]
+        # A guarded batch lands only while its guard holds, judged as its statement
+        # starts; twice each, so the staged rows never outlive their statement.
+        for k in (10, 11):
+            await client.fenced_insert(
+                "t",
+                [[k, "fenced"]],
+                column_names=["k", "s"],
+                column_type_names=["UInt64", "String"],
+                condition="throwIf(1 = 0, 'refused') = 0",
+                settings={"max_execution_time": 5},
+            )
+        for k in (12, 13):
+            with pytest.raises(Exception, match="late send"):
+                await client.fenced_insert(
+                    "t",
+                    [[k, "late"]],
+                    column_names=["k", "s"],
+                    column_type_names=["UInt64", "String"],
+                    condition="throwIf(1 = 1, 'late send') = 0",
+                    settings={},
+                )
+        # The engine refuses under Loom's own guards as `server.core.ch` reads a server's
+        # refusal: a column the batch's lists lack (the fence) and a past deadline.
+        refusals = [
+            (
+                ch._fenced_condition("default.t", frozenset({"k"}), time.time() + 60),
+                lambda e: is_throw_if_refusal(e, ch.FENCE_MESSAGE),
+            ),
+            (ch._fenced_condition("default.t", None, 0.0), lambda e: ch.late_send(e, "w")),
+        ]
+        for condition, refused_by_its_guard in refusals:
+            with pytest.raises(DatabaseError) as refused:
+                await client.fenced_insert(
+                    "t",
+                    [[14, "refused"]],
+                    column_names=["k", "s"],
+                    column_type_names=["UInt64", "String"],
+                    condition=condition,
+                    settings={},
+                )
+            assert refused_by_its_guard(refused.value), refused.value
+        result = await client.query("SELECT k, s FROM t WHERE k >= 10 ORDER BY k")
+        assert result.result_rows == [(10, "fenced"), (11, "fenced")]
+    finally:
+        await client.close()
+
+
+async def _until_none_running(client: chdb.AsyncChdbClient, marker: str) -> list[Any]:
+    """What still runs with `marker` once it ended, or after 5 s."""
+    for _ in range(100):
+        if not (running := await _running(client, marker)):
+            break
+        await asyncio.sleep(0.05)
+    return running
+
+
+@_REAL_ENGINE
+async def test_a_stream_reaches_its_caller_while_its_statement_runs(engine: Path) -> None:
+    """The statement's own settings hold, and the first chunk arrives before the engine
+    has produced the rest, as on a server."""
+    client = chdb.AsyncChdbClient(size=2)
+    marker = "numbers(10000000)"
+    try:
+        stream = await client.raw_stream(
+            f"SELECT number, getSetting('log_comment') FROM {marker} FORMAT TSV",
+            settings={"log_comment": "lite.stream", "max_execution_time": 60},
+        )
+        async with stream:
+            first = await anext(aiter(stream))
+            assert first.startswith(b"0\tlite.stream\n1\tlite.stream\n")
+            assert len(first) < 1 << 24  # one block, not the ~150 MB whole
+            assert len(await _running(client, marker)) == 1
+        assert await _until_none_running(client, marker) == []
+        # The settings stayed with the stream's own connection.
+        result = await client.query("SELECT getSetting('log_comment')")
+        assert result.result_rows == [("",)]
+    finally:
+        await client.close()
+
+
+@_REAL_ENGINE
+async def test_a_cancelled_stream_reader_never_blocks_the_event_loop(engine: Path) -> None:
+    """Each engine block reaches the reader as it is produced, and a reader cancelled
+    while a read is in flight closes its stream without the loop waiting on that read."""
+    client = chdb.AsyncChdbClient(size=2)
+    marker = "sleepEachRow(1)"
+    sql = f"SELECT {marker}, number FROM numbers(60) SETTINGS max_block_size = 1 FORMAT TSV"
+    loop = asyncio.get_running_loop()
+    read_one = asyncio.Event()
+    gaps: list[float] = []
+
+    async def read() -> None:
+        stream = await client.raw_stream(sql)
+        async with stream:
+            async for _ in stream:
+                read_one.set()
+
+    async def tick() -> None:
+        last = loop.time()
+        while True:
+            await asyncio.sleep(0.01)
+            now = loop.time()
+            gaps.append(now - last)
+            last = now
+
+    reader = asyncio.create_task(read())
+    ticker: asyncio.Task[None] | None = None
+    try:
+        await asyncio.wait_for(read_one.wait(), 5)
+        await asyncio.sleep(0.1)  # the next read waits on the engine's next block
+        ticker = asyncio.create_task(tick())
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        await asyncio.sleep(0.05)
+        assert gaps and max(gaps) < 0.5
+        assert await _until_none_running(client, marker) == []
+    finally:
+        reader.cancel()
+        if ticker is not None:
+            ticker.cancel()
+        await client.close()
+
+
+@_REAL_ENGINE
+async def test_a_statement_cancelled_before_it_starts_is_killed_once_it_shows(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller cancelled while its call opens a connection: the kill finds nothing to
+    kill (NOTHING_TO_KILL) and looks again until the statement shows and is killed."""
+    client = chdb.AsyncChdbClient(size=2)
+    marker = "sleepEachRow(0.2)"
+    sql = f"SELECT {marker} FROM numbers(300) SETTINGS max_block_size = 1"
+    held, release = threading.Event(), threading.Event()
+    take = client._client
+
+    def holding_client() -> Any:
+        connection = take()
+        if not held.is_set():
+            held.set()
+            release.wait(10)
+        return connection
+
+    monkeypatch.setattr(client, "_client", holding_client)
+    task = asyncio.create_task(client.query(sql, settings={"query_id": "req-2:1:abc"}))
+    try:
+        assert await asyncio.to_thread(held.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.2)  # the kill has found nothing to kill, more than once
+        release.set()
+        ended: list[tuple[Any, ...]] = []
+        for _ in range(100):
+            await client.command("SYSTEM FLUSH LOGS")
+            result = await client.query(
+                "SELECT exception_code FROM system.query_log "
+                "WHERE Settings['loom_query_id'] = {id:String} AND type != 'QueryStart'",
+                parameters={"id": "'req-2:1:abc'"},
+            )
+            if ended := list(result.result_rows):
+                break
+            await asyncio.sleep(0.05)
+        # 394: QUERY_WAS_CANCELLED, long before the statement's own 60 s.
+        assert ended == [(394,)]
+    finally:
+        release.set()
+        await client.close()
+
+
+@_REAL_ENGINE
+async def test_a_cancelled_callers_statement_is_killed(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It runs under the caller's query id, counts as this process's running statement
+    for the provider-switch drain, and stops when its caller stops waiting."""
+    from server.core.provider_process import process_identity
+    from server.insights.store import provider_participants as pp
+
+    monkeypatch.setattr(chdb.settings, "storage", "chdb")
+    client = chdb.AsyncChdbClient(size=2)
+    marker = "sleepEachRow(0.2)"
+    sql = f"SELECT {marker} FROM numbers(300) SETTINGS max_block_size = 1"
+    task = asyncio.create_task(client.query(sql, settings={"query_id": "req-1:1:abc"}))
+    own = chdb.sync_client()
+    try:
+        for _ in range(100):
+            if running := await _running(client, marker):
+                break
+            await asyncio.sleep(0.05)
+        assert running == [("'req-1:1:abc'",)]
+        assert pp.running_queries_sync(own, process_identity()) == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await _until_none_running(client, marker) == []
+        assert pp.running_queries_sync(own, process_identity()) == 0
+    finally:
+        own.close()
+        await client.close()
+
+
+@_REAL_ENGINE
+async def test_inserts_write_their_temporary_files_inside_the_data_directory(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Owner-only, and emptied of what a crash left once the engine holds the directory:
+    never in the system's temporary directory, where erasure does not reach."""
+    removed: list[Path] = []
+    unlink = os.unlink
+
+    def spy(path: Any, *args: Any, **kwargs: Any) -> None:
+        removed.append(Path(path))
+        unlink(path, *args, **kwargs)
+
+    client = chdb.AsyncChdbClient(size=1)
+    try:
+        await client.command(
+            "CREATE TABLE temporary_files (k UInt64, s String) ENGINE = MergeTree ORDER BY k"
+        )
+        monkeypatch.setattr(os, "unlink", spy)
+        await client.insert("temporary_files", [[1, "a memory's text"]], column_names=["k", "s"])
+        monkeypatch.undo()
+        result = await client.query("SELECT k, s FROM temporary_files")
+        assert result.result_rows == [(1, "a memory's text")]
+    finally:
+        await client.close()
+    tmp = engine / "tmp"
+    assert [p.parent for p in removed if p.suffix == ".native"] == [tmp]
+    assert tmp.stat().st_mode & 0o777 == 0o700
+    assert not (tmp / _LEFT_BEHIND).exists()
+
+
+@_REAL_ENGINE
+def test_a_boot_copies_rows_a_rebuild_finds_in_the_old_layout(engine: Path, tmp_path: Path) -> None:
+    """Lite ships no rebuild tool, so its boot copies the rows of a table a migration
+    rebuilds (`-- loom: rebuild-if-empty`) and comes up on the target layout."""
+    from server.core.schema import migrate, table_rebuild
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    ch = migrate.client()
+    ch.command(
+        "CREATE TABLE loom.rebuilt (k String, path String, version UInt64) "
+        "ENGINE = ReplacingMergeTree(version) PARTITION BY k ORDER BY (k, path)"
+    )
+    ch.command("INSERT INTO loom.rebuilt VALUES ('a', 'x', 1), ('a', 'y', 1), ('b', 'x', 2)")
+    path = tmp_path / "999_unpartitioned.sql"
+    path.write_text(
+        "-- loom: rebuild-if-empty rebuilt\n\nCREATE TABLE loom.rebuilt\n(\n"
+        "    `k` String,\n    `path` String,\n    `version` UInt64\n)\n"
+        "ENGINE = ReplacingMergeTree(version)\nORDER BY (k, path);\n"
+    )
+    migrate._apply_file(ch, path, dry=False)
+    assert table_rebuild.live_layout(ch, "rebuilt") == table_rebuild.Layout("k, path", "")
+    rows = ch.query("SELECT k, path, version FROM loom.rebuilt ORDER BY k, path").result_rows
+    assert rows == [("a", "x", 1), ("a", "y", 1), ("b", "x", 2)]
+    assert table_rebuild.live_layout(ch, "rebuilt_rebuild") is None

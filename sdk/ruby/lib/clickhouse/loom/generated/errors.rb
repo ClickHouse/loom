@@ -245,6 +245,11 @@ module ClickHouse
       CODE = "CLAIM_LOST"
     end
 
+    # `CLIENT_DISCONNECTED`: Server code
+    class ClientDisconnected < Error
+      CODE = "CLIENT_DISCONNECTED"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -490,6 +495,11 @@ module ClickHouse
       CODE = "IDENTITY_INCOMPLETE"
     end
 
+    # `INDEXED_ELSEWHERE`: Server code
+    class IndexedElsewhere < Error
+      CODE = "INDEXED_ELSEWHERE"
+    end
+
     # `INTEGRATION_NOT_CONFIGURED`: Server code
     class IntegrationNotConfigured < Error
       CODE = "INTEGRATION_NOT_CONFIGURED"
@@ -650,6 +660,11 @@ module ClickHouse
       CODE = "NOT_FOUND"
     end
 
+    # `NOT_IN_LEDGER`: Server code
+    class NotInLedger < Error
+      CODE = "NOT_IN_LEDGER"
+    end
+
     # `NO_CELL`: Server code
     class NoCell < Error
       CODE = "NO_CELL"
@@ -785,7 +800,7 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests); `retry_after_s` is the hint the SDK's retry layer honours.
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours.
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -1105,7 +1120,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (220 codes); a code not
+    # The Error subclass for each server code (223 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1156,6 +1171,7 @@ module ClickHouse
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
+      "CLIENT_DISCONNECTED" => ClientDisconnected,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1205,6 +1221,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
@@ -1237,6 +1254,7 @@ module ClickHouse
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_FOUND" => NotFound,
+      "NOT_IN_LEDGER" => NotInLedger,
       "NO_CELL" => NoCell,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,

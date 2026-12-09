@@ -39,8 +39,7 @@ from server.core.errors import BackendUnavailableError, LoomServerError
 
 log = logging.getLogger(__name__)
 
-# How often the schema is checked: a migration's new column is carried at most
-# this long after its ALTER lands.
+# The watcher's tick: a held write is settled at this pace.
 _POLL_S = 2.0
 _LOOKUP_CHUNK = 500
 ACK_TABLE = "loom.carry_acks"
@@ -49,7 +48,9 @@ _ACK_LIVE_S = 30
 # A carried write is admitted only while the last published acknowledgement is
 # younger than this: a boot still counts the process when the write lands.
 _ADMIT_S = _ACK_LIVE_S / 2
-# The watcher re-publishes this often, so a write rarely finds it stale.
+# The watcher re-publishes this often, so a write rarely finds it stale. It checks
+# the schema at the same pace: a migration's new column is carried at most about
+# this long after its ALTER lands.
 _ACK_REFRESH_S = _ADMIT_S / 2
 # How long a booting process waits for every live process to acknowledge.
 ACK_WAIT_S = 120.0
@@ -233,12 +234,7 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     global _published
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
-    if (
-        not force
-        and _published
-        and _published[0] == value
-        and (now - _published[1] < _ACK_REFRESH_S)
-    ):
+    if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
         await ch.insert(
@@ -252,6 +248,10 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
         return False
     _published = (value, now)
     return True
+
+
+def _renewal_due() -> bool:
+    return _published is None or time.monotonic() - _published[1] >= _ACK_REFRESH_S
 
 
 def _fresh() -> bool:
@@ -469,8 +469,19 @@ def _deadline_at(now: float) -> float:
     return start + _TRANSIT_S
 
 
+def _id_column() -> str:
+    """A statement's id in `system.processes`: on chDB, which drops `query_id`, its
+    `loom_query_id` setting, which the processes table shows quoted (`server.core.chdb`);
+    a carry id holds no quote or backslash, so trimming the quotes gives it back."""
+    from server.settings import settings
+
+    if settings.storage == "chdb":
+        return "trim(BOTH '\\'' FROM Settings['loom_query_id'])"
+    return "query_id"
+
+
 def _processes_sql(source: str) -> str:
-    return f"SELECT count() AS n FROM {source} WHERE query_id IN {{ids:Array(String)}}"
+    return f"SELECT count() AS n FROM {source} WHERE {_id_column()} IN {{ids:Array(String)}}"
 
 
 async def _still_running(ch: Any, ids: list[str]) -> int | None:
@@ -493,8 +504,8 @@ async def _still_running(ch: Any, ids: list[str]) -> int | None:
 
 # A carried insert of another schema on the service never acknowledges in this one.
 _WRITERS_SQL = (
-    "SELECT DISTINCT splitByChar('/', query_id)[2] AS process FROM {source} "
-    "WHERE startsWith(query_id, {{prefix:String}}) AND current_database = {{db:String}}"
+    "SELECT DISTINCT splitByChar('/', {id})[2] AS process FROM {source} "
+    "WHERE startsWith({id}, {{prefix:String}}) AND current_database = {{db:String}}"
 )
 
 
@@ -509,7 +520,7 @@ async def _running_writers(ch: Any) -> set[str] | None:
     for source in [*sources, "system.processes"]:
         try:
             rows = await ch.query_all(
-                _WRITERS_SQL.format(source=source),
+                _WRITERS_SQL.format(source=source, id=_id_column()),
                 {"prefix": CARRY_QUERY_PREFIX, "db": database()},
             )
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server
@@ -525,10 +536,11 @@ async def _kill(ch: Any, ids: list[str]) -> None:
 
     cluster = settings.ch_cluster
     on = f" ON CLUSTER '{cluster}'" if cluster else ""
+    column = _id_column()
     for sql in dict.fromkeys(
         (
-            f"KILL QUERY{on} WHERE query_id IN {{ids:Array(String)}} SYNC",
-            "KILL QUERY WHERE query_id IN {ids:Array(String)} SYNC",
+            f"KILL QUERY{on} WHERE {column} IN {{ids:Array(String)}} SYNC",
+            f"KILL QUERY WHERE {column} IN {{ids:Array(String)}} SYNC",
         )
     ):
         try:
@@ -725,10 +737,13 @@ async def _watch(ch: Any) -> None:
     seen: tuple[Any, ...] | None = None
     while True:
         await asyncio.sleep(_POLL_S)
-        stamp = await _schema_stamp(ch)
-        if stamp is not None and (stamp != seen or not _read_ok):
-            if await _read_columns(ch):
-                seen = stamp
+        # Read the stamp with the renewal published below, or every tick while the last
+        # column read failed.
+        if not _read_ok or _renewal_due():
+            stamp = await _schema_stamp(ch)
+            if stamp is not None and (stamp != seen or not _read_ok):
+                if await _read_columns(ch):
+                    seen = stamp
         await _refresh_skew(ch)
         if _pinned:
             await _settle(ch)

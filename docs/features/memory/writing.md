@@ -22,7 +22,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
 | Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
 | Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                |
-| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; marks pinned and verified rows.                             |
+| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; the write names the previewed rows.                         |
 | Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                 |
 | Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                          |
 | Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).    |
@@ -79,15 +79,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 `memory.set` returns `memory_id`, `version`, `content_sha256` and `status`, plus:
 
-| Field              | Meaning                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                        |
-| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                  |
-| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                      |
-| `noop`             | True when nothing was written: a merge or a dry run.                                                                                        |
-| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                     |
-| `advisories`       | Value-shape advice.                                                                                                                         |
-| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
+| Field              | Meaning                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                    |
+| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                              |
+| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                  |
+| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                    |
+| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                                                                                                                                                                                 |
+| `advisories`       | Value-shape advice.                                                                                                                                                                                                                                                                                     |
+| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted. |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
@@ -95,7 +95,9 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
-  (200) are written unchecked and counted in `unchecked`.
+  (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
+  the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
+  past the scan ceiling, as `memory.set` does.
 - An entry whose text a
   [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
   is left out and the rest of the batch is written: its result has `version: 0` and
@@ -213,7 +215,7 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
 | `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
 | `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
-| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`, and an unknown key inside `target` or an action block with 422 `VALIDATION_FAILED` naming its path ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)). Marks: see below.           |
+| `memory.apply`        | A `target` (keys, a filter, a search or previewed `rows`; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default; a write takes `rows` alone. Each row goes through the single-row path; refusals come back as `refused` rows. Idempotent. Refuses `agent="*"`, and an unknown key inside `target` or an action block with a 422 ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).     |
 
 Each row of a `memory.apply` answer says whether it is `pinned`, `verified` (its
 attestation binds its current content) or `has_files` (it carries file rules), whatever
@@ -224,11 +226,36 @@ with 422 `VALIDATION_FAILED`. A `keys` or `search` target carries the marks and 
 predicate. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry) shows a bulk
 expire that leaves pinned and verified rows out.
 
-An enforcing `memory.apply` writes each row only over the head the call resolved: a row
-it would write that changed during the call answers `refused` with
-`PRECONDITION_FAILED: the row changed during the call`, and the write that changed it
-stays. A `label` or `demote` that would leave the resolved head as it is writes nothing
-and answers `noop`.
+A `memory.apply` write changes the rows a preview showed, at the versions it showed. Every
+row of an answer carries `version` and `version_text`, the same number as decimal text (a
+version is above 2^53, which a JSON number in JavaScript rounds): the version written for
+an `applied` row, and for any other row the version of the head the call read. A call with
+`dry_run: false` names `target.rows`, each `{memory_key, version}` with the row's
+`version_text` from the preview; with `keys`, a filter or a search it is refused with 422
+`VALIDATION_FAILED`. The server keeps nothing between the two calls. The rows are read
+under the call's exact org, namespace, agent, user and session (`user_id` or `session_id`
+of `*` is refused with `rows`), and the answer lists every row named, in the order sent:
+
+| A row named in `rows`                                          | Answer                                                                 |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Its key has no live memory under the call's identity           | `refused`, `NOT_FOUND: no live memory of this key under this identity` |
+| Its head carries another version than the one named            | `refused`, `PRECONDITION_FAILED: the row changed since the preview`    |
+| Its head changes while the call writes it                      | `refused`, `PRECONDITION_FAILED: the row changed during the call`      |
+| It is locked against the action                                | `refused`, `locked <mode>: <reason>`                                   |
+| It is already as asked (a `label` or `demote` changes nothing) | `noop`                                                                 |
+| Otherwise                                                      | `applied`, or `would_apply` on a dry run                               |
+
+A key never written, a deleted one and one held by another agent, user, session or
+namespace all answer the same `NOT_FOUND` row, with no id and no version. An edit, a pin,
+an attestation, a lock or a label each write a new version, so a row a person changed
+after the preview is refused and the write that changed it stays. `matched` counts the
+named rows that have a live memory; one refused row never stops the next, and nothing is
+rolled back.
+
+The call is idempotent. Sent again with the same `Idempotency-Key` and body, it returns
+the stored answer and runs nothing; sent again without a key, it finds each row changed,
+gone or already as asked and writes nothing. A preview repeated under one key also
+returns the stored preview, so a preview takes a new key each time, or none.
 
 ### Amend or update
 

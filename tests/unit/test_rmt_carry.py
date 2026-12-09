@@ -22,7 +22,7 @@ import server.memory.store.rows
 import server.memory.store.shared  # noqa: F401
 from server.core import ch as ch_mod
 from server.core import rmt_carry
-from tests.unit.ch_fake import server_error
+from tests.unit.ch_fake import chdb_error, server_error
 from tests.unit.schema_ddl import column_names, ddl
 
 TABLE = "loom.memory"
@@ -153,6 +153,7 @@ async def test_a_migration_rereads_the_column_lists_in_the_background(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     assert len(await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])) == 1
     ch.live = _live("new_col")
@@ -173,6 +174,7 @@ async def test_an_alter_rereads_the_column_lists_before_its_ledger_row_lands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     await asyncio.sleep(0.05)
@@ -182,6 +184,47 @@ async def test_an_alter_rereads_the_column_lists_before_its_ledger_row_lands(
     assert _column_reads(ch) == 3
     (carried,) = await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     assert carried[0]["new_col"] == "from-N"
+
+
+async def test_an_idle_watcher_reads_the_schema_once_per_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every process runs the watcher: idle, a round is one schema stamp and one
+    acknowledgement renewal, not a stamp every tick."""
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.05)
+
+    class _Counting(_FakeCH):
+        renewals = 0
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+            self.renewals += 1
+            await super().insert(table, rows, **kw)
+
+    ch = _Counting(_live(), [])
+    await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
+    ch.renewals = 0  # the write's own publishes are not the watcher's
+    ch.sql.clear()
+    await asyncio.sleep(0.4)
+    stamps = sum("loom._migrations" in sql for sql in ch.sql)
+    assert stamps >= 2
+    assert stamps == ch.renewals
+
+
+async def test_a_held_write_is_settled_between_acknowledgements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut-off write is settled at the watcher's short pace, not at the
+    acknowledgement's: it is released soon after it can no longer land."""
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 5.0)
+    monkeypatch.setattr(rmt_carry, "_RELEASE_MARGIN_S", 0.0)
+    ch = _FakeCH(_live(), [])
+    await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
+    await _cut_off_write(deadline=time.time() + 0.1, max_s=0.0)
+    assert rmt_carry.unsettled() == 1
+    await asyncio.sleep(0.6)
+    assert rmt_carry.unsettled() == 0
 
 
 def test_ch_insert_writes_each_batch_the_carry_returns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +304,7 @@ async def test_a_write_in_flight_holds_back_the_newer_lists_acknowledgement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     await asyncio.sleep(0.03)  # the watcher has its first stamp
@@ -312,6 +356,7 @@ async def test_an_alter_between_the_first_read_and_the_watchers_start_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     ch.live = _live("new_col")  # before the watcher's first stamp, which then never moves
@@ -561,6 +606,64 @@ def test_a_carried_batch_is_sent_guarded_by_the_lists_it_was_built_against(
     assert driver.sent[0][1]["max_execution_time"] > 0  # bounded even with no class limit
 
 
+def test_on_chdb_a_carried_batch_is_selected_under_the_same_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """chDB has no request body for `input()`, and its data insert would send a plain
+    INSERT in place of the first block's statement: a client that has the chDB client's
+    guarded insert gets the rows and the guard there, never through data_insert."""
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    sent: list[dict[str, Any]] = []
+
+    async def fenced_insert(table: str, data: Any, **kw: Any) -> Any:
+        sent.append({"table": table, "data": data, **kw})
+        return SimpleNamespace(written_rows=1)
+
+    async def no_data_insert(ctx: Any) -> Any:
+        raise AssertionError("a guarded batch went through chDB's data insert")
+
+    driver.fenced_insert = fenced_insert  # type: ignore[attr-defined]
+    driver.data_insert = no_data_insert  # type: ignore[method-assign]
+    asyncio.run(client.insert(TABLE, [_row("k1")]))
+    (call,) = sent
+    assert call["table"] == TABLE and len(call["data"]) == 1
+    assert call["column_names"] == list(_row("k1"))
+    assert "FROM system.columns WHERE database = 'loom' AND table = 'memory'" in call["condition"]
+    assert ch_mod.FENCE_MESSAGE in call["condition"] and "now64(3)) >" in call["condition"]
+    assert call["settings"]["async_insert"] == 0 and call["settings"]["max_execution_time"]
+
+
+@pytest.mark.parametrize(
+    ("message", "answer", "invalidated"),
+    [
+        (f"{ch_mod.FENCE_MESSAGE}: while executing 'FUNCTION throwIf'.", "changed under", True),
+        (f"{ch_mod.DEADLINE_MESSAGE}: while executing 'FUNCTION throwIf'.", "too late", False),
+    ],
+)
+def test_on_chdb_a_refused_guarded_batch_is_retried_as_on_a_server(
+    monkeypatch: pytest.MonkeyPatch, message: str, answer: str, invalidated: bool
+) -> None:
+    """The chDB backend raises the engine's refusal without the HTTP driver's prefix:
+    it is still a retry, and a fence refusal has the next write read the lists again."""
+    from server.core.errors import BackendUnavailableError
+    from server.settings import settings
+
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    monkeypatch.setattr(settings, "storage", "chdb")
+
+    async def fenced_insert(table: str, data: Any, **kw: Any) -> Any:
+        raise chdb_error(f"{message} (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
+
+    driver.fenced_insert = fenced_insert  # type: ignore[attr-defined]
+    before = TABLE_STATE.stored
+    with pytest.raises(BackendUnavailableError, match=answer):
+        asyncio.run(client.insert(TABLE, [_row("k1")]))
+    assert (rmt_carry._TABLES[TABLE].stored is None) is invalidated
+    if not invalidated:
+        assert TABLE_STATE.stored is before
+    assert not rmt_carry._pinned and not rmt_carry._inflight
+
+
 def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -680,6 +783,38 @@ class _ProcessesCH:
         if self.running is None:
             raise ConnectionError("down")
         return {"n": self.running}
+
+
+async def test_on_chdb_the_carry_finds_and_kills_its_statements_by_their_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """chDB drops `query_id`: a statement carries it as `loom_query_id`, which the
+    processes table shows quoted."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "ch_cluster", "")
+    sent: list[str] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            sent.append(sql)
+            return {"n": 1}
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append(sql)
+            return [{"process": "p1"}]
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            sent.append(sql)
+
+    ch = _CH()
+    assert await rmt_carry._still_running(ch, ["loom-carry/p1/q1"]) == 1
+    assert await rmt_carry._running_writers(ch) == {"p1"}
+    await rmt_carry._kill(ch, ["loom-carry/p1/q1"])
+    column = "trim(BOTH '\\'' FROM Settings['loom_query_id'])"
+    assert len(sent) == 3 and all(column in sql for sql in sent)
+    assert not any(re.search(r"[(\s]query_id\b", sql) for sql in sent)
 
 
 async def _cut_off_write(deadline: float, max_s: float = 60.0) -> None:

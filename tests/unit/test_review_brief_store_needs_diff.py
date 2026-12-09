@@ -125,18 +125,28 @@ def test_each_reason_holds_a_brief_back_alone(
     assert held is held_back and payload.get(rb.HELD_BACK, False) is held_back
 
 
-def test_a_merge_whose_diff_reads_empty_is_held_back_as_its_paths_say(
+def test_a_merge_whose_diff_failed_has_a_failed_paths_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A merge that adds nothing over its first parent (its change landed first by another
-    commit) reads an empty diff. Its paths section says `diff_unread` as a failed read: the
-    brief is not of the PR's change, so it is not stored as whole."""
+    """The paths section says `diff_unread` as a failed read, so the shared rule holds the
+    brief back whether or not a note says it."""
+    repo, payload, _ = _build(monkeypatch, git_ok=False, changed=["src/a.cpp"], paths_section=True)
+    assert repo.inserted == [] and payload[rb.HELD_BACK]
+    paths = payload["sections"]["paths"]
+    assert paths["failed"] == ["diff_unread"] and "diff_unread" in paths["causes"]
+
+
+def test_a_brief_whose_diff_git_read_empty_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A merge whose changes were on its branch already: the empty diff git answered was
+    read, so the brief names no unread diff and a later read does not build it again
+    (`test_code_review_brief_sections` has the verdict such a brief answers)."""
     repo, payload, notes = _build(
         monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="", paths_section=True
     )
-    assert notes == [] and repo.inserted == [] and payload[rb.HELD_BACK]
+    assert len(repo.inserted) == 1 and "stored" not in payload and notes == []
     paths = payload["sections"]["paths"]
-    assert paths["failed"] == ["diff_unread"] and "diff_unread" in paths["causes"]
+    assert rb.HELD_BACK not in payload and "failed" not in paths
+    assert paths["causes"] == ["diff_empty"]
 
 
 def test_a_merge_that_changed_no_file_has_no_failed_paths_read(

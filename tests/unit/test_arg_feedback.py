@@ -133,7 +133,6 @@ def test_a_key_correction_keeps_every_write_target() -> None:
             "action": "expire",
             "reason": "Retire obsolete examples",
             "expire": {"ttl_seconds": 60},
-            "dry_run": False,
         },
     )
     assert data["example"]["target"] == {"keys": keys}
@@ -155,7 +154,6 @@ def test_literal_dotted_argument_does_not_change_a_nested_retry_target() -> None
             "action": "expire",
             "reason": "Retire obsolete examples",
             "expire": {"ttl_seconds": 60},
-            "dry_run": False,
         },
     )
     assert "target.memory_keys" in message
@@ -192,7 +190,6 @@ def test_nested_missing_fields_do_not_get_an_unfilled_example() -> None:
             "action": "label",
             "reason": "Apply classification",
             "label": {},
-            "dry_run": False,
         },
     )
     assert "label.tags: Field required" in text
@@ -360,7 +357,6 @@ def test_explicit_scope_does_not_get_a_scope_free_retry_example(
         "action": "expire",
         "reason": "Retire obsolete examples",
         "expire": {"ttl_seconds": 60},
-        "dry_run": False,
     }
     resp = asyncio.run(mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=None))
     result = resp["result"]
@@ -414,7 +410,7 @@ def test_help_rows_carry_optional_args() -> None:
 
 def test_a_help_row_shows_a_nested_args_shape() -> None:
     row = next(r for r in mcp_op.catalog("memory.apply")["ops"] if r["op"] == "memory.apply")
-    assert row["required"][0] == "target{keys|filter|search}"
+    assert row["required"][0] == "target{keys|filter|search|rows}"
 
 
 def test_an_unknown_op_answers_the_near_ops_with_their_args() -> None:

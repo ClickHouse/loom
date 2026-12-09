@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable
 
 import httpx
+import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -55,6 +56,10 @@ def _rows(base: str, token: str, org: str, namespace: str, sql: str) -> list[lis
     return r.json()["rows"]
 
 
+@pytest.mark.lite_differs(
+    "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
+    "which chDB does not have"
+)
 def test_count_by_tag_and_month_reads_only_the_callers_namespaces(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
@@ -140,6 +145,10 @@ def test_count_by_tag_and_month_reads_only_the_callers_namespaces(
     assert undated == [["", 1, ["team:search"]]]
 
 
+@pytest.mark.lite_differs(
+    "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
+    "which chDB does not have"
+)
 def test_a_statement_naming_metadata_is_refused_by_clickhouse(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:

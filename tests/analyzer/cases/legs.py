@@ -316,6 +316,15 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    # the head of each key that carries an id, and the consolidation run that names a
+    # deleted id as a source at its tombstone's second
+    from server.memory.store import consolidation_runs
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await M.live_heads(ORG, [one], [NS], strong=c["as_of"], ch=ch)
+    await consolidation_runs.merged_into(
+        ORG, [(NS, one, datetime(2026, 1, 1))], strong=c["as_of"], ch=ch
+    )
 
 
 async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narrowed: bool) -> None:

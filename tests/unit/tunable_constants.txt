@@ -29,7 +29,6 @@ server/auth/oauth.py::_COOKIE_MAX
 server/auth/oauth.py::_MAX_REDIRECT_URIS
 server/auth/oauth.py::_MAX_URI_CHARS
 server/auth/oauth.py::_PUT_BACK_S
-server/auth/oauth.py::_REFRESH_DEADLINE_S
 server/auth/oauth_store.py::PENDING_TTL
 server/auth/oauth_store.py::_ABANDONED_S
 server/auth/oidc.py::_REFRESH_DEADLINE_S
@@ -130,7 +129,6 @@ server/code/app/index/review_brief.py::MAX_COVERAGE_SYMBOLS
 server/code/app/index/review_brief.py::MAX_DIFF_CHARS
 server/code/app/index/review_brief.py::MAX_HISTORY_SYMBOLS
 server/code/app/index/review_brief.py::MAX_SETTINGS
-server/code/app/index/review_brief.py::MAX_SYMBOL_ROWS
 server/code/app/index/review_brief_sources.py::_MIRROR_CACHE_MAX
 server/code/app/index/sandbox.py::_REAP_GRACE_S
 server/code/app/index/sql_names.py::GREP_LIMIT
@@ -470,7 +468,7 @@ server/memory/store/usage.py::_USAGE_FLUSH_INTERVAL_S
 server/memory/workers/entity_extractor.py::_PARSE_FAIL_STREAKS_CAP
 server/memory/workers/usage_fold.py::ACTED_EXPOSURE_LOOKBACK_SECONDS
 server/memory/workers/usage_fold.py::ACTED_WRITE_LAG_SECONDS
-server/memory/workers/usage_fold.py::UPDATE_CHUNK_ROWS
+server/memory/workers/usage_fold.py::WRITE_CHUNK_ROWS
 server/memory/workers/usage_fold.py::_UINT32_MAX
 server/observability/budget_shape.py::_SHAPE_MAX
 server/observability/capture_consent.py::_MAX_ENTRIES

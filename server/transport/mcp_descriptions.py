@@ -403,14 +403,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "I using loom well here?'. `agent` defaults to the caller."
     ),
     "namespace.audit": (
-        "Usage report for a namespace — is it being used as a memory or as an "
-        "object store? Read-only. Counts exact-key reads vs searches over a "
-        "window, hash keys, double-encoded JSON "
-        "values, JSON values past the embed clip, oversized and unembedded "
-        "rows, hand-rolled index rows, leases stored as memories, episodic "
-        "blobs and version churn; each finding carries a share, sample keys "
-        "(never values) and the recipe remedy. `healthy` is no critical "
-        "finding. Run it before reshaping a namespace or when recall abstains "
+        "Usage report for a namespace — is it being used as a memory or as an object "
+        "store? Read-only. Counts exact-key reads vs searches over a window, hash keys, "
+        "double-encoded JSON values, JSON values past the embed clip, oversized and "
+        "unembedded rows, hand-rolled index rows, leases stored as memories, episodic "
+        "blobs, version churn and more vector rows than the scan ceiling; each finding "
+        "carries a share, sample keys (never values) and the recipe remedy. `healthy` is "
+        "no critical finding. Run it before reshaping a namespace or when recall abstains "
         "on facts you know you wrote."
     ),
     "namespace.list_mine": (
@@ -620,11 +619,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "optional until / ttl_seconds. Server fills identity."
     ),
     "memory.apply": (
-        "WHAT: One change over many EXISTING memories, previewed first; it "
-        "never creates one (save facts with memory.set, one per fact). A filter "
-        "or search target needs limit; every action but delete needs its block. "
-        "dry_run defaults to TRUE and lists every row it would touch; "
-        "dry_run=false writes. A locked row is 'refused', not an error. Rows "
+        "WHAT: One change over many EXISTING memories; it never creates one "
+        "(save facts with memory.set). A filter or search needs limit; every "
+        "action but delete needs its block. dry_run defaults to TRUE and lists "
+        "every row it would touch; to write, send dry_run=false with "
+        "target.rows: the previewed rows to change, each {memory_key, version}. "
+        "A locked row is 'refused', not an error. Rows "
         "say if pinned, verified or has_files, `protected` totals them; "
         "filter.pinned=false, filter.verified=false leave those out.\n"
         "WHEN: a set rather than one key — 'forget everything about the Q3 "
@@ -632,8 +632,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "runbook as ops', 'lock the incident notes', 'expire the "
         "meeting notes in 30 days'.\n"
         "WHEN NOT: One key is memory.delete, memory.update or memory.lock; "
-        "every memory of an agent or user is memory.clear. Never skip the dry "
-        "run when the user has not seen the list."
+        "every memory of an agent or user is memory.clear. Show the user the "
+        "list first."
     ),
     "memory.unlock": (
         "Lift a lock set by memory.lock (admin). Returns the previous mode. Locking only "
@@ -1728,7 +1728,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
         "one stored at an older payload version) and read as a point. "
-        "`verdict` answers first: gaps (`verdict_causes` names each) "
+        "`verdict` answers first: gaps (`verdict_causes` names each, then "
+        "what the brief did not read in full, then the tests, history and "
+        "settings causes, such as `tests:not_claimed:<n>`, "
+        "`tests:cooccurrence_only:<n>`, `history:not_read:<n>`) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
@@ -1736,9 +1739,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
         "test_only | no_src | src), symbols (touched definitions with hop-1 "
-        "callers and fan-in; the registrations, factories, constructors and "
-        "one-line definitions the PR adds that nothing else calls are counts "
-        "in `collapsed`), "
+        "callers and fan-in, one per changed file before a second; "
+        "`not_read` names the rest by file with their count "
+        "`definitions_left_out` (a `token_budget` drops the names first, then "
+        "counts the rows it trims); the registrations, factories, constructors "
+        "and one-line definitions the PR adds that nothing else calls are "
+        "counts in `collapsed`), "
         "tests (first a run_first row: the first five must_run tests "
         "code.test_gate lists for the diff, one per test with its why and "
         "evidence, `must_run_left_out` and `others_left_out` counting the "
@@ -2503,10 +2509,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
-        "double-encoded or oversized values, leases stored as memories, version churn. "
-        "Each finding has a severity, a share of the population it measured and sample "
-        "keys (never values); `skipped` names checks that did not run. A finding describes "
-        "a pattern that usually costs recall, not proof that a design is wrong."
+        "double-encoded or oversized values, leases stored as memories, version churn, "
+        "more vector rows than the scan ceiling. Each finding has a severity, a share of "
+        "the population it measured and sample keys (never values); `skipped` names checks "
+        "that did not run. A finding describes a pattern that usually costs recall, not "
+        "proof that a design is wrong."
     ),
     "namespace.validate": (
         "Integrity report for a namespace, read-only: two tables disagreeing about a fact, "

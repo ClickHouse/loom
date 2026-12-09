@@ -12,7 +12,6 @@ from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
     _mirror_row,
-    namespace_blocks,
 )
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
@@ -49,8 +48,7 @@ class CodeRepoBase:
                 label = str(r.get("embedding_model") or "")
                 by_table.setdefault(code_vector_table(label), []).append(r)
             for target, part in by_table.items():
-                for block in namespace_blocks(part):
-                    await self._ch.insert(target, block)
+                await self._ch.insert(target, part)
             # A served-label row is mirrored, cut to its prefix, into every
             # configured twin table — tombstones and
             # placeholders too, so the twin follows the served rows' lifecycle.
@@ -215,6 +213,7 @@ class CodeRepoBase:
                     """,
                     {"org": org, "ns": ns, "keys": keys},
                 )
+            assert row is not None  # an aggregate with no GROUP BY answers one row
             version, now = int(row["v"]), _now()
             await self._ch.insert(
                 "loom.code_index_state",

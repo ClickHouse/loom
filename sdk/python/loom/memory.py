@@ -23,7 +23,7 @@ import asyncio
 import builtins
 import contextvars
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -1323,6 +1323,7 @@ class MemoryClient:
         keys: Sequence[str] | None = None,
         filter: dict[str, Any] | None = None,
         search: str | dict[str, Any] | None = None,
+        rows: Sequence[Mapping[str, Any]] | None = None,
         limit: int | None = None,
         dry_run: bool = True,
         expire: dict[str, Any] | None = None,
@@ -1335,10 +1336,13 @@ class MemoryClient:
         """One scope-bounded write over many rows.
 
         Exactly one of `keys`, `filter` (e.g. {"tags_any": ["q3-migration"]},
-        {"created_before": ..., "confidence_lte": 0.3}) or `search` (a query
-        string or {"query", "min_score"}); `limit` is required for filter and
-        search. `dry_run` defaults to True: the first call previews the rows,
-        the second call with dry_run=False writes. Per-row statuses come back
+        {"created_before": ..., "confidence_lte": 0.3}), `search` (a query
+        string or {"query", "min_score"}) or `rows` (previewed rows, each
+        {"memory_key", "version"}); `limit` is required for filter and
+        search. `dry_run` defaults to True, and a write takes `rows`: preview,
+        then `apply(action, reason=..., rows=MemoryClient.rows_of(preview),
+        dry_run=False)` with the same action block. A row written since the
+        preview is refused, not written over. Per-row statuses come back
         in `rows` (would_apply | applied | refused | noop | failed); a lock or
         policy refusal is a row status, never a failed batch.
 
@@ -1354,6 +1358,8 @@ class MemoryClient:
             target["filter"] = filter
         if search is not None:
             target["search"] = {"query": search} if isinstance(search, str) else search
+        if rows is not None:
+            target["rows"] = [dict(row) for row in rows]
         payload.update({"target": target, "action": action, "reason": reason, "dry_run": dry_run})
         if limit is not None:
             payload["limit"] = limit
@@ -1362,6 +1368,24 @@ class MemoryClient:
             if block is not None:
                 payload[name] = block
         return await self._agent.transport.post("/v1/memory.apply", payload)
+
+    @staticmethod
+    def rows_of(preview: Mapping[str, Any]) -> list[dict[str, str]]:
+        """The rows of an `apply` preview that would apply, as `apply(rows=...)` takes
+        them: each {"memory_key", "version"}, the version as the row's `version_text`
+        (the exact decimal text of a number above 2^53). Raises ValueError for a row
+        without `version_text`: that server cannot apply a reviewed preview."""
+        rows: list[dict[str, str]] = []
+        for row in preview.get("rows") or []:
+            if row.get("status") != "would_apply":
+                continue
+            if not row.get("version_text"):
+                raise ValueError(
+                    "the preview's rows carry no `version_text`: this server cannot apply "
+                    "a reviewed preview"
+                )
+            rows.append({"memory_key": row["memory_key"], "version": row["version_text"]})
+        return rows
 
     async def unlock(
         self,

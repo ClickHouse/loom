@@ -235,14 +235,16 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
     brief = secs()
     brief["tests"]["rows"] = [*claims[:2], home]
     assert rb.brief_verdict(brief) == ("covered_no_gaps", [])
-    # a gap still answers first
+    # a gap answers first, then the claims that rest on a co-change
     brief = secs(tests="uncovered")
     brief["tests"]["rows"] = [*claims, {"kind": "symbol", "verdict": "uncovered"}]
-    assert rb.brief_verdict(brief) == ("gaps", ["uncovered_symbol"])
-    # every gap is named, and a gap answers before anything else
+    assert rb.brief_verdict(brief) == ("gaps", ["uncovered_symbol", "tests:cooccurrence_only:2"])
+    # every gap is named first; what the brief did not read in full follows the gaps, in
+    # the order the sections hold it
     assert rb.brief_verdict(
         secs(
             paths="no_paths",
+            symbols=("touched", ["not_read:46", "unmapped_changes", "index_error:1"]),
             tests=("uncovered", ["coverage_claim:TimeoutError"]),
             history="regressions",
             settings="randomized",
@@ -250,7 +252,17 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         )
     ) == (
         "gaps",
-        ["uncovered_symbol", "symbol_with_regressions", "randomized_setting", "rationale_check"],
+        [
+            "uncovered_symbol",
+            "symbol_with_regressions",
+            "randomized_setting",
+            "rationale_check",
+            "paths:no_paths",
+            "symbols:not_read:46",
+            "symbols:unmapped_changes",
+            "symbols:index_error:1",
+            "tests:coverage_claim:TimeoutError",
+        ],
     )
     assert rb.brief_verdict(secs(paths="test_only", tests="no_subjects")) == (
         "no_source_change",
@@ -303,7 +315,10 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         assert rb.brief_verdict(secs(), overlay_note=note) == ("unsettled", [cause])
     # a brief stored before its caps and failed reads were recorded cannot settle
     assert rb.brief_verdict(secs(), version=1) == ("unsettled", ["brief:v1"])
-    assert rb.brief_verdict(secs(tests="uncovered"), version=1) == ("gaps", ["uncovered_symbol"])
+    assert rb.brief_verdict(secs(tests="uncovered"), version=1) == (
+        "gaps",
+        ["uncovered_symbol", "brief:v1"],
+    )
     # a check that raised, was cut or did not run is open: never `nothing_to_check`
     assert rb.brief_verdict(secs(tests=("no_subjects", ["coverage_claim:TimeoutError"]))) == (
         "unsettled",
@@ -492,7 +507,7 @@ class _Repo:
     async def caller_counts(
         self, org: str, ns: str, ids: dict[str, str]
     ) -> dict[str, dict[str, int]]:
-        assert set(ids) == {"s-load-scip", "s-other"}  # scip id preferred per (path, name)
+        assert set(ids) == {"s-load-scip", "s-other"}  # the touched rows' own ids
         # The count comes with how many sites are registration functions
         return {"s-load-scip": {"call_sites": 7, "registration": 2}}
 
@@ -523,14 +538,18 @@ def _impact_out() -> dict[str, Any]:
                 "qualified_name": "DB::Settings::dump",
                 "path": "src/Core/Settings.cpp",
                 "start_line": 90,
+                "end_line": 120,
                 "tier": "treesitter",
+                "symbol_id": "s-other",
                 "via": "span",
             },
             {
                 "qualified_name": "DB::MergeTreeData::loadDataParts",
                 "path": "src/Storages/MergeTree/MergeTreeData.cpp",
                 "start_line": 480,
+                "end_line": 560,
                 "tier": "scip",
+                "symbol_id": "s-load-scip",
                 "via": "header",
             },
         ],
@@ -714,6 +733,7 @@ def _inputs() -> rb.BriefInputs:
         title="Fix wrong ILIKE results (#117354)",
         changed_paths=PATHS,
         diff=DIFF,
+        diff_unread=False,
         parent_sha=PARENT,
         indexed_commit=SHA,
         path_prefixes=("src/", "tests/"),
@@ -737,6 +757,45 @@ class _ImpactCalls(_Calls):
 
 
 @pytest.mark.asyncio
+async def test_a_merge_whose_diff_git_read_empty_does_not_settle_on_whole_files() -> None:
+    """A merge whose changes were on its branch already changed no line: impact is sent
+    none of its files, which it would seed whole, the test gate is not called, and the
+    brief answers `unsettled` with `paths:diff_empty`, never `gaps` on functions the merge
+    did not touch."""
+    inp = dataclasses.replace(_inputs(), diff="")
+    assert inp.diff_empty and not dataclasses.replace(inp, diff_unread=True).diff_empty
+    # what impact answers a request with no file and no diff
+    calls = _ImpactCalls(touched_symbols=[], verdict="no_match")
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["causes"] == ["diff_empty"] and rb.failed_reads(secs) == []
+    impact = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact["files"] == [] and impact["diff"] == ""
+    # the test gate would list the tests of every function of the files too
+    assert all(op != "code.test_gate" for op, _ in calls.calls)
+    # with the rationale settled too, so only the sections built here decide
+    got, why = rb.brief_verdict({**secs, rb.RATIONALE: {"verdict": "none"}})
+    assert got == "unsettled" and "paths:diff_empty" in why
+
+
+@pytest.mark.asyncio
+async def test_a_merge_whose_diff_git_could_not_read_sends_impact_its_files() -> None:
+    """A diff git could not read is not an empty one: impact is sent the PR's files, and
+    the paths section names `diff_unread`, not `diff_empty`."""
+    inp = dataclasses.replace(_inputs(), diff="", diff_unread=True)
+    calls = _ImpactCalls()
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["causes"] == ["diff_unread"]
+    impact = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact["files"] == PATHS[: rb.SEED_FILES] and impact["diff"] == ""
+
+
+@pytest.mark.asyncio
 async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> None:
     """While the namespace's rows are re-extracted impact places no line: the brief is
     served unsettled and not stored, so a read after the re-extraction places them."""
@@ -748,10 +807,29 @@ async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> N
         now=_fixed_now,
     )
     secs = payload["sections"]
-    assert rb.failed_reads(secs) == ["symbols:code.impact:placement_pending"]
+    assert rb.failed_reads(secs) == [
+        "symbols:code.impact:placement_pending",
+        "history:code.impact:placement_pending",
+    ]
     assert "placement_pending" not in secs["symbols"]["causes"]
     verdict, why = rb.brief_verdict({n: secs[n] for n in ("paths", "symbols")})
     assert verdict == "unsettled" and "symbols:unmapped_changes" in why
+
+
+@pytest.mark.asyncio
+async def test_a_held_placement_that_touched_nothing_has_a_failed_history() -> None:
+    """A held placement places no line, so impact returns no touched function: the touched
+    definitions are unknown, and the history is failed, not `no_symbols`."""
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_ImpactCalls(causes=["placement_pending"], touched_symbols=[]),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    hist = payload["sections"]["history"]
+    assert (hist["status"], hist["verdict"]) == (rb.FAILED, "unknown")
+    assert hist["failed"] == ["code.impact:placement_pending"]
 
 
 @pytest.mark.parametrize(
@@ -759,7 +837,10 @@ async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> N
     [
         # left out as every build leaves it (past the size cap, absent at the commit)
         (["new_side_unread"], []),
-        (["new_side_unread", "new_side_failed"], ["symbols:code.impact:new_side_failed"]),
+        (
+            ["new_side_unread", "new_side_failed"],
+            ["symbols:code.impact:new_side_failed", "history:code.impact:new_side_failed"],
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -778,6 +859,8 @@ async def test_a_new_side_impact_failed_to_read_is_a_failed_read(
     )
     secs = payload["sections"]
     assert rb.failed_reads(secs) == failed
+    # the records of the functions impact returned are served beside the failed read
+    assert secs["history"]["status"] == rb.SERVED and secs["history"]["rows"]
     # the brief's gaps aside, which settle it first
     verdict, why = rb.brief_verdict({n: secs[n] for n in ("paths", "symbols")})
     assert verdict == "unsettled" and "symbols:new_side_unread" in why
@@ -1194,7 +1277,9 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
         "src",
         "test",
     }
-    assert secs["history"]["verdict"] == "no_symbols"
+    # the touched definitions are unknown, not absent: the history names the impact read
+    assert (secs["history"]["status"], secs["history"]["verdict"]) == (rb.FAILED, "unknown")
+    assert secs["history"]["failed"] == ["code.impact:RuntimeError"]
     assert secs["settings"]["verdict"] == "randomized"  # settings come off the diff, not off impact
     # every claim, record and setting read raised (an exception class of any spelling,
     # `zlib.error`): no subject was checked, so the brief is open on each, never
@@ -1396,7 +1481,7 @@ async def test_the_tests_to_run_first_say_cut_when_the_gate_read_a_cut_change() 
     assert (await _run_first_of(_answering(causes=["truncated"])))["cut"] is True
     assert (await _run_first_of(calls, moved=True))["cut"] is True
     # a brief built from its changed paths alone cannot tell the files the PR deletes
-    unread = dataclasses.replace(_inputs(), diff="")
+    unread = dataclasses.replace(_inputs(), diff="", diff_unread=True)
     assert (await _run_first_of(calls, unread, paths=["src/a.py"], diff=""))["cut"] is True
     assert "cut" not in await _run_first_of(_answering(tests_capped=True))
     read = await _run_first_of(calls, paths=[*wide[:50], "tests/unit/test_x.py"])
@@ -1665,7 +1750,8 @@ def _fn(
     signature: str = "()",
 ) -> dict[str, Any]:
     """One definition as `functions_for_paths` serves it: where both tiers hold it, the
-    compiler row with the parser's extent, and `tier_ids` when the two ids differ."""
+    compiler row with the parser's extent and `tier_ids`, one id when both tiers name it
+    by one."""
     return {
         "symbol_id": sid,
         "path": path,
@@ -1839,6 +1925,7 @@ class _WiringCalls(_Calls):
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         from server.code.app.symbol.diff import _parse_unified_diff_full, touched_by_diff
+        from server.code.app.symbol.impact import _touched_wire
         from server.code.domain.index.verdicts import paths_seen
 
         if op == "code.coverage_claim" and self.covered:
@@ -1864,17 +1951,11 @@ class _WiringCalls(_Calls):
         # as impact: a prototype may be placed on a function the PR adds, which is listed
         # once
         touched, _, unmapped = touched_by_diff(fns, changes, new_side=side, added=added)
-        keys = ("qualified_name", "path", "start_line", "tier")
         held = {(t["path"], t["symbol_id"]) for t in touched}
-        rows = [
-            {k: t[k] for k in keys} | ({"via": "added"} if t.get("via") == "added" else {})
-            for t in touched
-        ]
-        rows += [
-            {**{k: f[k] for k in keys}, "via": "added"}
-            for f in added
-            if (f["path"], f["symbol_id"]) not in held
-        ]
+        rows, _ = _touched_wire(
+            [*touched, *(f for f in added if (f["path"], f["symbol_id"]) not in held)],
+            ids=body.get("touched_ids", False),
+        )
         return {
             "touched_symbols": rows,
             "by_hop_counts": {1: 7},
@@ -2012,20 +2093,22 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     # changes (a one-line override among them), two overloads that share a count, a
     # function only the compiler tier holds (in a file the parser reads, and in one it
     # does not), a free `create`, a registration of 60 lines, and a function only a
-    # registration calls
+    # registration calls; in `round_robin_by_file` order, each file's rows that may fold
+    # (short wiring the PR adds) after its other rows, and a function only the compiler
+    # tier holds, whose extent is unknown, among the rows that cannot fold
     kept = [
         "DB::FunctionFactory::registerFunction",
-        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetSetting::create",
         "DB::FunctionGetMacro::executeImpl",
-        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
+        "DB::FunctionGetSettingOrDefault::isDeterministic",
+        "DB::registerStorageFoo",
         "DB::FunctionFactory::isDeterministic",
-        "DB::FunctionGetMacro::getName",
+        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetMacro::getName",
         "DB::FunctionGetMacro::getReturnTypeImpl",
-        "DB::FunctionGetSettingOrDefault::isDeterministic",
         "DB::create",
-        "DB::registerStorageFoo",
+        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
+        "DB::FunctionGetMacro::getName",
     ]
     assert [r["qualified_name"] for r in sym["rows"]] == kept
     assert not any("via" in r for r in sym["rows"])
@@ -2034,21 +2117,21 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     # the callers are read once, in both tiers, for the factories and constructors with
     # outside sites: the constructor's one site is in the parser's edges
     assert repo.asked == [["s-ctor", "s-ctor-ts"]]
-    # the fan-out runs over the first six names of every touched row, the folded ones
-    # too (the constructor), and names the rest: the two `getName` overloads are one name
+    # the fan-out runs over the first six names of the picked rows, in the same order, and
+    # names the rest: the macro file's claim is its `executeImpl`, not the wiring it adds
     first = [
         "DB::FunctionFactory::registerFunction",
-        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetSetting::create",
-        "DB::FunctionGetMacro::FunctionGetMacro",
         "DB::FunctionGetMacro::executeImpl",
-        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
+        "DB::FunctionGetSettingOrDefault::isDeterministic",
+        "DB::registerStorageFoo",
+        "DB::FunctionFactory::isDeterministic",
     ]
     claimed = [b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"]
     assert claimed == first
     # each read names the touched row's own file
     history = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
-    files = [_FACTORY, _SETTING, _SETTING, _MACRO, _MACRO, _MACRO]
+    files = [_FACTORY, _SETTING, _MACRO, _SCIP_ONLY, _STORAGE, _FACTORY]
     assert history == [f"{p}:{n}" for p, n in zip(files, first, strict=True)]
     # a record is read per definition: the two files' registrations are two
     assert (secs["tests"]["causes"], secs["history"]["causes"]) == (
@@ -2580,16 +2663,23 @@ class _DownRepo(_ShiftRepo):
             raise TimeoutError("edges down")
         return await super().caller_counts(*a, **kw)
 
+    async def symbol_stats(self, *a: Any, **kw: Any) -> dict[str, dict[str, Any]]:
+        if self.down == "symbol_stats":
+            raise TimeoutError("stats down")
+        return await super().symbol_stats(*a, **kw)
 
-@pytest.mark.parametrize("down", ["file_rows_for_paths", "functions_for_paths", "caller_counts"])
+
+@pytest.mark.parametrize(
+    "down", ["file_rows_for_paths", "functions_for_paths", "caller_counts", "symbol_stats"]
+)
 @pytest.mark.asyncio
 async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_open(
     down: str,
 ) -> None:
-    """The file rows, the function rows and the caller counts decide what the section
-    lists and folds: a read of them that raised is a cause and a failed read, so the brief
-    is `unsettled` and not stored, and the next read builds it again. (The callers of a
-    factory or constructor: in the wiring test.)"""
+    """The file rows, the function rows, the caller counts and the fan-in stats decide
+    what the section lists, folds and ranks: a read of them that raised is a cause and a
+    failed read, so the brief is `unsettled` and not stored, and the next read builds it
+    again. (The callers of a factory or constructor: in the wiring test.)"""
     diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -2,0 +3 @@\n+\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT, _CONF])
 
@@ -2612,15 +2702,23 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
             "file_rows_for_paths": "file_rows_unread",
             "functions_for_paths": "function_rows_unread",
             "caller_counts": "caller_counts_unread",
+            "symbol_stats": "fan_in_unread",
         }[down]
-        why = {"file_rows_for_paths": "files", "functions_for_paths": "symbols"}.get(down, "edges")
+        why = {
+            "file_rows_for_paths": "files",
+            "functions_for_paths": "symbols",
+            "symbol_stats": "stats",
+        }.get(down, "edges")
         assert degradations.current() == [
             f"code_index: {effect} ({caller_text(TimeoutError(f'{why} down'))})"
         ]
-    assert secs["symbols"]["failed"] == [f"{down}:TimeoutError"]
-    assert rb.failed_reads(secs) == [f"symbols:{down}:TimeoutError"]
+    cause = f"{'fan_in' if down == 'symbol_stats' else down}:TimeoutError"
+    assert secs["symbols"]["failed"] == [cause]
+    # the function rows, caller counts and fan-in rank the functions the history reads
+    ranked = [] if down == "file_rows_for_paths" else [f"history:{cause}"]
+    assert rb.failed_reads(secs) == [f"symbols:{cause}", *ranked]
     verdict, causes = rb.brief_verdict(secs)
-    assert verdict == "unsettled" and f"symbols:{down}:TimeoutError" in causes
+    assert verdict == "unsettled" and f"symbols:{cause}" in causes
 
 
 _TS_CHANGE = _file_diff(_TS, "@@ -6 +6 @@\n-  return 1;\n+  return 2;\n")
@@ -3292,6 +3390,38 @@ async def test_a_history_or_setting_row_that_did_not_decide_is_named() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_history_read_at_merge_names_its_bound_and_its_unread_issue_times() -> None:
+    """Read with `before`, a record whose traced issues' opening times were not read is a
+    failed read of the section, and the brief's section names the bound even with no
+    function."""
+    bodies: list[dict[str, Any]] = []
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        bodies.append(body)
+        unread = body["name"] == "a"
+        return {
+            "verdict": "clean",
+            "causes": ["issue_times_unread"] if unread else [],
+            "summary": {},
+        }
+
+    inp = dataclasses.replace(_inputs(), history_before="2026-09-01T12:00:00Z")
+    hist = await review_brief_build._history_section(call, inp, [("a", ""), ("b", "")])
+    assert [b["before"] for b in bodies] == ["2026-09-01T12:00:00Z"] * 2
+    assert hist["causes"] == ["issue_times_unread:1"] and hist["failed"] == hist["causes"]
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_ImpactCalls(touched_symbols=[]),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    empty = payload["sections"]["history"]
+    assert (empty["status"], empty["verdict"]) == ("empty", "no_symbols")
+    assert empty["before"] == "2026-09-01T12:00:00Z"
+
+
 _GONE = "src/Functions/gone.cpp"
 
 
@@ -3798,6 +3928,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                     title=kw["title"],
                     changed_paths=kw["changed_paths"],
                     diff=DIFF,
+                    diff_unread=False,
                     parent_sha=PARENT,
                     indexed_commit=SHA,
                     path_prefixes=kw["path_prefixes"],
@@ -4523,6 +4654,93 @@ def _merge_reads(monkeypatch: pytest.MonkeyPatch, tracker: Any) -> None:
     monkeypatch.setattr(review_brief_build, "brief_row", lambda org, ns, payload: payload)
 
 
+@pytest.mark.asyncio
+async def test_a_brief_whose_impact_read_failed_has_a_failed_history_not_no_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no impact read the touched definitions are unknown: the history section is
+    failed and names the read, where a PR that touches no function is `no_symbols`."""
+    from server.observability import degradations
+
+    _merge_reads(monkeypatch, _tracker_not_bound)
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            _FailingRepo("code.impact"),
+            ORG,
+            NS,
+            git_dir="/x",
+            pr_number=117354,
+            title="t",
+            merge_sha=SHA,
+            changed_paths=PATHS,
+            call=_Calls(fail={"code.impact"}),
+            history_before="2026-09-01T12:00:00Z",
+        )
+    hist = payload["sections"]["history"]
+    assert (hist["status"], hist["verdict"]) == ("failed", "unknown")
+    assert hist["failed"] == ["code.impact:RuntimeError"]
+    assert hist["before"] == "2026-09-01T12:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("failing", "cause", "status"),
+    [
+        # the PR's diff: impact places no line, so no function is touched
+        ("diff", "git_diff:OSError", "failed"),
+        # the merge's first parent the diff is taken from
+        ("rev-parse", "git_rev_parse:OSError", "failed"),
+        # the drift read: a line may have been placed on another definition
+        ("--literal-pathspecs", "git_diff:OSError", "served"),
+        # the caller counts and fan-in the touched functions are ranked by: the history
+        # may read another six of them
+        ("caller_counts", "caller_counts:TimeoutError", "served"),
+        ("symbol_stats", "fan_in:TimeoutError", "served"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_brief_whose_diff_or_drift_read_failed_has_a_failed_history(
+    monkeypatch: pytest.MonkeyPatch, failing: str, cause: str, status: str
+) -> None:
+    """The touched definitions rest on the PR's diff, the drift read and the reads they
+    are ranked by as on the impact read: when one failed the history names it in
+    `failed`, so a grade leaves the PR out rather than scoring a short record."""
+    from server.code.app.index import gitrepo
+    from server.observability import degradations
+
+    _merge_reads(monkeypatch, _tracker_not_bound)
+
+    async def run(git_dir: str, *args: str) -> str:
+        if args[0] == failing:
+            raise OSError("git down")
+        return PARENT if args[0] == "rev-parse" else DIFF
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    calls = _Calls()
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await calls(op, body)
+        return {**out, "touched_symbols": []} if op == "code.impact" and not body["diff"] else out
+
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            _FailingRepo(failing),
+            ORG,
+            NS,
+            git_dir="/x",
+            pr_number=117354,
+            title="t",
+            merge_sha=SHA,
+            changed_paths=PATHS,
+            call=call,
+            rows_at=PARENT,
+            history_before="2026-09-01T12:00:00Z",
+        )
+    hist = payload["sections"]["history"]
+    assert hist["status"] == status and cause in hist["failed"]
+    assert hist["before"] == "2026-09-01T12:00:00Z"
+    assert payload["stored"] is False
+
+
 @pytest.mark.parametrize(
     ("failing", "note"),
     [
@@ -4723,8 +4941,11 @@ def test_a_one_line_definition_both_tiers_name_by_one_id_has_a_known_extent() ->
 
     rows = _prefer_scip([fn("treesitter"), fn("scip")])
     touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 12}
-    assert review_brief_build._definition_row(touched, rows) == rows[0]
-    assert review_brief_build._definition_row(touched, [fn("scip")]) is None
+    assert review_brief_build._definition_row(touched, review_brief_build._by_key(rows)) == rows[0]
+    assert (
+        review_brief_build._definition_row(touched, review_brief_build._by_key([fn("scip")]))
+        is None
+    )
 
 
 def test_a_compiler_line_outside_the_body_of_one_id_leaves_the_parser_row() -> None:
@@ -4749,7 +4970,7 @@ def test_a_compiler_line_outside_the_body_of_one_id_leaves_the_parser_row() -> N
     (kept,) = _prefer_scip([fn("treesitter", 43, 73), fn("scip", 40, 40)])
     assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)
     touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 43}
-    assert review_brief_build._definition_row(touched, [kept]) == kept
+    assert review_brief_build._definition_row(touched, review_brief_build._by_key([kept])) == kept
     # lines removed above it: the compiler's line now lies below the parser's span
     (kept,) = _prefer_scip([fn("scip", 80, 80), fn("treesitter", 43, 73)])
     assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)

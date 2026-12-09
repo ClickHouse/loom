@@ -1,6 +1,7 @@
 """The server wheel's build hook: the files the server reads at runtime, in the
-checkout's layout under `server/_shipped/` (`server.core.paths.SHIPPED_ROOT`), so that
-an installed wheel runs on its own.
+checkout's layout under `server/_shipped/` (`server.core.paths.SHIPPED_ROOT`), and the
+reference extractor (`loom_extractor`) beside the `server` package, so that an installed
+wheel runs on its own: Loom Lite (`clickhouse-loom-lite`) is this wheel.
 
 A file that is absent is left out: the image builds this wheel from `server/` alone
 and runs the server from its own copy of the checkout. A direct wheel build
@@ -28,6 +29,7 @@ SHIPPED = (
     "skills/loom",
     "bench/fixtures/code_calibration_probes.jsonl",
 )
+EXTRACTOR = "extractor/loom_extractor"
 # The pages help.search reads: Markdown under docs/, outside these directories and
 # hidden ones (server/help/app/docs.py `_SKIPPED_DIRS`).
 DOCS_SKIPPED = frozenset({"development", "dist", "node_modules"})
@@ -63,6 +65,12 @@ class ShippedFiles(BuildHookInterface):
             found["docs"] = files(root / "docs", skipped=DOCS_SKIPPED, suffix=".md")
         for file in (f for group in found.values() for f in group):
             include[str(file)] = f"{DESTINATION}/{file.relative_to(root).as_posix()}"
-        missing = [rel for rel in (*SHIPPED, "docs") if rel not in found]
+        # `loom lite` runs it as `python -m loom_extractor`.
+        extractor = root / "extractor"
+        if (extractor / "loom_extractor").is_dir():
+            found[EXTRACTOR] = files(extractor / "loom_extractor")
+            for file in found[EXTRACTOR]:
+                include[str(file)] = file.relative_to(extractor).as_posix()
+        missing = [rel for rel in (*SHIPPED, "docs", EXTRACTOR) if rel not in found]
         if required and missing:
             raise RuntimeError(f"LOOM_WHEEL_SHIPPED=require: missing {', '.join(missing)}")

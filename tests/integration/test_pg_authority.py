@@ -366,10 +366,11 @@ async def test_releasing_a_pooled_connection_sends_nothing(
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits; an Idempotency-Key adds its claim. Each counted write waits for the last
-    one's publication, so its commit finds no gap to read. A connection's first run of a
-    statement can add the driver's type lookups, and the server's processes and pooled
-    connections are not all warm, so the count pinned is the fewest a write took."""
+    then commits; an Idempotency-Key adds its claim, and a revision that projects entities
+    adds the head read of each of its two graph fences. Each counted write waits for the
+    last one's publication, so its commit finds no gap to read. A connection's first run
+    of a statement can add the driver's type lookups, and the server's processes and
+    pooled connections are not all warm, so the count pinned is the fewest a write took."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     # The namespace's first write also checks its registration.
     assert (await call("memory.set", _set(ns, "first", "the first fact"))).status_code == 200
@@ -385,7 +386,7 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         assert r.status_code == 200, r.text
         counts[keyed].append(_pg_statements(r))
     assert min(counts[False]) == 19, counts
-    assert min(counts[True]) == 25, counts
+    assert min(counts[True]) == 27, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text
@@ -735,6 +736,46 @@ async def test_a_write_is_the_postgres_head_and_its_clickhouse_rows(
         out["version"],
     )
     assert stored["content_sha256"] == out["content_sha256"]
+
+
+class _NoClickHouse:
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        raise AssertionError(f"a fence on named values read ClickHouse: {sql}")
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_a_graph_fence_on_named_values_reads_the_postgres_heads(call: Any, org: str) -> None:
+    """A fence on named values reads `memory_current` and sends ClickHouse nothing: the
+    value a write just committed is held at once, a revision's old value no longer is,
+    and a deleted row holds none."""
+    from server.core import pg
+    from server.memory.app import graph_holders
+    from server.memory.store import pg_memory
+
+    ns = f"fence-{uuid.uuid4().hex[:8]}"
+    key = ("a", "-", "-", "k")
+    body = _set(ns, "k", "Alice met Bob in Paris", entities=["alice", "bob"], classify=False)
+    first = (await call("memory.set", body)).json()
+    old = (first["memory_id"], first["content_sha256"])
+    try:
+        held = await graph_holders.versions_held(org, ns, [old], ch=_NoClickHouse(), key=key)
+        assert held == {old}
+        holders = await graph_holders.edge_holders(org, ns, [old], ch=_NoClickHouse())
+        assert holders[old][1] == {"alice", "bob"}
+        (head,) = await pg_memory.heads_at_values(org, ns, [old])
+        assert head["status"] == "active" and "value" not in head and "value_json" not in head
+        revised = _set(ns, "k", "Alice met Bob in Rome", entities=["alice", "bob"], classify=False)
+        second = (await call("memory.set", revised)).json()
+        new = (second["memory_id"], second["content_sha256"])
+        assert second["memory_id"] == first["memory_id"] and new != old
+        held = await graph_holders.versions_held(org, ns, [old, new], ch=_NoClickHouse())
+        assert held == {new}
+        gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k"})
+        assert gone.status_code == 200, gone.text
+        assert await graph_holders.versions_held(org, ns, [new], ch=_NoClickHouse()) == set()
+        assert await graph_holders.edge_holders(org, ns, [new], ch=_NoClickHouse()) == {}
+    finally:
+        await pg.close_pool()
 
 
 async def test_a_revisions_audit_rows_name_its_caller(
@@ -3302,6 +3343,76 @@ async def test_a_summary_only_the_authority_holds_goes_with_its_last_source(
     assert gone.json().get("dependents_tombstoned") == 1, gone.text
     head = await _head_row(pg_conn, org, ns, "summary")
     assert head.get("tombstoned_at") is not None
+
+
+async def test_an_enforcing_apply_refuses_a_row_the_authority_moved_past(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """The authority holds a newer head of a key than ClickHouse does. An enforcing
+    `memory.apply` reads the authority's heads: rows named at the version ClickHouse
+    holds are refused, and rows built from a preview, which shows the authority's
+    version, apply. Read from ClickHouse, the first call would write over the newer head."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "a fact k", tags=["old"]))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    in_clickhouse = int((await _head_row(pg_conn, org, ns, "k"))["version"])
+    label = {
+        "namespace": ns,
+        "agent": "a",
+        "action": "label",
+        "label": {"tags": ["reviewed"]},
+        "reason": "reviewed",
+    }
+
+    async def apply(target: dict[str, Any], **more: Any) -> dict[str, Any]:
+        answer = await call("memory.apply", {**label, "target": target, **more})
+        assert answer.status_code == 200, answer.text
+        return dict(answer.json())
+
+    async with contextlib.AsyncExitStack() as cleanup:
+        # The hour-leased delivery must not outlive the test.
+        cleanup.push_async_callback(
+            pg_conn.execute,
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        # An edit is committed and is the head; its delivery is owed and leased for an
+        # hour, so ClickHouse keeps the version before it during the test.
+        await _unpublished(
+            pg_conn,
+            org,
+            ns,
+            "k",
+            {"tags": ["old", "edited"]},
+            pg_memory.MEMORY_ROW,
+            timedelta(hours=1),
+        )
+        stale = {"rows": [{"memory_key": "k", "version": str(in_clickhouse)}]}
+        refused = await apply(stale, dry_run=False)
+        (row,) = refused["rows"]
+        assert (row["status"], row["detail"]) == (
+            "refused",
+            "PRECONDITION_FAILED: the row changed since the preview",
+        )
+        assert row["version_text"] == str(in_clickhouse + 1) and refused["applied"] == 0
+        assert (await _head_row(pg_conn, org, ns, "k"))["tags"] == ["old", "edited"]
+
+        preview = await apply({"keys": ["k"]})
+        rows = [
+            {"memory_key": r["memory_key"], "version": r["version_text"]}
+            for r in preview["rows"]
+            if r["status"] == "would_apply"
+        ]
+        assert rows == [{"memory_key": "k", "version": str(in_clickhouse + 1)}]
+        done = await apply({"rows": rows}, dry_run=False)
+        assert [r["status"] for r in done["rows"]] == ["applied"], done
+        head = await _head_row(pg_conn, org, ns, "k")
+        assert head["tags"] == ["old", "edited", "reviewed"]
+        assert str(head["version"]) == done["rows"][0]["version_text"]
 
 
 async def test_a_row_pinned_in_postgres_ahead_of_clickhouse_is_left_out(
@@ -7725,3 +7836,70 @@ async def test_user_erasure_covers_every_appended_occurrence(
         },
     )
     assert got.status_code == 200 and not got.json()["found"], got.text
+
+
+def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: str) -> None:
+    """A memory row (copied into `loom.memory_versions` by its view) or a search document
+    of the scope, as a delivery's send lands it."""
+    identity = [org, ns, "a", user, "-", "late", "fact"]
+    columns = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+    if table == "loom.memory_versions":
+        ch_client.insert(
+            "loom.memory",
+            [[*identity, json.dumps(text), 1]],
+            column_names=[*columns, "value", "version"],
+        )
+        return
+    vector = [0.0] * 3072
+    ch_client.insert(
+        "loom.memory_embeddings",
+        [[*identity, "m", vector, 3072, vector, 3072, text]],
+        column_names=[
+            *columns,
+            "embedding_model",
+            "embedding",
+            "embedding_dim",
+            "memory_key_embedding",
+            "memory_key_embedding_dim",
+            "content_excerpt",
+        ],
+    )
+
+
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("table", ["loom.memory_versions", "loom.memory_embeddings"])
+@pytest.mark.parametrize("kind", ["namespace", "user_id"])
+async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, kind: str, table: str
+) -> None:
+    """A memory row or search document of the scope landed after the refusal step read
+    history is refused once `pg_memory.delete` and `memory.refusals.delivered` have run.
+    The unit order test pins `memory.refusals.delivered` right after `pg_memory.delete`."""
+    from server.core import pg
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:8]}"
+    text = f"a fact that landed late {uuid.uuid4().hex}"
+    scope = user if kind == "user_id" else ns
+    steps = authority_steps(USER_STEPS if kind == "user_id" else NAMESPACE_STEPS)
+    try:
+        assert steps[0][0] == "memory.refusals"
+        assert await steps[0][1](org, scope) == 0
+        _land_late(ch_client, table, org, ns, user, text)
+        run = dict(steps)
+        await run["pg_memory.delete"](org, scope)
+        await run["memory.refusals.delivered"](org, scope)
+    finally:
+        await pg.close_pool()
+    recorded = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_refusals WHERE org = $1 AND scope_kind = $2 "
+        "AND scope_value = $3",
+        org,
+        kind,
+        scope,
+    )
+    assert recorded > 0
+    target = "future" if kind == "user_id" else ns
+    returned = await call("memory.set", _set(target, "again", text, user_id=user, classify=False))
+    assert returned.status_code == 422, returned.text
+    assert returned.json()["detail"]["reason"] == "forgotten"

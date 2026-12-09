@@ -235,6 +235,8 @@ async def test_a_postgres_restore_is_reconciled(
         "erasure.request",
         {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},
     )
+    later = "the delta observatory opens at nine"
+    await o.set("u1", "k4", later)  # after the erasure, so the restore loses its head
     await _settled(o.org)
     # Each Postgres step is recorded in the ledger row in the transaction it committed
     # in, which the restore below undoes with the rest.
@@ -279,6 +281,9 @@ async def test_a_postgres_restore_is_reconciled(
         {"namespace": o.ns, "agent": "a", "user_id": "u2", "memory_key": "k2"},
     )
     assert _SECRET not in str(got)
+    # The replay refused nothing the erased user wrote after the erasure: ClickHouse,
+    # which was not restored, still holds it, and it can be written again.
+    assert (await o.set("u1", "k4", later))["memory_id"]
 
 
 async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_ended(

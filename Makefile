@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -93,15 +93,19 @@ bench-matrix:
 # deployment refuses to boot unlabelled; this is the label its ledger rows
 # and spans carry. Override: `LOOM_INSTANCE_LABEL=dev:me:7777 make server`.
 # Binds LOOM_BIND_HOST (loopback by default); forwarded headers are honoured
-# only from LOOM_TRUSTED_PROXIES.
+# only from LOOM_TRUSTED_PROXIES, read as the server reads it (environment, env
+# file, then settings file; server/settings/launch.py) so uvicorn trusts the
+# peers the settings name. `python` and `uvicorn` both come from PATH (the active
+# venv), so the resolver runs in the interpreter that serves.
 # A dev server is outside any deployment, where `auto` runs no workers: it runs its
 # own (`on`) unless LOOM_BACKGROUND_WORKERS says otherwise.
 server:
+	resolved=$$(python -m server.settings.launch trusted_proxies) && eval "$$resolved" && \
 	LOOM_INSTANCE_LABEL="$${LOOM_INSTANCE_LABEL:-dev:make-server:7777}" \
 	LOOM_BACKGROUND_WORKERS="$${LOOM_BACKGROUND_WORKERS:-on}" \
 	LOOM_BIND_HOST="$${LOOM_BIND_HOST:-127.0.0.1}" \
 		uvicorn server.main:app --host "$${LOOM_BIND_HOST:-127.0.0.1}" --port 7777 --reload --reload-dir server \
-		--loop "$${LOOM_UVICORN_LOOP:-asyncio}" --forwarded-allow-ips "$${LOOM_TRUSTED_PROXIES:-127.0.0.1}" --timeout-graceful-shutdown 10
+		--loop "$${LOOM_UVICORN_LOOP:-asyncio}" --forwarded-allow-ips "$${launch_trusted_proxies:-127.0.0.1}" --timeout-graceful-shutdown 10
 
 # Build the React/Vite dashboard. Output lands in frontend/dist/
 # which the server picks up automatically. Required before `make server`
@@ -141,6 +145,16 @@ test-unit:
 
 test-integration:
 	$(PYTHON) -m pytest tests/integration -v
+
+# The integration suite against Loom Lite (tests/integration/_lite_server.py): a Lite
+# process from source on a fresh directory, with its own extractor; needs chdb-core.
+# ARGS replaces the pytest arguments (default: what CI's auth-off parts run, on every
+# core).
+LITE_IT_ARGS = tests/integration -q -n auto \
+	--ignore=tests/integration/test_mirror_checked_search_http.py \
+	--ignore=tests/integration/test_mirror_checked_list_http.py
+test-integration-lite:
+	$(PYTHON) -m tests.integration._lite_server $(or $(ARGS),$(LITE_IT_ARGS))
 
 # The adapters whose framework is an SDK extra (tests in sdk/python/tests), each
 # with the framework its extra names, in a venv of its own: a framework's

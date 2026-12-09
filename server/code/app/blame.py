@@ -522,12 +522,12 @@ async def _tracker_side(
 def _fold_tracker(
     candidates: list[br.Candidate], facts: dict[int, dict[str, Any]], edges: list[dict[str, Any]]
 ) -> None:
-    from server.code.domain.index.symbol_history import _num
+    from server.code.domain.index.symbol_history import ref_number
 
     caused: dict[int, list[int]] = {}
     fixes: dict[int, list[int]] = {}
     for e in edges:
-        src, dst = _num(str(e.get("src_ref") or "")), _num(str(e.get("dst_ref") or ""))
+        src, dst = ref_number(str(e.get("src_ref") or "")), ref_number(str(e.get("dst_ref") or ""))
         rel, direction = str(e.get("rel_type") or ""), str(e.get("direction") or "")
         if src and dst and rel == "caused_by" and direction == "in":
             caused.setdefault(src, []).append(dst)

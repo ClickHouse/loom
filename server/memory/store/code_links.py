@@ -234,11 +234,6 @@ async def _purge_tombstones(ch: _CHClient, keys: list[tuple[Any, ...]]) -> None:
         )
 
 
-async def drop_unlinkable(org: str, memory_ids: set[str], *, ch: _CHClient | None = None) -> int:
-    """Delete the links of those of `memory_ids` that are unlinkable."""
-    return await _drop_unlinkable(ch or _default_client(), {org: memory_ids})
-
-
 async def _drop_unlinkable(ch: _CHClient, by_org: dict[str, set[str]]) -> int:
     """Delete the links older than this read of the memories in `by_org` that are
     unlinkable: gone, tombstoned, or a raw tool observation (a key that starts `obs:`);

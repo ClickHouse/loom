@@ -144,6 +144,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `reminder_inbox` | `str \| None` | Task inbox owned by this namespace that receives its weekly reminder; empty for none. |
 | `conflict_threshold` | `float \| None` | Cosine at which a write is flagged `conflicted`; None inherits the server threshold. |
 | `retention_days` | `int \| None` | Rows older than this many days are deleted, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention. |
+| `effective_retention_conversations_days` | `int \| None` | Effective conversation TTL in days: namespace `retention_days` when non-zero, otherwise deployment `retention_conversations_days` (0 = forever). |
 | `warm_days` | `int \| None` | Rows older than this many days move to the warm tier; 0 inherits the global tiering. |
 | `visibility` | `Literal['private', 'public'] \| None` | `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`). |
 | `requires_approval` | `bool \| None` | Read only under `inherit`: true makes every self-join, viewer included, wait for an admin. |
@@ -323,11 +324,14 @@ Enumerate every namespace the caller can see (own + granted + public).
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `active_only` | `bool` | `True` | True lists active namespaces only; false includes soft-deleted ones. |
 | `tags` | `list[str]` | *(computed)* | ANY-match filter |
-| `limit` | `int` | `200` | At most this many rows, in namespace-name order; 1 to 2,000. |
+| `limit` | `int` | `200` | Rows per page, in namespace-name order; 1 to 2,000. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page with the same filters; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
 ## `namespace.list_categories`
 
@@ -657,7 +661,7 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, chunking and extractor routes. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
-| `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for an org admin; None otherwise. |
+| `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |

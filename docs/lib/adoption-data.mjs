@@ -69,7 +69,7 @@ function isDatabaseVersion(entry) {
   return (
     Array.isArray(entry) &&
     entry.length === 2 &&
-    ["", "cloud", "oss"].includes(entry[0]) &&
+    ["", "cloud", "oss", "chdb"].includes(entry[0]) &&
     (isVersion(entry[1]) || (entry[0] !== "" && entry[1] === ""))
   );
 }

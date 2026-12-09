@@ -484,12 +484,6 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
 # ---- an open PR's head, base and files -----------------------------------------
 
 
-def _isdir(path: str) -> bool:
-    import os
-
-    return os.path.isdir(path)
-
-
 def _head_cols(prev: dict[str, Any] | None) -> dict[str, Any]:
     if not prev:
         return {}
@@ -608,11 +602,11 @@ async def _fill_from_github(
 async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
     """head_sha / base_sha / files on open-PR rows: from the mirror's
     `refs/pull/N/head` first — no GitHub call — then one `GET /pulls/N` per
-    row the mirror lacks, bounded and paced. New ReplacingMergeTree versions,
-    never ALTER UPDATE; errors never fail the pass."""
-    import asyncio
-
-    from server.code.app.index import gitrepo
+    row the mirror lacks, bounded and paced. An entry with no mirror on this
+    host's disk (`mirrors.dir_on_disk`: one another Loom instance indexes has
+    none) is filled from GitHub alone. New ReplacingMergeTree versions, never
+    ALTER UPDATE; errors never fail the pass."""
+    from server.code.app.index import gitrepo, mirrors
 
     if not settings.code_gh_items_enabled:
         return
@@ -626,11 +620,10 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
         return
     if not rows:
         return
-    git_dir = cfg.git_dir
+    git_dir = await mirrors.dir_on_disk(cfg)
     local: dict[int, str] = {}
     branch_tip = ""
-    has_mirror: bool = bool(git_dir) and await asyncio.to_thread(_isdir, git_dir)
-    if has_mirror:
+    if git_dir:
         try:
             local = await gitrepo.local_pull_heads(git_dir)
             branch_tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if local else ""

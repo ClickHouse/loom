@@ -395,6 +395,71 @@ def test_an_org_at_its_in_flight_limit_is_refused_before_the_stream(
     assert "minted" not in world.delegated  # refused before a token was made
 
 
+def test_an_org_at_its_vector_scan_share_is_refused_before_the_stream(
+    client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer's memory scans come from tool calls after its model calls, so its scan
+    admission is decided when it opens."""
+    from server.core import tenant_slots
+
+    http, rows = client
+    monkeypatch.setattr(tenant_slots, "vector_scan_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "_VECTOR_SCANS", {ORG: 1})
+    r = http.post(ROUTE, headers=HEADERS, json={"stream": True, "messages": QUESTION})
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
+    (row,) = rows
+    assert row["error_code"] == "RATE_LIMITED" and runtime._running == {}
+    assert "minted" not in world.delegated
+
+
+def test_the_ask_op_admits_its_scans_before_any_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`assistant.ask` opens its answer as the route does: with the org's scan share in use
+    it is refused before its cost check and model calls, not at a tool call."""
+    from server.core import tenant_slots
+
+    async def spent(*args: Any) -> None:
+        pytest.fail("the answer reached its cost check")
+
+    monkeypatch.setattr(runtime, "authorize", AsyncMock())
+    monkeypatch.setattr(runtime, "_afford", spent)
+    monkeypatch.setattr(tenant_slots, "vector_scan_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "_VECTOR_SCANS", {ORG: 1})
+
+    async def ask() -> None:
+        with tenant_slots.hold(ORG), pytest.raises(RateLimitedError):
+            await runtime.ask(_caller(), ORG, NS, QUESTION)
+
+    asyncio.run(ask())
+
+
+def test_an_answer_opened_on_room_stays_admitted_when_the_share_fills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`open_answer` admits the answer's scans, not only checks the share: a tool call's
+    scan after the share filled is not refused."""
+    from server.core import tenant_slots
+
+    class _Opened(Exception):
+        pass
+
+    async def opened(*args: Any) -> bool:
+        raise _Opened  # the answer is admitted by now; the rest of the opening is moot
+
+    monkeypatch.setattr(runtime, "_mirror_admission", opened)
+    monkeypatch.setattr(tenant_slots, "vector_scan_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "_VECTOR_SCANS", {})
+
+    async def answer() -> None:
+        with tenant_slots.hold(ORG):
+            with pytest.raises(_Opened):
+                await runtime.open_answer(_caller(), ORG, NS)
+            tenant_slots._VECTOR_SCANS[ORG] = 1  # other requests fill the share
+            with tenant_slots.vector_scan(ORG):  # the answer's tool call
+                assert tenant_slots._VECTOR_SCANS[ORG] == 2
+
+    asyncio.run(answer())
+
+
 def test_a_caller_refused_access_draws_no_rate_limit(
     client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

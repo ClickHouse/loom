@@ -53,6 +53,9 @@ type ApplyProtected = wire.ApplyProtected
 // ApplyRow is a model used by Loom operations.
 type ApplyRow = wire.ApplyRow
 
+// ApplyRowRef is a model used by Loom operations.
+type ApplyRowRef = wire.ApplyRowRef
+
 // ApplySearch is a model used by Loom operations.
 type ApplySearch = wire.ApplySearch
 
@@ -10896,7 +10899,7 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.request":                    {idempotent: true, readOnly: false},
 	"erasure.status":                     {idempotent: true, readOnly: true},
 	"extraction_policy.clear":            {idempotent: true, readOnly: false},
-	"extraction_policy.get":              {idempotent: true, readOnly: false},
+	"extraction_policy.get":              {idempotent: true, readOnly: true},
 	"extraction_policy.set":              {idempotent: true, readOnly: false},
 	"facts.expire_by_adapter":            {idempotent: false, readOnly: false},
 	"facts.list":                         {idempotent: true, readOnly: true},
@@ -11018,7 +11021,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.aggregate":                   {idempotent: true, readOnly: true},
 	"memory.amend":                       {idempotent: false, readOnly: false},
 	"memory.append_batch":                {idempotent: true, readOnly: false},
-	"memory.apply":                       {idempotent: false, readOnly: false},
+	"memory.apply":                       {idempotent: true, readOnly: false},
 	"memory.ask":                         {idempotent: true, readOnly: true},
 	"memory.assign_category":             {idempotent: true, readOnly: false},
 	"memory.auto_retirements":            {idempotent: true, readOnly: true},
