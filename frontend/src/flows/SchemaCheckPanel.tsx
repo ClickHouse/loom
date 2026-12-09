@@ -1,0 +1,330 @@
+import { useEffect, useId, useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { Icon } from "@clickhouse/click-ui/Icon";
+import type { Identity } from "../api";
+import {
+  getSchemaCheck,
+  runSchemaCheck,
+  type SchemaCheckFinding,
+  type SchemaCheckItem,
+  type SchemaCheckResult,
+} from "../api/schemaChecks";
+import type { ItemTarget, ReviewedWrite } from "../api/stewardship";
+import { Alert, Loading, Unavailable } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
+import { ListState } from "../components/ui/ListState";
+import { ListTime } from "../components/ui/ListTime";
+import { ApiError } from "../lib/errors";
+import { errorLine } from "../lib/errorWords";
+import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { isOpAbsent } from "../lib/opAbsent";
+import {
+  ABSENT,
+  FINDING_LABEL,
+  judged,
+  NO_CHECK,
+  okLine,
+  RUN_OUT_OF_DATE,
+  RUN_REFUSED_OUT_OF_DATE,
+  runAgainIn,
+  STATE_NOTE,
+  stateTone,
+  stateWords,
+} from "../lib/schemaChecks";
+import { stewardName } from "../lib/stewardship";
+import { useOpReason } from "../lib/useOpReason";
+
+export interface SchemaCheckProps {
+  /** The namespace the item was read in: the check is read there, with the caller's role. */
+  place: Pick<Identity, "org" | "namespace">;
+  target: ItemTarget;
+  /** What the host read: the content hash on screen, and what names that write. The check
+   *  is read again when the hash changes. */
+  read: { sha: string | null; write: ReviewedWrite };
+}
+
+// The results of one page of history, and the wait when a refused run names none.
+const PAGE = 20;
+const DEFAULT_WAIT_S = 10;
+
+type View =
+  | { kind: "loading" }
+  | { kind: "absent" }
+  | { kind: "error"; error: unknown }
+  | { kind: "none" }
+  | { kind: "check"; item: SchemaCheckItem; results: SchemaCheckResult[]; nextBefore: string | null };
+
+/** The account that ran a check, as a person reads it: without the kind the server prefixes,
+ *  and an account an erasure removed without its name. */
+const runner = (checkedBy: string) => stewardName(checkedBy.replace(/^(human|process):/, ""));
+
+// Names and types are the source's text: printed as text, never as markup.
+function FindingLine({ finding }: { finding: SchemaCheckFinding }) {
+  return (
+    <>
+      <span className="font-mono break-all">{`${finding.database}.${finding.table}.${finding.column}`}</span>
+      {": "}
+      {FINDING_LABEL[finding.finding] ?? finding.finding}
+      {finding.finding === "type_changed" && (
+        <>
+          {" (declared "}
+          <span className="font-mono break-all">{finding.expected}</span>
+          {", found "}
+          <span className="font-mono break-all">{finding.live_type}</span>
+          {")"}
+        </>
+      )}
+    </>
+  );
+}
+
+/** What one run found: each object that was not as declared, then the count of the rest. */
+function Findings({ result }: { result: SchemaCheckResult }) {
+  const findings = result.findings ?? [];
+  const rest = okLine(result.ok_count, findings.length);
+  return (
+    <>
+      {findings.length > 0 && (
+        <ul aria-label="What was found" className="m-0 pl-4 list-disc space-y-0.5">
+          {findings.map((f) => (
+            <li key={`${f.database}/${f.table}/${f.column}`}>
+              <FindingLine finding={f} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {rest && <p className="m-0 text-text-muted">{rest}</p>}
+    </>
+  );
+}
+
+function HistoryRow({ result }: { result: SchemaCheckResult }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const findings = result.findings ?? [];
+  return (
+    <li className="py-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="font-medium">{stateWords(result.outcome, result.reason)}</span>
+        <ListTime time={result.checked_at} quiet className="text-text-muted" />
+        <span className="text-text-muted">by {runner(result.checked_by)}</span>
+        {!result.of_current_content && <span className="text-text-muted">of earlier content</span>}
+        {!result.of_current_definition && <span className="text-text-muted">of an earlier definition</span>}
+        {findings.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen((v) => !v)}
+            className="flex items-center gap-1 text-text-muted hover:text-text transition-colors"
+          >
+            <Icon name={open ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
+            What was found
+          </button>
+        )}
+      </div>
+      {open && (
+        <div id={id} className="mt-1 space-y-1">
+          <Findings result={result} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * The schema check of one shared memory or document: its state in words, what the newest
+ * run found, Run check, and the earlier results. Every value is the server's; the panel
+ * derives none and offers no write to the item.
+ */
+export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
+  const readReason = useOpReason("knowledge.schema_checks.get", place.namespace);
+  const roleReason = useOpReason("knowledge.schema_checks.run", place.namespace);
+  const [view, setView] = useState<View>({ kind: "loading" });
+  // Bumped to read the check again: Retry, and a run the server refused.
+  const [attempt, setAttempt] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [runLine, setRunLine] = useState<{ text: string; state: "warning" | "danger" } | null>(null);
+  // When a refused run may be sent again, and the clock the countdown reads.
+  const [waitUntil, setWaitUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [olderBusy, setOlderBusy] = useState(false);
+  const [olderFailure, setOlderFailure] = useState<string | null>(null);
+  const historyId = useId();
+  const mounted = useMounted();
+
+  const name = target.kind === "document" ? target.uri : target.key;
+  const agent = target.kind === "memory" ? target.agent : "";
+  useAbortableEffect(
+    async (signal, live) => {
+      // An unread role reads nothing.
+      if (readReason) return;
+      try {
+        const got = await getSchemaCheck(place, target, { signal });
+        if (!live()) return;
+        setOlderFailure(null);
+        setView(
+          got.found && got.item
+            ? { kind: "check", item: got.item, results: got.results ?? [], nextBefore: got.next_before ?? null }
+            : { kind: "none" },
+        );
+      } catch (e) {
+        if (!live()) return;
+        // A server without the op answers 404 with no code of a missing row.
+        const absent = isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
+        setView(absent ? { kind: "absent" } : { kind: "error", error: e });
+      }
+    },
+    [readReason, place.org, place.namespace, target.kind, name, agent, read.sha, attempt],
+  );
+
+  useEffect(() => {
+    if (!waitUntil) return;
+    const tick = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      if (at >= waitUntil) setWaitUntil(0);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [waitUntil]);
+  const waitS = waitUntil ? Math.max(0, Math.ceil((waitUntil - now) / 1000)) : 0;
+
+  const onRun = async () => {
+    setRunning(true);
+    setRunLine(null);
+    try {
+      const ran = await runSchemaCheck(place, target);
+      if (!mounted.current) return;
+      setView((cur) => ({
+        kind: "check",
+        item: ran.item,
+        results: [ran.result, ...(cur.kind === "check" ? cur.results : [])],
+        nextBefore: cur.kind === "check" ? cur.nextBefore : null,
+      }));
+    } catch (e) {
+      if (!mounted.current) return;
+      if (e instanceof ApiError && e.status === 503) {
+        // The server says which of its reasons refused the run; the wait is counted here.
+        const seconds = Math.ceil(Number(e.detail.retry_after_s) || e.retryAfter || DEFAULT_WAIT_S);
+        setRunLine({ text: errorLine(e), state: "warning" });
+        setNow(Date.now());
+        setWaitUntil(Date.now() + seconds * 1000);
+        return;
+      }
+      const outOfDate = e instanceof ApiError && e.status === 409;
+      setRunLine(
+        outOfDate ? { text: RUN_REFUSED_OUT_OF_DATE, state: "warning" } : { text: errorLine(e), state: "danger" },
+      );
+      setAttempt((n) => n + 1);
+    } finally {
+      if (mounted.current) setRunning(false);
+    }
+  };
+
+  const onOlder = async (before: string) => {
+    setOlderBusy(true);
+    setOlderFailure(null);
+    try {
+      const got = await getSchemaCheck(place, target, { before, limit: PAGE });
+      if (!mounted.current) return;
+      setView((cur) =>
+        cur.kind === "check"
+          ? { ...cur, results: [...cur.results, ...(got.results ?? [])], nextBefore: got.next_before ?? null }
+          : cur,
+      );
+    } catch (e) {
+      if (mounted.current) setOlderFailure(`Couldn't load older results: ${errorLine(e, { read: true })}`);
+    } finally {
+      if (mounted.current) setOlderBusy(false);
+    }
+  };
+
+  if (readReason) return <p className="m-0 pb-4 text-xs text-text-muted">{readReason}</p>;
+  if (view.kind === "loading") return <Loading label="Loading schema check" />;
+  if (view.kind === "absent") return <p className="m-0 pb-4 text-xs text-text-muted">{ABSENT}</p>;
+  if (view.kind === "error")
+    return (
+      <ListState
+        kind="error"
+        things="schema check"
+        error={view.error}
+        onRetry={() => {
+          setView({ kind: "loading" });
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
+
+  const refusedLine = runLine && <Alert role="alert" state={runLine.state} size="small" text={runLine.text} />;
+  if (view.kind === "none")
+    return (
+      <div className="pb-4 space-y-2 text-xs">
+        <p className="m-0 text-text-muted">{NO_CHECK}</p>
+        {refusedLine}
+      </div>
+    );
+
+  const { item, results, nextBefore } = view;
+  // The newest result is the state's judgement only for the three states that have one.
+  const top = judged(item.state) ? results[0] : undefined;
+  const earlier = top ? results.slice(1) : results;
+  const runReason =
+    roleReason ?? (item.state === "out_of_date" ? RUN_OUT_OF_DATE : waitS > 0 ? runAgainIn(waitS) : null);
+  return (
+    <div className="pb-4 space-y-2 text-xs text-text">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge text={stateWords(item.state, top?.reason)} state={stateTone(item.state)} size="sm" />
+        <span className="text-text-muted">{`Source: ${item.source}`}</span>
+      </div>
+      {top && (
+        <p className="m-0 text-text-muted">
+          Checked <ListTime time={top.checked_at} /> by {runner(top.checked_by)}
+        </p>
+      )}
+      {STATE_NOTE[item.state] && <p className="m-0">{STATE_NOTE[item.state]}</p>}
+      {top && <Findings result={top} />}
+      {item.state !== "missing" && (
+        <div>
+          <Unavailable reason={runReason}>
+            <BusyButton type="secondary" htmlType="button" busy={running} onClick={() => void onRun()}>
+              Run check
+            </BusyButton>
+          </Unavailable>
+        </div>
+      )}
+      {refusedLine}
+      <section>
+        <button
+          type="button"
+          aria-expanded={historyOpen}
+          aria-controls={historyId}
+          onClick={() => setHistoryOpen((v) => !v)}
+          className="flex items-center gap-1.5 font-medium text-text-muted hover:text-text transition-colors"
+        >
+          <Icon name={historyOpen ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
+          History
+        </button>
+        {historyOpen && (
+          <div id={historyId} className="mt-1 space-y-2">
+            {earlier.length > 0 ? (
+              <ul aria-label="Earlier results" className="m-0 p-0 list-none divide-y divide-border">
+                {earlier.map((r) => (
+                  <HistoryRow key={r.result_id} result={r} />
+                ))}
+              </ul>
+            ) : (
+              !nextBefore && <p className="m-0 text-text-muted">No earlier result.</p>
+            )}
+            {nextBefore && (
+              <BusyButton type="secondary" htmlType="button" busy={olderBusy} onClick={() => void onOlder(nextBefore)}>
+                Load older
+              </BusyButton>
+            )}
+            {olderFailure && <Alert role="alert" state="danger" size="small" text={olderFailure} />}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

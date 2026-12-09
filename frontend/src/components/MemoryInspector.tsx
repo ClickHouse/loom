@@ -72,6 +72,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
 import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS } from "../lib/format";
@@ -1773,6 +1774,24 @@ export function MemoryInspector({
                     </div>
                   )}
                 </Disclosure>
+
+                {/* A check binds content the namespace shares: one user's or one session's
+                    memory and a sensitive one have none, as they take no steward. */}
+                {[detail.user_id, detail.session_id].every((v) => !v || v === "-") && detail.sensitivity !== "high" && (
+                  <SchemaCheckSection
+                    key={`${identity.namespace}/${memoryKey}/${detail.agent || "-"}`}
+                    place={{ org: identity.org, namespace: identity.namespace }}
+                    target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
+                    read={{
+                      sha: detail.content_sha256 || null,
+                      write: {
+                        kind: "memory",
+                        version: detail.version_text ?? undefined,
+                        sha256: detail.content_sha256 ?? "",
+                      },
+                    }}
+                  />
+                )}
               </>
             )}
           </div>

@@ -133,6 +133,12 @@ notice stays until the edit closes, a later attempt succeeds or fails for anothe
 reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
+The drawer of a memory the whole namespace shares has **Schema check** under its other
+sections, with the state, the findings, **Run check** and **History** that a document's
+preview shows in the Library. It reads when it is opened, so opening a memory reads no
+check, and one user's or one session's memory and a sensitive memory have no such
+section. See [schema checks](../architecture/schema-checks.md#in-the-dashboard).
+
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
@@ -160,6 +166,16 @@ In the Library, **Stewardship…** in a document's row menu shows who answers fo
 document: its steward, its review interval and its review's state to every reader, and
 to a namespace admin the fields that name or change them. A review is recorded from the
 Review queue. See [stewardship](memory/history-and-provenance.md#stewardship).
+
+In the Library, a document's preview has **Schema check**: whether the tables and
+columns the document names still exist in the registered source it is checked against.
+The section reads when it is opened and stays open for the session once it is. It shows
+the check's state in words (passed, drift, could not check and why, never run, attached
+to earlier content, target missing), the source's name, when and by whom it was last
+checked, each object that is not as declared and how many are. A writer runs the check
+again with **Run check**, which every other role sees unavailable with the role it
+needs; **History** lists the earlier results. See
+[schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 The Library's **Sources** section adds a source to a destination picked in the dialog:
 the place in view, or a collection you write. Under the pick the dialog says who can see
