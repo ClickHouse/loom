@@ -152,9 +152,8 @@ async def _placed(
     """`history_bound.placed` for the caller's `head_sha`; None when the branch tip, the
     state or the record read fails, which places nothing: the head is not read, and
     neither is another commit in its stead."""
-    ref = f"refs/heads/{branch}"
     try:
-        tip = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
+        tip = await gitrepo.branch_tip(git_dir, branch)
         return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
     except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
         degradations.partial("code_index", "head_unplaced", e)

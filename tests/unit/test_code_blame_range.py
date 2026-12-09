@@ -313,6 +313,8 @@ class _Git:
         if cmd == "merge-base":
             return BASE + "\n"
         if cmd == "log":
+            if "" in args:
+                raise GitError("fatal: ambiguous argument ''", 128)  # as git answers
             return "".join(f"{sha} {self.times[sha]}\n" for sha in args[3:] if sha in self.times)
         if cmd == "rev-list":
             return REV_LIST + "\n"
@@ -593,17 +595,19 @@ async def test_trunk_and_sibling_namespaces_are_read_only_when_the_caller_may_re
 async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(wired) -> None:
     repo, git, state = wired
     git.blame_error = "git blame rc=128: fatal: no such path 'x' in " + TO
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path="src/Nope.cpp",
-            start_line=1,
-            end_line=3,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path="src/Nope.cpp",
+                start_line=1,
+                end_line=3,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == []  # git's answer: the path is not there
     assert out.verdict == "unknown" and out.causes == ["path_not_indexed"]
     assert out.epistemic == "lower_bound" and not out.path_indexed and out.candidates == []
     assert out.window["from_ref"] == "v26.2.1.1-new" and out.window["sources"]["from"] == "default"
@@ -710,6 +714,7 @@ _BAD = GitError("bad pack", 128)
     ("cmd", "from_sha", "error", "notes", "cause"),
     [
         ("merge-base", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        ("log", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),  # the window's commit times
         ("for-each-ref", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),
         ("rev-parse", "a" * 40, _BAD, [_WINDOW_UNREAD], "window_unresolved"),
         # git's own answers: no such commit, unrelated histories
@@ -764,6 +769,52 @@ async def test_a_failed_ref_read_of_the_window_end_is_noted(wired) -> None:
         assert degradations.current() == [_WINDOW_UNREAD]
     assert out.causes == ["window_unresolved"]
     assert [c[0] for c in git.calls].count("for-each-ref") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_without_the_branch_and_nothing_indexed_notes_nothing(wired) -> None:
+    repo, git, _ = wired
+    repo.state.clear()
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha="a" * 40,
+            )
+        )
+        assert degradations.current() == []
+    assert out.window["error"] == "to did not resolve: (namespace head)"
+    assert [c for c in git.calls if c[0] == "for-each-ref"]  # the tip was read
+
+
+@pytest.mark.asyncio
+async def test_a_failed_branch_tip_read_with_nothing_indexed_is_noted(wired) -> None:
+    """With nothing indexed the window ends at the mirror's branch tip; a read of it that
+    fails leaves the end unresolved, and `degraded` names it."""
+    repo, git, _ = wired
+    repo.state.clear()
+    git.fail["for-each-ref"] = _BAD
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha="a" * 40,
+            )
+        )
+        assert degradations.current() == [_WINDOW_UNREAD]
+    assert out.causes == ["window_unresolved"]
+    assert out.window["error"] == "to did not resolve: (namespace head)"
+    assert out.window["sources"]["to"] == "namespace_head"  # no end was read off the mirror
 
 
 @pytest.mark.asyncio
@@ -887,7 +938,7 @@ async def test_the_default_window_end_is_the_indexed_head_or_no_answer(wired) ->
         CodeBlameRangeInput(from_sha=BASE, start_line=10, end_line=12, **args)
     )
     assert out.window["to_sha"] == TO and out.window["sources"]["to"] == "namespace_head"
-    assert not [c for c in git.calls if c[0] == "rev-parse" and "refs/heads/master" in c]
+    assert not [c for c in git.calls if "refs/heads/master" in c]
 
     async def _down(org: str, ns: str) -> dict[str, dict[str, Any]]:
         raise RuntimeError("state read failed")

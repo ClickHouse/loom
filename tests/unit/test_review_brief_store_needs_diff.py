@@ -35,13 +35,14 @@ def _build(
     sections: dict[str, Any] | None = None,
     store: bool = True,
     provenance: dict[str, Any] | None = None,
+    diff: str = "diff --git a/x b/x\n",
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
     """The repo it stored into, the payload served and the request's notes."""
 
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
             raise gitrepo.GitError("fatal: not a git repository")
-        return "parent\n" if args[0] == "rev-parse" else "diff --git a/x b/x\n"
+        return "parent\n" if args[0] == "rev-parse" else diff
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
         return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": sections or {}}
@@ -98,26 +99,35 @@ _FAILED = {"symbols": {"causes": ["new_side_failed"], "failed": ["code.impact:ne
 
 
 @pytest.mark.parametrize(
-    ("payload", "diff", "noted", "held_back"),
+    ("payload", "noted", "held_back"),
     [
-        ({}, "diff --git a/x b/x\n", False, False),
-        ({}, "", False, True),  # an empty diff of a PR that changed files
-        ({"sections": _FAILED}, "d", False, True),
-        ({}, "d", True, True),  # a read fell back
-        ({"provenance": {"tracker": rb.FAILED}}, "d", False, True),
-        ({"overlay_note": "no_merge_base"}, "d", False, True),
-        ({"overlay_note": "1 changed file(s) whose parse failed"}, "d", False, False),
+        ({}, False, False),
+        ({"sections": _FAILED}, False, True),
+        ({}, True, True),  # a read fell back, a diff that was not read among them
+        ({"provenance": {"tracker": rb.FAILED}}, False, True),
+        ({"overlay_note": "no_merge_base"}, False, True),
+        ({"overlay_note": "1 changed file(s) whose parse failed"}, False, False),
     ],
 )
 def test_each_reason_holds_a_brief_back_alone(
-    payload: dict[str, Any], diff: str, noted: bool, held_back: bool
+    payload: dict[str, Any], noted: bool, held_back: bool
 ) -> None:
     """Each reason marks the brief on its own, with nothing noted beside it."""
     with degradations.unit():
         if noted:
             degradations.partial("code_index", "x_unread", RuntimeError("down"))
-        held = bool(rbb.mark_held_back(payload, changed_paths=["src/a.cpp"], diff=diff))
+        held = bool(rbb.mark_held_back(payload))
     assert held is held_back and payload.get(rb.HELD_BACK, False) is held_back
+
+
+def test_a_merge_whose_diff_reads_empty_is_whole_and_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A merge that adds nothing over its first parent (its change landed first by another
+    commit) reads an empty diff: nothing failed, so the brief is stored."""
+
+    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="")
+    assert notes == [] and len(repo.inserted) == 1 and rb.HELD_BACK not in payload
 
 
 @pytest.mark.parametrize("git_ok", [True, False])
@@ -391,3 +401,37 @@ def test_a_brief_whose_head_read_failed_names_it_and_is_served_unstored(
     assert merged["stored"] is False and opened["stored"] is False
     assert merged[rb.HELD_BACK] and opened[rb.HELD_BACK]
     assert notes == ["code_index: head_unread (TimeoutError)"]  # one note per kind
+
+
+def test_a_posted_post_image_without_its_diff_is_noted_and_held_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
+        return {"pr_number": inp.pr_number, "merge_sha": "", "sections": {}}
+
+    async def call(*a: Any, **kw: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(rbb, "build_brief", build_brief)
+
+    async def build() -> tuple[dict[str, Any], list[str]]:
+        degradations.begin()
+        payload = await rbb.build_for_open(
+            _Repo(),
+            "acme",
+            "code-widgets",
+            git_dir="",
+            pr_number=7,
+            title="t",
+            head_sha="h" * 40,
+            base_sha="b" * 40,
+            changed_paths=["src/a.cpp"],
+            call=call,
+            diff="",
+            store=False,
+        )
+        return payload, degradations.current()
+
+    payload, notes = asyncio.run(build())
+    assert notes == ["code.review_brief: diff_unread (no pr_diff posted)"]
+    assert payload[rb.HELD_BACK]

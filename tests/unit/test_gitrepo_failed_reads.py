@@ -65,3 +65,15 @@ def test_a_value_that_is_no_revision_is_no_read(
     _git_answering(monkeypatch, gitrepo.GitError("git must not run", 128))
     assert asyncio.run(gitrepo.merge_base("/g", value, "b" * 40)) == ""
     assert asyncio.run(gitrepo.merge_base("/g", "a" * 40, value)) == ""
+
+
+def test_a_branch_tip_is_empty_for_a_missing_branch_and_raises_on_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _git_answering(monkeypatch, "refs/heads/main " + "a" * 40 + "\n")
+    assert asyncio.run(gitrepo.branch_tip("/g", "main")) == "a" * 40
+    _git_answering(monkeypatch, "")
+    assert asyncio.run(gitrepo.branch_tip("/g", "main")) == ""
+    _git_answering(monkeypatch, gitrepo.GitError("git rc=128: ", 128))
+    with pytest.raises(gitrepo.GitError):
+        asyncio.run(gitrepo.branch_tip("/g", "main"))

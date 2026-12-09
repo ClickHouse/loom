@@ -151,9 +151,9 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
-    # True when a brief was served that its build would store (no read failed, fell back
-    # or may come out differently) and the response has no `degraded` entry; a cap or
-    # token cut leaves it true
+    # True when a brief was served that its build would store (no read failed, fell back or
+    # may come out differently) and the response has no `degraded` entry; a cap or token
+    # cut leaves it true
     complete: bool = False
     # A mirror-built brief's disclosure — source, ledger, merge_commit
     # (mirror_first_parent: placed by PR number on the first-parent chain | named_commit:
@@ -172,7 +172,8 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`, or
-    # `error` when the head read failed, which `degraded` names);
+    # `error` when the head read failed, which `degraded` names; '' when the head was read
+    # and no brief was built from it: no merge base, or one `degraded` names as unread);
     # when one was served, '', why its overlay was off (the same reasons), or how many
     # changed files its overlay did not fully read (a brief whose overlay was off, left
     # files unreached or parsed another head is not stored; one that left unparsed a file

@@ -538,13 +538,18 @@ async def _fill_from_mirror(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(rewritten rows, rows the mirror cannot serve). A row is rewritten
     only when the mirror's tip differs from its `head_sha`: base = the
-    merge-base with the entry's branch, files = the range's paths. A row
-    whose read fails is one the mirror cannot serve."""
+    merge-base with the entry's branch (none when the mirror lacks the
+    branch), files = the range's paths. A row whose read fails is one the
+    mirror cannot serve."""
     from server.code.app.index import gitrepo
 
     out: list[dict[str, Any]] = []
     missing: list[dict[str, Any]] = []
-    branch_ref = f"refs/heads/{cfg.git_branch}"
+    try:
+        branch_tip = await gitrepo.branch_tip(git_dir, cfg.git_branch)
+    except gitrepo.GitError as e:
+        logger.info("code_gh_items: %s branch tip not read from the mirror: %s", cfg.label, e)
+        return [], rows
     for it in rows:
         n = int(it["number"])
         tip = local.get(n, "")
@@ -554,7 +559,7 @@ async def _fill_from_mirror(
         if str(it.get("head_sha") or "") == tip and it.get("files"):
             continue  # filled from this very head already
         try:
-            base = await gitrepo.merge_base(git_dir, tip, branch_ref)
+            base = await gitrepo.merge_base(git_dir, tip, branch_tip) if branch_tip else ""
             files = await gitrepo.diff_name_only(git_dir, base, tip) if base else []
         except gitrepo.GitError as e:
             logger.info("code_gh_items: PR %d not read from the mirror: %s", n, e)
@@ -641,7 +646,7 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
         result.heads_filled += len(filled)
         logger.info(
             "code_gh_items: %s filled head/base/files on %d open PRs (%d from the mirror, %d open "
-            "rows read, %d without a mirror head)",
+            "rows read, %d not read from the mirror)",
             cfg.label,
             len(filled),
             sum(1 for r in filled if r.get("files")),

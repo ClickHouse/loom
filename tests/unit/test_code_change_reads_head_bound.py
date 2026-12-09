@@ -624,15 +624,15 @@ async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
         return git_dir, ""
 
     async def tips_unread(*a: Any) -> dict[str, str]:
-        raise gitrepo.GitError("the store did not answer", 128)
+        raise gitrepo.GitError("fatal: bad object refs/heads/main", 128)
 
     monkeypatch.setattr(conventions, "history_dir", mirror)
     cfg = SimpleNamespace(git_dir=git_dir, git_branch="main")
     asked = SimpleNamespace(pr_number=2, head_sha=opened, diff="", files=[])
-    for failing, error in (
-        ("state", "ConnectionError"),
-        ("record", "ConnectionError"),
-        ("ref", "GitError"),
+    for failing, error, message in (
+        ("state", "ConnectionError", "the store did not answer"),
+        ("record", "ConnectionError", "the store did not answer"),
+        ("ref", "GitError", "bad object"),
     ):
         if failing == "ref":
             monkeypatch.setattr(gitrepo, "ref_tips", tips_unread)
@@ -646,7 +646,7 @@ async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
         assert degradations.current() == [f"code_index: head_unplaced ({error})"]
         logged = [r for r in caplog.records if r.name == conventions.logger.name]
         assert [r.levelno for r in logged] == [logging.WARNING], failing
-        assert "the store did not answer" in logged[0].getMessage()
+        assert message in logged[0].getMessage()
 
 
 @pytest.mark.asyncio

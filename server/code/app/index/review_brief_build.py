@@ -1435,19 +1435,15 @@ def brief_row(org: str, ns: str, payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def mark_held_back(
-    payload: dict[str, Any], *, changed_paths: list[str] | None, diff: str
-) -> list[str]:
+def mark_held_back(payload: dict[str, Any]) -> list[str]:
     """Why a build must not store `payload`, marking it `HELD_BACK` when there is a reason.
     A stored brief is served as it is, without the `degraded` of its build, so it must be
-    the brief every later build would make: no read failed or fell back, the diff was
-    read, and an open PR's overlay did not stop short (was off, left a changed file
-    unreached, parsed another head). A file over the size cap, or a parse that failed or
-    ran past its limits, comes out the same way again, so its brief is stored. Call it
-    inside the build's `degradations.unit()`."""
+    the brief every later build would make: no read failed or fell back (a diff that was
+    not read is noted), and an open PR's overlay did not stop short (was off, left a
+    changed file unreached, parsed another head). A file over the size cap, or a parse
+    that failed or ran past its limits, comes out the same way again, so its brief is
+    stored. Call it inside the build's `degradations.unit()`."""
     why = []
-    if changed_paths and not diff:
-        why.append("diff unread")
     if failed := failed_reads(payload.get("sections") or {}):
         why.append(f"failed reads {failed}")
     if not degradations.keepable():
@@ -1552,7 +1548,7 @@ async def build_for_merge(
         payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
-        why = mark_held_back(payload, changed_paths=changed_paths, diff=diff)
+        why = mark_held_back(payload)
         if store and why:
             logger.info("review_brief: PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
@@ -1797,6 +1793,8 @@ async def build_for_open(
         from server.code.app.index import gitrepo
 
         sent = diff is not None
+        if sent and changed_paths and not diff:
+            degradations.partial("code.review_brief", "diff_unread", "no pr_diff posted")
         if not sent and not git_dir:
             diff = ""  # no mirror here to read it from
             if changed_paths:
@@ -1837,7 +1835,7 @@ async def build_for_open(
         payload["overlay"] = True
         payload["head_sha"] = head_sha
         payload["base_sha"] = base_sha
-        why = mark_held_back(payload, changed_paths=changed_paths, diff=diff)
+        why = mark_held_back(payload)
         if store and why:
             logger.info("review_brief: open PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False

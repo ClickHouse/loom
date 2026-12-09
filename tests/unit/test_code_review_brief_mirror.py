@@ -1537,6 +1537,32 @@ async def test_an_open_pr_whose_mirror_read_failed_is_missing_and_not_complete(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tip_read", ["absent", "failed"])
+async def test_an_open_build_reads_the_branch_tip_before_the_merge_base(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tip_read: str
+) -> None:
+    """A mirror without the branch has no base to read: no brief, nothing noted. A tip
+    read that fails is noted."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    async def _tip(git_dir: str, branch: str) -> str:
+        if tip_read == "failed":
+            raise gitrepo_mod.GitError("bad pack", 128)
+        return ""
+
+    async def _merge_base(*a: Any) -> str:
+        raise AssertionError("no tip to read a merge base against")
+
+    _wire_open_build(demo, monkeypatch)
+    _open_at_head(monkeypatch)
+    monkeypatch.setattr(gitrepo_mod, "branch_tip", _tip)
+    monkeypatch.setattr(gitrepo_mod, "merge_base", _merge_base)
+    out, notes = await _read(open=True)
+    assert out.source == "missing" and out.complete is False and out.overlay_note == ""
+    assert notes == ([] if tip_read == "absent" else ["git_mirror: merge_base_unread (GitError)"])
+
+
+@pytest.mark.asyncio
 async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

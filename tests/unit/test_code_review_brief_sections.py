@@ -3808,9 +3808,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 now=_fixed_now,
             )
             # the real build's store rule, without its mirror reads
-            why = review_brief_build.mark_held_back(
-                payload, changed_paths=kw["changed_paths"], diff=DIFF
-            )
+            why = review_brief_build.mark_held_back(payload)
         if not why:
             await repo.insert_rows(
                 "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]

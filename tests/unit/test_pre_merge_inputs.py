@@ -1050,14 +1050,19 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(m
     async def local(git_dir):
         return {7: "7" * 40, 8: HEAD}
 
+    async def tip(git_dir, branch):
+        assert branch == "master"
+        return "c" * 40
+
     async def mb(git_dir, a, b):
-        assert b == "refs/heads/master"
+        assert b == "c" * 40  # the branch tip, read once for the pass
         return BASE
 
     async def names(git_dir, base, head, *, limit=2000):
         return ["src/A.cpp", "tests/t.sql"]
 
     monkeypatch.setattr(gitrepo, "local_pull_heads", local)
+    monkeypatch.setattr(gitrepo, "branch_tip", tip)
     monkeypatch.setattr(gitrepo, "merge_base", mb)
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
     monkeypatch.setattr(w, "_isdir", lambda p: True)

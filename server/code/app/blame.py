@@ -278,12 +278,12 @@ async def _resolve_window(
         w.to_sha = await view.head()
         w.sources["to"] = "namespace_head"
         if not w.to_sha:  # nothing indexed yet: the mirror's branch
-            ref = f"refs/heads/{cfg.git_branch}"
             try:
-                w.to_sha = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
-                w.sources["to"] = "mirror_ref"
+                w.to_sha = await gitrepo.branch_tip(git_dir, cfg.git_branch)
             except gitrepo.GitError as e:
                 degradations.partial("git_mirror", "window_unread", e)
+            if w.to_sha:
+                w.sources["to"] = "mirror_ref"
     if not w.to_sha:
         w.error = f"to did not resolve: {w.to_ref or '(namespace head)'}"
         return w
@@ -431,10 +431,11 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
         msg = str(e)
         if "no such path" in msg:
             leg.error = "no_such_path"
+        elif "timed out" in msg:  # a limit: the same blame runs out again
+            leg.error = "timeout"
         else:
-            leg.error = "timeout" if "timed out" in msg else "git_error"
-            if leg.error == "git_error":  # a timeout is a limit: the same blame runs out again
-                degradations.partial("git_mirror", "blame_unread", e)
+            leg.error = "git_error"
+            degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
     leg.ms = int((time.monotonic() - t0) * 1000)
     return leg

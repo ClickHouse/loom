@@ -881,6 +881,13 @@ async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
 
 
+async def branch_tip(git_dir: str, branch: str) -> str:
+    """The tip of `refs/heads/<branch>`; '' when the mirror lacks the branch. A failed read
+    raises GitError."""
+    ref = f"refs/heads/{branch}"
+    return (await ref_tips(git_dir, ref)).get(ref, "")
+
+
 async def head_sha(git_dir: str, branch: str) -> str:
     return (await _git(git_dir, "rev-parse", f"refs/heads/{branch}")).strip()
 

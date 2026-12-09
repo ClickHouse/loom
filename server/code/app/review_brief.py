@@ -219,8 +219,7 @@ async def handle_code_review_brief(input: Any) -> Any:
             and store
             and payload.get("stored", True)
         ),
-        # a brief the build would keep, and none of the notes the transport merges into
-        # `degraded`
+        # the brief its build would keep, and nothing in `degraded`
         complete=payload is not None
         and not payload.get(rb.HELD_BACK)
         and not degradations.current(),
@@ -671,10 +670,9 @@ async def _build_open(
     if img is not None:
         base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
     else:
-        branch = f"refs/heads/{cfg.git_branch}"
         try:
             # a mirror without the branch has no base to read, which is no failed read
-            tip = (await gitrepo.ref_tips(git_dir, branch)).get(branch, "") if git_dir else ""
+            tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if git_dir else ""
             base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
         except gitrepo.GitError as e:
             degradations.partial("git_mirror", "merge_base_unread", e)
