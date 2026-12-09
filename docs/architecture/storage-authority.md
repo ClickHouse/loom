@@ -950,6 +950,14 @@ collapses into the first and a late one never outranks a newer write. Only the c
 token's holder clears a target, so an overtaken publisher cannot mark a newer claim's
 work done.
 
+The worker's rate is bounded before anything is sent: a pass claims at most
+`LOOM_PG_DELIVERY_BATCH_ROWS` and the next starts `LOOM_PG_DELIVERY_INTERVAL_SECONDS` after
+it, so it publishes at most batch / (pass seconds + interval) revisions a second, 250 at the
+defaults for a pass that took no time. Over a backlog spread over many namespaces, as a
+cell's is after an outage, a pass publishes a namespace at a time and stops starting them a
+lease into it, so the time one namespace's publish takes sets the rate
+([delivery drain rate](../benchmarks/results.md#delivery-drain-rate)).
+
 ### Only durable revisions are published
 
 A commit whose synchronous-standby wait was cancelled (a client timeout, a cancel) is

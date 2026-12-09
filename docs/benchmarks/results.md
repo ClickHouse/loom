@@ -1647,6 +1647,119 @@ rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the batch
 the per-fact codes-first read), `pg` without `--dead-fraction` times a vacuum of the rows as
 loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
 
+#### Delivery drain rate
+
+`scale_load.py drain` (`bench/scale_drain.py`) measures the
+[release gate](../architecture/storage-authority.md#release-gates) on how fast the
+`pg_delivery` worker publishes a backlog, as a cell has after a ClickHouse outage. It
+commits revisions of 4,096-byte values owing their memory row, search document and audit
+row, with no lease held, round-robin over `--namespaces` namespaces in up to 500 orgs, so
+the oldest leases mix the namespaces and a 500-claim batch spans up to 500 of them. No
+search document is in ClickHouse, so the worker embeds every one, with the fake embedder:
+no paid call is made, and a provider's `embed_many` latency per namespace adds to every
+figure below. The harness then runs the real `pg_delivery.run_pass()` in its own process
+as the supervisor runs it, each pass under its pass context and deadline and followed by
+the wait `next_interval_seconds` gives (the interval, or the idle interval after a pass
+that found nothing), until the backlog reads zero or `--max-seconds` (3,600) runs out.
+
+- **Drain rate**: revisions published over the time from the first pass's start until the
+  backlog read zero, the waits between passes included. **Pass rate**: over the passes'
+  own seconds.
+- **Groups**: wrappers on `publish_claims` and `_publish_namespace` count the namespaces
+  each pass's claims form and those it starts, one at a time; `check_time`'s log line marks
+  a pass cut a lease into it, which releases the claims it did not start.
+- **Fences**: `system.query_log`'s statements in the window on `loom._migration_lock`, the
+  KeeperMap table that `refusals.publication` fences each memory send and each
+  search-document send with; their summed `query_duration_ms`, so the round trips to them
+  are not counted. The **N+1 projection** (derived, never the verdict) takes that time out
+  of a group and replays each pass from the cost of a group, starting groups until a lease
+  has gone by; one marked as an upper bound is still cut.
+- **Postgres commits**: `pg_stat_database.xact_commit`, less the sampler's own reads, since
+  `pg_stat_statements` is not loaded. Process CPU is `getrusage` over the wall time; loop
+  lag is how late a 100 ms sleep wakes.
+
+The harness refuses stores holding another org's rows, deliveries or outbox rows already
+owed, a recorded authority other than Postgres, a Postgres with no synchronous standby
+streaming or with commits that do not wait for it, another client session on it (a server
+or workers process would publish the backlog too), and a provider's embedder. It voids a
+run in which a pass failed, a publish failed, or ClickHouse stopped a pass, and exits
+non-zero unless every staged revision is in `loom.memory` and `loom.memory_embeddings` at
+its version with no delivery owed or parked and the audit outbox empty. A run whose
+1-minute load passed half the host's cores, or whose ClickHouse inserts' p90 passed 100 ms,
+is marked saturated and gives no verdict; the verdict is read only from 20,000 new keys over
+500 namespaces at the default settings.
+
+The runs used one host with 32 cores, ClickHouse latest in Docker with its embedded Keeper
+and 3 GiB, `postgres:16` with one synchronous standby as `dev/ci_start_postgres.sh` starts
+it, both stores on tmpfs with `fsync` off (each commit still waits on the standby), the
+default `LOOM_PG_DELIVERY_*` settings but the interval where the table says, and each run
+on freshly migrated stores with nothing else connected. Other workloads held the host's
+1-minute load at 30 to 100 through the runs (the most each saw is in the table), so
+**every run is saturated by the rule above: none is a verdict, and the gate stays open until
+the harness runs on a host it does not saturate.** Times in ms, rates in revisions a
+second, every figure in
+[`bench/results/scale_drain.json`](../../bench/results/scale_drain.json):
+
+| Namespaces | Interval | Keys    | Backlog | Drain rate | Pass rate | ms a group | ms a claim | Fence statements a group | Fence ms a group (share) | N+1 projection     | ClickHouse statements a group | Postgres commits a group | Process CPU | Loop-lag p99 | Most load | Ended           |
+| ---------- | -------- | ------- | ------- | ---------- | --------- | ---------- | ---------- | ------------------------ | ------------------------ | ------------------ | ----------------------------- | ------------------------ | ----------- | ------------ | --------- | --------------- |
+| 500        | 2 s      | new     | 20,000  | 7.5        | 8.0       | 125        | 43         | 6.0                      | 32 (26%)                 | 10.4 (upper bound) | 14.2                          | 8.0                      | 22%         | 461          | 48        | voided at 513   |
+| 500        | 2 s      | new     | 20,000  | 7.0        | 7.4       | 134        | 56         | 6.0                      | 41 (30%)                 | 10.1 (upper bound) | 14.2                          | 7.9                      | 19%         | 55           | 49        | voided at 2,306 |
+| 500        | 0 s      | new     | 5,000   | 5.8        | 6.2       | 207        | 61         | 5.8                      | 66 (32%)                 | 9.5 (upper bound)  | 13.9                          | 7.6                      | 13%         | 1338         | 100       | voided at 3,790 |
+| 50         | 2 s      | new     | 5,000   | 57.7       | 72.9      | 137        | 14         | 6.0                      | 31 (23%)                 | 70.5               | 14.2                          | 8.0                      | 30%         | 19           | 30        | drained         |
+| 50         | 0 s      | new     | 5,000   | 68.6       | 68.6      | 146        | 15         | 6.0                      | 35 (24%)                 | 90.5               | 14.2                          | 7.9                      | 36%         | 18           | 84        | drained         |
+| 50         | 2 s      | revised | 2,000   | 51.5       | 60.9      | 164        | 16         | 6.0                      | 38 (23%)                 | 64.2               | 14.1                          | 7.8                      | 26%         | 48           | 103       | drained         |
+| 1          | 2 s      | new     | 5,000   | 103.4      | 165.0     | 3031       | 6          | 36.0                     | 214 (7%)                 | 108.3              | 50.6                          | 11.8                     | 32%         | 377          | 66        | drained         |
+| 1          | 0 s      | new     | 5,000   | 163.5      | 163.6     | 3057       | 6          | 36.0                     | 177 (6%)                 | 173.6              | 49.6                          | 15.9                     | 51%         | 543          | 71        | drained         |
+
+The 500-namespace runs were voided before their backlog drained, twice when ClickHouse
+refused for memory (its tmpfs data counted against its container's limit) and once when a
+Postgres commit's connection closed under the host's load, so their rates are over the
+passes they ran; a fourth ended on `claim_due` passing the 5 s statement timeout and left no
+figures. They still show the shape the gate reads. A pass claims 500 revisions of 500
+namespaces and publishes them a namespace at a time; at 125 to 207 ms a namespace, it
+reaches its 30 s stop after 150 to 240 and releases the rest, so the interval is 2 s of 32
+and the rate stays under 8. A namespace's publish sends about 14 ClickHouse statements and
+8 Postgres commits in series, 6 of the statements the fences' (26 to 32% of a namespace's
+time), while the process uses 13 to 22% of a core: the time goes to round trips and waits,
+not to CPU. One namespace with 500 claims publishes them as one group in about 3 s, which
+is why its pass rate is about 165. A loop-lag p99 of up to 1.3 s says the process's event
+loop stops for whole seconds at a time; these runs do not say why.
+
+Derived, for hosted stores: at the defaults, 116 a second over 500 single-revision
+namespaces needs a pass of 500 to take at most 500 / 116 − 2 = 2.3 s, 4.6 ms a namespace,
+and at an interval of 0 at most 8.6 ms. The 22 statements of a namespace, at an assumed
+1 ms round trip each to services in the region, take 22 ms before any server time. Without
+the fences' 6 (the N+1 path) they take 16 ms. So no setting of the interval, and not the
+fences alone, brings a serial pass to a cell's write rate; on these figures the change is
+concurrent namespace publishes or claim loops, after a model of them
+(`scale_drain.decision` reads the order: no change at or above 116, then the fences when
+the projection reaches 116, then the interval and batch settings when the pass rate does,
+then worker shards when the process is at its CPU limit, then concurrency). After a 600 s
+outage a cell owes 69,600 revisions at its mean write rate and 208,200 at its peak; at the
+500-namespace rate of about 7 a second that is 2.8 and 8.3 hours with no new writes, and
+while writes go on at 116 a second the backlog never drains.
+
+Neither earlier figure is this rate. The fleet runs' 921 writes in 109 delivery inserts
+([several serving processes](#memory-at-scale)) were what earlier runs had left, published
+beside the fleet's own flushes, so they show the backlog the worker had, not how fast it
+goes. `cell_trigger_gate.py`'s `delivery_rps` times five back-to-back passes on one
+namespace, one group a pass with no wait between passes, and its gate reads only the
+trigger on/off ratio.
+
+```bash
+# the gate's shape, then the other shapes and settings
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --out bench/out/scale/drain.json
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --backlog 5000 \
+    --interval 0 --out bench/out/scale/drain-50-0.json
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --backlog 2000 \
+    --updates --out bench/out/scale/drain-50-revised.json
+```
+
+`--batch-rows` and `--interval` set `LOOM_PG_DELIVERY_BATCH_ROWS` and
+`LOOM_PG_DELIVERY_INTERVAL_SECONDS` for the run alone; `--updates` revises keys staged and
+drained before the timer starts, so the held-document read, the head re-read and the old
+vectors' retirement do real work.
+
 ### Documents at scale
 
 `bench/documents_scale.py` loads a synthetic document corpus straight into ClickHouse
