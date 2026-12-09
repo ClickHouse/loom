@@ -1902,6 +1902,32 @@ async def lookup(org: str) -> tuple[str, str] | None:
     return (str(row["cell"]), str(row["host"])) if row else None
 
 
+@dataclass(frozen=True)
+class PlacementRead:
+    """A cell's credential hashes and where an org it asks about is placed (None for
+    nowhere), read in one statement."""
+
+    credential_sha256: str
+    credential_next_sha256: str | None
+    placed: str | None
+
+    def holds(self, presented: str) -> bool:
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
+
+
+async def placement_read(cell_name: str, org: str) -> PlacementRead | None:
+    """Cell `cell_name`'s read of where `org` is placed, or None for no such cell."""
+    async with _reading(), _connection() as conn:
+        row = await conn.fetchrow(
+            "SELECT credential_sha256, credential_next_sha256, "
+            "(SELECT cell FROM loom_router.placements WHERE org = $2) AS placed "
+            "FROM loom_router.cells WHERE cell = $1",
+            cell_name,
+            org,
+        )
+    return PlacementRead(**dict(row)) if row else None
+
+
 async def ping() -> None:
     """Read every cells column this build reads (placement, lookup and routing), so a
     router rolled out before `loom router migrate` stays unready instead of failing them."""

@@ -6970,7 +6970,7 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Placement calls one cell may make in a minute, counted by each router replica."
+          "description": "Placement calls one cell may make in a minute, and apart from them its placement reads, counted by each router replica."
         },
         "router_shared_host": {
           "default": "",

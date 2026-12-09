@@ -814,8 +814,8 @@ settings:
   # [restart]
   # tenancy_mode_cache_s: 5.0
 
-  # Placement calls one cell may make in a minute, counted by each router replica.
-  # [restart]
+  # Placement calls one cell may make in a minute, and apart from them its placement
+  # reads, counted by each router replica. [restart]
   # router_placements_per_minute: 60
 
   # Seconds (at least 1) a router replica keeps the cells' credential hashes, a placed
