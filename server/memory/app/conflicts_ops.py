@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import logging
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
 from typing import Any, Literal
@@ -497,8 +498,14 @@ async def handle_conflicts_bulk_accept(
             results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
             continue
         checked = False
+        write_started = False
+
+        def mark_write_started() -> None:
+            nonlocal write_started
+            write_started = True
+
         try:
-            result = await _accept_bulk_item(input, item)
+            result = await _accept_bulk_item(input, item, mark_write_started)
             checked = True
         except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
             from server.memory.store.pg_memory import AdmissionContendedError
@@ -511,7 +518,7 @@ async def handle_conflicts_bulk_accept(
         results.append(result)
         # Only a candidate checked under the pair locks can consume the pair.
         # A stale direction or hash must not hide a later current suggestion.
-        if checked and result.status != "stale":
+        if (checked and result.status != "stale") or (not checked and write_started):
             seen.add(pair)
     return ConflictsBulkAcceptOutput(
         results=results,
@@ -530,11 +537,13 @@ def _bulk_accept_result(
     )
 
 
-async def _accept_bulk_item(input: ConflictsBulkAcceptInput, item: Any) -> _ConflictBulkResult:
+async def _accept_bulk_item(
+    input: ConflictsBulkAcceptInput, item: Any, mark_write_started: Callable[[], None]
+) -> _ConflictBulkResult:
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
-    applied = await _resolve_current_bulk_pair(input, item)
+    applied = await _resolve_current_bulk_pair(input, item, mark_write_started)
     if isinstance(applied, _ConflictBulkResult):
         return applied
     if not applied.resolved:
@@ -595,7 +604,7 @@ async def _bulk_suggestion_stale_reason(input: ConflictsBulkAcceptInput, item: A
 
 
 async def _resolve_current_bulk_pair(
-    input: ConflictsBulkAcceptInput, item: Any
+    input: ConflictsBulkAcceptInput, item: Any, mark_write_started: Callable[[], None]
 ) -> ConflictsResolveOutput | _ConflictBulkResult:
     import server.memory.store as memory_repo
     from server.memory.app import conflict_resolver as resolver
@@ -631,6 +640,7 @@ async def _resolve_current_bulk_pair(
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
         write_fence_locked: set[str] = set()
         write_fence_protected: set[str] = set()
+        mark_write_started()
         resolved = await handle_conflicts_resolve(
             ConflictsResolveInput(
                 org=input.org,

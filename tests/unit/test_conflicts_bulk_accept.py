@@ -98,7 +98,7 @@ async def test_stale_suggestion_does_not_consume_current_pair(
     ordered = [stale, current, current] if stale_first else [current, stale, current]
     checked: list[str] = []
 
-    async def accept(_input, item):
+    async def accept(_input, item, _mark_write_started):
         checked.append(item.suggestion_hash)
         return conflicts_ops._bulk_accept_result(
             item, "resolved" if item.suggestion_hash == "c" * 64 else "stale"
@@ -121,7 +121,7 @@ async def test_candidate_error_does_not_hide_a_later_current_suggestion(monkeypa
     current = _item({"row_hash": "c" * 64}, "winner", "loser", "a" * 64, "b" * 64)
     stale = {**current, "suggestion_hash": "d" * 64}
 
-    async def accept(_input, item):
+    async def accept(_input, item, _mark_write_started):
         if item.suggestion_hash == "d" * 64:
             raise OSError("temporary lookup failure")
         return conflicts_ops._bulk_accept_result(item, "resolved")
@@ -132,6 +132,28 @@ async def test_candidate_error_does_not_hide_a_later_current_suggestion(monkeypa
     )
     assert [item.status for item in output.results] == ["failed", "resolved", "failed"]
     assert output.results[2].reason == "Duplicate item"
+
+
+@pytest.mark.asyncio
+async def test_failed_settlement_does_not_retry_the_pair(monkeypatch) -> None:
+    from server.memory.app import conflicts_ops
+
+    current = _item({"row_hash": "c" * 64}, "winner", "loser", "a" * 64, "b" * 64)
+    attempts = 0
+
+    async def accept(_input, _item, mark_write_started):
+        nonlocal attempts
+        attempts += 1
+        mark_write_started()
+        raise OSError("post-settlement notification failed")
+
+    monkeypatch.setattr(conflicts_ops, "_accept_bulk_item", accept)
+    output = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(org="o", namespace="n", items=[current, current])
+    )
+    assert attempts == 1
+    assert [item.status for item in output.results] == ["failed", "failed"]
+    assert output.results[1].reason == "Duplicate item"
 
 
 @pytest.mark.parametrize("mode", ["no_delete", "read_only"])
