@@ -560,6 +560,14 @@ the row, on one of two paths:
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
+One row-scoped op carries a `namespace` field: `extraction_policy.get`. Its `scope`
+field, not `namespace`, says whether the org's row or a namespace's is meant (a transport
+may fill `namespace` from the caller's session), so the transport cannot authorize the
+namespace and the op declares both `skip_namespace_authz=True` and `row_scoped=True`.
+Its handler authorizes the namespace the scope names
+([extraction policy](#extraction-policy)) and answers every refused caller with the same
+403, which is the answer a namespace that does not exist gets.
+
 **Why not 403.** A 403 confirms the id exists in another tenant. "Not found" makes a
 foreign row and a missing row look the same.
 
@@ -1480,8 +1488,24 @@ statement drafted beside true quotes, and the review is the control for that.
 
 An org admin sets rules for what extraction never stores, once for the org and
 optionally added to for a namespace (`extraction_policy.set`, audited, `org_admin` of
-that org only; an end-user token holds `viewer` and cannot set, clear or read one). The
-rows live in `loom.extraction_policies`; every server keeps a copy, read at most every
+that org only; an end-user token holds `viewer` and cannot set, clear or read one).
+
+Reading follows who answers for the scope. `extraction_policy.get` is decided by its
+handler (`extraction_policy.reads_rules`): the org's admin reads the org's rules, the
+list of namespaces that hold a policy, and any namespace's; an admin of a namespace reads
+the rules that namespace runs under (the org's text, what was added for the namespace
+and both in force) and nothing of another namespace. The admin check on the namespace
+is the one every namespace-scoped op makes (a live grant, a scoped token's entry or a
+claim that covers the namespace, with the restricted-namespace rules), and an admitted
+read of a restricted namespace's rules leaves that namespace's access audit row. Every
+other caller gets one refusal, 403 `AUTH_INSUFFICIENT` with one message for both scopes
+and every namespace named, so it never confirms that a namespace exists or holds a
+policy. A grant that could not be read refuses the same way and counts as the server's
+failure. `memory.inspect` and `namespace.tune` show the policy in force by the same
+check. Writing stays with the org's admin: the person who answers for a namespace reads
+the rule that governs it and cannot change it.
+
+The rows live in `loom.extraction_policies`; every server keeps a copy, read at most every
 `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS` and trusted for no longer than
 `LOOM_MODEL_CALLS_POLICY_MAX_STALE_SECONDS`. Past that it fails closed: inline
 extraction answers 503, and queued requests and worker passes wait. A replica of a build

@@ -10896,7 +10896,7 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.request":                    {idempotent: true, readOnly: false},
 	"erasure.status":                     {idempotent: true, readOnly: true},
 	"extraction_policy.clear":            {idempotent: true, readOnly: false},
-	"extraction_policy.get":              {idempotent: true, readOnly: false},
+	"extraction_policy.get":              {idempotent: true, readOnly: true},
 	"extraction_policy.set":              {idempotent: true, readOnly: false},
 	"facts.expire_by_adapter":            {idempotent: false, readOnly: false},
 	"facts.list":                         {idempotent: true, readOnly: true},

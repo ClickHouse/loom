@@ -365,7 +365,7 @@ Fields for every `extraction_policy` op: [operations/extraction_policy.md](opera
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`extraction_policy.clear`](operations/extraction_policy.md#extraction_policyclear) | Remove the scope's policy. | org_admin | idempotent | no | yes |
-| [`extraction_policy.get`](operations/extraction_policy.md#extraction_policyget) | The scope's policy and the one its extractions run under. | org_admin | idempotent | no |  |
+| [`extraction_policy.get`](operations/extraction_policy.md#extraction_policyget) | The scope's policy and the one its extractions run under: scope `org` for the org's admin, with every namespace that holds a policy of its own, and scope `namespace` for the org's admin or an admin… | viewer | read | no |  |
 | [`extraction_policy.set`](operations/extraction_policy.md#extraction_policyset) | Set the scope's policy, replacing the one it held. | org_admin | idempotent | no | yes |
 
 ### facts

@@ -1226,7 +1226,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     (
         "extraction_policy.get",
         true,
-        false,
+        true,
         &["namespace", "org"],
         &[],
     ),
@@ -23594,6 +23594,8 @@ pub struct ExtractionPolicyOutput {
     pub updated_by: String,
     #[serde(default = "default_extraction_policy_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_extraction_policy_output_org_policy")]
+    pub org_policy: String,
     #[serde(default = "default_extraction_policy_output_effective")]
     pub effective: String,
     #[serde(default = "default_extraction_policy_output_namespace_policies")]
@@ -78325,6 +78327,9 @@ fn default_extraction_policy_output_updated_by() -> String {
 }
 fn default_extraction_policy_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_extraction_policy_output_org_policy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_extraction_policy_output_effective() -> String {
     serde_json::from_str("\"\"").expect("schema default")
