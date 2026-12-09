@@ -344,6 +344,12 @@ async def test_the_read_starts_beside_the_legs_only_when_the_pool_cannot_change_
     assert rrf.actual_work["key_match_added"] == 0
     always = launch_key_match(ctx(key_match_mode="always", search_mode="semantic"))
     assert always is not None and await always == [("n", [], True)]
+    # A reranker or the quality recipe reorders the pool whatever it holds.
+    reranked = ctx(key_match_mode="gated", search_mode="semantic")
+    reranked.endpoint = "https://rerank.invalid"
+    for early in (reranked, ctx(key_match_mode="gated", recipe="quality")):
+        task = launch_key_match(early)
+        assert task is not None and await task == [("n", [], True)]
 
 
 async def test_gated_pool_skips_the_read_and_says_so(monkeypatch) -> None:

@@ -244,9 +244,13 @@ def key_match_gate(
     return ""
 
 
+# The arm's read: each namespace's rows as (namespace, rows, pre-check skipped).
+_NamespaceRows = list[tuple[str, list[dict[str, Any]], bool]]
+
+
 async def _key_match_rows(
     ctx: SearchContext, stems: list[str], pool_keys: dict[str, list[str]] | None
-) -> list[tuple[str, list[dict[str, Any]], bool]]:
+) -> _NamespaceRows:
     """The arm's read: each namespace's rows as (namespace, rows, pre-check skipped).
     `pool_keys`, the pooled keys of each namespace, makes it the read that only scores
     those keys. It reads nothing of the pool otherwise, so it can run beside the legs."""
@@ -317,7 +321,7 @@ async def _key_match_rows(
     return await each(_rows_for_ns)(ctx.namespaces)
 
 
-def _arm(input: Any) -> tuple[str, list[str]] | None:
+def _arm(input: MemorySearchInput) -> tuple[str, list[str]] | None:
     """The arm's mode and the query's stems; None when the arm does not run (off, the fast
     recipe, fewer than two stems). The launch and the stage both ask here, so they agree."""
     mode = key_match_mode(input)
@@ -329,7 +333,7 @@ def _arm(input: Any) -> tuple[str, list[str]] | None:
 
 def launch_key_match(
     ctx: SearchContext,
-) -> asyncio.Task[list[tuple[str, list[dict[str, Any]], bool]]] | None:
+) -> asyncio.Task[_NamespaceRows] | None:
     """Start the arm's read beside the vector legs when the pool cannot change whether it
     runs or what it reads: the arm is on outright, or the gate's reason holds before the
     pool (`_reason_before_pool`). None otherwise; `_run_key_match_pool` then reads after
@@ -346,7 +350,7 @@ def launch_key_match(
         return None
     from server.observability.otel import traced
 
-    async def _read() -> list[tuple[str, list[dict[str, Any]], bool]]:
+    async def _read() -> _NamespaceRows:
         # Its own span: beside the legs no stage's span is open to carry the read's numbers.
         with traced("ch.query.memory_embeddings.key_match", namespaces=len(ctx.namespaces)):
             return await _key_match_rows(ctx, stems, None)
@@ -358,7 +362,7 @@ def launch_key_match(
 
 async def _run_key_match_pool(
     ctx: SearchContext,
-    early: asyncio.Task[list[tuple[str, list[dict[str, Any]], bool]]] | None = None,
+    early: asyncio.Task[_NamespaceRows] | None = None,
 ) -> None:
     """The memory key names the attribute the question asks for (`user_task_worktree` ↔ "task
     worktree path"), and outside lexical mode no other leg reads it. This arm matches the

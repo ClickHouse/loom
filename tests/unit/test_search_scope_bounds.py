@@ -928,7 +928,8 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
 async def test_the_anchor_and_key_match_pools_scan_on_the_requests_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The two additive pools read a namespace's embedding rows after the vector legs: each
+    """The two additive pools read a namespace's embedding rows apart from the vector legs
+    (the key-match pool beside them when its gate needs no pool, else after them): each
     statement runs on the request's slot, so the org's count covers them too."""
     import server.core.ch as ch_mod
     from server.memory.app.search.anchor_pool import _run_anchor_pool
