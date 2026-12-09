@@ -8,8 +8,10 @@ one server process on a fresh copy of that store: 200 discarded warm-up calls, t
 1,000 sequential calls and 1,000 calls at concurrency 5 of each of `memory.set`,
 `memory.update`, `memory.update_by_id` and `memory.delete` on stored keys, 100
 `memory.bulk_set` calls of 20 items, 300 `memory.promote` and 300 `memory.demote`
-calls, and 200 `knowledge.add` calls of a 20-passage document. One seeded generator
-gives every round the same calls in the same order. Free: no provider is called.
+calls, 200 `knowledge.add` calls of a 20-passage document, and 200 `knowledge.restore`
+calls, each on one of those documents that an unmeasured `knowledge.delete` just
+deleted. One seeded generator gives every round the same calls in the same order.
+Free: no provider is called.
 
 `memory.amend` runs last in a round, as `memory.update_by_id` does (1,000 sequential
 calls and 1,000 at concurrency 5 on stored keys no earlier call touched), from a
@@ -29,7 +31,7 @@ round's database is created from the template.
   p50 over A's p50, and the same for p95.
 - The bar: the median of the six ratios. A hot path (every op but the two below) is
   inside it at 1.03 for p50 and 1.05 for p95; an administrative act
-  (`memory.promote`, `memory.demote`) at 1.25 for both.
+  (`memory.promote`, `memory.demote`, `knowledge.restore`) at 1.25 for both.
 - The cross-check: the ratios of the same pairs from the server side, from the summed
   duration of each request's statements in `system.query_log`, read in microseconds.
   Where the two medians differ by more than 0.02 the op is `inconclusive` and the run
@@ -100,7 +102,9 @@ NOISE_PAIRS = 3
 NOISE_LIMIT = {"p50": 0.05, "p95": 0.10}
 HOT_PATH_BAR = {"p50": 1.03, "p95": 1.05}
 ADMINISTRATIVE_BAR = {"p50": 1.25, "p95": 1.25}
-ADMINISTRATIVE_ACTS = frozenset({"memory.promote", "memory.demote"})
+ADMINISTRATIVE_ACTS = frozenset({"memory.promote", "memory.demote", "knowledge.restore"})
+# Slots whose calls prepare a later slot: sent and not measured.
+UNMEASURED = frozenset({"warmup", "knowledge.delete"})
 # The most the client-side and server-side median ratios may differ.
 CROSS_CHECK = 0.02
 
@@ -369,7 +373,12 @@ def plan(keys: int, divisor: int) -> list[tuple[str, int, list[dict[str, Any]]]]
     ]
     out += [("memory.bulk_set/sequential", 1, bulk), ("memory.promote/sequential", 1, promote)]
     out += [("memory.demote/sequential", 1, [{**b, "op": "memory.demote"} for b in promote])]
-    out += [("knowledge.add/sequential", 1, documents)]
+    named = [{"source_uri": d["source_uri"]} for d in documents]
+    out += [
+        ("knowledge.add/sequential", 1, documents),
+        ("knowledge.delete", 1, [{**d, "op": "knowledge.delete"} for d in named]),
+        ("knowledge.restore/sequential", 1, [{**d, "op": "knowledge.restore"} for d in named]),
+    ]
     # Their own generator and keys no call above names: the plan above is unchanged.
     last = random.Random(SEED + 1)
     used = {call["n"] for _slot, _c, calls in out for call in calls if "n" in call}
@@ -390,6 +399,8 @@ def request_body(call: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
     op = call["op"]
     if op == "knowledge.add":
         return {**scope, "source_uri": call["source_uri"], "content": call["content"]}
+    if op in ("knowledge.delete", "knowledge.restore"):
+        return {**scope, "source_uri": call["source_uri"]}
     ident = {**scope, "agent": "agent0"}
     if op == "memory.bulk_set":
         return {**ident, "entries": call["entries"]}
@@ -532,7 +543,7 @@ class Rig:
                 if not served.issuperset(call["op"] for call in calls):
                     continue  # this build does not serve the slot's op
                 ms = drive(http, run, slot, concurrency, calls, self.ids)
-                if slot != "warmup":
+                if slot not in UNMEASURED:
                     out[slot] = {"client": summary(ms), "ms": ms}
         seen = server_side(ch, run)
         ch.close()

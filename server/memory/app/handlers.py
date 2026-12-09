@@ -55,6 +55,7 @@ from server.memory.app.get_output import (
     duplicate_of_shown,
     item_fields,
     past_output,
+    reads_usage_totals,
     row_output,
     verdict_from_status,
 )
@@ -348,9 +349,11 @@ def same_user(row: Any, identity: Any) -> bool:
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
-async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
+async def _point_lookup(
+    identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
+) -> Any:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent.
+    user's row under any agent. `usage`: the caller serves the row's usage counters.
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
@@ -360,11 +363,12 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
+    with_totals = usage and reads_usage_totals()
     with traced("ch.query.memory", op="point_lookup", memory_key=input.memory_key):
         row = await memory_repo.get_by_key(
             identity,
             input.memory_key,
-            include_usage_totals=True,
+            include_usage_totals=with_totals,
             fresh=True,  # the SDK pattern is set → get; a miss re-reads once
             strong=strong,
             include_expired=False,  # an expired fact reads as gone, like search
@@ -383,7 +387,7 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
         row = await memory_repo.get_by_key(
             namespace_wide,
             input.memory_key,
-            include_usage_totals=True,
+            include_usage_totals=with_totals,
             fresh=True,
             strong=strong,
             include_expired=False,
@@ -444,7 +448,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         session_id=input.session_id,
     )
     with own_write_reads():
-        row = await _point_lookup(identity, input, wide=not exact)
+        row = await _point_lookup(identity, input, usage=False, wide=not exact)
     if row is None:
         return None
     return ReadableRow(
@@ -593,7 +597,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    row = await _point_lookup(identity, input)
+    row = await _point_lookup(identity, input, usage=True)
     if row is None:
         return MemoryGetOutput(found=False)
 
@@ -1884,7 +1888,6 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         input.memory_id,
         org=input.org,
         namespace=namespace,
-        include_usage_totals=True,
         fresh=True,
         scope=request_scope(),
     )

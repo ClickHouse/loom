@@ -84,7 +84,26 @@ class _World:
         self.over: list[int] = []  # the version each write was made over
         self.dropped_commits: list[int] = []  # Postgres commits a purge undo took back
         self.undo_error: BaseException | None = None  # raised by the second insert
+        # The audit rows: a restore's record (strict) and the row of a call that restored
+        # nothing (best effort), and the order of the record and the first write.
+        self.records: list[dict[str, Any]] = []
+        self.notes: list[dict[str, Any]] = []
+        self.record_error: BaseException | None = None
+        self.order: list[str] = []
         w = self
+
+        async def emit_strict(
+            event_type: str, *_a: Any, subject: dict[str, Any], **_k: Any
+        ) -> None:
+            assert event_type == "knowledge.restore"
+            if w.record_error is not None:
+                raise w.record_error
+            w.records.append(subject)
+            w.order.append("record")
+
+        async def emit(event_type: str, *_a: Any, subject: dict[str, Any], **_k: Any) -> None:
+            assert event_type == "knowledge.restore"
+            w.notes.append(subject)
 
         async def get_one(*_a: Any, **_k: Any) -> DocumentRow | None:
             return w.reads[0] if len(w.reads) == 1 else w.reads.pop(0)
@@ -133,6 +152,7 @@ class _World:
 
         async def unretire(_o: str, _n: str, _u: str, vs: list[int], at: datetime) -> None:
             w.unretired.append((vs, at))
+            w.order.append("unretire")
 
         async def locate(*_a: Any) -> object | None:
             return w.original
@@ -159,6 +179,8 @@ class _World:
         monkeypatch.setattr(restore.restore_repo, "delete_row", delete_row)
         monkeypatch.setattr(restore.documents_repo, "drop_committed", drop_committed)
         monkeypatch.setattr("server.knowledge.app.ingest_run.claim_source", claim)
+        monkeypatch.setattr(restore.audit, "emit_strict", emit_strict)
+        monkeypatch.setattr(restore.audit, "emit", emit)
 
 
 def _restore(**over: Any) -> Any:
@@ -176,6 +198,48 @@ def test_a_deleted_document_and_its_chunks_come_back(monkeypatch: pytest.MonkeyP
     assert row["superseded_at"] is None and row["version"] > 7
     assert (row["doc_id"], row["revision"], row["blob_path"]) == ("d1", 3, "sha")
     assert w.over == [7]  # over the version read under the claim: a commit's precondition
+    # The record holds when the document was deleted and the version written, and it is
+    # the call's one audit row, written before the retirement rows are removed.
+    assert w.records == [
+        {
+            "org": "acme",
+            "namespace": "team",
+            "source_uri": "doc://a",
+            "revision": 3,
+            "deleted_at": _AT.replace(tzinfo=UTC).isoformat(),
+            "restored_version": row["version"],
+        }
+    ]
+    assert w.order == ["record", "unretire"] and w.notes == []
+
+
+def test_a_record_that_cannot_be_written_restores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a restore whose record was not written removes the delete's retirement
+    rows: the interval the document was deleted for would then read as live."""
+    w = _World(monkeypatch, _doc())
+    w.record_error = RuntimeError("the audit insert failed")
+    with pytest.raises(BackendUnavailableError) as refused:
+        _restore()
+    assert "call knowledge.restore again" in str(refused.value)
+    assert (w.unretired, w.inserted, w.records) == ([], [], [])
+
+
+def test_a_call_that_restores_nothing_leaves_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = _World(monkeypatch, None)
+    out = _restore(if_revision=2)
+    assert (out.restored, out.reason) == (False, "not_found")
+    assert w.records == [] and w.notes == [
+        {
+            "org": "acme",
+            "namespace": "team",
+            "source_uri": "doc://a",
+            "if_revision": 2,
+            "restored": False,
+            "reason": "not_found",
+        }
+    ]
 
 
 def test_a_document_never_written_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:

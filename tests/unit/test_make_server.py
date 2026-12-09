@@ -39,6 +39,7 @@ def _trusted(tmp_path: Path, env_file: str, **env: str) -> str:
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     assert done.returncode == 0, done.stderr
     args = done.stdout.split()

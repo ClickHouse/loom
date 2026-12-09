@@ -1106,6 +1106,12 @@ type DocumentDecisions = wire.DocumentDecisions
 // DocumentFinding is a model used by Loom operations.
 type DocumentFinding = wire.DocumentFinding
 
+// DocumentPassage is a model used by Loom operations.
+type DocumentPassage = wire.DocumentPassage
+
+// DocumentRevision is a model used by Loom operations.
+type DocumentRevision = wire.DocumentRevision
+
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
 
@@ -11256,6 +11262,8 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
+	"knowledge.get":              {fields: []string{"known_as_of", "revision"}, block: "history_coverage"},
+	"knowledge.search":           {fields: []string{"known_as_of"}, block: "coverage"},
 	"memory.ask":                 {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},

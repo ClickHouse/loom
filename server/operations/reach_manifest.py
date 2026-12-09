@@ -602,6 +602,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.restore": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.schema_checks.get": (

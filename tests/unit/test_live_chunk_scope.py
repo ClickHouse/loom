@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,10 +25,15 @@ from server.knowledge.app.search import (
     keys_search,
     lexical_search,
 )
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL, live_chunk_sql
+from server.knowledge.domain.live_chunks import (
+    LIVE_CHUNK_SQL_ALL,
+    live_chunk_at_sql,
+    live_chunk_sql,
+)
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as inspect_repo
+from server.knowledge.store import past_time as past_time_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import source_candidates, source_documents, sources
 from server.memory.store import term_freq
@@ -300,3 +306,61 @@ def test_a_retired_version_in_another_namespace_does_not_hide_a_live_one() -> No
         documents_repo._live_chunk_counts("o", [("a", "doc"), ("a", "old"), ("b", "doc")], ch)
     )
     assert counts == {("a", "doc"): 1}
+
+
+def test_the_predicate_at_a_time_bounds_the_stamp_and_the_retirement() -> None:
+    """Fails when a read at a record time counts an ingestion written after it, counts
+    one retired after it as retired, or reads another namespace's retirements."""
+    sql = live_chunk_at_sql(namespace="ns", model="model")
+    assert sql.startswith("doc_version <= {k:UInt64} AND doc_superseded_at IS NULL AND ")
+    assert sql.endswith(
+        "FROM loom.chunk_supersessions WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND embedding_model = {model:String} AND superseded_at <= {k_s:DateTime})"
+    )
+    assert "embedding_model" not in _subquery_scopes(live_chunk_at_sql(namespace="ns"))[0]
+    # A statement that reads every model but one reads those models' retirements.
+    assert live_chunk_at_sql(namespace="ns", not_model="model").endswith(
+        " AND namespace = {ns:String} AND embedding_model != {model:String}"
+        " AND superseded_at <= {k_s:DateTime})"
+    )
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"source_uri": "uri", "source_uris": "uris"},
+        {"model": "model", "not_model": "other"},
+    ],
+    ids=["the documents", "the models"],
+)
+def test_the_predicate_at_a_time_takes_one_of_each_pair(pair: dict[str, str]) -> None:
+    """Fails when two terms that name the same bound of the subquery are both taken:
+    the second would narrow the first without the caller seeing it."""
+    with pytest.raises(ValueError, match="at most one of " + " and ".join(pair)):
+        live_chunk_at_sql(namespace="ns", **pair)
+
+
+def test_a_read_of_named_documents_at_a_time_reads_their_retirements_alone() -> None:
+    """Fails when the passages of one document, or the ingestions of the documents a
+    search judges, are read with a liveness subquery that names no address (it would
+    read every retirement row of the namespace), or one the statement does not bind."""
+    ch = RecordingCH(strict=False)
+    at = datetime(2031, 5, 1, 12, 0, 0)
+
+    async def reads() -> None:
+        await past_time_repo.passages_at("o", "a", MODEL, "doc", 7, at, ch=ch)
+        await past_time_repo.ingestions_at("o", "a", MODEL, ["doc", "old"], 7, at, ch=ch)
+
+    asyncio.run(reads())
+    passages, ingestions = ch.calls
+    for statement, address in (
+        (passages, "source_uri = {uri:String}"),
+        (ingestions, "source_uri IN {uris:Array(String)}"),
+    ):
+        (scope,) = _subquery_scopes(statement.sql)
+        assert scope == (
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            f" AND {address} AND superseded_at <= {{k_s:DateTime}}"
+        )
+        assert not set(re.findall(r"\{(\w+):", scope)) - set(statement.params)
+    assert (passages.params["uri"], ingestions.params["uris"]) == ("doc", ["doc", "old"])

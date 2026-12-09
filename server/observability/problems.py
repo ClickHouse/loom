@@ -975,9 +975,10 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "warn",
             f"The assistant is unavailable: {state.assistant_error}",
             "Check the native assistant provider, model price and credentials. With auth "
-            "off, revocation_list_unready or signing_keyring_unready means this process "
-            "has not read loom.revoked_tokens or loom.signing_keys recently from ClickHouse. "
-            "No database deletion or service restart is needed to inspect configuration.",
+            "off, revocation_list_unready clears once this process next reads "
+            "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
+            "loom.signing_keys. No database deletion or service restart is needed to inspect "
+            "configuration.",
             source="runtime",
         )
     ]

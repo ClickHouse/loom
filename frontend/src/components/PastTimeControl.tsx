@@ -56,8 +56,9 @@ const GAP_WORDS: Record<string, string> = {
   retention_window: "Keys past the retention window may have left.",
   pending: "Writes near the time asked may not have settled yet.",
   // True of a read by key (a key with more versions than one read counts) and of a
-  // search (candidates ran out, or the query could not be embedded).
-  cut: "The answer stopped at a bound of one read, so more may exist.",
+  // search (candidates ran out, the query could not be embedded, or documents live then
+  // are stored under another embedding model); the sentence beside the mark says which.
+  cut: "The read did not take everything that may answer, so more may exist.",
   date_not_stated: "The answer rests on a date the writer did not state.",
   below_precision: "A change is recorded in the very instant asked: it is counted, and may have come just after.",
 };
