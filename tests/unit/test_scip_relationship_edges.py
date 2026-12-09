@@ -109,7 +109,7 @@ def test_only_the_declared_base_survives_when_the_emitter_lists_every_ancestor()
     assert scip_to_delta._direct_targets({TS_C, TS_D}, ancestors) == {TS_C}
     # a cycle keeps everything rather than nothing
     assert scip_to_delta._direct_targets({"x", "y"}, {"x": {"y"}, "y": {"x"}}) == {"x", "y"}
-    # scip-clang lists direct bases only: nothing is implied, nothing is dropped
+    # a single base: nothing is implied, nothing is dropped
     assert scip_to_delta._direct_targets({BASE_T}, {DER_T: {BASE_T}}) == {BASE_T}
     # end to end on the C++ grammar the parser knows: a grandchild whose
     # emitter listed both its parent and its grandparent keeps the parent

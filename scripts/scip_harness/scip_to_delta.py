@@ -597,14 +597,10 @@ def _line_of(rng) -> int:
 _INHERIT_KINDS = frozenset({"class", "struct", "interface", "type", "enum"})  # incl. struct
 
 
-def _implementation_targets(
-    data: bytes, scip_pb2, skips: _Skips
-) -> tuple[dict[str, set[str]], bool]:
+def _implementation_targets(data: bytes, scip_pb2, skips: _Skips) -> dict[str, set[str]]:
     """symbol -> the symbols it `is_implementation`-relates to, over the whole
     index (one streaming pass): what `_direct_targets` needs to tell a
-    declared base from an ancestor the emitter listed transitively. Also whether
-    the pass skipped no document: a skipped one adds nothing to the map."""
-    failed = skips.failures
+    declared base from an ancestor the emitter listed transitively."""
     out: dict[str, set[str]] = {}
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for si in doc.symbols:
@@ -615,7 +611,7 @@ def _implementation_targets(
             }
             if targets:
                 out.setdefault(si.symbol, set()).update(targets)
-    return out, skips.failures == failed
+    return out
 
 
 def _direct_targets(targets: set[str], ancestors: dict[str, set[str]]) -> set[str]:
@@ -1260,12 +1256,14 @@ def _prepare(
     ctors: dict[str, list[str]] = {}
     # constructor calls through factories are a C++ form (`std::make_shared<T>`)
     is_cxx = scheme == CXX_SCHEME
-    complete = True  # only the C++ scan's own skips count, not another pass's
+    ctors_complete = True  # only each scan's own skips count, not another pass's
     if src.available and is_cxx:
-        failed = skips.failures
+        before = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
-        complete = skips.failures == failed
-    ancestors, ancestors_complete = _implementation_targets(data, scip_pb2, skips)
+        ctors_complete = skips.failures == before
+    before = skips.failures
+    ancestors = _implementation_targets(data, scip_pb2, skips)
+    ancestors_complete = skips.failures == before
     return _Run(
         src,
         is_ts,
@@ -1274,7 +1272,7 @@ def _prepare(
         ancestors,
         exclude_generated,
         is_python=scheme == "scip-python",
-        ctors_complete=complete,
+        ctors_complete=ctors_complete,
         ancestors_complete=ancestors_complete,
     )
 
