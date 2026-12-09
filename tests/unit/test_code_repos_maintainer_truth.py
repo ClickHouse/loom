@@ -645,6 +645,24 @@ async def test_a_delegated_token_lists_its_own_standing_and_the_role_its_gate_ad
     unnamed = replace(token, namespaces=("*",))
     assert listed(PRIVATE, True, unnamed) == ("member", "")
 
+    # A refused closed entry is listed where the token holds its own row, so its leave
+    # reaches that row; hidden where neither it nor its creator holds one.
+    async def _refused(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("no grant")
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    closed = state._replace(policies={(ORG, LOWER): "closed", (ORG, MASTER + "-x"): "closed"})
+    assert await repos_mod._listing_gate(token, _cfg(LOWER), closed) is False
+    assert await repos_mod._listing_gate(token, _cfg(MASTER + "-x"), closed) is None
+
+    # A token minted for its creator's own subject: each row counts as the creator's and
+    # as the token's own.
+    _al._CACHE.clear()
+    own = replace(token, subject="ann")
+    state = await repos_mod._repo_directory_state(own)
+    assert state.roles == state.own_roles == {(ORG, MASTER): "admin", (ORG, PRIVATE): "admin"}
+    assert listed(MASTER, auth=own) == ("member", "writer")
+
 
 @pytest.mark.asyncio
 async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(

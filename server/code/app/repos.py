@@ -190,6 +190,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
+            my_role = _my_role(auth, state, key, restricted)
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -212,7 +213,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     join_policy=state.policies.get(key, "approval"),
                     classification="restricted" if restricted else "standard",
                     my_status=_my_status(auth, state, key),
-                    my_role=_my_role(auth, state, key, restricted),
+                    my_role=my_role,
                     source=cfg.source,
                     stage=_s(stage.get("value")),
                     stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
@@ -224,11 +225,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     docs_namespace=trunk_ns,
                     primary_namespace=trunk_ns,
                     # The links as they are, said only to the maintainer
-                    bound_trackers=(
-                        bound(cfg.org, cfg.namespace)
-                        if _my_role(auth, state, key, restricted) == "admin"
-                        else None
-                    ),
+                    bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
                 )
             )
         else:
@@ -272,8 +269,8 @@ async def _bound_trackers() -> Any:
 def _my_status(auth: Any, state: _DirectoryState, key: tuple[str, str]) -> str:
     """`my_status`: the caller's own grant or request on the entry, which Leave or Withdraw
     ends; a delegated token's own, not its creator's."""
-    own = getattr(auth, "creator", "") if auth is not None else ""
-    return ((state.own_standing or {}) if own else state.standing).get(key, "none")
+    delegated = getattr(auth, "creator", "") if auth is not None else ""
+    return ((state.own_standing or {}) if delegated else state.standing).get(key, "none")
 
 
 def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str], restricted: bool) -> str:
@@ -375,7 +372,8 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         policy = state.policies.get(key)
         if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
-        # Its members and requesters see their own row whatever the rule.
+        # Its members and requesters see their own row whatever the rule; a delegated
+        # token, its creator's and its own, so a leave or a withdraw reaches its own.
         if key in state.standing or key in (state.own_standing or {}):
             return False
         # A restricted entry, only where its row is a repository's and its rule is
@@ -436,10 +434,10 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     restricted_rows: _KeySet = set()
     try:
         ch = get_client()
-        # A delegated token's gate reads its creator's grants (`roles`), and its creator's
-        # standing lists an entry to it (`standing`); its own rows are what a leave or a
-        # withdraw ends (`own_standing`), and one factor of its gate on a restricted entry
-        # (`own_roles`).
+        # A delegated token's gate reads its creator's grants (`roles`). Its creator's
+        # standing and its own each list an entry to it (`standing`, `own_standing`); its own
+        # rows are what a leave or a withdraw ends, and one factor of its gate on a
+        # restricted entry (`own_roles`).
         creator = str(getattr(auth, "creator", "") or "") if auth is not None else ""
         subject = (
             creator or str(getattr(auth, "subject", "") or "")
@@ -502,8 +500,10 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 """,
                 params={"subs": subs + own_subs, "keys": keys},
             )
-            mine = set(own_subs)
-            _fold_grants([g for g in grants if not _spelled(g, mine)], roles, standing)
+            # A row may count for both: a token minted for its creator's own subject.
+            theirs, mine = set(subs), set(own_subs)
+            creators = [g for g in grants if not _spelled(g, mine) or _spelled(g, theirs)]
+            _fold_grants(creators, roles, standing)
             _fold_grants([g for g in grants if _spelled(g, mine)], own_roles, own_standing)
             # A delegated token reads as its creator already, whose gate reads no further
             # inheritance (`authz._check_delegated`).

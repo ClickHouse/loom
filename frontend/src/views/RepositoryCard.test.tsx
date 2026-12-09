@@ -412,8 +412,8 @@ describe("RepositoryCard: the row", () => {
     const user = userEvent.setup();
     const { code, card } = mount(
       [
-        branch({ my_status: "member" }),
-        branch({ namespace: "b", branch: "25.8", my_status: "member" }),
+        branch({ my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "viewer" }),
         branch({ namespace: "c", branch: "25.7" }),
       ],
       [],
@@ -505,7 +505,7 @@ describe("RepositoryCard: the branch table", () => {
   it("one row per branch: health, lag, last indexed, files, symbols and your access — and passes axe", async () => {
     const { container } = mount(
       [
-        branch({ my_status: "member" }),
+        branch({ my_status: "member", my_role: "viewer" }),
         branch({ namespace: "b", branch: "25.8", fast_tier_lag: 412, counts: { code_files: 30000, code_symbols: 1 } }),
         branch({ namespace: "c", branch: "25.7", my_status: "pending", join_policy: "approval" }),
         branch({ namespace: "d", branch: "click-ui", git_head: "", indexed_at: "", counts: undefined }),
@@ -540,7 +540,7 @@ describe("RepositoryCard: the branch table", () => {
     const user = userEvent.setup();
     const { code, card } = mount(
       [
-        branch({ my_status: "member" }),
+        branch({ my_status: "member", my_role: "viewer" }),
         branch({ namespace: "b", branch: "25.8" }),
         branch({ namespace: "c", branch: "25.7", my_status: "pending", join_policy: "approval" }),
       ],
@@ -588,6 +588,19 @@ describe("RepositoryCard: the branch table", () => {
       .getAllByRole("menuitem")
       .map((m) => m.textContent);
     expect(items).toEqual(["Open master", "Open 25.8", "Choose branches…"]);
+  });
+
+  it("a delegated token's own grant its gate ignores: no Open, and Leave ends it", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount([branch({ my_status: "member", my_role: "", join_policy: "open" })], []);
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Join", "Leave"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Leave" }));
+    expect(code.onLeave).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
   });
 
   it("a branch read through an inheriting account's creator, with a request of its own: Open and Withdraw, read in the count, no second request", async () => {
@@ -641,7 +654,7 @@ describe("RepositoryCard: the branch table", () => {
     const menu = await openBranchMenu(user, "master");
     expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
     cleanup();
-    mount([branch({ my_status: "member" })], []);
+    mount([branch({ my_status: "member", my_role: "viewer" })], []);
     expect(screen.queryByRole("button", { name: "Add branch" })).toBeNull();
     cleanup();
     const a = actions();
@@ -679,7 +692,7 @@ describe("RepositoryCard: the tracker line", () => {
   it("a read scope opens and leaves from the line", async () => {
     const user = userEvent.setup();
     const { record, card } = mount(
-      [branch({ my_status: "member" })],
+      [branch({ my_status: "member", my_role: "viewer" })],
       [source({ namespaces: [ns({ member_role: "viewer" }), PRIVATE] })],
     );
     const tracker = must(card.record, "record").namespaces[0];
@@ -700,6 +713,19 @@ describe("RepositoryCard: the tracker line", () => {
     await user.click(within(rec).getByRole("button", { name: "Public: reading" }));
     expect(record.onOpen).toHaveBeenCalledWith(facet.namespaces[0]);
     expect(within(rec).queryByRole("button", { name: /^Leave/ })).toBeNull();
+  });
+
+  it("a delegated token's own grant its gate ignores is not read, and is left from the line by its scope", async () => {
+    const user = userEvent.setup();
+    const { record, card } = mount(
+      [branch()],
+      [source({ namespaces: [ns({ member_role: "viewer", held_role: "" }), PRIVATE] })],
+    );
+    const scope = must(card.record, "record").namespaces[0];
+    const rec = screen.getByRole("group", { name: "Tracker" });
+    expect(within(rec).getByRole("button", { name: "Public: not joined, join" })).toBeInTheDocument();
+    await user.click(within(rec).getByRole("button", { name: "Leave · Public" }));
+    expect(record.onLeave).toHaveBeenCalledWith(scope);
   });
 
   it("a request of the account's own beside a role read through its creator is withdrawn from the line", async () => {
@@ -769,7 +795,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
   });
 
   it("a reader never sees Settings or the source's host", () => {
-    mount([branch({ my_status: "member" })], [source()]);
+    mount([branch({ my_status: "member", my_role: "viewer" })], [source()]);
     expect(screen.queryByText("Settings")).toBeNull();
     expect(screen.queryByText(/8443/)).toBeNull();
   });
@@ -951,7 +977,7 @@ describe("RepositoryCard — the tracker links", () => {
 describe("RepositoryCard — docs", () => {
   it("shows the Docs facet for the trunk's docs namespace; Add only for a writer there", async () => {
     const rows = [
-      branch({ my_status: "member", my_role: "", docs_namespace: "code-clickhouse" }),
+      branch({ my_status: "member", my_role: "viewer", docs_namespace: "code-clickhouse" }),
       branch({
         namespace: "code-ch-25-8",
         branch: "25.8",
@@ -970,7 +996,7 @@ describe("RepositoryCard — docs", () => {
     mount([branch({ my_status: "member", my_role: "admin", docs_namespace: "code-clickhouse" })], []);
     expect(await screen.findByRole("button", { name: "Add a document" })).toBeInTheDocument();
     cleanup();
-    mount([branch({ my_status: "member" })], []); // no docs namespace: no Docs facet
+    mount([branch({ my_status: "member", my_role: "viewer" })], []); // no docs namespace: no Docs facet
     expect(screen.queryByRole("group", { name: "Docs" })).toBeNull();
     cleanup();
   });
@@ -991,7 +1017,7 @@ describe("RepositoryCard — sources", () => {
     // A reader opens the source's details from its name.
     expect(within(group).getByRole("button", { name: "design-docs" })).toBeInTheDocument();
     cleanup();
-    mount([branch({ my_status: "member" })], []); // no docs namespace: no Sources facet
+    mount([branch({ my_status: "member", my_role: "viewer" })], []); // no docs namespace: no Sources facet
     expect(screen.queryByRole("group", { name: "Sources" })).toBeNull();
   });
 

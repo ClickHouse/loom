@@ -142,7 +142,7 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
   it("sorts repositories you read first, then joinable ones, then by name", () => {
     const cards = buildCards(
       [
-        branch({ repo: "B/read", namespace: "b", my_status: "member" }),
+        branch({ repo: "B/read", namespace: "b", my_status: "member", my_role: "viewer" }),
         branch({ repo: "A/restricted", namespace: "a", join_policy: "approval" }),
         branch({ repo: "C/open", namespace: "c" }),
       ],
@@ -169,12 +169,12 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
     );
     expect(member[0].restricted).toBe(true);
     const openMember = buildCards(
-      [branch({ join_policy: "open", classification: "standard", my_status: "member" })],
+      [branch({ join_policy: "open", classification: "standard", my_status: "member", my_role: "viewer" })],
       [],
     );
     expect(openMember[0].restricted).toBe(false);
     // without the field, approval alone is not restricted
-    const noClass = buildCards([branch({ join_policy: "approval", my_status: "member" })], []);
+    const noClass = buildCards([branch({ join_policy: "approval", my_status: "member", my_role: "viewer" })], []);
     expect(noClass[0].restricted).toBe(false);
   });
 
@@ -187,7 +187,7 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
 
 describe("primaryAction: exactly one primary button", () => {
   it("Open the branch you read, before anything else", () => {
-    const [c] = buildCards([branch({ my_status: "member" })], [source()]);
+    const [c] = buildCards([branch({ my_status: "member", my_role: "viewer" })], [source()]);
     expect(primaryAction(c)).toMatchObject({ verb: "Open", branch: { branch: "master" } });
   });
   it("Open the record when only the record is read", () => {
@@ -230,6 +230,16 @@ describe("primaryAction: exactly one primary button", () => {
   });
 });
 
+describe("a delegated token's own grant its gate ignores", () => {
+  // code.repos: the token's own row (`my_status`), and no role its gate admits (`my_role`).
+  const own = branch({ my_status: "member", my_role: "", join_policy: "open" });
+  it("is not read, and a leave still ends it", () => {
+    expect([branchState(own), leavable(own)]).toEqual(["open", true]);
+    const [c] = buildCards([own], []);
+    expect(c.code).toMatchObject({ joinedCount: 0 });
+  });
+});
+
 describe("a branch read through an inheriting service account's creator", () => {
   // code.repos names the creator's role (`my_role`) where the account holds no grant of its own.
   const inherited = branch({ my_role: "admin" });
@@ -252,7 +262,7 @@ describe("the Code facet keeps the group shape", () => {
   it("master first, release branches newest first; primary is master; head is the first read branch", () => {
     const f = buildCodeFacet(
       "ClickHouse/ClickHouse",
-      [...TEN].reverse().map((b, i) => (i === 3 ? { ...b, my_status: "member" as const } : b)),
+      [...TEN].reverse().map((b, i) => (i === 3 ? { ...b, my_status: "member" as const, my_role: "viewer" } : b)),
     );
     expect(f.branches[0].branch).toBe("master");
     expect(f.branches[1].branch).toBe("25.9");

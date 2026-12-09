@@ -838,14 +838,15 @@ def delegated_role(
     (`creator`), at most the token's own claim (`delegation.ceiling_role`). A code
     namespace's read needs the creator's grant alone; any other read, the claim's read
     ceiling; writer and admin, its write ceiling too. On a restricted namespace the claim
-    must also name it and the token's own direct grant (`own`) reach the role
-    (`_check_restricted`); nowhere else does the token's own grant count. An org-readable
+    must also be of the namespace's org and name it, and the token's own direct grant
+    (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
+    count. An org-readable
     repository's read, which needs no grant, is the listing's to show."""
     from server.auth.delegation import ceiling_role
 
     role = creator
     if restricted:
-        named = names_namespace(auth, org, namespace)
+        named = auth.org == org and names_namespace(auth, org, namespace)
         role = min(creator, own) if creator and own and named else None
     if role is None:
         return None

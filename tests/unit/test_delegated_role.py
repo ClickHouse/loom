@@ -9,7 +9,8 @@ import pytest
 
 import server.auth.authz as authz
 from server.auth.jwt import AuthInfo
-from server.operations.base import Role
+from server.core.grant_cache import GrantMap
+from server.operations.base import Role, grant_rank
 
 ORG, NS = "acme", "tracker-acme"
 
@@ -67,17 +68,47 @@ async def test_the_listed_role_is_the_highest_the_gate_admits(
     assert listed == admitted
 
 
-def test_a_restricted_namespace_needs_the_claim_to_name_it_and_an_own_grant() -> None:
-    """`_check_restricted`: a token of the org naming the namespace, whose own role and
-    own direct grant reach the role, beside the creator's grant."""
-    naming = _token(namespaces=(NS,))
+RESTRICTED_TOKENS = {
+    **TOKENS,
+    "a list token naming it at admin": _token(namespaces=(NS,), roles=(Role.ADMIN,)),
+    "a list token naming it whose write claim leaves it out": _token(
+        namespaces=(NS,), write_namespaces=("other",)
+    ),
+    "a token of every org naming it": _token(org="*", namespaces=(NS,)),
+}
 
-    def listed(auth: AuthInfo, own: Role | None) -> Role | None:
-        return authz.delegated_role(
-            auth, ORG, NS, creator=Role.ADMIN, own=own, restricted=True, code=True
-        )
 
-    assert listed(naming, Role.VIEWER) == Role.VIEWER
-    assert listed(naming, Role.ADMIN) == Role.WRITER
-    assert listed(naming, None) is None
-    assert listed(_token(), Role.ADMIN) is None  # `*` never names a restricted namespace
+class _Restricted:
+    async def is_restricted(self, _org: str, _ns: str) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own", [None, Role.VIEWER, Role.WRITER, Role.ADMIN])
+@pytest.mark.parametrize("token", list(RESTRICTED_TOKENS))
+@pytest.mark.parametrize("creator", [None, Role.VIEWER, Role.WRITER, Role.ADMIN])
+async def test_on_a_restricted_namespace_the_listed_role_is_the_highest_the_gate_admits(
+    monkeypatch, token: str, creator: Role | None, own: Role | None
+) -> None:
+    """`_check_restricted` beside the creator's grant: a token of the namespace's org naming
+    it, whose own role and own direct grant reach the role."""
+
+    async def _yes(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "may_be_restricted", _yes)
+    monkeypatch.setattr(authz, "directory", _Restricted)
+    monkeypatch.setattr(authz, "_repository_read", lambda *_a: False)
+    auth = RESTRICTED_TOKENS[token]
+    grants = GrantMap(ranks={NS: grant_rank(own.name.lower()) if own else 0})
+    admitted: Role | None = None
+    for role in (Role.VIEWER, Role.WRITER, Role.ADMIN):
+        try:
+            await authz._check_delegated(auth, role, ORG, NS, creator, grants)
+        except PermissionError:
+            continue
+        admitted = role
+    listed = authz.delegated_role(
+        auth, ORG, NS, creator=creator, own=own, restricted=True, code=True
+    )
+    assert listed == admitted

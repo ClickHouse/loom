@@ -415,13 +415,15 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): Ro
     items.push({ label: "Open", icon: "arrow-right", onSelect: () => actions.onOpen(b) });
     const refresh = actions.onRefresh;
     if (refresh) items.push({ label: "Refresh", icon: "refresh", onSelect: () => refresh(b) });
-    if (leavable(b)) items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
     if (waiting(b)) items.push({ label: "Withdraw request", icon: "clock", onSelect: () => actions.onCancel(b) });
   } else if (st === "open") items.push({ label: "Join", icon: "users", onSelect: () => actions.onJoin(b) });
   else if (st === "approval")
     items.push({ label: "Request access", icon: "lock", onSelect: () => actions.onRequest(b, "viewer") });
   else if (st === "pending")
     items.push({ label: "Withdraw request", icon: "clock", onSelect: () => actions.onCancel(b) });
+  // A grant of the caller's own, whatever it admits: a delegated token's own grant its gate
+  // ignores is still the token's to end.
+  if (leavable(b)) items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
   const reindex = actions.onReindex;
   if (reindex && st === "member" && b.my_role === "admin")
     items.push({ label: "Re-index after a commit…", icon: "history", onSelect: () => reindex(b) });
@@ -524,10 +526,13 @@ function RecordFacetLine({
   actions: RecordActionProps;
 }) {
   const f = r.freshness;
-  // A leave ends a grant of the caller's own, never a role read through its creator; a
-  // request of its own may wait beside that role, which Withdraw ends.
-  const leaving = r.joined.filter((n) => n.ns.member_role !== "");
+  // A leave ends a grant of the caller's own, never a role read through its creator, in any
+  // scope: a delegated token's own grant its gate ignores too. A request of its own may wait
+  // beside a role read through its creator, which Withdraw ends.
+  const leaving = r.namespaces.filter((n) => n.ns.member_role !== "");
   const waiting = r.joined.filter((n) => n.ns.member_role === "" && n.ns.pending_role !== "");
+  // "tracker" names the scope read; any other is named.
+  const word = (n: RecordNamespace) => (r.joined.length > 1 || n.state !== "member" ? n.label : RECORD_NOUN);
   return (
     <>
       <div className="text-xs text-text-muted tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -578,7 +583,7 @@ function RecordFacetLine({
               onClick={() => actions.onLeave(n)}
               disabled={busy}
             >
-              Leave · {r.joined.length > 1 ? n.label : RECORD_NOUN}
+              Leave · {word(n)}
             </Button>
           ))}
           {waiting.map((n) => (
@@ -589,7 +594,7 @@ function RecordFacetLine({
               onClick={() => actions.onCancel(n)}
               disabled={busy}
             >
-              Withdraw request · {r.joined.length > 1 ? n.label : RECORD_NOUN}
+              Withdraw request · {word(n)}
             </Button>
           ))}
         </div>
@@ -739,7 +744,7 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
         label: `${openable === 0 ? "Request access to" : "Join"} all ${c.joinable.length} branches`,
         onSelect: () => code.onJoinAll(c.branches),
       });
-    const leaving = c.joined.filter(leavable);
+    const leaving = c.branches.filter(leavable);
     if (leaving.length > 1)
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });

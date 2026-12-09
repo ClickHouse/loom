@@ -214,6 +214,9 @@ export interface WhoAmI {
   /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
   wielded_roles?: string[];
   is_service_account?: boolean;
+  /** The token carries a `creator` and acts within that account's live grants; absent from
+   *  an older replica. */
+  delegated?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;

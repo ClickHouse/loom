@@ -275,7 +275,7 @@ async def test_a_delegated_token_reads_its_creators_role_capped_at_its_own_claim
 
 
 @pytest.mark.asyncio
-async def test_an_unread_creator_grant_map_lists_no_inherited_role(monkeypatch) -> None:
+async def test_an_unread_creator_grant_map_lists_no_held_role(monkeypatch) -> None:
     """A failed read of the creator's grants reads as no inheritance, as the gate's own
     does: the listing answers and notes it."""
     from server.observability import degradations
