@@ -2211,5 +2211,8 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         assert (out.verdict, out.verdict_causes) == verdict, out.sections
         assert all(r["verdict"] == "covered_by" and r["tests_at_tier"] for r in claims.values())
     else:
-        assert (out.verdict, out.verdict_causes) == ("gaps", ["uncovered_symbol"]), out.sections
+        # what the brief did not read in full follows the gap
+        unread = ["symbols:unmapped_changes"] if changes_outside else []
+        expected = ("gaps", ["uncovered_symbol", *unread])
+        assert (out.verdict, out.verdict_causes) == expected, out.sections
         assert all(r["verdict"] == "uncovered" for r in claims.values())

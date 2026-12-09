@@ -235,14 +235,16 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
     brief = secs()
     brief["tests"]["rows"] = [*claims[:2], home]
     assert rb.brief_verdict(brief) == ("covered_no_gaps", [])
-    # a gap still answers first
+    # a gap answers first, then the claims that rest on a co-change
     brief = secs(tests="uncovered")
     brief["tests"]["rows"] = [*claims, {"kind": "symbol", "verdict": "uncovered"}]
-    assert rb.brief_verdict(brief) == ("gaps", ["uncovered_symbol"])
-    # every gap is named, and a gap answers before anything else
+    assert rb.brief_verdict(brief) == ("gaps", ["uncovered_symbol", "tests:cooccurrence_only:2"])
+    # every gap is named first; what the brief did not read in full follows the gaps, in
+    # the order the sections hold it
     assert rb.brief_verdict(
         secs(
             paths="no_paths",
+            symbols=("touched", ["not_read:46", "unmapped_changes", "index_error:1"]),
             tests=("uncovered", ["coverage_claim:TimeoutError"]),
             history="regressions",
             settings="randomized",
@@ -250,7 +252,17 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         )
     ) == (
         "gaps",
-        ["uncovered_symbol", "symbol_with_regressions", "randomized_setting", "rationale_check"],
+        [
+            "uncovered_symbol",
+            "symbol_with_regressions",
+            "randomized_setting",
+            "rationale_check",
+            "paths:no_paths",
+            "symbols:not_read:46",
+            "symbols:unmapped_changes",
+            "symbols:index_error:1",
+            "tests:coverage_claim:TimeoutError",
+        ],
     )
     assert rb.brief_verdict(secs(paths="test_only", tests="no_subjects")) == (
         "no_source_change",
@@ -303,7 +315,10 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         assert rb.brief_verdict(secs(), overlay_note=note) == ("unsettled", [cause])
     # a brief stored before its caps and failed reads were recorded cannot settle
     assert rb.brief_verdict(secs(), version=1) == ("unsettled", ["brief:v1"])
-    assert rb.brief_verdict(secs(tests="uncovered"), version=1) == ("gaps", ["uncovered_symbol"])
+    assert rb.brief_verdict(secs(tests="uncovered"), version=1) == (
+        "gaps",
+        ["uncovered_symbol", "brief:v1"],
+    )
     # a check that raised, was cut or did not run is open: never `nothing_to_check`
     assert rb.brief_verdict(secs(tests=("no_subjects", ["coverage_claim:TimeoutError"]))) == (
         "unsettled",
@@ -492,7 +507,7 @@ class _Repo:
     async def caller_counts(
         self, org: str, ns: str, ids: dict[str, str]
     ) -> dict[str, dict[str, int]]:
-        assert set(ids) == {"s-load-scip", "s-other"}  # scip id preferred per (path, name)
+        assert set(ids) == {"s-load-scip", "s-other"}  # the touched rows' own ids
         # The count comes with how many sites are registration functions
         return {"s-load-scip": {"call_sites": 7, "registration": 2}}
 
@@ -523,14 +538,18 @@ def _impact_out() -> dict[str, Any]:
                 "qualified_name": "DB::Settings::dump",
                 "path": "src/Core/Settings.cpp",
                 "start_line": 90,
+                "end_line": 120,
                 "tier": "treesitter",
+                "symbol_id": "s-other",
                 "via": "span",
             },
             {
                 "qualified_name": "DB::MergeTreeData::loadDataParts",
                 "path": "src/Storages/MergeTree/MergeTreeData.cpp",
                 "start_line": 480,
+                "end_line": 560,
                 "tier": "scip",
+                "symbol_id": "s-load-scip",
                 "via": "header",
             },
         ],
@@ -1705,7 +1724,8 @@ def _fn(
     signature: str = "()",
 ) -> dict[str, Any]:
     """One definition as `functions_for_paths` serves it: where both tiers hold it, the
-    compiler row with the parser's extent, and `tier_ids` when the two ids differ."""
+    compiler row with the parser's extent and `tier_ids`, one id when both tiers name it
+    by one."""
     return {
         "symbol_id": sid,
         "path": path,
@@ -1879,6 +1899,7 @@ class _WiringCalls(_Calls):
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         from server.code.app.symbol.diff import _parse_unified_diff_full, touched_by_diff
+        from server.code.app.symbol.impact import _touched_wire
         from server.code.domain.index.verdicts import paths_seen
 
         if op == "code.coverage_claim" and self.covered:
@@ -1904,17 +1925,11 @@ class _WiringCalls(_Calls):
         # as impact: a prototype may be placed on a function the PR adds, which is listed
         # once
         touched, _, unmapped = touched_by_diff(fns, changes, new_side=side, added=added)
-        keys = ("qualified_name", "path", "start_line", "tier")
         held = {(t["path"], t["symbol_id"]) for t in touched}
-        rows = [
-            {k: t[k] for k in keys} | ({"via": "added"} if t.get("via") == "added" else {})
-            for t in touched
-        ]
-        rows += [
-            {**{k: f[k] for k in keys}, "via": "added"}
-            for f in added
-            if (f["path"], f["symbol_id"]) not in held
-        ]
+        rows, _ = _touched_wire(
+            [*touched, *(f for f in added if (f["path"], f["symbol_id"]) not in held)],
+            ids=body.get("touched_ids", False),
+        )
         return {
             "touched_symbols": rows,
             "by_hop_counts": {1: 7},
@@ -2052,20 +2067,22 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     # changes (a one-line override among them), two overloads that share a count, a
     # function only the compiler tier holds (in a file the parser reads, and in one it
     # does not), a free `create`, a registration of 60 lines, and a function only a
-    # registration calls
+    # registration calls; in `round_robin_by_file` order, each file's rows that may fold
+    # (short wiring the PR adds) after its other rows, and a function only the compiler
+    # tier holds, whose extent is unknown, among the rows that cannot fold
     kept = [
         "DB::FunctionFactory::registerFunction",
-        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetSetting::create",
         "DB::FunctionGetMacro::executeImpl",
-        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
+        "DB::FunctionGetSettingOrDefault::isDeterministic",
+        "DB::registerStorageFoo",
         "DB::FunctionFactory::isDeterministic",
-        "DB::FunctionGetMacro::getName",
+        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetMacro::getName",
         "DB::FunctionGetMacro::getReturnTypeImpl",
-        "DB::FunctionGetSettingOrDefault::isDeterministic",
         "DB::create",
-        "DB::registerStorageFoo",
+        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
+        "DB::FunctionGetMacro::getName",
     ]
     assert [r["qualified_name"] for r in sym["rows"]] == kept
     assert not any("via" in r for r in sym["rows"])
@@ -2074,21 +2091,21 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     # the callers are read once, in both tiers, for the factories and constructors with
     # outside sites: the constructor's one site is in the parser's edges
     assert repo.asked == [["s-ctor", "s-ctor-ts"]]
-    # the fan-out runs over the first six names of every touched row, the folded ones
-    # too (the constructor), and names the rest: the two `getName` overloads are one name
+    # the fan-out runs over the first six names of the picked rows, in the same order, and
+    # names the rest: the macro file's claim is its `executeImpl`, not the wiring it adds
     first = [
         "DB::FunctionFactory::registerFunction",
-        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetSetting::create",
-        "DB::FunctionGetMacro::FunctionGetMacro",
         "DB::FunctionGetMacro::executeImpl",
-        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
+        "DB::FunctionGetSettingOrDefault::isDeterministic",
+        "DB::registerStorageFoo",
+        "DB::FunctionFactory::isDeterministic",
     ]
     claimed = [b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"]
     assert claimed == first
     # each read names the touched row's own file
     history = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
-    files = [_FACTORY, _SETTING, _SETTING, _MACRO, _MACRO, _MACRO]
+    files = [_FACTORY, _SETTING, _MACRO, _SCIP_ONLY, _STORAGE, _FACTORY]
     assert history == [f"{p}:{n}" for p, n in zip(files, first, strict=True)]
     # a record is read per definition: the two files' registrations are two
     assert (secs["tests"]["causes"], secs["history"]["causes"]) == (
@@ -4606,8 +4623,11 @@ def test_a_one_line_definition_both_tiers_name_by_one_id_has_a_known_extent() ->
 
     rows = _prefer_scip([fn("treesitter"), fn("scip")])
     touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 12}
-    assert review_brief_build._definition_row(touched, rows) == rows[0]
-    assert review_brief_build._definition_row(touched, [fn("scip")]) is None
+    assert review_brief_build._definition_row(touched, review_brief_build._by_key(rows)) == rows[0]
+    assert (
+        review_brief_build._definition_row(touched, review_brief_build._by_key([fn("scip")]))
+        is None
+    )
 
 
 def test_a_compiler_line_outside_the_body_of_one_id_leaves_the_parser_row() -> None:
@@ -4632,7 +4652,7 @@ def test_a_compiler_line_outside_the_body_of_one_id_leaves_the_parser_row() -> N
     (kept,) = _prefer_scip([fn("treesitter", 43, 73), fn("scip", 40, 40)])
     assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)
     touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 43}
-    assert review_brief_build._definition_row(touched, [kept]) == kept
+    assert review_brief_build._definition_row(touched, review_brief_build._by_key([kept])) == kept
     # lines removed above it: the compiler's line now lies below the parser's span
     (kept,) = _prefer_scip([fn("scip", 80, 80), fn("treesitter", 43, 73)])
     assert (kept["tier"], kept["start_line"], kept["end_line"]) == ("treesitter", 43, 73)

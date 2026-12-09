@@ -355,6 +355,31 @@ blacklist is `refused` with `blacklisted`, a locked key is `refused` with `held`
 write that failed for another reason is `failed` with the error code. A later run tries a
 `failed` memory again.
 
+#### Schedule a rule
+
+The rule's owner can let it run with nobody present. In the dashboard the owner turns on
+**Run daily** in the rule's row, reads the preview that opens and confirms with
+**Schedule daily** ([Copy rules](dashboard.md#copy-rules)). From a terminal:
+
+```console
+$ loom copy-rule schedule runbooks --namespace team-support --every 1d --revision 1
+$ loom copy-rule schedule runbooks --namespace team-support --off
+```
+
+- A schedule is the owner's consent to the revision they previewed. A save that changes
+  the conditions ends it: the owner previews the changed rule and schedules that revision.
+  A paused rule keeps its schedule and makes no run until it is enabled.
+- A scheduled run only proposes, as the owner's own run does. An administrator of the
+  destination other than the owner accepts or rejects each proposal.
+- The dashboard schedules daily. `--every` and `schedule_hours` take 1 to 720 hours.
+- `memory.copy_rule.list`, `loom copy-rule list` and the rule's row in the dashboard show
+  the schedule, what the last run did (`last_run`) and when the next is due (`next_due`).
+  Every viewer of the destination reads the outcome and the counts. Why a run stopped is
+  shown to the rule's owner and to readers of the source.
+
+[Runs with nobody present](../architecture/copy-rules.md#runs-with-nobody-present)
+describes the consent, the worker and the checks each run makes.
+
 #### Decide what a rule proposed
 
 A proposal a rule wrote names the rule's owner as its writer, so the owner cannot accept
@@ -378,14 +403,21 @@ Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` i
 `copy_rule:` is refused. A copy keeps the origin until a member writes at its key:
 `memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
 stores other text. Such a copy, and a row restored from a snapshot, are the destination's
-own and carry no origin. To remove the copies one revision made, an administrator deletes
-by that origin. The call previews by default and deletes with `dry_run:=false`:
+own and carry no origin. To remove the copies one revision made, an administrator previews
+a delete by that origin and then applies the previewed rows. The command previews by
+default; with `--apply` it sends the preview and then deletes the rows the preview listed,
+each at the version it showed:
 
 ```console
-$ loom call memory.apply --namespace team-support agent=- action=delete \
-    reason="remove what revision 1 of the runbooks rule copied" \
-    target:='{"filter": {"source_trace": "copy_rule:runbooks@1"}}'
+$ loom memory apply --namespace team-support --agent - --action delete \
+    --reason "remove what revision 1 of the runbooks rule copied" \
+    --source-trace copy_rule:runbooks@1
+$ loom memory apply --namespace team-support --agent - --action delete \
+    --reason "remove what revision 1 of the runbooks rule copied" \
+    --source-trace copy_rule:runbooks@1 --apply
 ```
+
+A copy a member changed between the two calls is refused, not deleted.
 
 Removing a copy does not undo what an agent read while it was served. An erasure of the
 source namespace deletes the rule and leaves the copies: a copy is the destination's
@@ -401,8 +433,10 @@ the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). A writer previ
 from its row: the dialog shows the counts, each listed memory's outcome in words, and who
 reads a proposal before it is decided, which is everyone who can read the destination,
 with a way to see who that is. The rule's owner runs the previewed revision from the same
-dialog, and **Past runs** lists the namespace's previews and runs of the last 90 days. A
-proposal is decided in the Review queue, not on this page.
+dialog, or schedules it with the row's **Run daily** switch. Each row shows the rule's
+schedule, what its last scheduled run did and when the next is due, and **Past runs** lists
+the namespace's previews and runs of the last 90 days. A proposal is decided in the Review
+queue, not on this page.
 
 [Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
 and erasure.

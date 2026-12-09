@@ -1165,9 +1165,27 @@ def _misplaced(decision: str, answer: dict[str, Any], now: str) -> bool:
     return decision == "reject" and now == "draft" and revision != open_draft
 
 
+def _unserved(answer: dict[str, Any]) -> list[str]:
+    """The names of an answer's `operations` the server does not serve, in the order
+    answered; none for an answer without the field."""
+    return [str(op.get("name")) for op in answer.get("operations") or [] if not op.get("known")]
+
+
+def _unserved_lines(names: list[str]) -> list[str]:
+    """The sentence that names them, then one name a line; no line for none. It
+    refuses nothing: a skill may name an operation of another server version, or a
+    tool of its host."""
+    if not names:
+        return []
+    noun = "operation" if len(names) == 1 else "operations"
+    head = f"Names {len(names)} {noun} this server does not serve:"
+    return [head, *(f"  {name}" for name in names)]
+
+
 def decision_plan(decision: str, answer: dict[str, Any], sha256: str = "") -> dict[str, Any] | None:
     """What a decision would do, from a read of the skill: the revision, its hash and
-    author, and the state now and after. `state_after` is empty when the server would
+    author, the state now and after, and for a publish the operations the revision
+    names that the server does not serve. `state_after` is empty when the server would
     refuse. An archive reads the skill and is planned on the skill's state; None when
     the read found nothing to decide."""
     if not answer.get("found"):
@@ -1185,6 +1203,7 @@ def decision_plan(decision: str, answer: dict[str, Any], sha256: str = "") -> di
         "state_after": after if approved else "",
         "sha256_matches": approved,
         "changes": approved and bool(after) and after != now,
+        "unknown_operations": _unserved(answer) if decision == "publish" else [],
     }
 
 
@@ -1196,6 +1215,7 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
         f"  author          {plan['author']}",
         f"  state now       {plan['state_now']}",
         f"  state after     {plan['state_after'] or 'unchanged: the server would refuse'}",
+        *_unserved_lines(plan["unknown_operations"]),
     ]
     run = ""
     if not plan["sha256_matches"]:
@@ -1217,11 +1237,13 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
 
 def render_decided(skill: str, answer: dict[str, Any]) -> str:
     """The answer of `skill.decide` as text: the revision and the skill as the call
-    left them."""
+    left them, then the operations a published revision names that the server does not
+    serve."""
     revision, published = answer.get("revision"), answer.get("published_revision")
     what = f"{skill} revision {revision} is {answer.get('revision_state')}" if revision else skill
     serving = f"revision {published} is served" if published else "no revision is served"
-    return _shown(f"{what}; the skill is {answer.get('state')}: {serving}")
+    result = f"{what}; the skill is {answer.get('state')}: {serving}"
+    return "\n".join(_shown(line) for line in (result, *_unserved_lines(_unserved(answer))))
 
 
 def _decide(args: argparse.Namespace, server: str | None) -> int:

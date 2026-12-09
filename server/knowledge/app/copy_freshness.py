@@ -27,7 +27,7 @@ import logging
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import ch_params
@@ -71,6 +71,32 @@ def bound_seconds() -> int:
     return min(
         int(settings.knowledge_source_worker_copy_withhold_seconds),
         int(settings.knowledge_source_worker_copy_max_age_seconds),
+    )
+
+
+@dataclass(frozen=True)
+class CopyTimes:
+    """When a source's copies stop being served and when they are deleted, each unless
+    its worker verifies the connection first."""
+
+    withheld_at: datetime
+    delete_at: datetime
+
+    def withheld(self, now: datetime) -> bool:
+        """Whether the copies are withheld at `now` with their deletion still ahead:
+        past `withheld_at`, as a read leaves them out, and at most at `delete_at`."""
+        return self.withheld_at < now <= self.delete_at
+
+
+def times(stamp: datetime) -> CopyTimes:
+    """The two times of a source whose connection was last verified at `stamp`
+    (`schedule.verified_stamp`): the stamp plus `bound_seconds()`, and the stamp plus
+    the copy age bound. Both settings are read on every call. A withhold bound at or
+    above the copy age bound gives two equal times, which no moment lies between."""
+    return CopyTimes(
+        withheld_at=stamp + timedelta(seconds=bound_seconds()),
+        delete_at=stamp
+        + timedelta(seconds=int(settings.knowledge_source_worker_copy_max_age_seconds)),
     )
 
 

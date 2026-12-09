@@ -16,6 +16,14 @@ from server.core.errors import PreconditionFailedError
 ROW_CHANGED = "the row changed during the call"
 # The refusal as a row's `detail` shows it (`errors.caller_text` of the 409).
 ROW_CHANGED_DETAIL = f"{PreconditionFailedError.code}: {ROW_CHANGED}"
+# A row of memory.apply's `target.rows` whose head carries another version than the
+# one the caller named.
+ROW_CHANGED_SINCE_PREVIEW_DETAIL = (
+    f"{PreconditionFailedError.code}: the row changed since the preview"
+)
+# A row of `target.rows` whose key holds no live head under the call's identity: one
+# text for a key never written, erased, tombstoned or held by another identity.
+NO_LIVE_HEAD_DETAIL = "NOT_FOUND: no live memory of this key under this identity"
 
 
 def assert_head_at(head: Any, version: int) -> None:

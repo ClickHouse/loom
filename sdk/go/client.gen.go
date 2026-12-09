@@ -53,6 +53,9 @@ type ApplyProtected = wire.ApplyProtected
 // ApplyRow is a model used by Loom operations.
 type ApplyRow = wire.ApplyRow
 
+// ApplyRowRef is a model used by Loom operations.
+type ApplyRowRef = wire.ApplyRowRef
+
 // ApplySearch is a model used by Loom operations.
 type ApplySearch = wire.ApplySearch
 
@@ -11066,7 +11069,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.aggregate":                   {idempotent: true, readOnly: true},
 	"memory.amend":                       {idempotent: false, readOnly: false},
 	"memory.append_batch":                {idempotent: true, readOnly: false},
-	"memory.apply":                       {idempotent: false, readOnly: false},
+	"memory.apply":                       {idempotent: true, readOnly: false},
 	"memory.ask":                         {idempotent: true, readOnly: true},
 	"memory.assign_category":             {idempotent: true, readOnly: false},
 	"memory.auto_retirements":            {idempotent: true, readOnly: true},
