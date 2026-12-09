@@ -393,7 +393,7 @@ def _paths_section(
     for r in rows:
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
-    causes = ["diff_unread"] if inp.changed_paths and not inp.diff else []
+    causes = ["diff_unread"] if inp.diff_unread else []
     cut = _cut_paths(diff)
     if any(r["class"] == PATH_CLASS_SRC and r["path"] in cut for r in rows):
         causes.append("diff_cut")
@@ -1481,10 +1481,11 @@ async def build_for_merge(
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
                 parent = ""
-        diff = ""
+        diff, diff_read = "", False
         if parent and git_dir:
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
+                diff_read = True
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
                 logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
                 if changed_paths:
@@ -1503,6 +1504,8 @@ async def build_for_merge(
             await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
         )
         drift_failed = drift_failed or since_failed
+        # a diff read empty (a merge whose changes were on its branch already) was read
+        diff_unread = bool(changed_paths) and not diff_read
         inp = BriefInputs(
             org=org,
             ns=ns,
@@ -1511,6 +1514,7 @@ async def build_for_merge(
             title=title,
             changed_paths=list(changed_paths or []),
             diff=diff,
+            diff_unread=diff_unread,
             parent_sha=parent,
             indexed_commit=head,
             path_prefixes=path_prefixes,
@@ -1525,23 +1529,19 @@ async def build_for_merge(
         payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
-        # A PR that changed files but whose diff could not be read (no mirror here
-        # yet, or a failed git call) gets a brief without its
-        # blame and diff sections: serve it, but leave the store to a process that
-        # reads the diff, or every later read would serve the degraded copy.
+        # A stored brief is served as it is: a read that raised would never be retried, and
+        # the stored copy would be served later without its `degraded`. A PR that changed
+        # files but whose diff could not be read (no mirror here yet, or a failed git call)
+        # gets a brief without its blame and diff sections, left to a process that reads it.
         failed = failed_reads(payload.get("sections") or {})
         fell_back = not degradations.keepable()
         tracker_failed = (provenance or {}).get("tracker") == FAILED
-        if store and changed_paths and not diff:
-            logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
-            payload["stored"] = False
-        elif store and (failed or fell_back or tracker_failed):
-            # A stored brief is served as it is: a read that raised would never be retried,
-            # and the stored copy would be served later without its `degraded`
+        if store and (diff_unread or failed or fell_back or tracker_failed):
             logger.info(
-                "review_brief: PR %s served unstored (failed reads %s, a read fell back %s,"
-                " tracker failed %s)",
+                "review_brief: PR %s served unstored (diff unread %s, failed reads %s, a read"
+                " fell back %s, tracker failed %s)",
                 pr_number,
+                diff_unread,
                 failed,
                 fell_back,
                 tracker_failed,
@@ -1792,10 +1792,12 @@ async def build_for_open(
             diff = ""  # no mirror here to read it from
             if changed_paths:
                 _no_mirror("git_diff", "diff_unread", gap)
+        diff_read = bool(diff)  # a post-image sent without a diff has none to read
         if diff is None:
             diff = ""
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
+                diff_read = True
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
                 logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
                 if changed_paths:
@@ -1807,6 +1809,8 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
+        # a diff read empty (a head whose changes are on the base already) was read
+        diff_unread = bool(changed_paths) and not diff_read
         inp = BriefInputs(
             org=org,
             ns=ns,
@@ -1815,6 +1819,7 @@ async def build_for_open(
             title=title,
             changed_paths=list(changed_paths or []),
             diff=diff,
+            diff_unread=diff_unread,
             parent_sha=base_sha,
             indexed_commit=head,
             path_prefixes=path_prefixes,
@@ -1831,7 +1836,6 @@ async def build_for_open(
         # Served, not stored, when it is partial: a stored partial brief would be served
         # instead of the one a later request completes
         failed = failed_reads(payload.get("sections") or {})
-        diff_unread = bool(changed_paths) and not diff
         # an overlay that was off, left a changed file unreached or parsed another head; a
         # file over the size cap, or a parse that failed or ran past its limits, comes out
         # the same way again, so its brief is stored

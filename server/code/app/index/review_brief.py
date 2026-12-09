@@ -1275,6 +1275,9 @@ class BriefInputs:
     title: str
     changed_paths: list[str]
     diff: str
+    # The PR changed files and the builder has no diff it read for them; an empty `diff`
+    # that git answered is a diff read
+    diff_unread: bool = False
     parent_sha: str = ""
     indexed_commit: str = ""
     path_prefixes: tuple[str, ...] = ()

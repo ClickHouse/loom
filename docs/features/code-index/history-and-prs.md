@@ -352,8 +352,9 @@ is left unparsed and counted in `overlay_note`, and the brief stays `unsettled` 
 (a file in a language the call graph is not built for, a test, or one the PR only deletes
 lines from), adds no note, and its functions and the call sites it adds are not in the
 overlay. `pr_files` takes a file over the cap within the request body's
-`LOOM_MAX_REQUEST_BYTES`. A build that replaces an out-of-date brief is tried again
-unless it found nothing and noted nothing, as described below.
+`LOOM_MAX_REQUEST_BYTES`. A brief whose diff git read empty, as for a merge whose changes
+were on its branch already, is stored. A build that replaces an out-of-date brief is
+tried again unless it found nothing and noted nothing, as described below.
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
 in the payload), unless only some stored briefs need it and a marker rebuilds those on read,

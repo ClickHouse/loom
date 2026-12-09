@@ -334,10 +334,9 @@ _HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 _Hold = tuple[str, list[str]]
 # Rows this server process is building, or whose last build here may store later
 # (unstored, raised, noted a failed read, placement pending): while held, a read serves the
-# stored brief with the (cause, notes) kept here, and builds nothing. A running or
-# placement-pending hold lasts as long as `code.impact` keeps a stage read; a failed build's
-# lasts `PROBE_ERROR_TTL_S`, as long as a probe keeps a refusal that a sooner build would
-# read back. A row dropped from a full cache is built again early.
+# stored brief with the (cause, notes) kept here, and builds nothing. A running hold ends
+# with its build; the default TTL only bounds a build that never returns. A row dropped
+# from a full cache is built again early.
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
     STAGE_READ_TTL_S, maxsize=4096
 )
@@ -368,13 +367,12 @@ async def _rebuild(
     # ends with the build, or is replaced by the one the build returns
     _HELD_REBUILDS.put(held_key, (REBUILD_RUNNING, []))
     try:
-        served, hold = await _rebuild_under_hold(
+        served, hold, ttl_s = await _rebuild_under_hold(
             repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
         )
     finally:
         _HELD_REBUILDS.pop(held_key)
     if hold is not None:
-        ttl_s = STAGE_READ_TTL_S if hold[0] == PLACEMENT_PENDING else PROBE_ERROR_TTL_S
         _HELD_REBUILDS.put(held_key, hold, ttl_s=ttl_s)
     return served
 
@@ -388,20 +386,20 @@ async def _rebuild_under_hold(
     *,
     pr_number: int,
     is_open: bool,
-) -> tuple[_Served, _Hold | None]:
-    """`_rebuild` once it holds the row: the brief served, and the cause and notes to hold
-    the row with after, or None to drop the hold."""
+) -> tuple[_Served, _Hold | None, float]:
+    """`_rebuild` once it holds the row: the brief served, the cause and notes to hold the
+    row with after (None drops the hold), and for how many seconds."""
     from server.code.domain.index.repos import repo_for_namespace
 
     git_dir = await present_dir(repo_for_namespace(org, ns))
     if not git_dir:
-        return _stale_served(stale, "no mirror on this host"), None
+        return _stale_served(stale, "no mirror on this host"), None, 0.0
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
-        return _stale_served(stale, gap), None
+        return _stale_served(stale, gap), None, 0.0
     # no build while placement is pending on the PR's files
     if await placement_held(repo, org, ns, _brief_paths(stale)):
-        return _stale_served(stale, PLACEMENT_PENDING), None
+        return _stale_served(stale, PLACEMENT_PENDING), None, 0.0
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
             built = await _build_at(
@@ -423,15 +421,19 @@ async def _rebuild_under_hold(
         notes = degradations.current()
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
-        return _Served(fresh, built.source), None
+        return _Served(fresh, built.source), None, 0.0
     if not found_nothing:  # a later build may store it: held, unmarked
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
+            # held as long as `code.impact` keeps the stage read that held the placement
             hold: _Hold = (PLACEMENT_PENDING, [])
+            ttl_s = STAGE_READ_TTL_S
         else:
+            # held as long as a probe keeps a refusal that a sooner build would read back
             hold = (REBUILD_FAILED, notes or [BRIEF_UNSTORED])
-        return _stale_served(stale, *hold), hold
-    return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
+            ttl_s = PROBE_ERROR_TTL_S
+        return _stale_served(stale, *hold), hold, ttl_s
+    return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None, 0.0
 
 
 async def _mark_found_nothing(
@@ -689,8 +691,7 @@ async def _build_open(
     else:
         branch = f"refs/heads/{cfg.git_branch}"
         base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
-        # no mirror, a failed git call or unrelated histories: noted, so a rebuild is held,
-        # not marked
+        # a failed git call or unrelated histories: noted, so a rebuild is held, not marked
         if not base:
             degradations.partial("git_mirror", "brief_missing", po.NO_MERGE_BASE)
             return _Served(None, "missing", po.NO_MERGE_BASE)

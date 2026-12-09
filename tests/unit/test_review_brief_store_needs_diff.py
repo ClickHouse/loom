@@ -33,16 +33,23 @@ def _build(
     git_ok: bool,
     changed: list[str],
     sections: dict[str, Any] | None = None,
+    diff: str = "diff --git a/x b/x\n",
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
-    """The repo it stored into, the payload served and the request's notes."""
+    """The repo it stored into, the payload served (with the `diff_unread` the build was
+    given) and the request's notes."""
 
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
             raise gitrepo.GitError("fatal: not a git repository")
-        return "parent\n" if args[0] == "rev-parse" else "diff --git a/x b/x\n"
+        return "parent\n" if args[0] == "rev-parse" else diff
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
-        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": sections or {}}
+        return {
+            "pr_number": inp.pr_number,
+            "merge_sha": inp.merge_sha,
+            "sections": sections or {},
+            "diff_unread": inp.diff_unread,
+        }
 
     async def author(*a: Any) -> str:
         return ""
@@ -78,7 +85,7 @@ def _build(
 def test_a_brief_without_its_diff_is_served_unstored(monkeypatch: pytest.MonkeyPatch) -> None:
     """It says so: `stored: false`, and `degraded` names the unread diff and drift."""
     repo, payload, notes = _build(monkeypatch, git_ok=False, changed=["src/a.cpp"])
-    assert repo.inserted == [] and payload["stored"] is False
+    assert repo.inserted == [] and payload["stored"] is False and payload["diff_unread"]
     # the drift read, which git fails too, is named beside the diff
     assert notes == ["git_mirror: diff_unread (GitError)", "git_mirror: drift_unread (GitError)"]
 
@@ -87,6 +94,14 @@ def test_a_brief_with_its_diff_is_stored(monkeypatch: pytest.MonkeyPatch) -> Non
     repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"])
     [(table, _)] = repo.inserted
     assert table == "code_review_briefs" and "stored" not in payload and notes == []
+
+
+def test_a_brief_whose_diff_git_read_empty_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A merge whose changes were on its branch already: the empty diff git answered was
+    read, so the brief names no unread diff and a later read does not build it again."""
+    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="")
+    assert len(repo.inserted) == 1 and "stored" not in payload and notes == []
+    assert payload["diff_unread"] is False
 
 
 def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
