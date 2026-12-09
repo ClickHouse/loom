@@ -14,6 +14,7 @@ from server.memory.app.ask.prompts import (
     _CHAIN_NOTE,
     _COUNT_SYSTEM,
     _COUNT_SYSTEM_RULES,
+    _DEFINITIONS_NOTE,
     _INFERENCE_NOTE,
     _KNOWLEDGE_NOTE,
     _OPTIONS_SYSTEM,
@@ -57,6 +58,7 @@ from server.memory.app.ask.state import (
     _SYNTH_CALLS,
 )
 from server.memory.domain import ask_attribution as _attr
+from server.memory.domain.ask_definitions import holds_definitions_of_one_name
 
 logger = logging.getLogger(__name__)
 
@@ -171,10 +173,13 @@ def _context_notes(
     # The code plane's PR record outranks a memory's state claim.
     if _has_pr_record(memories):
         _notes.append(f" {_PR_RECORD_NOTE}")
-    # The later-dated position is the current one.
+    # The later-dated position is the current one, except between definitions of one
+    # name, where no date decides.
     from server.settings import settings as _sup_settings
 
-    if int(_sup_settings.memory_ask_identifier_inject_recent) > 0 and is_latest_word_question(
+    if holds_definitions_of_one_name(memories):
+        _notes.append(f" {_DEFINITIONS_NOTE}")
+    elif int(_sup_settings.memory_ask_identifier_inject_recent) > 0 and is_latest_word_question(
         question
     ):
         _notes.append(f" {_SUPERSESSION_NOTE}")

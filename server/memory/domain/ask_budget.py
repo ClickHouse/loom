@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.memory.domain.ask_definitions import claim_chars
+
 # Measured chars-per-token rates (Markdown 4.23; Python 4.20; JSON 4.75).
 CHARS_PER_TOKEN_PROSE = 4.2
 # The synthesizer's excerpt cap (server.memory.app.ask.rendering._EXCERPT_CHAR_LIMIT).
@@ -35,6 +37,8 @@ def estimate_memory_tokens(m: Any) -> int:
     excerpt = str(getattr(m, "content_excerpt", "") or "")[:_EXCERPT_CHARS]
     key = str(getattr(m, "memory_key", "") or "")
     chars = len(excerpt) + len(key) + _LINE_OVERHEAD_CHARS
+    # The other definitions of its names are printed under a definition, a line each.
+    chars += sum(_LINE_OVERHEAD_CHARS + n for n in claim_chars(m))
     return max(1, int(round(chars / CHARS_PER_TOKEN_PROSE)))
 
 

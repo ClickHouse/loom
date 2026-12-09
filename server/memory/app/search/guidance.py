@@ -14,7 +14,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
-from server.memory.app.search.dispute_mark import apply_marks, read_marks
+from server.memory.app.search.dispute_mark import Mark, apply_marks, read_marks
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain.code_change import UNLINKED, worst
@@ -212,6 +212,11 @@ async def _evidence_states(
         return {}
 
 
+async def _no_marks() -> dict[int, Mark]:
+    """The marks of a search whose caller marks its hits itself: none."""
+    return {}
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -282,7 +287,11 @@ async def attach_search_guidance(
     # The version of the head that holds the body each hit served: what a definition's
     # dispute mark compares with the claim it read.
     served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
-    marking = read_marks(input, hits, served_versions, timeout_s=timeout_s)
+    marking = (
+        read_marks(input, hits, served_versions, timeout_s=timeout_s)
+        if input._dispute_mark
+        else _no_marks()
+    )
     if usable:
         eligible = list(usable.values())
         code_states, source_states, marks = await asyncio.gather(
