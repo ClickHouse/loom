@@ -50,12 +50,26 @@ def test_only_a_document_names_the_doc_id_it_was_read_as() -> None:
         check_target("incorrect", "memory", "deploy_config", "doc-1")
 
 
+RESULT = "schema_check:5f0c8b52-7d4e-4c55-9a51-0d1c2b3a4f5e"
+
+
 def test_evidence_keeps_order_and_drops_repeats() -> None:
-    refs = ["gap:g1", "run:r-9", "gap:g1", "reflection:x.1"]
-    assert check_evidence(refs) == ["gap:g1", "run:r-9", "reflection:x.1"]
+    refs = ["gap:g1", RESULT, "run:r-9", "gap:g1", "reflection:x.1", RESULT]
+    assert check_evidence(refs) == ["gap:g1", RESULT, "run:r-9", "reflection:x.1"]
 
 
-@pytest.mark.parametrize("ref", ["memory:k", "gap:", "run", "gap:has space", "run:" + "x" * 129])
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "memory:k",
+        "gap:",
+        "run",
+        "gap:has space",
+        "run:" + "x" * 129,
+        # A result id is a UUID as the API serves it: no other id is a result's.
+        "schema_check:r1",
+    ],
+)
 def test_evidence_refuses_an_unknown_or_malformed_reference(ref: str) -> None:
     with pytest.raises(ReportRefused, match="evidence reference"):
         check_evidence([ref])
