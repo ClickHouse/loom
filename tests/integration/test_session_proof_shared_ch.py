@@ -537,8 +537,9 @@ async def _latch_set(client: CHClient, relay: _Relay) -> dict[str, Any]:
 
 async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     calls: list[_Call] = []
-    # The fault lasts a window and a deadline: calls that arrive a window after it
-    # began, and end their wait inside it, cannot take a kept absence.
+    # The fault lasts a window, a deadline and two seconds of arrivals whose whole wait
+    # falls inside it: calls that arrive a window after it began, and end their wait
+    # inside it, cannot take a kept absence.
     held = mirror_latch.KEPT_SECONDS + DEADLINE + 2
     load = asyncio.create_task(_calls(client, 10, 3 + held + 2 * DEADLINE + 4, calls))
     await asyncio.sleep(3)
@@ -610,7 +611,7 @@ async def _statements(client: CHClient, relay: _Relay) -> dict[str, Any]:
     await mirror_latch.ensure(ch=client)
     marks.append(await now())
     # Forget the kept absence: this call runs a proof of its own.
-    client.kept_proofs.clear()
+    client.kept_answers.clear()
     assert await mirror_latch.enabled(ch=client)
     marks.append(await now())
     await client.execute("SYSTEM FLUSH LOGS query_log")

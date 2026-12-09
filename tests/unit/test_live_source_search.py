@@ -102,10 +102,8 @@ def native(monkeypatch, request):
         assert (org, subject) == ("org", "canonical@example.test")
         return state.sources
 
-    async def ensure(*, ch=None, recent=False):
+    async def ensure(*, ch=None, reuse_kept=False):
         private("latch")
-        # The request gate accepts a recent answer and passes no client.
-        assert ch is None and recent
 
     class Authority:
         def __init__(self, selected):

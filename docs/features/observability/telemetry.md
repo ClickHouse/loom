@@ -449,14 +449,14 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, takes the answer its process's last decided `enabled` proof kept when the
-latest request that proof was started for arrived less than 5 seconds earlier. Otherwise
-it waits for a proof of its own, which requests that wait at the same time share ([the
-session rule](../../architecture/document-sources.md#the-session-rule)). With
+declaration, takes its process's kept `enabled` answer when the proof that decided it was
+started for a request less than 5 seconds earlier ([the session
+rule](../../architecture/document-sources.md#the-session-rule)); otherwise it waits for a
+proof, which requests that wait at the same time share. With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
-records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
-the requests to such an op, declared or not, the answer its last decided `ensure` kept
-serves on the same 5-second terms; otherwise the request runs `ensure`.
+records nothing. A process with it on runs `ensure` at startup and on its heartbeat. A
+request to such an op, declared or not, takes the kept `ensure` answer on the same terms;
+otherwise it runs `ensure`.
 
 | Metric                                  | Type      | Meaning                                                                                                              |
 | --------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |

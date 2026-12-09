@@ -21,7 +21,6 @@ from server.knowledge.store import mirror_latch
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from tests.unit.clock_fake import ManualClock
-from tests.unit.mirror_latch_fake import HeldHeads
 
 
 @pytest.fixture
@@ -309,7 +308,7 @@ async def test_a_refused_proof_is_never_kept(kept_clock, mirror_latch_world):
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         # The proof that distrusted the engines, and the one more the request was due.
-        assert world.calls == ["head", "head"] and not world.kept_proofs
+        assert world.calls == ["head", "head"] and not world.kept_answers
         world.fault = ""
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["barrier"] == 1
@@ -327,12 +326,21 @@ async def test_a_stalled_proof_delays_only_the_requests_it_was_started_for(
     when the stalled proof's answer, decided last, replaces the answer of a proof whose
     requests arrived later."""
     world = mirror_latch_world
-    heads = HeldHeads(monkeypatch, world, 1)
+    query_one, holding, released = world.query_one, asyncio.Event(), asyncio.Event()
+
+    async def held_head(sql, params=None):
+        # The first proof stops at its head read.
+        if sql == mirror_latch._HEAD and not holding.is_set():
+            holding.set()
+            await released.wait()
+        return await query_one(sql, params)
+
+    monkeypatch.setattr(world, "query_one", held_head)
     with request_declaration({"headers": []}):
         first = asyncio.create_task(
             gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         )
-        await heads.began(1)
+        await holding.wait()
         kept_clock.advance(0.5)
         # Nothing is decided yet: this request runs a proof of its own.
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
@@ -341,9 +349,9 @@ async def test_a_stalled_proof_delays_only_the_requests_it_was_started_for(
         # The answer that proof decided is kept.
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["head"] == 1
-        heads.releases[0].set()
+        released.set()
         await first
-    assert world.kept_proofs == {"enabled": (1000.5, "absent")}
+    assert world.kept_answers == {"enabled": (1000.5, "absent")}
     assert world.counts["head"] == 2 and not world.leases
 
 

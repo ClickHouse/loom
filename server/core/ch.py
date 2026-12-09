@@ -1057,7 +1057,7 @@ class CHClient:
     proof_tasks: set[asyncio.Task[None]]
     # For each kind of proof, the arrival its window counts from and the decided answer
     # kept for later requests (`mirror_latch`'s window).
-    kept_proofs: dict[str, tuple[float, str]]
+    kept_answers: dict[str, tuple[float, str]]
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -1086,7 +1086,7 @@ class CHClient:
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
         d.setdefault("proof_tasks", set())
-        d.setdefault("kept_proofs", {})
+        d.setdefault("kept_answers", {})
         # Transports the last proofs returned, at most `PROOF_SLOTS`: a full gate of
         # proofs builds no driver.
         d.setdefault("_coordination_idle", [])
@@ -1200,9 +1200,9 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
-        # A later connect() may reach another server or database; _reconnect keeps the kept
-        # answers.
-        self.kept_proofs.clear()
+        # A later connect() may reach another server or database. _reconnect does not
+        # clear the kept answers: it reconnects to the same server.
+        self.kept_answers.clear()
         proofs = list(self.proof_tasks)
         for proof in proofs:
             proof.cancel()

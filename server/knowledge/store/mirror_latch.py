@@ -10,7 +10,7 @@ started for, the heartbeat's `ensure` included. A proof whose latest request arr
 later does not replace it. A request takes the kept answer of its kind at once when it
 arrived less than `KEPT_SECONDS` after that request, and otherwise waits for a proof as
 above. An `ensure` proof answers only set, so `ensure` never takes an absence, and it
-writes unless the caller accepts a recent answer with `recent=True`, as the request gate
+writes unless the caller accepts a kept `set` with `reuse_kept=True`, as the request gate
 does. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
@@ -181,15 +181,20 @@ def _record_failed(error: Exception) -> None:
             )
 
 
+def _meter() -> Any:
+    """The `loom.knowledge` meter, imported on first use."""
+    from opentelemetry import metrics
+
+    return metrics.get_meter("loom.knowledge")
+
+
 def _count_kept(proof: str, outcome: str) -> None:
     """One `loom.knowledge.session_proof.kept` count for a request that took the kept
     answer, by that answer. Never raises."""
     global _KEPT_ANSWERS
     try:
         if _KEPT_ANSWERS is None:
-            from opentelemetry import metrics as _metrics
-
-            _KEPT_ANSWERS = _metrics.get_meter("loom.knowledge").create_counter(
+            _KEPT_ANSWERS = _meter().create_counter(
                 name="loom.knowledge.session_proof.kept",
                 description="Requests that took the kept session-protection answer, by "
                 "outcome (absent|set) and proof (enabled|ensure)",
@@ -208,9 +213,7 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
     try:
         progress.enter(progress.stage, progress.timed)
         if _PROOF_MEMBERS is None:
-            from opentelemetry import metrics as _metrics
-
-            _PROOF_MEMBERS = _metrics.get_meter("loom.knowledge").create_histogram(
+            _PROOF_MEMBERS = _meter().create_histogram(
                 name="loom.knowledge.session_proof.members",
                 description="Requests one session-protection proof was started for that "
                 "still waited when it decided, by outcome "
@@ -223,9 +226,7 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
                 explicit_bucket_boundaries_advisory=_PROOF_MEMBERS_BOUNDS,
             )
         if _PROOF_SECONDS is None:
-            from opentelemetry import metrics as _metrics
-
-            _PROOF_SECONDS = _metrics.get_meter("loom.knowledge").create_histogram(
+            _PROOF_SECONDS = _meter().create_histogram(
                 name="loom.knowledge.session_proof.duration",
                 description="Time one session-protection proof spent in each stage "
                 "(gate_wait|channel_open|statements), by outcome "
@@ -335,17 +336,17 @@ class _Group:
 async def enabled(*, ch: CHClient | None = None) -> bool:
     """Whether the latch is set, from the kept answer inside its window or from a proof
     that starts after this call (module docstring)."""
-    return await _member(ch or get_client(), "enabled", recent=True) == "set"
+    return await _member(ch or get_client(), "enabled", reuse_kept=True) == "set"
 
 
-async def ensure(*, ch: CHClient | None = None, recent: bool = False) -> None:
+async def ensure(*, ch: CHClient | None = None, reuse_kept: bool = False) -> None:
     """Set the real positive state; a racing identical insert is confirmed afresh. With
-    `recent`, a kept `set` inside its window answers instead of a write."""
-    await _member(ch or get_client(), "ensure", recent=recent)
+    `reuse_kept`, a kept `set` inside its window answers instead of a write."""
+    await _member(ch or get_client(), "ensure", reuse_kept=reuse_kept)
 
 
-async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
-    """One request's answer, `absent` or `set`: with `recent`, the kept answer while the
+async def _member(ch: CHClient, proof: str, *, reuse_kept: bool) -> str:
+    """One request's answer, `absent` or `set`: with `reuse_kept`, the kept answer while the
     request is inside its window, otherwise a proof that started after the request
     arrived. A proof that reached no decision, or distrusted what it read, is followed by
     one more for a request with time left; a set latch is final."""
@@ -355,8 +356,8 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
     arrived = monotonic()
-    kept = ch.kept_proofs.get(proof)
-    if recent and kept is not None and arrived - kept[0] < KEPT_SECONDS:
+    kept = ch.kept_answers.get(proof)
+    if reuse_kept and kept is not None and arrived - kept[0] < KEPT_SECONDS:
         _count_kept(proof, kept[1])
         return kept[1]
     # A proof logs its own refusal without a request id, and none when its task is lost:
@@ -459,9 +460,9 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 def _keep(ch: CHClient, proof: str, arrival: float, outcome: str) -> None:
     """Keeps a decided answer for the window from `arrival`. A proof that began earlier
     can decide later: it does not replace an answer kept for later requests."""
-    kept = ch.kept_proofs.get(proof)
+    kept = ch.kept_answers.get(proof)
     if kept is None or kept[0] < arrival:
-        ch.kept_proofs[proof] = (arrival, outcome)
+        ch.kept_answers[proof] = (arrival, outcome)
 
 
 def _starting(

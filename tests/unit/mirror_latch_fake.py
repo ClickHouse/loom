@@ -31,7 +31,7 @@ class KeeperWorld:
         # What the real client keeps for the proofs its requests share, and its gate.
         self.proof_waiting = {}
         self.proof_tasks = set()
-        self.kept_proofs = {}
+        self.kept_answers = {}
         self.slots = asyncio.Semaphore(slots)
         self.running = self.peak = 0
 
@@ -199,29 +199,3 @@ def one_proof_a_request(monkeypatch):
         return outcome
 
     monkeypatch.setattr(mirror_latch, "_answer", answer)
-
-
-class HeldHeads:
-    """Holds the first `limit` head reads of `world`, each until its own event in
-    `releases` is set."""
-
-    def __init__(self, monkeypatch, world, limit):
-        self.releases = []
-        self.changed = asyncio.Condition()
-        query_one = world.query_one
-
-        async def held_head(sql, params=None):
-            if sql == mirror_latch._HEAD and len(self.releases) < limit:
-                release = asyncio.Event()
-                async with self.changed:
-                    self.releases.append(release)
-                    self.changed.notify_all()
-                await release.wait()
-            return await query_one(sql, params)
-
-        monkeypatch.setattr(world, "query_one", held_head)
-
-    async def began(self, count):
-        """Returns once `count` head reads are held."""
-        async with self.changed:
-            await self.changed.wait_for(lambda: len(self.releases) == count)
