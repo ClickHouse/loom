@@ -203,13 +203,15 @@ async def change(
                 ),
                 current=previous,
             )
-    checked = _judged(name, value, clear, snapshot)
+    _judged(name, value, clear, snapshot)
     rows = dict(snapshot.get(KIND, {}))
     if clear:
         await ro.clear(KIND, (name,), ch=ch)
         del rows[(name,)]
     else:
-        rows[(name,)] = to_json(Settings, name, checked)
+        # Stored as written: what a validator derives from it (a Vertex model's route) holds
+        # only beside the others, so each process derives it at its own adopt.
+        rows[(name,)] = to_json(Settings, name, check_field(name, value))
         await ro.put(KIND, (name,), rows[(name,)], ch=ch)
     # Applied here as every process adopts it, with the fields a validator settles from it.
     adopt({KIND: rows})

@@ -249,6 +249,22 @@ async def test_a_live_provider_applies_the_model_its_validator_settles_on(
     assert so._applied == {} and so._started_with == {} and stored == {}
 
 
+async def test_a_live_model_is_stored_as_written_and_routed_only_while_vertex_serves(
+    stored: dict, vertex: None
+) -> None:
+    """The override holds what the operator wrote: the routed name is the provider's, so a
+    model set under Vertex and kept after the provider's reset is the bare id again."""
+    await so.change("assistant_provider", "vertex")
+    await so.change("assistant_model", "gemini-3.5-flash-lite")
+    assert stored[("assistant_model",)] == "gemini-3.5-flash-lite"
+    assert settings.assistant_model == "vertex:gemini-3.5-flash-lite"
+    await so.change("assistant_provider", clear=True)
+    assert (settings.assistant_provider, settings.assistant_model) == (
+        "",
+        "gemini-3.5-flash-lite",
+    )
+
+
 def test_adopt_applies_the_model_a_stored_provider_settles_on(vertex: None) -> None:
     for _ in range(2):  # a second adopt finds the routed name in force and keeps it
         so.adopt({so.KIND: {("assistant_provider",): "vertex"}})
