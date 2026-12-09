@@ -91,6 +91,7 @@ memory tag to the same line). The sentences are the Claude Code plugin's.
 | Indexed, not readable: the namespace is open to join                             | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal is not a reader of it (the namespace is open to join).` |
 | Indexed, not readable: a maintainer approves each reader                         | the same sentence, with `(a maintainer approves readers).`                                                                                      |
 | Indexed, not readable: the member's request is waiting                           | the same sentence, with `(a request to join is pending).`                                                                                       |
+| Indexed, closed: an org admin with no grant or request there                     | the same sentence, with `(the namespace is closed: an admin grants readers).`                                                                   |
 | Indexed, restricted: the member holds a grant, the token names no such namespace | `# Loom code index: <repo> is indexed here as <namespace>, and this session's token does not name that namespace.`                              |
 
 - A session whose MCP connection already carries the checkout's namespace prints no line

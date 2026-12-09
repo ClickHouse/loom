@@ -467,6 +467,12 @@ test("pointers: an index the caller may not read warns with the server's reason,
       /is not a reader of it \(a request to join is pending\)/,
     ],
     [
+      // `code.repos` lists a closed repository to a flat admin, who may adopt it.
+      { unreadable_reason: "not_member", join_policy: "closed", my_status: "none" },
+      "not_member",
+      /is not a reader of it \(the namespace is closed: an admin grants readers\): prompts here get no code pointers/,
+    ],
+    [
       { unreadable_reason: "token_scope" },
       "token_scope",
       /^x\/y is indexed here as code-x, and this session's token does not name that namespace: /,

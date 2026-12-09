@@ -1257,8 +1257,8 @@ test("the code line says why the index is not read, as the server answered it", 
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "none" }),
     `${held}and this session's principal is not a reader of it (a maintainer approves readers).\n\n`,
   );
-  // A closed one takes no request: only an admin's grant adds a reader (a flat admin is
-  // listed it, to adopt it).
+  // A closed one takes no request: only an admin's grant adds a reader (`code.repos` lists
+  // it to a flat admin, who may adopt it).
   assert.equal(
     line({ ...row, reason: "not_member", joinPolicy: "closed", standing: "none" }),
     `${held}and this session's principal is not a reader of it (the namespace is closed: an admin grants readers).\n\n`,
@@ -1278,8 +1278,8 @@ test("the code line says why the index is not read, as the server answered it", 
   assert.equal(line({ reason: "not_member" }), none);
   assert.equal(notIndexedLine(remotes), none);
   for (const reason of ["not_member", "token_scope", "closed", ""]) {
-    for (const joinPolicy of ["open", "closed"]) {
-      assert.doesNotMatch(line({ ...row, reason, joinPolicy }), ASKS, reason);
+    for (const joinPolicy of ["open", "approval", "closed"]) {
+      assert.doesNotMatch(line({ ...row, reason, joinPolicy }), ASKS, `${reason}/${joinPolicy}`);
     }
   }
 });
