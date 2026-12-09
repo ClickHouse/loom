@@ -261,6 +261,8 @@ OpName = Literal[
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_set",
+    "knowledge.vector_search_status",
     "learnings.list",
     "learnings.quality",
     "learnings.review",
@@ -714,6 +716,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_set",
+    "knowledge.vector_search_status",
     "learnings.list",
     "learnings.quality",
     "learnings.review",
@@ -3570,6 +3574,30 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         False,
+    ),
+    "knowledge.vector_search_set": OpSpec(
+        "knowledge.vector_search_set",
+        "KnowledgeVectorSearchSetInput",
+        "KnowledgeVectorSearchSetBody",
+        "KnowledgeVectorSearchSetOutput",
+        True,
+        "admin",
+        "experimental",
+        3500,
+        True,
+        False,
+    ),
+    "knowledge.vector_search_status": OpSpec(
+        "knowledge.vector_search_status",
+        "KnowledgeVectorSearchStatusInput",
+        "KnowledgeVectorSearchStatusBody",
+        "KnowledgeVectorSearchStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
     ),
     "learnings.list": OpSpec(
         "learnings.list",
@@ -15989,6 +16017,128 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     duplicate_chunk_count: NotRequired[int]
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
+
+
+class KnowledgeVectorSearchSetInput(TypedDict, total=False):
+    "Set a namespace's document vector search method. Setting the method the"
+
+    org: Required[str]
+    namespace: Required[str]
+    method: Required[Literal["brute_force", "hnsw"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeVectorSearchSetBody(TypedDict, total=False):
+    "Set a namespace's document vector search method. Setting the method the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    method: Required[Literal["brute_force", "hnsw"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
+    method: Required[Literal["brute_force", "hnsw"]]
+    state: Required[Literal["off", "building", "ready", "failed"]]
+    serving: Required[bool]
+    reason: NotRequired[
+        Literal[
+            "",
+            "building",
+            "merging",
+            "unverified",
+            "erasure",
+            "fleet_upgrading",
+            "recall_check_failed",
+            "cache_too_small",
+            "disabled",
+        ]
+    ]
+    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    chunks_live: Required[int]
+    chunks_indexed: NotRequired[int]
+    dead_share: NotRequired[float]
+    parts: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    index_bytes: NotRequired[int]
+    memory_bytes: NotRequired[int]
+    estimate: Required["VectorSearchEstimate"]
+    reference: NotRequired[Optional["VectorSearchReference"]]
+    eligible: Required[bool]
+    refusal: NotRequired[str]
+    changed: NotRequired[bool]
+
+
+class VectorSearchEstimate(TypedDict, total=False):
+    "What an HNSW index of the namespace's live chunks takes."
+
+    storage_bytes: Required[int]
+    memory_bytes: Required[int]
+    build_seconds: Required[int]
+
+
+class VectorSearchReference(TypedDict, total=False):
+    "The published benchmark row nearest the namespace's size, at the deployment's"
+
+    chunks: Required[int]
+    dims: Required[int]
+    recall_hnsw: Required[float]
+    recall_brute_force: Required[float]
+    p95_hnsw_ms: Required[float]
+    p95_brute_force_ms: Required[float]
+
+
+class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
+    "Read a namespace's document vector search method and the status of its index."
+
+    org: Required[str]
+    namespace: Required[str]
+
+
+class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
+    "Read a namespace's document vector search method and the status of its index."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
+    method: Required[Literal["brute_force", "hnsw"]]
+    state: Required[Literal["off", "building", "ready", "failed"]]
+    serving: Required[bool]
+    reason: NotRequired[
+        Literal[
+            "",
+            "building",
+            "merging",
+            "unverified",
+            "erasure",
+            "fleet_upgrading",
+            "recall_check_failed",
+            "cache_too_small",
+            "disabled",
+        ]
+    ]
+    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    chunks_live: Required[int]
+    chunks_indexed: NotRequired[int]
+    dead_share: NotRequired[float]
+    parts: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    index_bytes: NotRequired[int]
+    memory_bytes: NotRequired[int]
+    estimate: Required["VectorSearchEstimate"]
+    reference: NotRequired[Optional["VectorSearchReference"]]
+    eligible: Required[bool]
+    refusal: NotRequired[str]
 
 
 class LearningsListInput(TypedDict, total=False):

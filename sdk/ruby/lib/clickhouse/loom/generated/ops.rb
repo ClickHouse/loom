@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 450
+      OP_COUNT = 452
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -230,6 +230,8 @@ module ClickHouse
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[org namespace source_uri title description tags reindex].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class].freeze, %w[org namespace source_uri content].freeze),
+        "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace method dry_run].freeze, %w[org namespace method].freeze),
+        "knowledge.vector_search_status" => OpSpec.new("knowledge.vector_search_status", "knowledge", "vector_search_status", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[org namespace status limit source_kind].freeze, %w[org namespace].freeze),
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
@@ -1973,6 +1975,20 @@ module ClickHouse
         # Required: org, namespace, source_uri, content.
         def upsert(body = nil, request_options: nil, **fields)
           call_op("knowledge.upsert", body, fields, request_options)
+        end
+
+        # `knowledge.vector_search_set` (admin, writes, Idempotency-Key, experimental).
+        # Set a namespace's document vector search method. Setting the method the
+        # Required: org, namespace, method.
+        def vector_search_set(body = nil, request_options: nil, **fields)
+          call_op("knowledge.vector_search_set", body, fields, request_options)
+        end
+
+        # `knowledge.vector_search_status` (viewer, read-only, experimental).
+        # Read a namespace's document vector search method and the status of its index.
+        # Required: org, namespace.
+        def vector_search_status(body = nil, request_options: nil, **fields)
+          call_op("knowledge.vector_search_status", body, fields, request_options)
         end
       end
 

@@ -25,9 +25,11 @@ class deadline, a stamp or a drop by a pass that was stopped, a stored vector re
 into the process, a retired version or the vector's own chunk among the keys the
 recall check compares, chunks of one vector that fail a sound graph, a partition kept
 after the method is turned off or its namespace has no method row, a row deleted or a
-merge asked for on the index table, and a pass that costs more than the state read
-when no namespace has an index. The statements run on a real ClickHouse in
-tests/integration/test_vector_index_build.py.
+merge asked for on the index table, a pass that costs more than the state read
+when no namespace has an index, and, with the index turned off for the deployment, an
+index that is still built or vouched for, a partition dropped while a search may still
+read it, and index rows a late writer left that stay in the table. The statements run
+on a real ClickHouse in tests/integration/test_vector_index_build.py.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from server.erasure.store import steps_chunk_vectors
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as vi
 from server.knowledge.store import vector_index as repo
+from server.settings import settings
 from server.workers import pass_context, registry
 from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
@@ -2050,3 +2053,93 @@ def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
         {"org": "o", "namespace": "orphan"},
         {"org": "o2", "namespace": "indexed"},
     ]
+
+
+CAP = "knowledge_vector_index_max_namespaces_per_org"
+
+
+async def test_the_cap_at_zero_drops_a_ready_index_after_the_wait(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the index turned off for the deployment a ready index gets no stamp. The
+    pass writes a `building` row, which vouches for nothing, keeps the partitions
+    while a search or a write that began before that row may still run and a fill
+    statement can still commit, then drops them and writes `off`."""
+    monkeypatch.setattr(settings, CAP, 0)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready(fill_started_at=3600)
+    assert _vouched(ch.state())
+
+    assert await build.run_once() == {vi.BUILDING: 1, "swept": 0}
+    assert ch.builds == [(vi.BUILDING, {"phase": vi.PHASE_DROP}, [vi.STARTED_AT])]
+    assert _drops(ch) == 0 and not _vouched(ch.state())
+    ch.elapse(89)
+    assert await build.run_once() == {"waiting": 1, "swept": 0}
+    ch.elapse(1)
+    ch.times[SCOPE][vi.FILL_STARTED_AT] = 119_000
+    assert await build.run_once() == {"waiting": 1, "swept": 0}  # a fill may still commit
+    assert _drops(ch) == 0
+    ch.elapse(1)
+    assert await build.run_once() == {vi.OFF: 1, "swept": 0}
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.written() == [vi.BUILDING, vi.OFF] and ch.state().method == vi.HNSW
+    # Off is where it stays: no fleet read, no fill, no stamp and no drop while the cap is 0.
+    held = len(ch.calls)
+    await build.run_once()
+    issued = [sql for _, sql, _, _ in ch.calls[held:]]
+    assert issued[:2] == [repo.BUILD_STATES, repo.ORPHANS] and _drops(ch) == 1
+    assert not any(
+        "loom.instances" in sql or sql in (repo.WRITE_BUILD, repo.FILL) for sql in issued
+    )
+
+
+async def test_the_cap_at_zero_waits_from_the_row_a_build_began_with(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that was waiting to drop wrote the row no search trusts already: the
+    wait counts from it, and no second row is written."""
+    monkeypatch.setattr(settings, CAP, 0)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.index[SCOPE] = _doc(1)
+    ch.begun()  # 31 s ago
+
+    assert await build.run_once() == {"waiting": 1, "swept": 0}
+    assert ch.builds == [] and _drops(ch) == 0
+    ch.elapse(59)
+    assert await build.run_once() == {vi.OFF: 1, "swept": 0}
+    assert _drops(ch) == 1 and ch.written() == [vi.OFF]
+
+
+async def test_an_index_turned_on_again_is_built_from_an_empty_partition(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap raised above 0: a namespace whose method stayed `hnsw` is built again."""
+    monkeypatch.setattr(settings, CAP, 0)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await _until(ch, vi.OFF)
+
+    monkeypatch.setattr(settings, CAP, 4)
+    await _until(ch, vi.READY)
+
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2)) and _vouched(ch.state())
+
+
+async def test_the_cap_at_zero_drops_again_what_a_late_writer_left(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hourly: index rows written after the drop, by a process that had not read the
+    setting, are dropped. At any other cap an index that is off is left to its build."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.rows[SCOPE]["build"] = vi.OFF
+    ch.index[SCOPE] = _doc(1)
+    monkeypatch.setattr(settings, CAP, 0)
+
+    assert await build.run_once() == {"swept": 0}
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == [] and ch.builds == []

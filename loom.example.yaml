@@ -2974,6 +2974,16 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
+  # HNSW index off for the deployment: no search uses an index and the index worker
+  # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
+  # rollback to a build without the index. [live]
+  # knowledge_vector_index_max_namespaces_per_org: 4
+
+  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
+  # below it brute force is as fast. [live]
+  # knowledge_vector_index_min_chunks: 200000
+
   # --- knowledge gaps ---
 
   # Record searches that found nothing and group them daily into knowledge.gaps.list

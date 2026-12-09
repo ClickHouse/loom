@@ -2542,6 +2542,29 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ties the constant to the migration file, and the mixed-version gate does not
      check this rule.
 
+140. **A namespace's document vector search method** (`knowledge.vector_search_set`
+     and `knowledge.vector_search_status`, the `method` rows of
+     `loom.chunk_vector_state`, and the live settings
+     `knowledge_vector_index_max_namespaces_per_org` and
+     `knowledge_vector_index_min_chunks`; no migration): N-1 serves neither operation
+     and reads no setting of the two. A `method` row that says `hnsw` is the stored
+     value N-1 cannot honour: it writes chunks with no index row and erases without
+     the partition drop. So `knowledge.vector_search_set` refuses `hnsw` while a
+     process below the state table's migration (`VECTOR_INDEX_MIGRATION`) is live in
+     any deployment on the store, and a fleet it cannot read refuses too: no index is
+     chosen while N-1 serves. An index chosen before an N-1 process appears is not
+     verified, and no search reads it, while that process is live and for an hour
+     after it stops ([the index build](clickhouse.md#the-index-row-is-written-first)).
+     `brute_force` is not gated: it only stops reads of an index. Before a rollback,
+     set `knowledge_vector_index_max_namespaces_per_org` to `0` and wait for
+     `loom.chunk_vectors` to hold no row
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach
+     that table. The `method` rows stay, unread by N-1, and each index is built from
+     an empty partition once N serves alone and the setting is raised.
+     `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
+     nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
+     and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

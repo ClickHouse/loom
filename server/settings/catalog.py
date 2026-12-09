@@ -2484,6 +2484,14 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns
+    # the HNSW index off for the deployment: no search uses an index and the index
+    # worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty
+    # before a rollback to a build without the index.
+    knowledge_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=4, ge=0)
+    # Live chunks a namespace must hold before knowledge.vector_search_set accepts
+    # `hnsw`: below it brute force is as fast.
+    knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
 
     # ---- knowledge gaps ----
     # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -6843,6 +6851,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # target's newest row, the namespace's attached checks for a new target, the erasure
     # ledger and one waited insert under the writer lease: about twelve statements.
     "knowledge.schema_checks.set": 800,
+    # server/knowledge/app/vector_search_option.py: the namespace's state, its live
+    # chunk count, the declared index, the fleet, the replicas' versions, the org's
+    # state rows, the other graphs and the index cache; for an indexed namespace also
+    # its parts and the search's own plan. A set that changes the method reads them
+    # twice, around two waited state inserts.
+    "knowledge.vector_search_status": 1500,
+    "knowledge.vector_search_set": 3500,
     "knowledge.gaps.list": 300,
     # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
     # reads it with FINAL and inserts synchronously; submit and get add the target's read

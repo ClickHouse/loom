@@ -758,7 +758,7 @@ declares the index for the active width.
 
 | Slot     | Says                                                                   | Written by                                                                                               |
 | -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `method` | `brute_force` or `hnsw`                                                | no statement of the server                                                                               |
+| `method` | `brute_force` or `hnsw`                                                | `knowledge.vector_search_set`                                                                            |
 | `reset`  | the index must be built again from an empty partition, with the reason | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
 | `build`  | what the index build did, and when its last fill statement started     | the index build (`knowledge_vector_index`)                                                               |
 
@@ -785,7 +785,9 @@ is `hnsw` computed at that read, so a write to a namespace with no method costs 
 dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
 reads the declared index's width then, and keeps it as long. The state is rows in
 ClickHouse; a process that loses its cache reads them again. A state that cannot be
-read means no index: the writer writes no index row. Two processes whose caches differ
+read means no index: the writer writes no index row. The process that took a
+`knowledge.vector_search_set` drops its copy of the org's state, so its next write and
+search read the rows. Two processes whose caches differ
 in age disagree about a changed method for at most 30 s, and a write that started under
 the older cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
 default). A chunk written in the 90 s after a method row changes can therefore lack its
@@ -794,6 +796,26 @@ rebuild declares the index for another width. So can a chunk written while its p
 could not read the state, and a chunk whose index row went in before a partition drop
 and whose chunk row after it. An index is whole only once those chunks have been copied
 into it.
+
+**Setting the method.** `knowledge.vector_search_set`
+(`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a
+namespace admin. For `hnsw` it first checks that the deployment can serve the index and
+refuses with one sentence, writing nothing, when it cannot: the option is turned off,
+a process below the state table's migration is live, a ClickHouse replica runs a
+release older than 26.4 or its release cannot be read, the namespace is an access
+mirror, it holds fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`
+(200,000 by default), chunks expire by a deployment or a namespace retention, the org
+already has `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4 by default) indexed
+namespaces, or the graphs of the deployment's ready indexes and the estimate for this
+one pass 80% of `vector_similarity_index_cache_size`. A fact that cannot be read
+refuses. It then writes a `reset` (reason `set`) and after it the `method` row, the
+order the stamp relies on, and the index build begins on its next pass. `hnsw` on a
+namespace whose build `failed` writes the reset alone, which starts the build again.
+`brute_force` is never refused and writes the `method` row alone. Two sets that run at
+once can each pass the org's cap; the build's own cache check still bounds what is
+served. `knowledge.vector_search_status` reads the same facts and asks the search's
+own plan whether a search with no filter and the default page reads the index now
+([document vector search](../features/document-vector-search.md)).
 
 **A reset, not a row delete, is how an erasure reaches the index.** The
 `chunk_vectors.drop` step of a user erasure waits until no statement that copies chunks
@@ -973,8 +995,8 @@ partition, or waits while the reset is an erasure's with its drop to come. A `re
 row written after the method was turned off stands beside a method that is not `hnsw`
 until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
 row without reading the age of the `method` row, so the build relies on one rule of the
-method's writer: every `method` row that says `hnsw` is written after a `reset` of the
-namespace, never before its reset and never without one. The reset is then newer than
+method's writer, `knowledge.vector_search_set`: every `method` row that says `hnsw` is
+written after a `reset` of the namespace, never before its reset and never without one. The reset is then newer than
 the one any `ready` row names, and no pass between the two rows finds the method `hnsw`
 beside a row it would stamp. The rule covers two cases. A method set to `hnsw` again
 before the drop finds an index that lacks the chunks written while the method was off.
@@ -1023,6 +1045,19 @@ the method as `hnsw` may still read the index. Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
 erasure deleted the namespace's state.
+
+**Turning the index off for the deployment.**
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG=0` is the switch, a live setting.
+A process that has read it writes no index row and reads no index, whatever a `method`
+row says, and `hnsw` is refused. The index build then takes each namespace whose
+method is `hnsw` in two turns. The first writes a `building` row, which vouches for
+nothing, so a search in a process that has not read the setting yet stops reading the
+index within its cache period. The second, once that row is 90 s old and no fill
+statement can still commit, drops the namespace's partitions and writes `off`. The
+`method` rows stay. A process that had not read the setting can write an index row
+after the drop, so the hourly pass drops the partitions of these namespaces again
+while the setting is 0. With the setting above 0 again the build finds `off` beside
+`hnsw` and builds each index from an empty partition.
 
 **Times.** Every time in a `build` row's `detail` (`started_at`, `dropped_at`,
 `fill_started_at`, `ready_at`, `audited_at`) is written by ClickHouse from its own clock

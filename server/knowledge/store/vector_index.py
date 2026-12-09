@@ -23,8 +23,9 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from server.core.ch import statement_timeout
+from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient, _default_client
-from server.core.schema import vector_index_ddl
+from server.core.schema import preflight, vector_index_ddl
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import (
     BUILD,
@@ -35,6 +36,8 @@ from server.knowledge.domain.vector_index import (
     HNSW,
     INDEX_COLUMNS,
     METHOD,
+    READY,
+    READY_AT,
     RESCORED_ROWS_PER_GRAPH,
     RESET,
     RESET_ERASURE,
@@ -85,6 +88,15 @@ _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
 _NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
 # The statement's read of the slot's newest row sees a row another replica wrote.
 STATE_WRITE_SETTINGS: dict[str, Any] = {"select_sequential_consistency": 1}
+# The namespace's `method` row, newer than the one it holds. Its writer writes a
+# `reset` of the namespace before a row that says `hnsw`.
+WRITE_METHOD = (
+    f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
+    f"SELECT {{org:String}}, {{ns:String}}, '{METHOD}', {{value:String}}, '{{}}', "
+    f"{{actor:String}}, {_NEXT_VERSION} "
+    "FROM (SELECT max(written_at) AS newest FROM loom.chunk_vector_state FINAL "
+    f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{METHOD}')"
+)
 # One row for each namespace. Only an erasure's own request (it carries `drop`) is
 # written over a drop that is still to come: that erasure writes a later reset, and its
 # resume finds the namespace by the row left here.
@@ -201,6 +213,7 @@ _BUILD_STATE = (
     f"anyIf(value, slot = '{BUILD}') AS build, "
     f"anyIf(detail, slot = '{BUILD}') AS build_detail, "
     f"anyIf(age_ms, slot = '{BUILD}') AS build_age_ms, "
+    f"anyIf(written_at, slot = '{BUILD}') AS build_written_at, "
     + ", ".join(f"anyIf({_age_ms(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES)
     + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
     "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
@@ -295,13 +308,27 @@ PARTITION_IDS = (
 PARTS = (
     "SELECT count() AS parts, sum(rows) AS n, sum(if(secondary_indices_uncompressed_bytes > 0, "
     "least(rows, {graph_rows:UInt32}), rows)) AS estimate, "
-    "sum(secondary_indices_uncompressed_bytes) AS graph_bytes FROM system.parts "
+    "sum(secondary_indices_uncompressed_bytes) AS graph_bytes, "
+    "sum(bytes_on_disk) AS disk_bytes FROM system.parts "
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)}"
 )
 INDEX_CACHE = (
     "SELECT toUInt64OrZero(value) AS bytes FROM system.server_settings "
     "WHERE name = 'vector_similarity_index_cache_size'"
+)
+# The namespace's live chunk rows of the serving model: what an index of it would hold.
+LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE}"
+# The graph bytes the builds recorded for every other namespace of the deployment whose
+# method is `hnsw` and whose index is ready, or has been and is catching up: the room
+# they take in ClickHouse's index cache. One sum, so no caller reads another namespace.
+OTHER_GRAPH_BYTES = (
+    "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
+    "FROM loom.chunk_vector_state FINAL "
+    f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
+    "AND (org, namespace) != ({org:String}, {ns:String}) AND (org, namespace) IN ("
+    "SELECT org, namespace FROM loom.chunk_vector_state FINAL "
+    f"WHERE slot = '{METHOD}' AND value = '{HNSW}')"
 )
 _SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
 # The key of one stored vector, and of a spread of them.
@@ -651,14 +678,15 @@ async def parts(
 ) -> dict[str, int]:
     """The index's active parts on the replica that answers: how many (`parts`), their
     rows (`n`), the rescoring estimate (`estimate`) and the bytes of their graphs
-    (`graph_bytes`). The partition ids are read under the namespace's own predicate
-    and checked to be hexadecimal before they name a partition."""
+    (`graph_bytes`) and their bytes on disk (`disk_bytes`). The partition ids are read
+    under the namespace's own predicate and checked to be hexadecimal before they name
+    a partition."""
     ch = ch or _default_client()
     rows = await ch.query_all(PARTITION_IDS, params={"org": org, "ns": namespace, "model": model})
     ids = [str(row["partition_id"]) for row in rows]
     if not all(_HEX.fullmatch(i) for i in ids):
         raise ValueError("loom.chunk_vectors returned a partition id that is not hexadecimal")
-    names = ("parts", "n", "estimate", "graph_bytes")
+    names = ("parts", "n", "estimate", "graph_bytes", "disk_bytes")
     if not ids:
         return dict.fromkeys(names, 0)
     row = await ch.query_one(
@@ -667,13 +695,54 @@ async def parts(
     )
     if row is None:
         raise ValueError("system.parts returned no row for loom.chunk_vectors")
-    return {name: int(row[name] or 0) for name in names}
+    return {name: int(row.get(name) or 0) for name in names}
 
 
 async def index_cache_bytes(*, ch: _CHClient | None = None) -> int:
     """ClickHouse's `vector_similarity_index_cache_size`; 0 when it reports none."""
     row = await (ch or _default_client()).query_one(INDEX_CACHE)
     return int((row or {}).get("bytes") or 0)
+
+
+async def write_method(
+    org: str, namespace: str, value: str, *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """The namespace's `method` row, newer than the one it holds."""
+    await (ch or _default_client()).execute(
+        WRITE_METHOD,
+        params={"org": org, "ns": namespace, "value": value, "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
+async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
+    """The namespace's live chunk rows of `model`."""
+    row = await (ch or _default_client()).query_one(
+        LIVE_CHUNKS, {"org": org, "ns": namespace, "model": model}
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def other_graph_bytes(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """The graph bytes of the deployment's ready indexes, this namespace's left out."""
+    row = await (ch or _default_client()).query_one(
+        OTHER_GRAPH_BYTES, {"org": org, "ns": namespace}
+    )
+    return int((row or {}).get("bytes") or 0)
+
+
+async def oldest_clickhouse_version(*, ch: _CHClient | None = None) -> str:
+    """The oldest version among ClickHouse's replicas: every replica of the configured
+    cluster must answer, and a server without that cluster is one node."""
+    client = ch or _default_client()
+    try:
+        rows = await client.query_all(preflight.replica_versions_sql())
+    except Exception as e:
+        if error_code(e) != preflight.CLUSTER_DOESNT_EXIST:
+            raise
+        rows = await client.query_all("SELECT version()")
+    versions = [str(value) for row in rows for value in row.values()]
+    return min(versions, key=preflight.version_key)
 
 
 async def sample(

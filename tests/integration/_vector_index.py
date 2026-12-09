@@ -1,6 +1,7 @@
 """A namespace's document vector index for an integration test: its method row, written
-straight into `loom.chunk_vector_state` because no op sets the method, and the build's
-turns for that one namespace, run in the test's process against the test's ClickHouse.
+straight into `loom.chunk_vector_state` for a test that needs an index on a namespace
+below the size `knowledge.vector_search_set` offers one from, and the build's turns for
+that one namespace, run in the test's process against the test's ClickHouse.
 """
 
 from __future__ import annotations

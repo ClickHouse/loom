@@ -38,6 +38,12 @@ A namespace's turn, by its `build` row:
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
 for the erasure's second reset.
+
+With the index turned off for the deployment (`vector_index_state.disabled`) no
+namespace takes one of those turns. Each whose method is `hnsw` is taken to `off`
+instead (`disable`): a `building` row first, then the partition drop once no search and
+no write that began before that row can still run. Turned on again, the build begins
+from `off`.
 """
 
 from __future__ import annotations
@@ -535,10 +541,41 @@ async def turn_off(state: IndexState) -> str:
     return vi.OFF
 
 
-async def sweep(states: Sequence[IndexState]) -> int:
+async def disable(state: IndexState) -> str:
+    """One turn of a namespace whose method is `hnsw` while the index is turned off
+    for the deployment: drop its partitions and write `off`. A search whose process
+    has not read the setting yet may still read the index, so the turn first writes a
+    `building` row, which vouches for nothing, and drops in a later turn, once every
+    search and every write that began before that row has ended and no fill statement
+    can still commit. A build that was waiting to drop is at that row already."""
+    if state.build != vi.BUILDING or state.detail.get("phase") != vi.PHASE_DROP:
+        pass_context.check_stop()
+        await repo.write_build(
+            state.org,
+            state.namespace,
+            vi.BUILDING,
+            detail=json.dumps({"phase": vi.PHASE_DROP}),
+            keep=(vi.FILL_STARTED_AT,),
+            stamp=[vi.STARTED_AT],
+            actor=_ACTOR,
+        )
+        return vi.BUILDING
+    if state.ages_ms.get(vi.STARTED_AT, 0) < max(whole_after_ms(), unread_after_ms()):
+        return "waiting"
+    if await vector_index_state.fill_wait_seconds(state.org, [state.namespace]) > 0:
+        return "waiting"
+    await _drop(state.org, state.namespace)
+    await repo.write_build(state.org, state.namespace, vi.OFF, detail="{}", actor=_ACTOR)
+    return vi.OFF
+
+
+async def sweep(states: Sequence[IndexState], *, disabled: bool = False) -> int:
     """Drop the partitions of every namespace that holds index rows and no `method`
     row, and delete a `build` row that has none beside it: what an erasure of the
-    namespace's state left behind a build. How many namespaces it cleared."""
+    namespace's state left behind a build. With the index turned off for the
+    deployment, drop again the partitions of every namespace the build turned off: a
+    process that had not read the setting may have written index rows since. How many
+    namespaces it cleared."""
     swept = 0
     for org, namespace in await repo.orphans():
         await _drop(org, namespace)
@@ -548,6 +585,8 @@ async def sweep(states: Sequence[IndexState]) -> int:
             pass_context.check_stop()
             await saga_steps.delete_chunk_vector_build_row(state.org, state.namespace)
             swept += 1
+        elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
+            await _drop(state.org, state.namespace)
     return swept
 
 
@@ -564,11 +603,14 @@ def _sweep_due() -> bool:
 async def run_once() -> dict[str, int]:
     """One pass over every namespace that holds a state row. With no namespace whose
     method is `hnsw`, and none turned off since its last build, it is the state read
-    alone, and hourly the read of the index table's partitions."""
+    alone, and hourly the read of the index table's partitions. With the index turned
+    off for the deployment no index is built or verified, and every namespace whose
+    method is `hnsw` is turned off as one set to `brute_force` is."""
     with own_write_reads():
         states = await repo.build_states()
     outcome: Counter[str] = Counter()
-    indexed = [s for s in states if s.method == vi.HNSW]
+    disabled = vector_index_state.disabled()
+    indexed = [s for s in states if s.method == vi.HNSW and not disabled]
     if indexed:
         env = await read_pass(states)
         # The indexes a search trusts first: a build's or a stale index's walk may use
@@ -589,7 +631,9 @@ async def run_once() -> dict[str, int]:
     for state in states:
         if state.method == vi.BRUTE_FORCE and state.build != vi.OFF:
             outcome[await turn_off(state)] += 1
+        elif disabled and state.method == vi.HNSW and state.build != vi.OFF:
+            outcome[await disable(state)] += 1
     if _sweep_due():
-        outcome["swept"] += await sweep(states)
+        outcome["swept"] += await sweep(states, disabled=disabled)
         pass_context.set_cursor(str(int(time.time())))
     return dict(outcome)

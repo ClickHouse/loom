@@ -2009,6 +2009,18 @@ type KnowledgeUpsertInput = wire.KnowledgeUpsertInput
 // KnowledgeUpsertOutput is the response from knowledge.upsert.
 type KnowledgeUpsertOutput = wire.KnowledgeUpsertOutput
 
+// KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
+type KnowledgeVectorSearchSetInput = wire.KnowledgeVectorSearchSetInput
+
+// KnowledgeVectorSearchSetOutput is the response from knowledge.vector_search_set.
+type KnowledgeVectorSearchSetOutput = wire.KnowledgeVectorSearchSetOutput
+
+// KnowledgeVectorSearchStatusInput is the request to knowledge.vector_search_status.
+type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
+
+// KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
+type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
+
 // LearningEntry is a model used by Loom operations.
 type LearningEntry = wire.LearningEntry
 
@@ -3988,6 +4000,24 @@ type ValidBasis = wire.ValidBasis
 
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
+
+// VectorSearchEstimate is a model used by Loom operations.
+type VectorSearchEstimate = wire.VectorSearchEstimate
+
+// VectorSearchReference is a model used by Loom operations.
+type VectorSearchReference = wire.VectorSearchReference
+
+// VectorSearchSetInput is a model used by Loom operations.
+type VectorSearchSetInput = wire.VectorSearchSetInput
+
+// VectorSearchSetOutput is a model used by Loom operations.
+type VectorSearchSetOutput = wire.VectorSearchSetOutput
+
+// VectorSearchStatusInput is a model used by Loom operations.
+type VectorSearchStatusInput = wire.VectorSearchStatusInput
+
+// VectorSearchStatusOutput is a model used by Loom operations.
+type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
@@ -7332,6 +7362,33 @@ func (s KnowledgeService) Upsert(ctx context.Context, in KnowledgeUpsertInput) (
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeUpsertOutput](s.client, ctx, "knowledge.upsert", in)
+}
+
+// VectorSearchSet calls knowledge.vector_search_set.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) VectorSearchSet(ctx context.Context, method string, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
+	in := applyOptions(opts)
+	in.Method = method
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeVectorSearchSetOutput](s.client, ctx, "knowledge.vector_search_set", in)
+}
+
+// VectorSearchStatus calls knowledge.vector_search_status.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) VectorSearchStatus(ctx context.Context, opts ...Option[KnowledgeVectorSearchStatusInput]) (*KnowledgeVectorSearchStatusOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeVectorSearchStatusOutput](s.client, ctx, "knowledge.vector_search_status", in)
 }
 
 // List calls learnings.list.
@@ -10790,6 +10847,8 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.synthesize":               {idempotent: true, readOnly: false},
 	"knowledge.update_metadata":          {idempotent: true, readOnly: false},
 	"knowledge.upsert":                   {idempotent: true, readOnly: false},
+	"knowledge.vector_search_set":        {idempotent: true, readOnly: false},
+	"knowledge.vector_search_status":     {idempotent: true, readOnly: true},
 	"learnings.list":                     {idempotent: true, readOnly: true},
 	"learnings.quality":                  {idempotent: true, readOnly: true},
 	"learnings.review":                   {idempotent: true, readOnly: false},

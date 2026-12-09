@@ -607,7 +607,16 @@ audit.
 
 ## Rollback
 
-Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. A rollback to a
+Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
+back to a build without the document vector index, turn the index off and wait until
+its table is empty: an erasure that build runs does not reach the index's rows. Set
+`knowledge_vector_index_max_namespaces_per_org` to `0` (`loom settings set`, or
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG=0` and a restart), then run
+`SELECT count() FROM loom.chunk_vectors` until it answers 0; the index build drops each
+index about 90 seconds after it reads the setting, and needs the `knowledge_vector_index`
+worker running. The chosen methods stay stored, and each index is built again once the
+newer build serves alone and the setting is raised
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 140). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first
