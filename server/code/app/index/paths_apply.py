@@ -5,9 +5,9 @@ Another Loom instance (the indexer instance) built the rows; this deployment hol
 entry with `indexer: external` and starts no git for it. A batch is read from a cursor
 in rounds, so an apply spans worker passes and continues where the last one stopped. Its
 records apply in the order of the body, and a path named again replaces what its earlier
-record wrote. From before its first round until its head is written, the entry's state
-names the batch as not applied to its end, and the entry takes no other delta. Each
-path snapshot is key-diffed against the entry's live rows with the
+record wrote. From before its first write to the index until its head is written, the
+entry's state names the batch as not applied to its end, and the entry takes no other
+delta. Each path snapshot is key-diffed against the entry's live rows with the
 functions the built-in ingest uses, in snapshot mode: a chunk that only moved keeps its
 row and its vector, a chunk the entry lacks is embedded here, a row the snapshot lacks
 is tombstoned, and a replayed batch writes nothing.
@@ -465,9 +465,40 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
         run.counters[name] = run.counters.get(name, 0) + n
 
 
+async def _begin(run: _Run) -> None:
+    """Say that the batch's apply begins, right before its first write to the index: the
+    entry's state names the batch (`SHIPMENT_UNFINISHED_KEY`), then the batch row takes
+    the cursor of the start of its body. Whatever ends the apply before `_finish` (a
+    failure, an entry that goes, a batch row or parts that expire) then leaves the rows
+    it wrote under that name, and from the cursor on the batch row itself says that the
+    apply began (`later_paths_batch_begun`).
+
+    It runs before a batch's first round of records and before a complete snapshot's
+    first round of retired paths, and nowhere else. A batch that writes no row of the
+    index therefore never begins: one that is refused or has to wait, one whose first
+    records are refused, one the pass's budget stops before its first round, and a
+    delta that holds no record. Such a batch is not named and its row takes no cursor,
+    so it overtakes no older batch before it is applied.
+
+    The state row is written first, so a pass cut between the two writes begins again
+    and finds the row. A complete snapshot takes the row over from whatever batch it
+    names. A batch row that has a cursor has begun, in this pass or an earlier one."""
+    if run.batch["cursor"]:
+        return
+    batch_id = str(run.batch["batch_id"])
+    with sequential_reads():
+        named = await run.repo.get_state(run.org, run.ns, SHIPMENT_UNFINISHED_KEY)
+    if named != batch_id:
+        commit = sha_text(run.batch["commit_sha"])
+        await run.repo.set_state(run.org, run.ns, SHIPMENT_UNFINISHED_KEY, batch_id, detail=commit)
+    run.batch = await run.repo.write_paths_batch(run.batch, cursor=_START)
+
+
 async def _apply_records(run: _Run) -> Outcome | None:
     """Apply the batch's path records from its cursor on, a round at a time, writing the
-    cursor after each. None once every record is applied; else why the pass stops."""
+    cursor after each. None once every record is applied; else why the pass stops. The
+    apply begins (`_begin`) once the first round's records are read and checked, before
+    that round writes."""
     applied = int(run.batch["paths_applied"])
     ended = False
     while not ended:
@@ -476,6 +507,7 @@ async def _apply_records(run: _Run) -> Outcome | None:
         records, ended = await _round_of(run, applied)
         if not records:
             continue
+        await _begin(run)
         await _apply_round(run, records)
         applied += len(records)
         run.digest = _digest((r.path for r in records if not r.deleted), run.digest)
@@ -511,7 +543,8 @@ async def _listed_paths(run: _Run) -> set[str]:
 async def _retire_unlisted(run: _Run) -> Outcome | None:
     """A complete snapshot: tombstone every live path of the entry it does not list, in
     rounds. The cursor stays at the list, so a pass that continues reads it again and
-    finds fewer paths to retire. None once none is left; else why the pass stops.
+    finds fewer paths to retire. None once none is left; else why the pass stops. A
+    snapshot that holds no record begins (`_begin`) before its first round here.
 
     The list is held to the records first, by their number and by the digest the cursor
     carries: a list that names another path than a record would retire the path that
@@ -530,6 +563,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
     for paths in rounds(sorted(live - listed), round_size() or _DEFAULT_ROUND):
         if why := await run.pass_ends():
             return why
+        await _begin(run)
         reads: Any
         async with RoundReads(run.repo, run.org, run.ns) as reads:
             await reads.prefetch_live(paths, run.model)
@@ -596,9 +630,12 @@ async def _finish(run: _Run) -> None:
     """The entry's state after a batch whose every record is applied. Each write can be
     repeated after a crash: the shipment row and the chain are written before the head,
     so a batch found at its own commit with its own shipment row is finished, not
-    refused. The row that names the batch as not applied to its end
+    refused. The row that names a batch as not applied to its end
     (`SHIPMENT_UNFINISHED_KEY`) is emptied after the head is written, so it never goes
-    while the head is the one the batch found."""
+    while the head is the one the batch found. It is emptied when it names this batch,
+    and by a complete snapshot whatever batch it names: a snapshot that had nothing to
+    write never took the row over (`_begin`), and the index is whole after it all the
+    same."""
     repo, org, ns, header = run.repo, run.org, run.ns, run.header
     with sequential_reads():
         state: IndexState = await repo.all_state(org, ns)
@@ -620,7 +657,8 @@ async def _finish(run: _Run) -> None:
     if _recorded(state, "git_head") != header.commit_sha:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)
-    if _recorded(state, SHIPMENT_UNFINISHED_KEY) == str(run.batch["batch_id"]):
+    unfinished = _recorded(state, SHIPMENT_UNFINISHED_KEY)
+    if unfinished and (header.complete or unfinished == str(run.batch["batch_id"])):
         await repo.set_state(org, ns, SHIPMENT_UNFINISHED_KEY, "")
     if header.paths or header.complete:
         await _refresh_counts(run)
@@ -695,32 +733,12 @@ async def _require_on_base(run: _Run) -> Outcome | None:
     raise ValidationError(refusal)
 
 
-async def _begin(run: _Run) -> None:
-    """Say that the batch's apply begins, before it writes a row of the index: the
-    entry's state names the batch (`SHIPMENT_UNFINISHED_KEY`), then the batch row takes
-    the cursor of the start of its body. Whatever ends the apply before `_finish` (a
-    failure, an entry that goes, a batch row or parts that expire) then leaves the rows
-    it wrote under that name, and from the cursor on the batch row itself says that the
-    apply began (`later_paths_batch_begun`).
-
-    The state row is written first, so a pass cut between the two writes begins again
-    and finds the row. A complete snapshot takes the row over from whatever batch it
-    names. A batch row that has a cursor began in an earlier pass."""
-    if run.batch["cursor"]:
-        return
-    batch_id = str(run.batch["batch_id"])
-    with sequential_reads():
-        named = await run.repo.get_state(run.org, run.ns, SHIPMENT_UNFINISHED_KEY)
-    if named != batch_id:
-        commit = sha_text(run.batch["commit_sha"])
-        await run.repo.set_state(run.org, run.ns, SHIPMENT_UNFINISHED_KEY, batch_id, detail=commit)
-    run.batch = await run.repo.write_paths_batch(run.batch, cursor=_START)
-
-
 async def _apply(run: _Run) -> Outcome:
     """Apply `run`'s batch from its cursor: its records in rounds, then the paths a
-    complete snapshot retires, then the entry's state. A batch that is refused, or has
-    to wait, before `_begin` wrote nothing."""
+    complete snapshot retires, then the entry's state. The apply begins (`_begin`) in
+    the first of those rounds that writes: a batch that is refused, has to wait or is
+    cut before it, and one that has nothing to write, is not named in the entry's
+    state and its row takes no cursor."""
     from server.embedding.embedder import get_embedder
 
     try:
@@ -734,7 +752,6 @@ async def _apply(run: _Run) -> Outcome:
         return why_waits
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
-    await _begin(run)
     run.body = _Body(run.repo, run.org, run.ns, run.batch)
     run.digest = _cursor(str(run.batch["cursor"]))[2]
     for phase in (_apply_records, _retire_unlisted):

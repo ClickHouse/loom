@@ -94,6 +94,16 @@ class _Clock:
         self.rounds, self.checks = rounds, 0
 
 
+class _Budget:
+    """`time` for the worker: `monotonic` is 0 until `spent` is set, and past every
+    budget after."""
+
+    spent = False
+
+    def monotonic(self) -> float:
+        return 1e12 if self.spent else 0.0
+
+
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """One externally indexed entry, acme/code-x, over an in-memory repository: no
@@ -1098,11 +1108,11 @@ async def test_the_state_names_a_batch_and_its_row_has_a_cursor_before_its_first
 async def test_a_batch_cut_by_the_budget_goes_on_under_its_own_name(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The entry's state names a batch for as long as its apply lasts. A delta the pass's
-    budget cut is the batch the state names: the next pass does not refuse it, and its
-    finish empties the row. A delta that holds no record is named and emptied all the
-    same. A batch that a later pass refuses before its records (the deployment was
-    upgraded in between) stays named: its first pass wrote rows."""
+    """The entry's state names a batch from its first write to the index for as long
+    as its apply lasts. A delta the pass's budget cut after a round is the batch the
+    state names: the next pass does not refuse it, and its finish empties the row. A
+    batch that a later pass refuses before its records (the deployment was upgraded in
+    between) stays named: its first pass wrote rows."""
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
     assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
     files = [_file(f"src/f{i}.py", f"f{i}", commit=B) for i in range(3)]
@@ -1115,12 +1125,8 @@ async def test_a_batch_cut_by_the_budget_goes_on_under_its_own_name(
     assert await _apply(env, delta) == "applied"
     assert names == [("", B)] and env.store.state_of(ORG, NS)["git_head"][0] == B
 
-    quiet = _ship(env, 3, [], commit_sha=B, base_sha=B)
-    assert await _apply(env, quiet) == "applied"
-    assert names[1:] == [(quiet, B), ("", B)] and env.store.batch(quiet)["cursor"] == START
-
     more = [_file(f"src/g{i}.py", f"g{i}", commit=C) for i in range(3)]
-    cut = _ship(env, 4, more, commit_sha=C, base_sha=B)
+    cut = _ship(env, 3, more, commit_sha=C, base_sha=B)
     env.clock.allow(1)
     assert await _apply(env, cut) == "partial"
     env.clock.allow(float("inf"))
@@ -1129,6 +1135,87 @@ async def test_a_batch_cut_by_the_budget_goes_on_under_its_own_name(
         assert await _apply(env, cut) == "failed"
     assert _mark(env) == (cut, C) and env.store.state_of(ORG, NS)["git_head"][0] == B
     assert len(env.store.live("code_files", ORG, NS)) == 5
+
+
+async def test_a_batch_that_writes_no_row_of_the_index_never_begins(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply begins right before its first write to the index. A batch the pass's
+    budget stops before its first round, a batch whose first record is refused and a
+    delta that holds no record write none: the entry's state names none of them and
+    their rows take no cursor. So the refused one blocks no later delta, and the one
+    that waits overtakes no older batch."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    first_at = env.store.batch(_id(1))["created_at"]
+    names = _named(env, monkeypatch)
+
+    # the budget is spent before the first round: nothing is written, and the next pass
+    # begins the batch as it applies its first round
+    late = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    env.clock.allow(0)
+    assert await _apply(env, late) == "partial"
+    assert names == [] and env.store.batch(late)["cursor"] == ""
+    assert not await env.store.later_paths_batch_begun(ORG, NS, first_at)
+    env.clock.allow(float("inf"))
+    assert await _apply(env, late) == "applied"
+    assert names == [(late, A), ("", B)]
+
+    # the first record is refused: the batch is failed, and a delta on the same base applies
+    refused = _tampered(_file("src/c.py", "h", commit=C), content="def h(): pass\n")
+    bad = _ship_lines(env, 3, [refused], commit_sha=C, base_sha=B, paths=1)
+    assert await _apply(env, bad) == "failed"
+    failed = env.store.batch(bad)
+    assert failed["error"].startswith("VALIDATION_FAILED: path record 1 of the batch: ")
+    assert (failed["cursor"], names[2:], _mark(env)) == ("", [], ("", ""))
+    good = _ship(env, 4, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B)
+    assert await _apply(env, good) == "applied"
+    assert names[2:] == [(good, B), ("", C)]
+
+    # a delta with no record applies and is never named; applied, it counts as begun
+    quiet = _ship(env, 5, [], commit_sha=C, base_sha=C)
+    assert await _apply(env, quiet) == "applied"
+    assert names[4:] == [] and env.store.batch(quiet)["cursor"] == ""
+    assert await env.store.later_paths_batch_begun(ORG, NS, env.store.batch(good)["created_at"])
+
+
+async def test_a_snapshot_with_no_record_begins_before_it_retires_its_first_path(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A complete snapshot that holds no record writes its first rows when it retires
+    the paths it does not list. The entry's state names it, and its row takes the start
+    cursor, before the first of those rounds writes; its finish empties the row."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    first = [_file("src/a.py", "f", commit=A), _file("src/b.py", "h", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    names = _named(env, monkeypatch)
+    empty = _ship(env, 2, [], commit_sha=B)
+    seen: list[tuple[Any, str]] = []
+    insert = env.store.insert_rows
+
+    async def inserted(table: str, rows: list[dict[str, Any]]) -> None:
+        seen.append((_mark(env), env.store.batch(empty)["cursor"]))
+        await insert(table, rows)
+
+    with monkeypatch.context() as retiring:
+        retiring.setattr(env.store, "insert_rows", inserted)
+        assert await _apply(env, empty) == "applied"
+    # two rounds of one path each, and every insert of both came after the begin
+    assert len(seen) >= 2 and set(seen) == {((empty, B), START)}
+    assert names == [(empty, A), ("", B)]
+    assert env.store.live("code_files", ORG, NS) == []
+    assert env.store.state_of(ORG, NS)["git_head"] == (B, "snapshot")
+    # a snapshot with no record and nothing to retire writes nothing and never begins
+    again = _ship(env, 3, [], commit_sha=C)
+    assert await _apply(env, again) == "applied"
+    assert names[2:] == [] and env.store.batch(again)["cursor"] == ""
+    # it never takes the row over, and empties it at its end all the same: the index is
+    # whole after a complete snapshot, and a delta after it applies
+    await env.store.set_state(ORG, NS, "index_shipment_unfinished", _id(9), detail=A)
+    whole = _ship(env, 4, [], commit_sha=C)
+    assert await _apply(env, whole) == "applied"
+    assert names[2:] == [(_id(9), C), ("", C)] and env.store.batch(whole)["cursor"] == ""
+    delta = _ship(env, 5, [_file("src/c.py", "k", commit=A)], commit_sha=A, base_sha=C)
+    assert await _apply(env, delta) == "applied"
 
 
 async def test_a_batch_the_state_names_begins_again_and_empties_the_row_at_its_end(
@@ -1442,19 +1529,21 @@ async def test_a_batch_that_completes_after_a_later_one_began_is_failed_not_appl
     would take the head back behind an applied batch, or rewrite paths that a
     half-applied one has written and does not visit again. It is failed on its row,
     before its own apply begins, and the later batch goes on. The later batch has begun
-    once its row has a cursor, whether or not a round of it has finished."""
+    once its row has a cursor, whether or not a round of it has finished: its first
+    round may have written rows and not landed whole."""
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
-    monkeypatch.setattr(worker, "time", env.clock)
     older = _ship(env, 1, [_file("src/old.py", "old", commit=A)], commit_sha=A, part_chars=256)
     seq, part = _held_back(env, older)
     records = [_file(f"src/f{i}.py", f"f{i}", commit=B) for i in range(3)]
     newer = _ship(env, 2, records, commit_sha=B)
 
-    if later != "applied":
-        # the worker reads the clock once; then one round starts, or none does
-        env.clock.allow(2 if later == "half applied" else 1)
+    if later == "half applied":
+        env.clock.allow(1)  # one round starts
+    if later == "begun":
+        env.store.fail_inserts_into = "code_symbols"  # the first round does not land whole
     result = await worker.run_pass()
-    assert (result.batches_applied, result.partial) == (int(later == "applied"), later != "applied")
+    assert result.batches_applied == int(later == "applied")
+    assert result.partial == (later == "half applied")
     assert env.store.batch(older)["status"] == "pending"  # passed over: a part is missing
     began = env.store.batch(newer)
     assert began["cursor"] and (began["paths_applied"] == 0) == (later == "begun")
@@ -1643,10 +1732,9 @@ async def test_a_begun_batch_whose_parts_are_gone_is_taken_and_failed(
     part it cannot read, and the entry's state goes on naming it. Ready only with every
     part stored, it would stay pending and never be taken."""
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
-    monkeypatch.setattr(worker, "time", env.clock)
     files = [_file(f"src/f{i}.py", f"f{i}") for i in range(3)]
     batch_id = _ship(env, 1, files, part_chars=256)
-    env.clock.allow(2)  # the worker reads the clock once, then one round starts
+    env.clock.allow(1)  # one round starts
     result = await worker.run_pass()
     assert result.partial and env.store.batch(batch_id)["paths_applied"] == 1
     at_part = apply._cursor(env.store.batch(batch_id)["cursor"])[0]
@@ -1667,6 +1755,90 @@ async def test_a_begun_batch_whose_parts_are_gone_is_taken_and_failed(
     result = await worker.run_pass()
     assert (result.batches_applied, result.batches_failed) == (0, 0)
     assert env.store.batch(idle)["status"] == "pending"
+
+
+async def test_a_pass_whose_budget_is_spent_takes_no_lease_and_reads_no_batch(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once a pass's budget is spent it visits no further namespace: it takes no lease
+    and reads no batch there, and the batches it did not reach are as their uploads
+    left them. Named and given a cursor by such a pass, a batch would count as begun,
+    and an older batch of its namespace whose last part arrived later would be failed
+    as overtaken."""
+    older = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, part_chars=256)
+    seq, part = _held_back(env, older)
+    newer = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B)
+    budget = _Budget()
+    monkeypatch.setattr(worker, "time", budget)
+    listed, take = env.store.pending_paths_batches, worker._take_lease
+    taken: list[str] = []
+
+    async def listed_as_the_budget_runs_out(org: str = "", ns: str = "") -> list[dict[str, Any]]:
+        if not ns:  # as the namespaces before this one would have spent it
+            budget.spent = True
+            env.clock.allow(0)
+        return list(await listed(org, ns))
+
+    async def take_recorded(org: str, ns: str) -> Any:
+        taken.append(ns)
+        return await take(org, ns)
+
+    monkeypatch.setattr(worker, "_take_lease", take_recorded)
+    with monkeypatch.context() as spent:
+        spent.setattr(env.store, "pending_paths_batches", listed_as_the_budget_runs_out)
+        result = await worker.run_pass()
+    assert (result.partial, result.batches_applied, result.batches_failed) == (True, 0, 0)
+    assert (result.errors, taken, env.store.state) == ([], [], {})
+    assert (env.store.batch(newer)["status"], env.store.batch(newer)["cursor"]) == ("pending", "")
+
+    # the older batch's last part arrives: nothing overtook it, and both apply in order
+    budget.spent = False
+    env.clock.allow(float("inf"))
+    env.store.parts[(ORG, NS, older)][seq] = part
+    settled = _settled(env, monkeypatch)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.partial) == (2, 0, False)
+    assert settled == [(older, "applied"), (newer, "applied")] and taken == [NS]
+    assert env.store.state_of(ORG, NS)["git_head"] == (B, "snapshot")
+
+
+async def test_a_pass_whose_budget_runs_out_under_a_lease_reads_no_further_batch(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The budget runs out while a namespace's first batch is applied. The pass does not
+    read the next one: it stays as its upload left it, and the pass says it is partial."""
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    second = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    budget = _Budget()
+    monkeypatch.setattr(worker, "time", budget)
+    write, ready = env.store.write_paths_batch, env.store.pending_paths_batches
+    reads: list[str] = []
+
+    async def written_as_the_budget_runs_out(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        if changes.get("status") == "applied":
+            budget.spent = True
+            env.clock.allow(0)
+        return dict(await write(row, **changes))
+
+    async def read_recorded(org: str = "", ns: str = "") -> list[dict[str, Any]]:
+        reads.append(ns)
+        return list(await ready(org, ns))
+
+    with monkeypatch.context() as spending:
+        spending.setattr(env.store, "write_paths_batch", written_as_the_budget_runs_out)
+        spending.setattr(env.store, "pending_paths_batches", read_recorded)
+        result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.partial) == (1, 0, True)
+    assert reads == ["", NS]  # the list, and one read under the lease
+    assert env.store.batch(first)["status"] == "applied"
+    assert (env.store.batch(second)["status"], env.store.batch(second)["cursor"]) == ("pending", "")
+    assert env.locks.holder(worker.apply_lease_name(ORG, NS)) is None
+
+    budget.spent = False
+    env.clock.allow(float("inf"))
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.partial) == (1, False)
+    assert env.store.state_of(ORG, NS)["git_head"][0] == B
 
 
 async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:
@@ -1768,8 +1940,7 @@ async def test_a_batch_cut_by_the_pass_ends_its_namespace_for_the_pass(
         env, 1, [_file(f"src/f{i}.py", f"f{i}", commit=A) for i in range(3)], commit_sha=A
     )
     second = _ship(env, 2, [_file("src/g.py", "g", commit=B)], commit_sha=B, base_sha=A)
-    env.clock.allow(3)  # the worker reads the clock once, then two rounds start
-    monkeypatch.setattr(worker, "time", env.clock)
+    env.clock.allow(2)  # two rounds start
     result = await worker.run_pass()
     assert result.partial and (result.batches_applied, result.paths) == (0, 2)
     assert env.store.batch(first)["paths_applied"] == 2

@@ -723,25 +723,29 @@ longer than a batch row lasts keeps a bound that follows the ledger. A row of an
 commit than `git_head`, or one without a chain, resolves nothing. `code.index_status`
 returns the row without its detail.
 
-An apply says that it begins before its first round: `index_shipment_unfinished` takes
-the batch's id, with its commit in the detail, and then the batch row takes the cursor
-of the start of its body. The apply empties the row after it has written `git_head`.
+An apply says that it begins right before its first write to the index: its first round
+of path records or, in a complete snapshot that holds none, its first round of retired
+paths. `index_shipment_unfinished` takes the batch's id, with its commit in the detail,
+and then the batch row takes the cursor of the start of its body. The apply empties the
+row after it has written `git_head`.
 Whatever else ends an apply leaves the row naming the batch: a failure, an entry that
 is removed or turned local, a batch row or parts that expire. The rounds that batch
 applied stay under a head it did not move, so while the row names a batch every other
 delta is refused, and the batch it names goes on. A complete snapshot takes the row
-over as it begins and empties it at its end.
+over as it begins, and at its end empties it whatever batch it names.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is
 gone or is not the content its hash names, the header no longer fits, a delta does not
 follow the indexed commit or arrives while the row names another batch, or a complete
 snapshot's list is not the paths of its records. The rounds it applied stay, so the
-index holds rows of two commits until a complete snapshot is applied. A batch refused
-before its apply began (a delta off its base, a header that no longer fits, an
-overtaken batch) wrote nothing, and neither the row nor its cursor is written. A batch
-waits at its cursor while its namespace is being erased, while its org's model calls
-are held, and over a ClickHouse error that clears on its own.
+index holds rows of two commits until a complete snapshot is applied. A batch that
+writes nothing never begins, and neither the row nor its cursor is written: one refused
+before its first round (a delta off its base, a header that no longer fits, an overtaken
+batch, a first record that is refused), one that the pass's budget stops before that
+round, and a delta that holds no record. A batch waits at its cursor while its namespace
+is being erased, while its org's model calls are held, and over a ClickHouse error that
+clears on its own.
 
 ## The extractor stamp
 

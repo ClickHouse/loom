@@ -9,7 +9,9 @@ cursor in the next one, and an apply that runs twice writes the same rows once.
 Two copies of the worker can overlap (a lease handover, two colours during a deploy).
 A namespace's batches are applied under its lease, and only under it: the lease orders
 the applies of one namespace. A lease another worker holds, or one the lease store
-cannot give, leaves the namespace's batches for the next pass.
+cannot give, leaves the namespace's batches for the next pass. So does a pass whose
+budget is spent: it takes no further lease and reads no further batch, so a batch it
+did not reach is as its upload left it.
 
 The list a pass reads before it holds a lease says which namespaces to visit, and
 nothing else. Under the lease the worker reads the namespace's oldest ready batch (a
@@ -58,7 +60,8 @@ logger = logging.getLogger("loom.workers.code_paths_apply")
 
 # not a setting: a first index is cut into passes of this length; the cursor continues it
 MAX_PASS_SECONDS = 900.0
-# The share of a pass in which a round may start; the rest is for the round under way.
+# The share of a pass in which a namespace may be visited, a batch read and a round
+# started; the rest is for the round under way.
 _START_SHARE = 0.75
 # A namespace's apply lease: what orders its applies. A dead holder's lease expires.
 _LEASE_TTL_S = 120  # not a setting: the lease takeover protocol between workers
@@ -112,6 +115,9 @@ async def _run(result: CodePathsApplyResult) -> None:
     repo = CodeRepo()
     # each namespace's oldest ready batch: the namespaces to visit, and no more than that
     for listed in await repo.pending_paths_batches():
+        if time.monotonic() >= stop_after:
+            result.partial = True  # the namespaces not visited wait for the next pass
+            break
         org, ns = str(listed["org"]), str(listed["namespace"])
         pass_context.set_namespace(ns)
         set_worker_identity("code_paths_apply", org=org, namespace=ns)
@@ -193,14 +199,18 @@ async def _apply_owned(
     that became ready while another was applied is not passed by a later one. A batch
     that is cut by the budget or has to wait ends the namespace for this pass: the
     batches after it follow its commit. So does a batch that is read a second time: its
-    row could not be settled, and the next pass takes it again. One that a later batch
-    has overtaken is failed, on its row alone, since the index is at the later shipment
-    and nothing is wrong with it."""
+    row could not be settled, and the next pass takes it again. Once the pass's budget
+    is spent no further batch is read. One that a later batch has overtaken is failed,
+    on its row alone, since the index is at the later shipment and nothing is wrong
+    with it."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
     await ensure_registered(cfg)
     taken: set[str] = set()
     for _ in range(_BATCHES_PER_PASS):
+        if time.monotonic() >= stop_after:
+            result.partial = True  # the batches not read wait for the next pass
+            break
         batch = await _next_ready(repo, org, ns)
         if batch is None or str(batch["batch_id"]) in taken:
             break
