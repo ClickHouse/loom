@@ -10,10 +10,11 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from server.code.app.index import gitrepo, sandbox, seatbelt_exec
+from server.code.app.index import bootstrap, gitrepo, sandbox, seatbelt_exec
 from tests.unit.git_repo import git
 
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's")
@@ -414,6 +415,41 @@ async def test_a_fetch_from_a_local_mirror_runs_in_the_sandbox(tmp_path: Path, m
     await gitrepo.fetch(str(mirror), str(source), "main")
     head = git(source, "rev-parse", "HEAD").strip()
     assert git(mirror, "rev-parse", "refs/heads/main").strip() == head
+
+
+@darwin_only
+async def test_a_relative_mirror_path_means_the_same_inside_the_job(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Mirrors are named relative to the server's directory (`var/code_repos/...`): the
+    job resolves them there, as the profile does, not in its scratch directory."""
+    monkeypatch.setattr(sandbox, "_available", True)
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    (source / "main.py").write_text("print('ok')\n")
+    git(source, "add", "main.py")
+    git(source, "commit", "-qm", "initial")
+    git(tmp_path, "init", "-q", "--bare", "mirror.git")
+    monkeypatch.chdir(tmp_path)
+    await gitrepo.fetch("mirror.git", str(source), "main")
+    head = git(source, "rev-parse", "HEAD").strip()
+    assert git(tmp_path / "mirror.git", "rev-parse", "refs/heads/main").strip() == head
+    # The first clone too: it once filled the job's scratch and left an empty mirror.
+    cfg = SimpleNamespace(
+        org="o",
+        namespace="code-r",
+        label="o/code-r",
+        source="config",
+        classification="standard",
+        git_dir="clone.git",
+        git_remote=str(source),
+        git_branch="main",
+        github_token="",
+        git_proxy_identity="",
+    )
+    assert await bootstrap.clone_mirror(cfg) == ""
+    assert git(tmp_path / "clone.git", "rev-parse", "refs/heads/main").strip() == head
 
 
 @darwin_only

@@ -269,6 +269,10 @@ async def _git(
     defaults to `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
+    if remote:
+        # A repository job runs in its scratch directory on macOS: a relative clone
+        # path would name a directory there.
+        git_dir = await asyncio.to_thread(os.path.abspath, git_dir)
     extra = upload_pack_args(remote)
     argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
     label = " ".join(args[:2])

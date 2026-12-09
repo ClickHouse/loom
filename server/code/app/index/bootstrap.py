@@ -263,7 +263,9 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
     git_dir = cfg.git_dir
-    tmp = partial_temp_dir(git_dir)
+    # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
+    # target would take the clone and leave this one empty.
+    tmp = await asyncio.to_thread(os.path.abspath, partial_temp_dir(git_dir))
     lock = -1
     try:
         lock = await lock_file(f"{git_dir}.clone-lock")
