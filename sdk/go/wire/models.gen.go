@@ -4892,26 +4892,28 @@ type ErasureStatusInput struct {
 
 // ErasureStatusOutput is the response from erasure.status.
 type ErasureStatusOutput struct {
-	IgnoredArgs   *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored      *bool                      `json:"mirrored,omitempty"`
-	Degraded      *[]string                  `json:"degraded,omitempty"`
-	Found         bool                       `json:"found"`
-	ErasureID     string                     `json:"erasure_id"`
-	Org           Optional[string]           `json:"org,omitempty"`
-	ScopeType     Optional[string]           `json:"scope_type,omitempty"`
-	ScopeValue    Optional[string]           `json:"scope_value,omitempty"`
-	Requester     Optional[string]           `json:"requester,omitempty"`
-	Status        Optional[string]           `json:"status,omitempty"`
-	CurrentStep   Optional[int64]            `json:"current_step,omitempty"`
-	RequestedAt   Optional[string]           `json:"requested_at,omitempty"`
-	CompletedAt   Optional[string]           `json:"completed_at,omitempty"`
-	FailureReason Optional[string]           `json:"failure_reason,omitempty"`
-	ResidueCount  *int64                     `json:"residue_count,omitempty"`
-	Residue       *map[string]int64          `json:"residue,omitempty"`
-	VerifiedAt    Optional[string]           `json:"verified_at,omitempty"`
-	Census        Optional[map[string]int64] `json:"census,omitempty"`
-	Purge         *bool                      `json:"purge,omitempty"`
+	IgnoredArgs                   *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean                    *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored                      *bool                           `json:"mirrored,omitempty"`
+	Degraded                      *[]string                       `json:"degraded,omitempty"`
+	Found                         bool                            `json:"found"`
+	ErasureID                     string                          `json:"erasure_id"`
+	Org                           Optional[string]                `json:"org,omitempty"`
+	ScopeType                     Optional[string]                `json:"scope_type,omitempty"`
+	ScopeValue                    Optional[string]                `json:"scope_value,omitempty"`
+	Requester                     Optional[string]                `json:"requester,omitempty"`
+	Status                        Optional[string]                `json:"status,omitempty"`
+	CurrentStep                   Optional[int64]                 `json:"current_step,omitempty"`
+	RequestedAt                   Optional[string]                `json:"requested_at,omitempty"`
+	CompletedAt                   Optional[string]                `json:"completed_at,omitempty"`
+	FailureReason                 Optional[string]                `json:"failure_reason,omitempty"`
+	ResidueCount                  *int64                          `json:"residue_count,omitempty"`
+	Residue                       *map[string]int64               `json:"residue,omitempty"`
+	VerifiedAt                    Optional[string]                `json:"verified_at,omitempty"`
+	Census                        Optional[map[string]int64]      `json:"census,omitempty"`
+	Purge                         *bool                           `json:"purge,omitempty"`
+	SourcesWithoutReader          Optional[[]SourceWithoutReader] `json:"sources_without_reader,omitempty"`
+	SourcesWithoutReaderTruncated *bool                           `json:"sources_without_reader_truncated,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -14923,6 +14925,13 @@ type SourceJobs struct {
 type SourceRef struct {
 	MemoryKey string `json:"memory_key"`
 	Status    string `json:"status"`
+}
+
+// SourceWithoutReader is a model used by Loom operations.
+type SourceWithoutReader struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
 }
 
 // StackEntry is a model used by Loom operations.

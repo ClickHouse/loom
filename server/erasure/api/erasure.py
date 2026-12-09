@@ -132,6 +132,15 @@ class ErasureStatusInput(BaseModel):
     erasure_id: str
 
 
+class SourceWithoutReader(BaseModel):
+    # The collection that holds the source.
+    namespace: str
+    # The source's name in that collection, as `knowledge.source.remove` takes it.
+    name: str
+    # The source's kind, as `knowledge.source.list` answers it (`mcp` for a worker source).
+    kind: str
+
+
 class ErasureStatusOutput(BaseModel):
     # False for an unknown id and for a saga the caller may not read (the two look alike).
     found: bool
@@ -170,6 +179,14 @@ class ErasureStatusOutput(BaseModel):
     # The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever
     # was asked); a scope that holds a mirror is deleted whatever this says.
     purge: bool = False
+    # For a `user_id` erasure, the org's active sources (at most 100) in collections no person,
+    # group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it
+    # could not be read. The org's state at the call and no part of the receipt: a service
+    # account's grant is no reader, and the sources keep syncing.
+    sources_without_reader: list[SourceWithoutReader] | None = Field(default_factory=list)
+    # True when the list is not whole: the org's collections hold more than the 1000 sources
+    # examined, or more than 100 of those have no reader.
+    sources_without_reader_truncated: bool = False
 
 
 # ============================================================

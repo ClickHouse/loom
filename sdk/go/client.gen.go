@@ -3698,6 +3698,9 @@ type SourceJobs = wire.SourceJobs
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
 
+// SourceWithoutReader is a model used by Loom operations.
+type SourceWithoutReader = wire.SourceWithoutReader
+
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
 
