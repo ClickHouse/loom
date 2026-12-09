@@ -1086,12 +1086,12 @@ jobs:
 
   # The seconds per test file of both suites, which the next split balances by when
   # the artifact is committed as tests/shard_weights.json (tests/_shards.py). It runs
-  # after a failed or cancelled part too: a file no report names keeps its committed
-  # seconds.
+  # after a failed part too, and not in a cancelled run. A file no report names keeps
+  # its committed seconds.
   shard-weights:
     name: test file seconds of the unit and integration parts
     needs: [validate-ref, unit, integration]
-    if: always() && needs.validate-ref.result == 'success'
+    if: ${{ !cancelled() && needs.validate-ref.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

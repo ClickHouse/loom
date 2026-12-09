@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests import _shards
 
@@ -183,6 +184,15 @@ def test_the_command_merges_its_reports_into_the_weights_file(tmp_path: Path) ->
     )
     _shards.rewrite([report], weights)
     assert weights.read_text() == json.dumps({_OTHER: 4.0, _HERE: 1.5}, indent=2) + "\n"
+
+
+def test_the_weights_job_runs_after_a_failed_part_and_not_in_a_cancelled_run() -> None:
+    """Fails when the job is skipped after a failed part (no status function in its
+    condition), or starts in a run a newer push cancelled (`always()`)."""
+    workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
+    job = workflow["jobs"]["shard-weights"]
+    assert set(job["needs"]) == {"validate-ref", "unit", "integration"}
+    assert job["if"] == "${{ !cancelled() && needs.validate-ref.result == 'success' }}"
 
 
 def _collect(*args: str, shard: str | None, deselect_free: bool = False) -> list[str]:
