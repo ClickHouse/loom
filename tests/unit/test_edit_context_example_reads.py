@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.api.models_symbol import CodeEditContextInput
 from server.code.app.enrich import _example_context, share_edit_example_reads
 from server.code.store.index import CodeRepo
 from server.core.errors import BackendUnavailableError
@@ -275,8 +276,9 @@ async def test_a_cancel_while_example_reads_wind_down_reaches_the_caller(
     monkeypatch.setattr(symbol, "_edit_context_for_target", read)
     monkeypatch.setattr(symbol, "_shared_read_key", lambda target: target)
     names = ["waits", "fails"]
+    asked = CodeEditContextInput(org="o", namespace="n", names=names)
     batch = asyncio.create_task(
-        symbol._read_edit_targets(None, names, {name: name for name in names})
+        symbol._read_edit_targets(asked, names, {name: name for name in names})
     )
     await asyncio.wait_for(winding.wait(), 5)
     batch.cancel()

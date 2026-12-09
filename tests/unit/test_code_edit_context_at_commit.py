@@ -368,7 +368,10 @@ def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:
 
 
 def test_a_line_is_placed_by_the_hunks_above_and_around_it() -> None:
-    from server.code.domain.lines_since import Hunk, Placed, hunks, placed
+    from server.code.domain.lines_since import Hunk, HunkIndex, Placed, hunks
+
+    def placed(hunks_of_file: list[Hunk], line: int) -> Placed:
+        return HunkIndex(hunks_of_file).placed(line)
 
     diff = "@@ -2,0 +3,2 @@\n+a\n+b\n@@ -5 +7 @@\n-x\n+y\n@@ -8,2 +9,0 @@\n-p\n-q\n"
     assert hunks(diff) == [Hunk(2, 0, 3, 2), Hunk(5, 1, 7, 1), Hunk(8, 2, 9, 0)]
@@ -390,7 +393,7 @@ def test_every_line_no_hunk_touches_lands_on_its_own_text(tmp_path) -> None:
     text in the later file, and a line placed as changed is a line the later file has."""
     import random
 
-    from server.code.domain.lines_since import hunks, placed
+    from server.code.domain.lines_since import HunkIndex, hunks
 
     rng = random.Random(7)
     for case in range(200):
@@ -413,9 +416,9 @@ def test_every_line_no_hunk_touches_lands_on_its_own_text(tmp_path) -> None:
             capture_output=True,
             text=True,
         ).stdout
-        hunks_of_file = hunks(diff)
+        index = HunkIndex(hunks(diff))
         for line, text in enumerate(before, 1):
-            to, changed = placed(hunks_of_file, line)
+            to, changed = index.placed(line)
             if not changed:
                 assert after[to - 1] == text, (case, line)
             elif after:
@@ -548,7 +551,7 @@ def test_a_file_git_would_call_binary_still_places_its_lines(
     """A NUL byte in a file, or a `-diff` attribute on it, would make git print `Binary
     files differ` and no hunks."""
     from server.code.app.index import gitrepo
-    from server.code.domain.lines_since import Placed, hunks, placed
+    from server.code.domain.lines_since import HunkIndex, Placed, hunks
 
     wt = _repo(tmp_path, monkeypatch)
     (wt / ".gitattributes").write_text("gen.txt -diff\n")
@@ -566,7 +569,7 @@ def test_a_file_git_would_call_binary_still_places_its_lines(
         headers, _ = asyncio.run(
             gitrepo.file_hunk_headers(git_dir, old, path, head, path, max_headers=10)
         )
-        assert placed(hunks("\n".join(headers)), 3) == Placed(4, False)
+        assert HunkIndex(hunks("\n".join(headers))).placed(3) == Placed(4, False)
 
 
 def test_a_failed_file_diff_stops_the_others_and_a_refusal_wins(mirror, monkeypatch) -> None:

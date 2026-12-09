@@ -9,7 +9,7 @@ import dataclasses
 import logging
 import time
 from collections.abc import Awaitable
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.code.api.models_symbol import (
     DIFF_NAMES_LISTED,
@@ -956,7 +956,11 @@ async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
 
 
 async def _edit_context_for_target(
-    input: CodeEditContextInput, target: EditTarget, *, in_batch: bool = False
+    input: CodeEditContextInput,
+    target: EditTarget,
+    *,
+    in_batch: bool = False,
+    related_test_names: tuple[str, ...] = (),
 ) -> CodeSymbolOutput:
     if not target.name:
         return CodeSymbolOutput(
@@ -978,7 +982,7 @@ async def _edit_context_for_target(
         matched_rows=target.rows,
         matched_members=target.grouped,
         match_witnesses=target.matches,
-        related_test_names=_edit_batch_names(input.names),
+        related_test_names=related_test_names,
         standalone_edit=not in_batch,
         include_related_source=input.include_related_source,
     )
@@ -1027,9 +1031,17 @@ def _batch_near_paths(resolved: dict[str, list[dict[str, Any]]], spelled: set[st
     ]
 
 
+class _Outside(NamedTuple):
+    """A `path:line` in no definition: its file's rows and the line, which give its
+    candidates (`line_candidates`)."""
+
+    file_rows: list[dict[str, Any]]
+    line: int
+
+
 async def _named_edit_targets(
     input: CodeEditContextInput, names: list[str]
-) -> tuple[dict[str, EditTarget], dict[str, tuple[list[dict[str, Any]], int]]]:
+) -> tuple[dict[str, EditTarget], dict[str, _Outside]]:
     """Every name of a batch resolved once, before any body is read, and for each
     `path:line` in no definition its file's rows and line, which give its candidates. A
     bare name several files define keeps the one definition that shares a file or a
@@ -1059,7 +1071,7 @@ async def _named_edit_targets(
     near = _batch_near_paths(resolved, spelled)
     # a `path:line` in no definition: its file's rows and line give its candidates
     outside = {
-        name: (at_lines[loc].file_rows, loc[1])
+        name: _Outside(at_lines[loc].file_rows, loc[1])
         for name, loc in lines.items()
         if not at_lines[loc].rows
     }
@@ -1100,7 +1112,7 @@ async def _batched_edit_context(
     declarations = {target.name: target for target in located.declarations} if located else {}
     requested = list(declarations) if declarations else input.names
     names = list(dict.fromkeys(requested))
-    outside: dict[str, tuple[list[dict[str, Any]], int]] = {}
+    outside: dict[str, _Outside] = {}
     if declarations:
         lookups = declarations
     else:
@@ -1108,9 +1120,9 @@ async def _batched_edit_context(
     read: list[str] = names
     unread: list[str] = []
     if read_limit is not None:
-        read, unread = _cut_to_reads(names, lookups, read_limit)
+        read, unread = _cut_to_reads(names, lookups, outside, read_limit)
     by_name = await _answer_edit_targets(input, read, lookups, outside)
-    definitions, targets = _placed_definitions(requested, by_name)
+    definitions, targets = _placed_definitions(requested, lookups, by_name)
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
@@ -1173,7 +1185,7 @@ async def _batched_edit_context(
 
 
 def _placed_definitions(
-    requested: list[str], by_name: dict[str, CodeSymbolOutput]
+    requested: list[str], lookups: dict[str, EditTarget], by_name: dict[str, CodeSymbolOutput]
 ) -> tuple[list[CodeUnit], list[CodeEditContextTarget]]:
     """A batch's definitions, each once, and an `edit_targets` entry for each answered
     name pointing at its definitions."""
@@ -1182,17 +1194,18 @@ def _placed_definitions(
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
-    # a diff's runs in one definition share one read and its answer object: its
-    # definitions are placed once, not once per run
-    placed: dict[int, list[int]] = {}
+    # a diff's runs in one definition share one read (`_shared_read_key`): its definitions
+    # are placed once, not once per run
+    placed: dict[str, list[int]] = {}
     for name in requested:
         if name not in by_name:
             continue
         result = by_name[name]
-        if id(result) in placed:
-            targets.append(_edit_target_entry(name, result, list(placed[id(result)])))
+        key = _shared_read_key(lookups[name])
+        if key in placed:
+            targets.append(_edit_target_entry(name, result, list(placed[key])))
             continue
-        indices = placed[id(result)] = []
+        indices = placed[key] = []
         for unit in result.definitions:
             # Optional enrichment and calls can complete for one spelling of the same
             # definition: the key leaves them out and the merge keeps either's.
@@ -1242,26 +1255,26 @@ def _edit_target_entry(
 
 
 def _cut_to_reads(
-    names: list[str], lookups: dict[str, EditTarget], limit: int
+    names: list[str], lookups: dict[str, EditTarget], outside: dict[str, _Outside], limit: int
 ) -> tuple[list[str], list[str]]:
     """The names answered and the first name of each read left out, in diff order. Names
-    with one `_shared_read_key` share a read. A run in no definition takes no read; the
-    first `limit` such runs are answered from their candidates and the rest are listed."""
+    with one `_shared_read_key` share a read. A run in no definition (`outside`) takes no
+    read; the first `limit` such runs are answered from their candidates and the rest are
+    listed."""
     admitted: set[str] = set()
     outside_answered = 0
     read: list[str] = []
     unread: list[str] = []
     unread_keys: set[str] = set()
     for name in names:
-        target = lookups[name]
-        if not target.rows:
+        if name in outside:
             if outside_answered < limit:
                 outside_answered += 1
                 read.append(name)
             else:
                 unread.append(name)
             continue
-        key = _shared_read_key(target)
+        key = _shared_read_key(lookups[name])
         if key in admitted or len(admitted) < limit:
             admitted.add(key)
             read.append(name)
@@ -1275,14 +1288,14 @@ async def _answer_edit_targets(
     input: CodeEditContextInput,
     names: list[str],
     lookups: dict[str, EditTarget],
-    outside: dict[str, tuple[list[dict[str, Any]], int]],
+    outside: dict[str, _Outside],
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's answer: a `path:line` in no definition (`outside`) from the definitions
     of its file nearest its line, any other name by its read."""
     near = {
-        name: CodeSymbolOutput(definitions=[], candidates=line_candidates(*outside[name]))
+        name: CodeSymbolOutput(definitions=[], candidates=line_candidates(*spot))
         for name in names
-        if name in outside
+        if (spot := outside.get(name))
     }
     rest = [name for name in names if name not in near]
     return near | await _read_edit_targets(input, rest, lookups)
@@ -1296,9 +1309,13 @@ async def _read_edit_targets(
     (their shared example reads are shielded) and fails the batch."""
     from server.code.app.enrich import share_edit_example_reads
 
+    related = _edit_batch_names(input.names)  # once: a diff's batch holds thousands of runs
+
     async def read_target(name: str) -> CodeSymbolOutput:
         with code_span("edit_context.target"):
-            return await _edit_context_for_target(input, lookups[name], in_batch=True)
+            return await _edit_context_for_target(
+                input, lookups[name], in_batch=True, related_test_names=related
+            )
 
     keys = {name: _shared_read_key(lookups[name]) for name in names}
     first: dict[str, str] = {}

@@ -20,7 +20,7 @@ from server.code.app.index import gitrepo
 from server.code.app.spans import code_span
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
-from server.code.domain.lines_since import Hunk, hunks, placed
+from server.code.domain.lines_since import Hunk, HunkIndex, hunks
 from server.core.errors import ValidationError
 
 _OP = "code.edit_context"
@@ -83,7 +83,9 @@ async def names_at_head(
         # a refused or failed file cancels the other files' diffs, which kill their git;
         # a refusal already raised is answered before a retry raised beside it
         diffs = await gather_edit_reads(lined, diff_file, first_raised=ValidationError)
-    hunks_by_path = dict(zip(lined, diffs, strict=True))
+    # a diff names thousands of lines of a file with thousands of hunks: each is placed
+    # by binary search, not by walking the hunks above it
+    index_by_path = {path: HunkIndex(diff) for path, diff in zip(lined, diffs, strict=True)}
     out: list[str] = []
     differs: list[dict[str, Any]] = []
     for name in names:
@@ -101,7 +103,7 @@ async def names_at_head(
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
         if line:
-            line, changed = placed(hunks_by_path[path], line)
+            line, changed = index_by_path[path].placed(line)
         at_head = f"{head_path}:{local or line}"
         # a symbol anchored: the head path is the file's own, not a suffix to place
         out.append(f"./{at_head}" if local else at_head)
