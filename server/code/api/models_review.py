@@ -178,10 +178,11 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
-    # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` when a mirror or
-    # store read failed or the overlay's load raised, which `degraded` names), or '' when
-    # the head was read and no brief was built from it. With a brief: '', why its overlay
-    # was off (the same reasons), or how many changed files the overlay did not fully read,
+    # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed
+    # read of the head, the branch tip or the merge base, which `degraded` names), or ''
+    # when the head was read and no brief was built from it. With a brief: '', why its
+    # overlay was off (the same reasons, `error` for any mirror or store read that failed
+    # or a load that raised), or how many changed files the overlay did not fully read,
     # and `head moved: <12-character sha prefix>` when it parsed a later push than the
     # brief's diff.
     overlay_note: str = ""
