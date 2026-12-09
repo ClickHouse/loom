@@ -38,6 +38,8 @@ from server.core.logging_config import request_id_var
 
 log = logging.getLogger(__name__)
 
+Answer = Literal["absent", "set"]
+
 # What a proof reads, each an aggregate with no GROUP BY: one row whatever it finds. A
 # read statement joins the ones whose order within it cannot matter, as derived tables.
 # None is a scalar subquery, whose result ClickHouse may reuse. A KeeperMap read keeps
@@ -87,7 +89,7 @@ class KeptAnswer(NamedTuple):
     """A decided answer and the arrival its window counts from."""
 
     arrival: float
-    answer: Literal["absent", "set"]
+    answer: Answer
 
 
 class LatchUnavailable(RuntimeError):
@@ -445,9 +447,7 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     progress = _ProofProgress(first)
     try:
         if proof == "enabled":
-            decided: Literal["absent", "set"] = (
-                "set" if await _enabled(ch, progress, begun) else "absent"
-            )
+            decided: Answer = "set" if await _enabled(ch, progress, begun) else "absent"
         else:
             await _ensure(ch, progress, begun)
             decided = "set"
@@ -463,7 +463,7 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     _record(proof, outcome, progress, members)
 
 
-def _keep(ch: CHClient, proof: str, arrival: float, answer: Literal["absent", "set"]) -> None:
+def _keep(ch: CHClient, proof: str, arrival: float, answer: Answer) -> None:
     """Keeps a decided answer for the window from `arrival`, that of the latest request
     its proof was started for. A proof that began earlier can decide later, so:
 
