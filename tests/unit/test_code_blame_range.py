@@ -295,10 +295,13 @@ class _Git:
         self.blame_text = _porcelain([(C1, 10, "a();"), (C1, 11, "b();"), (C2, 12, "c();")])
         self.blame_error = ""
         self.times = {BASE: 1769000000, TO: 1771000000}
+        self.fail: dict[str, GitError] = {}  # git command -> the error it raises
 
     async def __call__(self, git_dir: str, *args: str, timeout_s: float = 20.0) -> str:
         self.calls.append(args)
         cmd = args[0]
+        if cmd in self.fail:
+            raise self.fail[cmd]
         if cmd == "for-each-ref":
             if "refs/tags/v*.1.1-new" in args:
                 return f"v26.2.1.1-new {BASE} 1769452776\nv26.3.1.1-new {'3' * 40} 1771937490\n"
@@ -615,17 +618,19 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
             "merge_commit_sha": ("c" * 40).encode(),
         }
     ]
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=1,
-            end_line=3,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=1,
+                end_line=3,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == ["git_mirror: blame_unread (GitError)"]
     assert out.verdict == "candidates" and out.causes == ["blame_failed"]
     assert out.epistemic == "lower_bound" and out.candidates[0]["evidence"] == "ledger"
     assert out.legs["blame"]["status"] == "timeout" and out.latest_pr == 0
@@ -692,6 +697,41 @@ async def test_unresolved_window_and_ledger_failure_are_named(wired) -> None:
     assert out.verdict == "candidates" and out.causes == ["ledger_failed"]
     assert out.legs["ledger"]["status"] == "failed" and out.epistemic == "exact"
     assert [c["evidence"] for c in out.candidates] == ["blame", "blame"]
+
+
+_WINDOW_UNREAD = "git_mirror: window_unread (GitError)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cmd", "from_sha", "error", "notes"),
+    [
+        ("merge-base", "", GitError("bad pack", 128), [_WINDOW_UNREAD]),
+        ("for-each-ref", "", GitError("bad pack", 128), [_WINDOW_UNREAD]),
+        ("rev-parse", "a" * 40, GitError("bad pack", 128), [_WINDOW_UNREAD]),
+        ("rev-parse", "a" * 40, GitError("", 1), []),  # 1 is git's answer: no such commit
+    ],
+)
+async def test_a_failed_git_read_of_the_window_is_noted(wired, cmd, from_sha, error, notes) -> None:
+    """A window that git could not read does not resolve, as one whose ref is absent does,
+    and `degraded` names the read."""
+    _repo, git, _ = wired
+    git.fail[cmd] = error
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha=from_sha,
+                to_version="26.3",
+            )
+        )
+        assert sorted(set(degradations.current())) == notes
+    assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
 
 
 @pytest.mark.asyncio

@@ -450,7 +450,8 @@ async def load_pr_overlay(
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
         logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
         degradations.partial("code_index", "pr_head_unread", e)
-        head, tip, index_head = "", "", ""
+        ov.reason = LOAD_FAILED
+        return ov
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov
@@ -473,7 +474,13 @@ async def load_pr_overlay(
     if hit is not None:
         return hit
     ov.head_sha = head
-    base = await gitrepo.merge_base(git_dir, head, tip or f"refs/heads/{branch}")
+    try:
+        base = await gitrepo.merge_base(git_dir, head, tip or f"refs/heads/{branch}")
+    except gitrepo.GitError as e:
+        logger.info("pr_overlay: merge base of PR %s not read: %s", pr_number, e)
+        degradations.partial("git_mirror", "merge_base_unread", e)
+        ov.reason = LOAD_FAILED
+        return ov
     if not base:
         ov.reason = NO_MERGE_BASE
         return ov
@@ -499,7 +506,7 @@ async def load_pr_overlay(
         try:
             ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
         except gitrepo.GitError as e:
-            # the hunks miss deleted, binary and cut files: listed, and not cached
+            # the hunks miss deleted, binary and cut files: noted, so the overlay is not cached
             degradations.partial("git_mirror", "overlay_paths_unread", e)
             ov.changed_paths = list(ov.hunks)
         await _parse_post_image(

@@ -1,6 +1,6 @@
-"""A failed `ref_tips` read raises, as its callers note it; a failed `merge_base` read
-answers as unrelated history would and is listed in `degraded`, as its callers do not.
-git's own answer for absence is never listed."""
+"""A failed `ref_tips` or `merge_base` read raises GitError, which its callers note; git's
+own answer for absence (no line for a missing ref, exit 1 for unrelated histories) is an
+empty answer."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import asyncio
 import pytest
 
 from server.code.app.index import gitrepo
-from server.observability import degradations
 
 
 def _git_answering(monkeypatch: pytest.MonkeyPatch, answer: str | gitrepo.GitError) -> None:
@@ -24,12 +23,7 @@ def _git_answering(monkeypatch: pytest.MonkeyPatch, answer: str | gitrepo.GitErr
 def test_a_ref_the_mirror_lacks_is_an_empty_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     """`for-each-ref` exits 0 with no line for a missing ref."""
     _git_answering(monkeypatch, "")
-
-    async def read() -> tuple[dict[str, str], list[str]]:
-        degradations.begin()
-        return await gitrepo.ref_tips("/g", "refs/pull/9/head"), degradations.current()
-
-    assert asyncio.run(read()) == ({}, [])
+    assert asyncio.run(gitrepo.ref_tips("/g", "refs/pull/9/head")) == {}
 
 
 @pytest.mark.parametrize(
@@ -41,26 +35,26 @@ def test_a_failed_ref_read_raises(monkeypatch: pytest.MonkeyPatch, error: gitrep
         asyncio.run(gitrepo.ref_tips("/g", "refs/pull/9/head"))
 
 
+def test_unrelated_history_is_an_empty_merge_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exit 1 is git's answer: no common ancestor."""
+    _git_answering(monkeypatch, gitrepo.GitError("git rc=1: ", 1))
+    assert asyncio.run(gitrepo.merge_base("/g", "a" * 40, "b" * 40)) == ""
+
+
 @pytest.mark.parametrize(
-    ("error", "noted"),
+    "error",
     [
-        (gitrepo.GitError("git rc=1: ", 1), False),
-        (gitrepo.GitError("git rc=128: ", 128), True),
-        (gitrepo.GitError("git rc=-9: ", -9), True),
-        (gitrepo.GitError("git timed out"), True),
+        gitrepo.GitError("git rc=128: ", 128),
+        gitrepo.GitError("git rc=-9: ", -9),
+        gitrepo.GitError("git timed out"),
     ],
 )
-def test_only_unrelated_history_is_a_merge_base_answer(
-    monkeypatch: pytest.MonkeyPatch, error: gitrepo.GitError, noted: bool
+def test_a_failed_merge_base_read_raises(
+    monkeypatch: pytest.MonkeyPatch, error: gitrepo.GitError
 ) -> None:
     _git_answering(monkeypatch, error)
-
-    async def read() -> list[str]:
-        degradations.begin()
-        assert await gitrepo.merge_base("/g", "a" * 40, "b" * 40) == ""
-        return degradations.current()
-
-    assert asyncio.run(read()) == (["git_mirror: merge_base_unread (GitError)"] if noted else [])
+    with pytest.raises(gitrepo.GitError):
+        asyncio.run(gitrepo.merge_base("/g", "a" * 40, "b" * 40))
 
 
 @pytest.mark.parametrize("value", ["", "--output=/tmp/x"])
@@ -69,9 +63,4 @@ def test_a_value_that_is_no_revision_is_no_read(
 ) -> None:
     """No git runs, so nothing failed to read."""
     _git_answering(monkeypatch, gitrepo.GitError("git must not run", 128))
-
-    async def read() -> tuple[str, list[str]]:
-        degradations.begin()
-        return await gitrepo.merge_base("/g", value, "b" * 40), degradations.current()
-
-    assert asyncio.run(read()) == ("", [])
+    assert asyncio.run(gitrepo.merge_base("/g", value, "b" * 40)) == ""

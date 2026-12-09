@@ -589,14 +589,14 @@ async def _pr_diff(
     """(diff, cut) of the briefed PR, cut at MAX_DIFF_CHARS: the diff the caller posted,
     else the diff of the open head against its merge-base or of the merge commit against
     its first parent, from a mirror already on this host (a read here never starts a
-    clone); (None, False) when it cannot be read here, which is noted
-    (`git_mirror: diff_unread`) unless the caller posted no diff."""
+    clone); (None, False), noted as `diff_unread`, when there is none to read."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
     img = po.posted(pr_number) if is_open else None
     if img is not None:
         if not img.diff:
+            degradations.partial("code.review_brief", "diff_unread", "no pr_diff posted")
             return None, False
         return img.diff[: rb.MAX_DIFF_CHARS], len(img.diff) > rb.MAX_DIFF_CHARS
     if payload.get("overlay"):
@@ -642,7 +642,7 @@ async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
         logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
         degradations.partial("git_mirror", "open_head_unread", e)
-        head = ""
+        return "", po.LOAD_FAILED
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
 
@@ -672,7 +672,11 @@ async def _build_open(
         base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
     else:
         branch = f"refs/heads/{cfg.git_branch}"
-        base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
+        try:
+            base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "merge_base_unread", e)
+            return None
         if not base:
             return None
         files, diff = [], None

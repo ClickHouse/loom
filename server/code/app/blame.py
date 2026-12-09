@@ -208,7 +208,9 @@ async def _resolve_ref(
     if kind == "sha":
         try:
             out = await gitrepo.run(git_dir, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
-        except gitrepo.GitError:
+        except gitrepo.GitError as e:
+            if e.returncode != 1:  # 1: no such commit
+                degradations.partial("git_mirror", "window_unread", e)
             return "", ""
         return (out.strip(), "sha") if await view.holds(out.strip()) else ("", "")
     if kind == "minor":
@@ -225,7 +227,8 @@ async def _resolve_ref(
         return "", ""
     try:
         text_out = await gitrepo.run(git_dir, "for-each-ref", "--format=%(objectname)", *patterns)
-    except gitrepo.GitError:
+    except gitrepo.GitError as e:
+        degradations.partial("git_mirror", "window_unread", e)
         return "", ""
     for sha in (line.strip() for line in text_out.splitlines()):
         if sha and await view.holds(sha):
@@ -247,6 +250,7 @@ async def _branch_points(git_dir: str) -> list[tuple[str, int, str]]:
         )
     except gitrepo.GitError as e:
         logger.info("blame_range: branch points unread: %s", e)
+        degradations.partial("git_mirror", "window_unread", e)
         return []
     points = br.parse_branch_points(text)
     _CACHE.put(key, points)
@@ -305,6 +309,7 @@ async def _resolve_window(
     except gitrepo.GitError as e:
         # git's stderr can name the mirror's path on this host: logged, not returned.
         logger.info("blame window commits unread: %s", e)
+        degradations.partial("git_mirror", "window_unread", e)
         w.error = "window commits unread"
         return w
     pairs = [ln.split() for ln in times.splitlines()]
@@ -424,6 +429,7 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
             leg.error = "no_such_path"
         else:
             leg.error = "timeout" if "timed out" in msg else "git_error"
+            degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
     leg.ms = int((time.monotonic() - t0) * 1000)
     return leg

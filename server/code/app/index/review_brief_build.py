@@ -1435,6 +1435,32 @@ def brief_row(org: str, ns: str, payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def mark_held_back(
+    payload: dict[str, Any], *, changed_paths: list[str] | None, diff: str
+) -> list[str]:
+    """Why a build must not store `payload`, marking it `HELD_BACK` when there is a reason.
+    A stored brief is served as it is, without the `degraded` of its build, so it must be
+    the brief every later build would make: no read failed or fell back, the diff was
+    read, and an open PR's overlay did not stop short (was off, left a changed file
+    unreached, parsed another head). A file over the size cap, or a parse that failed or
+    ran past its limits, comes out the same way again, so its brief is stored. Call it
+    inside the build's `degradations.unit()`."""
+    why = []
+    if changed_paths and not diff:
+        why.append("diff unread")
+    if failed := failed_reads(payload.get("sections") or {}):
+        why.append(f"failed reads {failed}")
+    if not degradations.keepable():
+        why.append("a read fell back")
+    if (payload.get("provenance") or {}).get("tracker") == FAILED:
+        why.append("tracker failed")
+    if note_may_change(str(payload.get("overlay_note") or "")):
+        why.append("overlay off or partial")
+    if why:
+        payload[HELD_BACK] = True
+    return why
+
+
 async def build_for_merge(
     repo: Any,
     org: str,
@@ -1526,29 +1552,9 @@ async def build_for_merge(
         payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
-        # A PR that changed files but whose diff could not be read (no mirror here
-        # yet, or a failed git call) gets a brief without its
-        # blame and diff sections: serve it, but leave the store to a process that
-        # reads the diff, or every later read would serve the degraded copy.
-        failed = failed_reads(payload.get("sections") or {})
-        fell_back = not degradations.keepable()
-        tracker_failed = (provenance or {}).get("tracker") == FAILED
-        diff_unread = bool(changed_paths) and not diff
-        # A stored brief is served as it is: a read that raised would never be retried, and
-        # the stored copy would be served later without its `degraded`
-        held_back = diff_unread or bool(failed) or fell_back or tracker_failed
-        if held_back:
-            payload[HELD_BACK] = True
-        if store and held_back:
-            logger.info(
-                "review_brief: PR %s served unstored (diff unread %s, failed reads %s,"
-                " a read fell back %s, tracker failed %s)",
-                pr_number,
-                diff_unread,
-                failed,
-                fell_back,
-                tracker_failed,
-            )
+        why = mark_held_back(payload, changed_paths=changed_paths, diff=diff)
+        if store and why:
+            logger.info("review_brief: PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
         elif store:
             try:
@@ -1831,28 +1837,9 @@ async def build_for_open(
         payload["overlay"] = True
         payload["head_sha"] = head_sha
         payload["base_sha"] = base_sha
-        # Served, not stored, when it is partial: a stored partial brief would be served
-        # instead of the one a later request completes
-        failed = failed_reads(payload.get("sections") or {})
-        diff_unread = bool(changed_paths) and not diff
-        # an overlay that was off, left a changed file unreached or parsed another head; a
-        # file over the size cap, or a parse that failed or ran past its limits, comes out
-        # the same way again, so its brief is stored
-        overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
-        fell_back = not degradations.keepable()
-        held_back = bool(failed) or diff_unread or overlay_partial or fell_back
-        if held_back:
-            payload[HELD_BACK] = True
-        if store and held_back:
-            logger.info(
-                "review_brief: open PR %s served unstored (diff unread %s, overlay off or"
-                " partial %s, failed reads %s, a read fell back %s)",
-                pr_number,
-                diff_unread,
-                overlay_partial,
-                failed,
-                fell_back,
-            )
+        why = mark_held_back(payload, changed_paths=changed_paths, diff=diff)
+        if store and why:
+            logger.info("review_brief: open PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
         elif store:
             try:

@@ -593,10 +593,13 @@ async def test_a_pull_head_that_cannot_be_placed_is_not_read(
 async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
     chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: Any
 ) -> None:
-    """`code.conventions` answers when the state or the record read fails while it
-    places a `head_sha`. No diff is read, at that commit or at the ledger's merge commit
-    in its stead, a note says so, and the failure is logged as a warning."""
+    """`code.conventions` answers when the branch tip, the state or the record read fails
+    while it places a `head_sha`. No diff is read, at that commit or at the ledger's merge
+    commit in its stead, a note says so, `degraded` names it, and the failure is logged as
+    a warning."""
     from server.code.app import conventions
+    from server.code.app.index import gitrepo
+    from server.observability import degradations
 
     git_dir, (first, head, _later) = chain
     opened = _off_branch(git_dir, head)
@@ -620,16 +623,27 @@ async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
     async def mirror(cfg: Any) -> tuple[str, str]:
         return git_dir, ""
 
+    async def tips_unread(*a: Any) -> dict[str, str]:
+        raise gitrepo.GitError("the store did not answer", 128)
+
     monkeypatch.setattr(conventions, "history_dir", mirror)
     cfg = SimpleNamespace(git_dir=git_dir, git_branch="main")
     asked = SimpleNamespace(pr_number=2, head_sha=opened, diff="", files=[])
-    for failing in ("state", "record"):
+    for failing, error in (
+        ("state", "ConnectionError"),
+        ("record", "ConnectionError"),
+        ("ref", "GitError"),
+    ):
+        if failing == "ref":
+            monkeypatch.setattr(gitrepo, "ref_tips", tips_unread)
         commit_coverage.reset()
         caplog.clear()
+        degradations.begin()
         with caplog.at_level(logging.INFO, logger=conventions.logger.name):
             src = await conventions.resolve_source(_Unread(failing), ORG, NS, cfg, asked)
         assert (src.source, src.post_sha, src.diff.files) == ("ledger", "", {}), failing
         assert src.notes == ["head_sha not placed: diff-dependent rules are unknown"]
+        assert degradations.current() == [f"code_index: head_unplaced ({error})"]
         logged = [r for r in caplog.records if r.name == conventions.logger.name]
         assert [r.levelno for r in logged] == [logging.WARNING], failing
         assert "the store did not answer" in logged[0].getMessage()

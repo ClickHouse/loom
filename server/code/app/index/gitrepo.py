@@ -3,8 +3,7 @@
 All operations shell out to `git` with asyncio subprocesses — no GitPython
 dependency, no working tree. The bare clone is created by `loom code init`
 and fetched by the code_ingest worker each pass. Every helper is read-only
-except fetch(). A failed read raises GitError, except where a helper answers empty for
-it: `merge_base` then notes the failure in `degraded`, as its callers do not.
+except fetch().
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ from pathlib import Path
 from typing import TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
-from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.git")
@@ -842,16 +840,16 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
-    """`git merge-base a b`; '' when unrelated (exit 1) and when the read fails, which
-    is also noted (`git_mirror: merge_base_unread`)."""
+    """`git merge-base a b`; '' when the histories are unrelated (exit 1) or a value is no
+    revision. A failed read raises GitError."""
     if not (_is_rev(a) and _is_rev(b)):
-        return ""  # no revision to read
+        return ""
     try:
         return (await _git(git_dir, "merge-base", a, b)).strip()
     except GitError as e:
-        if e.returncode != 1:  # 1 is git's answer: no common ancestor
-            degradations.partial("git_mirror", "merge_base_unread", e)
-        return ""
+        if e.returncode == 1:
+            return ""
+        raise
 
 
 async def diff_name_only(

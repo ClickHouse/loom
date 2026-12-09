@@ -594,6 +594,14 @@ async def test_pr_diff_reads_the_posted_diff_else_the_mirror(
         assert await h._pr_diff("o", "n", opened, pr_number=7, is_open=True) == ("+ab", True)
     finally:
         po._POSTED.reset(token)
+    # posted files without a diff: nothing to read, and the response says so
+    token = po._POSTED.set(po.PostImage(pr_number=7, files={"a.cpp": "x"}, diff=""))
+    try:
+        degradations.begin()
+        assert await h._pr_diff("o", "n", opened, pr_number=7, is_open=True) == (None, False)
+        assert degradations.current() == ["code.review_brief: diff_unread (no pr_diff posted)"]
+    finally:
+        po._POSTED.reset(token)
     assert len(runs) == 2
     # no mirror here: not read, and the response says why
     monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda o, n: None)

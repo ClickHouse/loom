@@ -3788,29 +3788,33 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def _build_for_merge(repo: Any, org: str, ns: str, **kw: Any) -> dict[str, Any]:
         state["built"].append(kw)
-        payload = await review_brief_build.build_brief(
-            rb.BriefInputs(
-                org=org,
-                ns=ns,
-                pr_number=kw["pr_number"],
-                merge_sha=kw["merge_sha"],
-                title=kw["title"],
-                changed_paths=kw["changed_paths"],
-                diff=DIFF,
-                parent_sha=PARENT,
-                indexed_commit=SHA,
-                path_prefixes=kw["path_prefixes"],
-            ),
-            call=state.get("call") or _Calls(),
-            repo=_Repo(),
-            tracker_rows=state.get("tracker_rows") or _tracker_not_bound,
-            now=_fixed_now,
-        )
-        if rb.failed_reads(payload["sections"]) or not degradations.keepable():
-            payload[rb.HELD_BACK] = True  # as the real build marks what it would not store
-        await repo.insert_rows(
-            "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
-        )
+        with degradations.unit():
+            payload = await review_brief_build.build_brief(
+                rb.BriefInputs(
+                    org=org,
+                    ns=ns,
+                    pr_number=kw["pr_number"],
+                    merge_sha=kw["merge_sha"],
+                    title=kw["title"],
+                    changed_paths=kw["changed_paths"],
+                    diff=DIFF,
+                    parent_sha=PARENT,
+                    indexed_commit=SHA,
+                    path_prefixes=kw["path_prefixes"],
+                ),
+                call=state.get("call") or _Calls(),
+                repo=_Repo(),
+                tracker_rows=state.get("tracker_rows") or _tracker_not_bound,
+                now=_fixed_now,
+            )
+            # the real build's store rule, without its mirror reads
+            why = review_brief_build.mark_held_back(
+                payload, changed_paths=kw["changed_paths"], diff=DIFF
+            )
+        if not why:
+            await repo.insert_rows(
+                "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
+            )
         return payload
 
     monkeypatch.setattr(review_brief_build, "build_for_merge", _build_for_merge)

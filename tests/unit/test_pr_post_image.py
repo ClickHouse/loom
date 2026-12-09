@@ -309,7 +309,7 @@ def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
     assert caps == [4096, 4096]
 
 
-@pytest.mark.parametrize("failing", ["run", "diff_name_only"])
+@pytest.mark.parametrize("failing", ["merge_base", "run", "diff_name_only"])
 def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
@@ -349,10 +349,16 @@ def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
         )
         return ov, degradations.current()
 
-    effect = {"run": "overlay_diff_unread", "diff_name_only": "overlay_paths_unread"}[failing]
+    effect = {
+        "merge_base": "merge_base_unread",
+        "run": "overlay_diff_unread",
+        "diff_name_only": "overlay_paths_unread",
+    }[failing]
     for _ in range(2):
         ov, notes = asyncio.run(load())
+        # an overlay that is off names the failure, not an absence
         assert ov.ok is (failing == "diff_name_only")
+        assert ov.ok or ov.reason == po.LOAD_FAILED
         assert notes == [f"git_mirror: {effect} (GitError)"]
     assert calls.count(failing) == 2  # the second load reads the mirror again
 
@@ -705,7 +711,8 @@ def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
 ) -> None:
     """An overlay whose build noted a fallback (a failed name read) is served and not
     kept, so the next load parses the PR again; a whole one is kept. A head the store
-    cannot place is noted and answers as a head the mirror lacks."""
+    cannot place is noted, and the overlay is off with `error`, not as for a head the
+    mirror lacks."""
     from server.code.app.index import history_bound
     from server.observability import degradations
 
@@ -759,7 +766,7 @@ def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
 
     monkeypatch.setattr(history_bound, "pull_tips", unplaced)
     ov, notes = asyncio.run(load())
-    assert ov.reason == po.HEAD_NOT_IN_MIRROR
+    assert ov.reason == po.LOAD_FAILED
     assert notes == ["code_index: pr_head_unread (RuntimeError)"]
 
 

@@ -1506,6 +1506,33 @@ async def test_an_open_build_without_its_items_row_answers_unstored(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failing", "note", "reason"),
+    [
+        ("ref_tips", "git_mirror: open_head_unread (GitError)", "error"),
+        ("merge_base", "git_mirror: merge_base_unread (GitError)", ""),
+    ],
+)
+async def test_an_open_pr_whose_mirror_read_failed_is_missing_and_not_complete(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str, note: str, reason: str
+) -> None:
+    """A failed git read of the open PR's head or merge base is not an absence: no brief,
+    and `degraded` names the read."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    async def _broken(*a: Any, **kw: Any) -> Any:
+        raise gitrepo_mod.GitError("bad pack", 128)
+
+    _wire_open_build(demo, monkeypatch)
+    if failing == "merge_base":
+        _open_at_head(monkeypatch)
+    monkeypatch.setattr(gitrepo_mod, failing, _broken)
+    out, notes = await _read(open=True)
+    assert out.source == "missing" and out.complete is False and out.overlay_note == reason
+    assert notes == [note] and demo["repo"].inserted == []
+
+
+@pytest.mark.asyncio
 async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
