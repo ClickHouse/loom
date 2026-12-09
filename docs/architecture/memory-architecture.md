@@ -1282,7 +1282,7 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 | Worker                    | Reads                                                        | Writes                                                                                         | LLM |
 | ------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | --- |
 | `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                             | No  |
-| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | Under Postgres, first `memory_usage_counters`; `memory_reinforcement`, counts on `memory`      | No  |
+| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_reinforcement`, absolute counts on `memory`, under Postgres `memory_usage_counters`    | No  |
 | `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                | Yes |
 | `projection_repair`       | `memory_projection_failures`                                 | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                           | No  |

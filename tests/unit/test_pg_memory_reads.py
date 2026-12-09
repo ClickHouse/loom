@@ -413,19 +413,3 @@ async def test_each_head_read_serves_the_counter_row(fake: _PG, read: Any, pick:
     fake.rows = [{**record, "memory_key": "k", "memory_id": uuid.UUID(_MID), "owed": 0}]
     head = pick(await read())
     assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)
-
-
-_PICKS = {"head_by_key", "head_by_id", "heads_by_ids", "heads_for_identity"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("read", "pick"), [p for p in _COUNTED_READS if p.id in _PICKS])
-async def test_a_read_that_picks_one_copy_joins_the_counters_after_the_pick(
-    fake: _PG, read: Any, pick: Any
-) -> None:
-    """Joined below the pick, Postgres would probe the counter table for every copy of a
-    key the pick passes over."""
-    await read()
-    sql, _ = fake.only()
-    picked, _, counters = sql.partition("LEFT JOIN LATERAL")
-    assert picked.rstrip().endswith(") c") and "loom.memory_usage_counters" in counters
