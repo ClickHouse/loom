@@ -451,11 +451,13 @@ async def _build(
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
 ) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
-    """Run the harness once per base in `runs` and apply each module's delta. Returns
-    the module failure lines (masked) that fail the tier, those whose dependency cannot
-    be fetched here, a line per module of a held run (`refusal_held`), the modules to
-    run again with the base each ran from (their dirs as printed), and the number of
-    deltas applied."""
+    """Run the harness once per base in `runs` and apply each module's delta, ending the
+    unbuilt marks of the modules each run built (`_end_unbuilt`), then mark the files of
+    every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before
+    the watermark. Returns the module failure lines (masked) that fail the tier, those
+    whose dependency cannot be fetched here, a line per module of a held run
+    (`refusal_held`), the modules to run again with the base each ran from (their dirs
+    as printed), and the number of deltas applied."""
     from server.code.app.index.scip_delta import apply_delta
 
     failed: list[str] = []
@@ -494,10 +496,11 @@ async def _build(
             broken_dirs, unreachable_dirs = log.module_dirs()
             still_failing.update((m, base) for m in broken_dirs if m in selected)
             unfetched.update((m, base) for m in unreachable_dirs if m in selected)
-            not_built = {*broken_dirs, *unreachable_dirs} & selected
+            skipped_dirs = {*broken_dirs, *unreachable_dirs}
+            not_built = skipped_dirs & selected
             if not_built:
                 unbuilt[base] = not_built
-            if foreign := len({*broken_dirs, *unreachable_dirs} - selected):
+            if foreign := len(skipped_dirs - selected):
                 logger.warning(
                     "code_scip_go_delta: %s: %d module names in the harness output are not "
                     "modules of this run; not retried",
@@ -540,19 +543,20 @@ async def _mark_unbuilt(
     dirs = await _module_dirs(checkout)
     if base:
         changed = module_files(await _changed_paths(checkout, base, target), dirs, modules)
-        rows = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, changed))
+        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, changed))
     else:
-        rows = set(module_files(await repo.live_scip_paths(cfg.org, cfg.namespace), dirs, modules))
-    if rows:
+        live = await repo.live_scip_paths(cfg.org, cfg.namespace)
+        to_mark = set(module_files(live, dirs, modules))
+    if to_mark:
         # a skipped document's mark this read missed would be overwritten with an unbuilt
         # one, which the module's next build ends before any delta applies the file
         with own_write_reads():
-            rows -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
-    if rows:
-        mark = dict.fromkeys(
-            (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in sorted(rows)), _UNBUILT + base
+            to_mark -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
+    if to_mark:
+        marks = dict.fromkeys(
+            (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in sorted(to_mark)), _UNBUILT + base
         )
-        await repo.set_states(cfg.org, cfg.namespace, mark)
+        await repo.set_states(cfg.org, cfg.namespace, marks)
 
 
 async def _end_unbuilt(
