@@ -1086,7 +1086,7 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     again = clickhouse_local.run(
         [], "SELECT count() AS n FROM loom.memory WHERE org = 'scale-parts-t'", path=ch.path
     )
-    assert int(again[0]["n"]) == 5
+    assert again == [{"n": 5}]
     orgs = ("t", "u", "v", "v1")
     assert [published(ch, f"scale-parts-{o}") for o in orgs] == [4, 4, 2, 1]
 
