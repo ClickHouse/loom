@@ -1,9 +1,6 @@
 """Namespace registry census — who holds live memory without an owner row,
 whether a name is in use with or without one, and which registered bench
 namespaces have gone idle.
-
-tests/integration/test_state_census_one_pass.py holds the invariants gauge equal to
-`UNREGISTERED_LIVE_SQL`.
 """
 
 from __future__ import annotations
@@ -14,6 +11,8 @@ from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespac
 
 # Every (org, namespace) holding a live memory row and no loom.namespaces row of any
 # version: a FINAL scan of every tenant's memory, run by hand from `loom namespaces-adopt`.
+# The invariants census in server/observability/otel_probes.py must count the same names
+# (tests/integration/test_state_census_one_pass.py).
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
@@ -24,10 +23,11 @@ WHERE m.tombstoned_at IS NULL
 GROUP BY m.org, m.namespace
 """
 
-# A candidate is a registered bench namespace whose registry row, newest write mark and
-# newest live memory row are all older than the idle window, and which still holds live
-# memory. `bench` is inlined at both references, so a pass reads the registry twice and
-# the write marks once.
+# A candidate is a registered bench namespace that still holds live memory and whose
+# registry row is older than the idle window, so a name registered or re-registered as
+# bench over old memory waits out the window first. Its newest write mark and newest live
+# memory row must be older than the window too. `bench` is inlined at both references, so
+# a pass reads the registry twice and the write marks once.
 BENCH_GC_CANDIDATES_SQL = """
 WITH bench AS (
     SELECT org, namespace FROM loom.namespaces FINAL
@@ -141,9 +141,8 @@ async def bench_gc_candidates(
     namespaces: tuple[str, ...] = (),
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
-    """Registered bench namespaces idle past `idle_hours` that still hold live memory,
-    ordered by their newest live row, oldest first. `org` / `namespaces` narrow the
-    scan (the CLI's one-off run); `limit` bounds a pass."""
+    """The rows of `BENCH_GC_CANDIDATES_SQL`. `org` / `namespaces` narrow the scan (the
+    CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         BENCH_GC_CANDIDATES_SQL,

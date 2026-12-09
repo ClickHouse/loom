@@ -2,13 +2,8 @@
 
 The verb is one list-scoped, purging erasure saga per batch of throwaway
 namespaces; `loom namespaces-gc` runs it by hand, and this worker runs it so an
-operator need not remember to. Every namespace's first write creates a registry
-row with `kind = 'bench'` when its name is under a bench prefix, so the
-candidate set is not a prefix guess: it is the registry rows of kind bench
-that still hold live memory, were registered more than
-`namespace_gc_idle_hours` ago, and have no write mark and no live memory
-row within that window, so a name registered ahead of its first write is
-never a candidate.
+operator need not remember to. The candidates are
+`namespace_census.bench_gc_candidates`.
 
 One pass submits at most `namespace_gc_sagas_per_pass` sagas of
 `namespace_gc_batch` namespaces each, ordered by their newest live memory row,
