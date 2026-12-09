@@ -355,7 +355,8 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors and the ClickHouse slot gate of this process; no store is touched."""
+    """File descriptors, the ClickHouse slot gate and, under the Postgres authority, the
+    Postgres connections of this process; no store is touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -452,6 +453,85 @@ def _register_process_gauges(meter: Any) -> None:
             description=desc,
             unit="1",
         )
+    # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
+    if _settings.pg_dsn:
+        _register_pg_pool_gauges(meter)
+
+
+def _register_pg_pool_gauges(meter: Any) -> None:
+    """This process's Postgres connections (server/core/pg.py): the pool, the sessions
+    it opens outside it by class, and the refusals of each with 503 OVERLOADED. A
+    connect that fails is an outage, counted with POSTGRES_UNAVAILABLE, never here.
+    Each point carries `loom.pid`: the processes of one pod are summed, not merged."""
+
+    def _pid() -> dict[str, str]:
+        return {"loom.pid": str(os.getpid())}
+
+    def _pool_cb(key: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.pg import pool_reading
+
+            return [Observation(int(pool_reading()[key]), attributes=_pid())]
+
+        return _cb
+
+    for key, desc in (
+        ("in_use", "Pooled Postgres connections in use by this process"),
+        ("idle", "Pooled Postgres connections open and idle in this process"),
+        ("size", "Pooled Postgres connections open in this process"),
+        ("max", "Most pooled Postgres connections this process opens"),
+        ("waiters", "Tasks waiting for a pooled Postgres connection in this process"),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.pg.pool.{key}", callbacks=[_pool_cb(key)], description=desc, unit="1"
+        )
+
+    def _dedicated_cb(key: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.pg import pool_reading
+
+            return [
+                Observation(counts[key], attributes={"class": name, **_pid()})
+                for name, counts in pool_reading()["dedicated"].items()
+            ]
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.in_use",
+        callbacks=[_dedicated_cb("in_use")],
+        description="Postgres sessions this process holds open outside the pool, by class",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.max",
+        callbacks=[_dedicated_cb("max")],
+        description="Most Postgres sessions this process opens outside the pool, by class",
+        unit="1",
+    )
+
+    def _overloaded_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.pg import pool_reading
+
+        return [
+            Observation(count, attributes={"kind": kind, **_pid()})
+            for kind, count in pool_reading()["overloaded_total"].items()
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.pg.overloaded_total",
+        callbacks=[_overloaded_cb],
+        description="Waits for a pooled Postgres connection or a dedicated session that ran "
+        "out, by kind (cumulative): a request's wait answers 503 OVERLOADED; proof counts "
+        "retirement proofs that waited past their deadline",
+        unit="1",
+    )
 
 
 def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:

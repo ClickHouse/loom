@@ -173,10 +173,13 @@ async def _copy(copy: Marker, org: str) -> AsyncIterator[Any]:
             "a `loom authority migrate` pre-copy exists: set LOOM_PG_DSN to its Postgres "
             "so this erasure or redaction removes what it erases from the copy too"
         )
-    async with pg.dedicated() as conn, conn.transaction():
-        await _bound(conn, copy)
-        await lock_org(conn, org)
-        yield conn
+    # Work on the copy with no statement timeout: a long place. Its callers have
+    # committed their own writes, so a request waits for it as background work does.
+    with pg.background_waits():
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
+            await _bound(conn, copy)
+            await lock_org(conn, org)
+            yield conn
 
 
 async def _forget(conn: Any, org: str, names: list[str]) -> int:
