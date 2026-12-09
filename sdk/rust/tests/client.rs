@@ -51,6 +51,9 @@ mod routes;
 #[path = "assistant_stream/mod.rs"]
 mod assistant_stream;
 
+#[path = "run_binding/mod.rs"]
+mod run_binding;
+
 #[path = "retry_scope/mod.rs"]
 mod retry_scope;
 
@@ -130,10 +133,13 @@ impl Server {
                     drop(stream);
                     continue;
                 }
-                if response == "hold-body" {
-                    stream
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
-                        .unwrap();
+                if matches!(response.as_str(), "hold-body" | "hold-sse") {
+                    let headers = if response == "hold-sse" {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Type: text/event-stream\r\n\r\n".as_slice()
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".as_slice()
+                    };
+                    stream.write_all(headers).unwrap();
                     // Keep the body pending while accepting the next connection.
                     held_bodies.push(stream);
                     sender.send(request).unwrap();

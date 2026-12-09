@@ -4,7 +4,10 @@ use std::{
     future::Future,
     panic::{RefUnwindSafe, UnwindSafe},
     path::Path,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -81,6 +84,8 @@ pub struct Client {
     pub(crate) ratelimit_max_wait: Duration,
     rate_state: Arc<Mutex<HashMap<String, Duration>>>,
     capabilities: Arc<Mutex<Option<(u64, Capabilities)>>>,
+    pub(crate) run_context: Option<Arc<crate::run::RunContext>>,
+    run_admission: Option<crate::run::RunPermit>,
 }
 
 /// Explicit endpoints and nonempty tokens override LOOM_BASE_URL and LOOM_API_KEY.
@@ -98,6 +103,67 @@ pub struct ClientBuilder {
 }
 
 impl Client {
+    pub(crate) fn run_permit(&self) -> Result<Option<crate::run::RunPermit>, CallFailure> {
+        if let Some(permit) = &self.run_admission {
+            return Ok(Some(permit.clone()));
+        }
+        self.run_context
+            .as_ref()
+            .map(|context| context.admit())
+            .transpose()
+    }
+
+    // Internal continuations reuse admission without changing identity or credit.
+    pub(crate) fn admitted_client(&self) -> Result<Self, CallFailure> {
+        Ok(self.with_run_permit(self.run_permit()?))
+    }
+
+    pub(crate) fn with_run_permit(&self, permit: Option<crate::run::RunPermit>) -> Self {
+        Self {
+            run_admission: permit,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn lifecycle_client(&self, begin: &crate::RunBeginInput) -> Self {
+        let mut client = self.clone();
+        client.run_context = None;
+        client.run_admission = None;
+        client
+            .identity
+            .as_object_mut()
+            .expect("client identity")
+            .remove("run_id");
+        for (key, value) in [("org", &begin.org), ("namespace", &begin.namespace)] {
+            if client.identity.get(key).and_then(Value::as_str) == Some("") {
+                if let Some(value) = value {
+                    client.identity[key] = json!(value);
+                }
+            }
+        }
+        for (key, value) in [
+            ("user_id", &begin.user_id),
+            ("session_id", &begin.session_id),
+        ] {
+            if let Some(value) = value {
+                client.identity[key] = json!(value);
+            }
+        }
+        client
+    }
+
+    pub(crate) fn bind_run(&self, context: Arc<crate::run::RunContext>) -> Self {
+        Self {
+            run_context: Some(context),
+            run_admission: None,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn effective_identity(&self) -> &Value {
+        &self.identity
+    }
+
     pub(crate) fn file_scope(&self) -> Result<(String, String), Error> {
         let scope = |key: &str| {
             self.identity
@@ -181,8 +247,9 @@ impl Client {
     /// A snapshot at most `max_age` old is reused; a zero age fetches again. A
     /// failed fetch is an error and is not cached.
     pub async fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
-        let token = self.auth.token().await?;
-        self.permissions_with_token(max_age, token).await
+        let client = self.admitted_client().map_err(|failure| failure.error)?;
+        let token = client.auth.token().await?;
+        client.permissions_with_token(max_age, token).await
     }
 
     async fn permissions_with_token(
@@ -218,12 +285,13 @@ impl Client {
     /// for `op` on this client's explicit org and namespace. `None` means the
     /// comparison is unavailable. The server checks live grants and policies.
     pub async fn can_call(&self, op: &str) -> Result<Option<bool>, Error> {
+        let client = self.admitted_client().map_err(|failure| failure.error)?;
         let org = self.identity["org"].as_str().unwrap_or_default().trim();
         let namespace = self.identity["namespace"]
             .as_str()
             .unwrap_or_default()
             .trim();
-        let token = self.auth.token().await?;
+        let token = client.auth.token().await?;
         let claims = crate::token::decode_token_claims(Some(&token));
         if claims.as_ref().and_then(|c| c.org.as_deref()) != Some(org)
             || crate::token::role_on(claims.as_ref(), Some(namespace)).is_none()
@@ -231,7 +299,7 @@ impl Client {
         {
             return Ok(None);
         }
-        let caps = self.permissions_with_token(CAPS_MAX_AGE, token).await?;
+        let caps = client.permissions_with_token(CAPS_MAX_AGE, token).await?;
         let Some(token_org) = caps
             .claims
             .as_ref()
@@ -396,6 +464,30 @@ impl Client {
         options: CallOptions,
         token: Option<String>,
     ) -> Result<(CallResult<T>, String), CallFailure> {
+        self.call_observed(op, request, options, token, None).await
+    }
+
+    pub(crate) async fn call_with_submission<T: DeserializeOwned>(
+        &self,
+        op: &str,
+        request: &impl Serialize,
+        options: CallOptions,
+        submission: Arc<AtomicBool>,
+    ) -> Result<CallResult<T>, CallFailure> {
+        self.call_observed(op, request, options, None, Some(submission))
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn call_observed<T: DeserializeOwned>(
+        &self,
+        op: &str,
+        request: &impl Serialize,
+        options: CallOptions,
+        token: Option<String>,
+        submission: Option<Arc<AtomicBool>>,
+    ) -> Result<(CallResult<T>, String), CallFailure> {
+        let _permit = self.run_permit()?;
         if !valid_operation(op) {
             return Err(Error::Input("operation must be a dotted identifier".into()).into());
         }
@@ -432,6 +524,9 @@ impl Client {
         // Only declared identity fields are stamped; optional reader filters survive.
         let identity_fields = policy.map_or(&["org", "namespace"][..], |(_, _, _, keys, _)| *keys);
         for &key in identity_fields {
+            if key == "run_id" && self.run_context.is_some() {
+                continue;
+            }
             if let Some(value) = self.identity.get(key) {
                 if matches!(key, "org" | "namespace") && value == "" {
                     if key == "org" {
@@ -444,12 +539,27 @@ impl Client {
         }
         if let Some((_, _, _, _, defaults)) = policy {
             for key in *defaults {
+                if *key == "run_id" && self.run_context.is_some() {
+                    continue;
+                }
                 if let Some(value) = self.identity.get(*key) {
                     if *key == "namespace" && value == "" {
                         continue;
                     }
                     fields.entry(*key).or_insert_with(|| value.clone());
                 }
+            }
+        }
+        if let Some(context) = &self.run_context {
+            if !matches!(
+                op,
+                "memory.search" | "memory.search_trace" | "memory.ask" | "memory.list"
+            ) && policy.is_some_and(|(_, _, _, identity, defaults)| {
+                identity.contains(&"run_id") || defaults.contains(&"run_id")
+            }) {
+                fields
+                    .entry("run_id")
+                    .or_insert_with(|| json!(context.id()));
             }
         }
         // Missing namespaces get tokenless defaults or required-field validation.
@@ -514,13 +624,18 @@ impl Client {
             if let Some(key) = &idempotency_key {
                 request = request.header("idempotency-key", key);
             }
-            if let Some(run_id) = self.identity.get("run_id").and_then(Value::as_str) {
-                request = request.header("x-loom-run-id", run_id);
+            if self.run_context.is_none() {
+                if let Some(run_id) = self.identity.get("run_id").and_then(Value::as_str) {
+                    request = request.header("x-loom-run-id", run_id);
+                }
             }
             sent += 1;
             let mut metadata = CallMetadata::new(&request_id, sent);
             log::debug!(target: "clickhouse_loom", "{op} attempt={attempt} sent={sent} rid={request_id}");
             let received = async {
+                if let Some(submission) = &submission {
+                    submission.store(true, Ordering::Release);
+                }
                 let (status, headers, response) = send(request, &mut metadata).await?;
                 let bytes = response.bytes().await?;
                 Ok::<_, reqwest::Error>((status, headers, bytes))
@@ -578,7 +693,12 @@ impl Client {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => Ok((CallResult { data, metadata }, token)),
+                            Ok(data) => {
+                                if let Some(context) = &self.run_context {
+                                    context.credit(op, &body, &bytes);
+                                }
+                                Ok((CallResult { data, metadata }, token))
+                            }
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),
@@ -701,6 +821,15 @@ impl Client {
                 "x-loom-runtime",
                 format!("rust {} {}", env::consts::OS, env::consts::ARCH),
             );
+        let request = if let Some(context) = &self.run_context {
+            if let Some(label) = context.header() {
+                request.header("x-loom-run-id", label)
+            } else {
+                request
+            }
+        } else {
+            request
+        };
         match crate::auth::Auth::header(token).expect("credential was validated") {
             Some(authorization) => request.header(AUTHORIZATION, authorization),
             None => request,
@@ -913,6 +1042,8 @@ impl ClientBuilder {
             ratelimit_max_wait: self.ratelimit_max_wait,
             rate_state: Arc::new(Mutex::new(HashMap::new())),
             capabilities: Arc::new(Mutex::new(None)),
+            run_context: None,
+            run_admission: None,
         })
     }
 }
@@ -1018,6 +1149,12 @@ fn env_value(name: &str) -> Option<String> {
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(context) = &self.run_context {
+            return f
+                .debug_struct("Client")
+                .field("run_id", &context.id())
+                .finish_non_exhaustive();
+        }
         f.debug_struct("Client")
             .field("base_url", &self.base_url)
             .field("identity", &self.identity)

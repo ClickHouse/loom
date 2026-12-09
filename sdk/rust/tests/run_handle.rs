@@ -1,0 +1,910 @@
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use clickhouse_loom::{
+    CallOptions, CallResult, Client, CredentialFuture, CredentialProvider, Error, Integer,
+    MemoryAskInput, MemorySetInput, RetryPolicy, RunBeginInput, RunCompleteInputOutcome,
+    RunCompleteInputRetain, RunFinishError, RunFinishOptions, RunReflection, RunState,
+};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, Mutex};
+
+struct Request {
+    path: String,
+    headers: HashMap<String, String>,
+    body: Value,
+}
+
+enum Reply {
+    Json(u16, Value),
+    Hold,
+    Disconnect,
+}
+
+struct Server {
+    url: String,
+    requests: Mutex<mpsc::UnboundedReceiver<Request>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    fn new(replies: Vec<Reply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let worker = thread::spawn(move || {
+            let mut held = Vec::new();
+            for reply in replies {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    if stopped.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                        return;
+                    }
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::park_timeout(Duration::from_millis(2));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let request = read_request(&mut socket);
+                match reply {
+                    Reply::Json(status, body) => {
+                        let body = serde_json::to_vec(&body).unwrap();
+                        let header = format!(
+                            "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\
+                             X-Request-Id: echoed\r\nX-Schema-Version: 7\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(header.as_bytes());
+                        let _ = socket.write_all(&body);
+                    }
+                    Reply::Hold => {
+                        socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                            .unwrap();
+                        held.push(socket);
+                    }
+                    Reply::Disconnect => drop(socket),
+                }
+                let _ = sender.send(request);
+            }
+            while !held.is_empty() && !stopped.load(Ordering::Relaxed) {
+                thread::park();
+            }
+        });
+        Self {
+            url,
+            requests: Mutex::new(receiver),
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    fn client(&self) -> Client {
+        Client::builder("org", "ns", "agent")
+            .api_key("test-token")
+            .base_url(&self.url)
+            .build()
+            .unwrap()
+    }
+
+    async fn request(&self) -> Request {
+        tokio::time::timeout(Duration::from_secs(3), self.requests.lock().await.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            worker.join().unwrap();
+        }
+    }
+}
+
+fn read_request(socket: &mut TcpStream) -> Request {
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let path = line.split_whitespace().nth(1).unwrap().to_owned();
+    let mut headers = HashMap::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" {
+            break;
+        }
+        let (name, value) = line.split_once(':').unwrap();
+        headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+    }
+    let length = headers["content-length"].parse().unwrap();
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    Request {
+        path,
+        headers,
+        body: serde_json::from_slice(&body).unwrap(),
+    }
+}
+
+fn begin(id: &str) -> Reply {
+    Reply::Json(
+        200,
+        json!({"run_id":id, "started_at":"start", "status":"active"}),
+    )
+}
+
+fn complete(id: &str, status: &str) -> Reply {
+    Reply::Json(
+        200,
+        json!({
+            "run_id":id, "status":status, "duration_ms":12, "used_applied":2,
+            "undelivered":9, "memories_written":["private-written"]
+        }),
+    )
+}
+
+fn answer(source: &str, abstain: bool, keys: Value) -> Reply {
+    Reply::Json(
+        200,
+        json!({"answer":"grounded", "source":source, "abstain":abstain, "memory_keys":keys}),
+    )
+}
+
+#[tokio::test]
+async fn begin_identity_returned_id_and_completion_metadata_are_preserved() {
+    let server = Server::new(vec![
+        begin("actual"),
+        Reply::Json(200, json!({"version":1})),
+        complete("actual", "completed"),
+    ]);
+    let client = Client::builder("org", "ns", "agent")
+        .base_url(&server.url)
+        .api_key("test-token")
+        .user_id("default-user")
+        .session_id("default-session")
+        .run_id("legacy")
+        .build()
+        .unwrap();
+    let mut run = client
+        .start_run_with_options(
+            RunBeginInput::new("goal")
+                .run_id("requested")
+                .user_id("override-user")
+                .session_id("override-session"),
+            CallOptions::default().request_id("start"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.id(), "actual");
+    assert_eq!(run.started().metadata.request_id, "echoed");
+    let started = server.request().await;
+    assert_eq!(started.path, "/v1/run.begin");
+    assert_eq!(started.body["run_id"], "requested");
+    assert_eq!(started.body["user_id"], "override-user");
+    assert_eq!(started.body["session_id"], "override-session");
+    assert!(!started.headers.contains_key("x-loom-run-id"));
+    run.client()
+        .memory_set(MemorySetInput::new("key", "value"))
+        .await
+        .unwrap();
+    let written = server.request().await;
+    assert_eq!(written.body["run_id"], "actual");
+    assert_eq!(written.body["user_id"], "override-user");
+    assert_eq!(written.body["session_id"], "override-session");
+    assert_eq!(written.headers["x-loom-run-id"], "actual");
+    run.used([" key ", "", "key", "other"]).unwrap();
+    let done = run.complete("finished").await.unwrap();
+    assert_eq!(done.result.data.undelivered.to_string(), "9");
+    assert_eq!(done.result.metadata.schema_version.as_deref(), Some("7"));
+    assert_eq!(run.completion().unwrap().result.data.run_id, "actual");
+    assert_eq!(run.state(), RunState::Closed);
+    assert!(run.pending_completion().is_none());
+    let finished = server.request().await;
+    assert!(!finished.headers.contains_key("x-loom-run-id"));
+    assert_eq!(finished.body["user_id"], "override-user");
+    assert_eq!(finished.body["session_id"], "override-session");
+    assert_eq!(finished.body["memories_used"], json!(["key", "other"]));
+    assert_eq!(finished.body["outcome"], "positive");
+    assert_eq!(finished.body["confidence"].as_f64(), Some(0.0));
+    assert_eq!(finished.body["weight"], 1);
+    assert!(matches!(
+        run.complete("again").await,
+        Err(RunFinishError::State {
+            state: RunState::Closed
+        })
+    ));
+    assert!(run
+        .client()
+        .call::<Value>("memory.get", &json!({"key":"key"}), CallOptions::default())
+        .await
+        .is_err());
+    assert!(run.used(["late"]).is_err());
+}
+
+#[tokio::test]
+async fn begin_retry_uses_one_uuid_and_failed_begin_keeps_recovery_input() {
+    let server = Server::new(vec![
+        Reply::Json(503, json!({"detail":{"code":"OVERLOADED"}})),
+        begin("replacement"),
+        Reply::Json(422, json!({"detail":{"code":"VALIDATION_FAILED"}})),
+    ]);
+    let mut retry = RetryPolicy::default();
+    retry.max_attempts = 2;
+    retry.backoff = Duration::ZERO;
+    retry.backoff_jitter = 0.0;
+    let run = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("goal").run_id("-"),
+            CallOptions::default().retry(retry),
+        )
+        .await
+        .unwrap();
+    let first = server.request().await;
+    let second = server.request().await;
+    let requested = first.body["run_id"].as_str().unwrap();
+    assert_eq!(requested.len(), 36);
+    assert_eq!(first.body["run_id"], second.body["run_id"]);
+    assert_eq!(
+        first.headers["idempotency-key"],
+        second.headers["idempotency-key"]
+    );
+    assert_eq!(run.id(), "replacement");
+    let failure = server.client().start_run("").await.unwrap_err();
+    assert!(!failure.requested_run_id.is_empty());
+    assert_eq!(
+        failure.input.run_id.as_deref(),
+        Some(failure.requested_run_id.as_str())
+    );
+    assert_eq!(failure.input.user_id.as_deref(), Some("-"));
+    assert!(matches!(failure.failure.error, Error::Api(_)));
+    assert_eq!(server.request().await.body["goal"], "");
+}
+
+#[tokio::test]
+async fn explicit_used_delivered_and_override_keep_order_without_rewriting_server_counts() {
+    for (delivered, override_keys, expected, filtered) in [
+        (None, None, vec!["one", "two", "three"], vec![]),
+        (Some(vec![]), None, vec![], vec!["one", "two", "three"]),
+        (
+            Some(vec![" two ", "two"]),
+            None,
+            vec!["two"],
+            vec!["one", "three"],
+        ),
+        (
+            Some(vec!["two"]),
+            Some(vec!["three", "two", "two"]),
+            vec!["two"],
+            vec!["three"],
+        ),
+        (None, Some(vec![]), vec![], vec![]),
+    ] {
+        let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        run.used([" one ", "two", "one", " ", "three"]).unwrap();
+        if let Some(keys) = delivered {
+            run.delivered(keys).unwrap();
+        }
+        let mut options = RunFinishOptions::completed();
+        if let Some(keys) = override_keys {
+            options = options.memories_used(keys);
+        }
+        let result = run
+            .finish_with_options(options, CallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(result.filtered_out, filtered);
+        assert_eq!(result.result.data.undelivered.to_string(), "9");
+        let sent = server.request().await;
+        assert_eq!(sent.body["memories_used"], json!(expected));
+        assert!(sent.body.get("memories_delivered").is_none());
+    }
+}
+
+#[tokio::test]
+async fn grounded_sources_credit_but_history_abstention_and_malformed_answers_do_not() {
+    let cases = [
+        (
+            json!({}),
+            "synthesized",
+            false,
+            json!(["synthesized"]),
+            true,
+        ),
+        (json!({}), "precedent", false, json!(["precedent"]), true),
+        (json!({}), "record", false, json!(["record"]), true),
+        (
+            json!({"stated_dates_only":true}),
+            "record",
+            false,
+            json!(["dates"]),
+            true,
+        ),
+        (
+            json!({"known_as_of":null}),
+            "record",
+            false,
+            json!(["null-time"]),
+            true,
+        ),
+        (
+            json!({"known_as_of":"past"}),
+            "record",
+            false,
+            json!(["past"]),
+            false,
+        ),
+        (
+            json!({"as_of":""}),
+            "record",
+            false,
+            json!(["empty-time"]),
+            false,
+        ),
+        (
+            json!({"version":0}),
+            "record",
+            false,
+            json!(["version"]),
+            false,
+        ),
+        (json!({}), "record", true, json!(["abstain"]), false),
+        (
+            json!({}),
+            "retrieval_only",
+            false,
+            json!(["retrieval"]),
+            false,
+        ),
+        (json!({}), "unknown", false, json!(["unknown"]), false),
+        (json!({}), "record", false, json!(["valid", 7]), false),
+    ];
+    let mut replies = vec![begin("run")];
+    for (input, source, abstain, keys, _) in &cases {
+        let mut reply = answer(source, *abstain, keys.clone());
+        if ["known_as_of", "as_of"]
+            .iter()
+            .any(|field| input.get(field).is_some_and(|value| !value.is_null()))
+        {
+            if let Reply::Json(_, body) = &mut reply {
+                body["coverage"] = json!({});
+            }
+        }
+        replies.push(reply);
+    }
+    replies.push(complete("run", "completed"));
+    let server = Server::new(replies);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    run.delivered([] as [&str; 0]).unwrap();
+    let mut expected = Vec::new();
+    for (mut input, _, _, keys, credit) in cases {
+        input["query"] = json!("question");
+        // Generic decoding accepts fields that strict accounting must reject.
+        let _: CallResult<Value> = run
+            .client()
+            .call("memory.ask", &input, CallOptions::default())
+            .await
+            .unwrap();
+        server.request().await;
+        if credit {
+            expected.push(keys[0].as_str().unwrap().to_owned());
+        }
+    }
+    run.complete("answer").await.unwrap();
+    assert_eq!(
+        server.request().await.body["memories_used"],
+        json!(expected)
+    );
+}
+
+#[tokio::test]
+async fn generated_with_options_and_input_send_share_grounded_credit() {
+    let server = Server::new(vec![
+        begin("run"),
+        answer("record", false, json!([" one ", "", "one"])),
+        answer("precedent", false, json!(["two"])),
+        answer("synthesized", false, json!(["three"])),
+        complete("run", "completed"),
+    ]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    run.client()
+        .memory_ask(MemoryAskInput::new("one"))
+        .await
+        .unwrap();
+    server.request().await;
+    run.client()
+        .memory_ask_with_options(MemoryAskInput::new("two"), CallOptions::default())
+        .await
+        .unwrap();
+    server.request().await;
+    MemoryAskInput::new("three")
+        .send(run.client(), CallOptions::default())
+        .await
+        .unwrap();
+    server.request().await;
+    run.delivered([] as [&str; 0]).unwrap();
+    let result = run.complete("answer").await.unwrap();
+    assert!(result.filtered_out.is_empty());
+    assert_eq!(
+        server.request().await.body["memories_used"],
+        json!(["one", "two", "three"])
+    );
+}
+
+#[tokio::test]
+async fn key_limit_is_checked_after_filtering_and_explicit_override_recovers() {
+    for delivered in [false, true] {
+        let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        run.used((0..501).map(|n| format!("key-{n}"))).unwrap();
+        if delivered {
+            run.delivered(["key-0"]).unwrap();
+            let done = run.complete("answer").await.unwrap();
+            assert_eq!(done.filtered_out.len(), 500);
+            assert_eq!(
+                server.request().await.body["memories_used"],
+                json!(["key-0"])
+            );
+        } else {
+            assert!(matches!(
+                run.complete("answer").await,
+                Err(RunFinishError::Input { .. })
+            ));
+            assert_eq!(run.state(), RunState::Active);
+            assert!(run.pending_completion().is_none());
+            let done = run
+                .finish_with_options(
+                    RunFinishOptions::completed()
+                        .memories_used((0..500).map(|n| format!("key-{n}"))),
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert!(done.filtered_out.is_empty());
+            assert_eq!(
+                server.request().await.body["memories_used"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                500
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn preflight_errors_leave_active_and_unicode_length_counts_characters() {
+    let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    let invalid = [
+        RunFinishOptions::completed().final_response("x".repeat(8001)),
+        RunFinishOptions::completed().confidence(f64::NAN),
+        RunFinishOptions::completed().confidence(f64::INFINITY),
+        RunFinishOptions::completed().confidence(-0.1),
+        RunFinishOptions::completed().confidence(1.1),
+        RunFinishOptions::completed().weight(0),
+        RunFinishOptions::completed().weight(101),
+        RunFinishOptions::completed().duration_ms(-1),
+        RunFinishOptions::completed().reflection(RunReflection::new().lessons(["lesson"])),
+        RunFinishOptions::completed()
+            .reflection(RunReflection::new().lessons(["lesson"]).evidence([" "])),
+        RunFinishOptions::completed()
+            .reflection(RunReflection::new().what_worked((0..21).map(|_| "item"))),
+        RunFinishOptions::completed()
+            .reflection(RunReflection::new().evidence((0..51).map(|_| "key"))),
+        RunFinishOptions::completed().reflection(RunReflection::new().expires_in_days(3651)),
+        RunFinishOptions::completed().reflection(RunReflection::new().confidence(f64::NAN)),
+    ];
+    for options in invalid {
+        assert!(matches!(
+            run.finish_with_options(options, CallOptions::default())
+                .await,
+            Err(RunFinishError::Input { .. })
+        ));
+        assert_eq!(run.state(), RunState::Active);
+    }
+    for call in [
+        CallOptions::default().idempotency_key("not-replayable"),
+        CallOptions::default().timeout(Duration::ZERO),
+        CallOptions::default().request_id("invalid request"),
+    ] {
+        assert!(run
+            .finish_with_options(RunFinishOptions::completed(), call)
+            .await
+            .is_err());
+        assert_eq!(run.state(), RunState::Active);
+    }
+    run.complete("\u{00e9}".repeat(8000)).await.unwrap();
+    assert_eq!(
+        server.request().await.body["final_response"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        8000
+    );
+}
+
+#[tokio::test]
+async fn status_defaults_and_advanced_fields_preserve_generated_contracts() {
+    for status in ["failed", "cancelled"] {
+        let server = Server::new(vec![begin("run"), complete("run", status)]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        if status == "failed" {
+            run.fail().await.unwrap();
+        } else {
+            run.cancel().await.unwrap();
+        }
+        let sent = server.request().await;
+        assert_eq!(sent.body["status"], status);
+        if status == "failed" {
+            assert_eq!(sent.body["outcome"], "negative");
+        } else {
+            assert!(sent.body.get("outcome").is_none());
+        }
+    }
+    let server = Server::new(vec![begin("run"), complete("run", "failed")]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    let huge: Integer = serde_json::from_str("184467440737095516160").unwrap();
+    run.finish_with_options(
+        RunFinishOptions::failed()
+            .final_response("private-answer")
+            .confidence(0.8)
+            .weight(100)
+            .duration_ms(huge.clone())
+            .outcome(RunCompleteInputOutcome::None)
+            .metadata(HashMap::from([(
+                "private-meta".into(),
+                json!("private-value"),
+            )]))
+            .reflection(
+                RunReflection::new()
+                    .lessons(["private-lesson"])
+                    .evidence(["private-key"]),
+            )
+            .retain(RunCompleteInputRetain::Expire),
+        CallOptions::default(),
+    )
+    .await
+    .unwrap();
+    let sent = server.request().await;
+    assert_eq!(
+        sent.body["duration_ms"],
+        serde_json::to_value(huge).unwrap()
+    );
+    assert_eq!(sent.body["weight"], 100);
+    assert_eq!(sent.body["confidence"], 0.8);
+    assert_eq!(sent.body["outcome"], "none");
+    assert_eq!(sent.body["retain"], "expire");
+    assert_eq!(
+        sent.body["reflection"]["lessons"],
+        json!(["private-lesson"])
+    );
+    assert_eq!(sent.body["metadata"]["private-meta"], "private-value");
+    for debug in [
+        format!("{run:?}"),
+        format!("{:?}", run.completion().unwrap()),
+        format!(
+            "{:?}",
+            RunFinishOptions::completed()
+                .final_response("private-answer")
+                .memories_used(["private-key"])
+        ),
+    ] {
+        for private in [
+            "private-answer",
+            "private-key",
+            "private-meta",
+            "private-written",
+        ] {
+            assert!(!debug.contains(private), "{debug}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn response_body_and_future_drop_release_admission_without_finishing_early() {
+    let server = Server::new(vec![
+        begin("run"),
+        Reply::Hold,
+        complete("run", "completed"),
+    ]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    let bound = run.client().clone();
+    let task = tokio::spawn(async move {
+        bound
+            .call::<Value>("memory.get", &json!({"key":"key"}), CallOptions::default())
+            .await
+    });
+    server.request().await;
+    assert!(matches!(
+        run.complete("answer").await,
+        Err(RunFinishError::Busy { .. })
+    ));
+    assert_eq!(run.state(), RunState::Active);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    run.complete("answer").await.unwrap();
+    server.request().await;
+}
+
+#[tokio::test]
+async fn completion_disconnect_and_cancel_after_send_are_unknown_and_not_replayed() {
+    for reply in [
+        Reply::Disconnect,
+        Reply::Json(503, json!({"detail":{"code":"OVERLOADED"}})),
+        Reply::Json(200, json!({"run_id":"run"})),
+    ] {
+        let server = Server::new(vec![begin("run"), reply]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        run.used(["private-key"]).unwrap();
+        let error = run.complete("private-answer").await.unwrap_err();
+        assert_eq!(run.state(), RunState::CompletionUnknown);
+        let RunFinishError::Call { input, failure } = &error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(input.final_response.as_deref(), Some("private-answer"));
+        assert!(failure.metadata.is_some());
+        assert_eq!(run.pending_completion().unwrap(), input.as_ref());
+        assert!(!format!("{error:?}").contains("private-answer"));
+        assert!(!format!("{error:?}").contains("private-key"));
+        assert!(run.fail().await.is_err());
+        let request = server.request().await;
+        assert_eq!(request.headers["x-loom-retry-count"], "0");
+    }
+    let server = Server::new(vec![begin("run"), Reply::Hold]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    {
+        let future = run.complete("cancelled-future");
+        tokio::pin!(future);
+        tokio::select! {
+            _ = &mut future => panic!("completion should remain pending"),
+            _ = server.request() => {}
+        }
+    }
+    assert_eq!(run.state(), RunState::CompletionUnknown);
+    assert_eq!(
+        run.pending_completion().unwrap().final_response.as_deref(),
+        Some("cancelled-future")
+    );
+    assert!(run.cancel().await.is_err());
+}
+
+struct CredentialsGate {
+    fail: AtomicBool,
+    pause: AtomicBool,
+    entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl CredentialProvider for CredentialsGate {
+    fn token(&self) -> CredentialFuture<'_> {
+        Box::pin(async {
+            if self.pause.swap(false, Ordering::SeqCst) {
+                let entered = self.entered.lock().unwrap().take().unwrap();
+                let release = self.release.lock().unwrap().take().unwrap();
+                entered.send(()).unwrap();
+                release.await.unwrap();
+            }
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(Error::Configuration("provider unavailable".into()));
+            }
+            Ok("test-token".into())
+        })
+    }
+}
+
+#[tokio::test]
+async fn credential_failure_and_cancellation_before_send_allow_corrected_completion() {
+    for cancelled in [false, true] {
+        let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let provider = Arc::new(CredentialsGate {
+            fail: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+            entered: std::sync::Mutex::new(Some(entered_tx)),
+            release: std::sync::Mutex::new(Some(release_rx)),
+        });
+        let client = Client::builder("org", "ns", "agent")
+            .base_url(&server.url)
+            .credential_provider(provider.clone())
+            .build()
+            .unwrap();
+        let mut run = client.start_run("goal").await.unwrap();
+        server.request().await;
+        run.used(["key"]).unwrap();
+        if cancelled {
+            provider.pause.store(true, Ordering::SeqCst);
+            {
+                let future = run.complete("first");
+                tokio::pin!(future);
+                tokio::select! {
+                    _ = &mut future => panic!("credential acquisition should be pending"),
+                    result = entered_rx => result.unwrap(),
+                }
+            }
+            release_tx.send(()).unwrap();
+        } else {
+            provider.fail.store(true, Ordering::SeqCst);
+            let error = run.complete("first").await.unwrap_err();
+            let RunFinishError::Call { failure, .. } = error else {
+                panic!("expected call failure")
+            };
+            assert!(matches!(failure.error, Error::Configuration(_)));
+            assert!(failure.metadata.is_none());
+            provider.fail.store(false, Ordering::SeqCst);
+        }
+        assert_eq!(run.state(), RunState::Active);
+        assert!(run.pending_completion().is_none());
+        run.complete("corrected").await.unwrap();
+        let sent = server.request().await;
+        assert_eq!(sent.body["final_response"], "corrected");
+        assert_eq!(sent.body["memories_used"], json!(["key"]));
+        assert_eq!(sent.headers["x-loom-retry-count"], "0");
+    }
+}
+
+#[tokio::test]
+async fn owner_drop_preserves_admitted_permission_fetch_after_credentials_resume() {
+    let server = Server::new(vec![
+        begin("run"),
+        Reply::Json(
+            200,
+            json!({"build_commit":"base","schema_version":"1","ops":[]}),
+        ),
+    ]);
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let provider = Arc::new(CredentialsGate {
+        fail: AtomicBool::new(false),
+        pause: AtomicBool::new(false),
+        entered: std::sync::Mutex::new(Some(entered_tx)),
+        release: std::sync::Mutex::new(Some(release_rx)),
+    });
+    let root = Client::builder("org", "ns", "agent")
+        .base_url(&server.url)
+        .credential_provider(provider.clone())
+        .build()
+        .unwrap();
+    let run = root.start_run("task").await.unwrap();
+    server.request().await;
+    provider.pause.store(true, Ordering::SeqCst);
+    let bound = run.client().clone();
+    let abandoned = bound.clone();
+    let pending = tokio::spawn(async move { bound.permissions(Duration::ZERO).await });
+    entered_rx.await.unwrap();
+    drop(run);
+    assert!(abandoned.permissions(Duration::ZERO).await.is_err());
+    release_tx.send(()).unwrap();
+    pending.await.unwrap().unwrap();
+    let sent = server.request().await;
+    assert_eq!(sent.path, "/v1/ops.capabilities");
+    assert_eq!(sent.headers["x-loom-run-id"], "run");
+}
+
+#[tokio::test]
+async fn permission_authentication_is_admitted_before_credentials_are_ready() {
+    for permissions in [true, false] {
+        let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let provider = Arc::new(CredentialsGate {
+            fail: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+            entered: std::sync::Mutex::new(Some(entered_tx)),
+            release: std::sync::Mutex::new(Some(release_rx)),
+        });
+        let root = Client::builder("org", "ns", "agent")
+            .base_url(&server.url)
+            .credential_provider(provider.clone())
+            .build()
+            .unwrap();
+        let mut run = root.start_run("task").await.unwrap();
+        server.request().await;
+        provider.pause.store(true, Ordering::SeqCst);
+        let bound = run.client().clone();
+        let pending = tokio::spawn(async move {
+            if permissions {
+                bound.permissions(Duration::ZERO).await.map(|_| ())
+            } else {
+                bound.can_call("unknown.op").await.map(|_| ())
+            }
+        });
+        entered_rx.await.unwrap();
+        assert!(matches!(
+            run.complete("too early").await,
+            Err(RunFinishError::Busy { .. })
+        ));
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+        let _ = release_tx.send(());
+        run.complete("done").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn ingestion_poll_sleep_holds_admission_until_the_waiter_is_cancelled() {
+    let server = Server::new(vec![
+        begin("run"),
+        Reply::Json(
+            200,
+            json!({"found":true, "ingestion_id":"job", "state":"queued"}),
+        ),
+        complete("run", "completed"),
+    ]);
+    let mut run = server
+        .client()
+        .start_run("wait for ingestion")
+        .await
+        .unwrap();
+    server.request().await;
+    let bound = run.client().clone();
+    let waiter = tokio::spawn(async move {
+        bound
+            .knowledge_wait_for_ingest_with_options(
+                "job",
+                clickhouse_loom::IngestWaitOptions::default()
+                    .poll_interval(Duration::from_secs(3600)),
+            )
+            .await
+    });
+    let status = server.request().await;
+    assert_eq!(status.path, "/v1/knowledge.ingest_status");
+    assert_eq!(status.headers["x-loom-run-id"], "run");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match run.complete("too early").await {
+            // The HTTP permit has dropped; only the composite wait remains.
+            Err(RunFinishError::Busy { in_flight: 1 }) => break,
+            Err(RunFinishError::Busy { .. }) if Instant::now() < deadline => {
+                tokio::task::yield_now().await;
+            }
+            other => panic!("waiter did not retain its admission: {other:?}"),
+        }
+    }
+    assert_eq!(run.state(), RunState::Active);
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    run.complete("done").await.unwrap();
+    assert_eq!(server.request().await.path, "/v1/run.complete");
+}
