@@ -384,7 +384,7 @@ class Rebuild:
             return REFUSED
         if self.a.dry_run:
             log("dry run: twin DDL follows; nothing changed")
-            print(tr.twin_statement(self.stmt, self.t, self.twin))
+            print(tr.twin_ddl(self.ch, self.t, self.stmt)[0])
             return OK
         if not self.a.yes:
             log("plan only: pass --yes to copy and swap")
@@ -396,7 +396,8 @@ class Rebuild:
         if self.exists(self.twin):  # refuse() let it through: --restart
             self.ch.command(f"DROP TABLE loom.{self.twin} SYNC")
         try:
-            self.ch.command(tr.twin_statement(self.stmt, self.t, self.twin))
+            create, settings = tr.twin_ddl(self.ch, self.t, self.stmt)
+            self.ch.command(create, settings=settings or None)
         except Exception as e:  # noqa: BLE001 - a lost CREATE race is a refusal, anything else too
             return f"could not create loom.{self.twin} (another run?): {str(e)[:160]}"
         tr.same_columns(self.ch, self.t, self.twin)

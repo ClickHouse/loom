@@ -112,6 +112,50 @@ def test_the_twin_statement_renames_only_the_table() -> None:
         tr.twin_statement(TARGET, "other", "other_rebuild")
 
 
+VECTOR_TARGET = """CREATE TABLE loom.code_chunks
+(
+    `org` String,
+    `embedding` Array(BFloat16) DEFAULT [] CODEC(NONE),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org"""
+
+
+class _VectorCH:
+    """A live code_chunks whose vector column has `codec`, on a server where this
+    user may turn the codec on."""
+
+    def __init__(self, codec: str) -> None:
+        self.codec = codec
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
+        if "system.columns" in sql:
+            return _Result(
+                [
+                    ("org", "String", "", "", ""),
+                    ("embedding", "Array(BFloat16)", "DEFAULT", "[]", self.codec),
+                    ("version", "UInt64", "", "", ""),
+                ]
+            )
+        assert "system.settings" in sql, sql
+        return _Result([("enable_quantized_codec", "0", 0, None, None, [])])
+
+
+@pytest.mark.parametrize(
+    ("codec", "settings"),
+    [("CODEC(Quantized('rabitq', 1024, 0))", {"enable_quantized_codec": 1}), ("CODEC(NONE)", {})],
+)
+def test_the_twin_codes_its_vectors_as_the_live_table_does(
+    codec: str, settings: dict[str, int]
+) -> None:
+    # The install decides the codec and its width, so the file states the plain column.
+    stmt, sent = tr.twin_ddl(_VectorCH(codec), "code_chunks", VECTOR_TARGET)
+    assert stmt.startswith("CREATE TABLE loom.code_chunks_rebuild\n")
+    assert f"`embedding` Array(BFloat16) DEFAULT [] {codec}," in stmt
+    assert sent == settings
+
+
 REBUILD_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "rebuild_migrations"
 
 

@@ -159,11 +159,13 @@ rerun with `--restart`. It also refuses a table no migration declares.
 `loom migrate --dry-run --strict` fails while a declared table still holds rows in the old
 layout, so the deploy preflight catches a skipped step.
 
-The target keeps the table's columns (so the swap is additive), and its sort key keeps
-the old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on.
-A key with other columns merges other rows and is listed with its reason in
-`tests/unit/test_migrations_additive.py`. Name the rebuild in the release notes as an
-operator step ([release process](./release-process.md#release-notes)).
+The target keeps the table's columns (so the swap is additive), and its sort key keeps the
+old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on. A
+vector column is restated as the table's `CREATE` declares it: the install decides whether
+it is coded and at what width, so the twin takes the live column's codec
+(`table_rebuild.twin_ddl`). A key with other columns merges other rows and is listed with
+its reason in `tests/unit/test_migrations_additive.py`. Name the rebuild in the release
+notes as an operator step ([release process](./release-process.md#release-notes)).
 
 ## Postgres migrations
 

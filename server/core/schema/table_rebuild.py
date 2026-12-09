@@ -22,7 +22,8 @@ What the runner does with each declared table:
 The target must restate the live table's columns exactly (names, types,
 defaults, codecs): the swap changes where rows sit, not what a serving build
 reads or writes, so it stays additive. Both the runner and the tool check it
-against the live table before any exchange.
+against the live table before any exchange. A vector column is the one the
+install decides: the twin's is coded as the live table's is (`twin_ddl`).
 """
 
 from __future__ import annotations
@@ -39,6 +40,13 @@ from typing import Any
 
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations, split_statements
+from server.core.schema.vector_codec_ddl import (
+    CODEC_SETTINGS_SQL,
+    CODED_TABLES,
+    CodecSettings,
+    codec_width,
+    rewrite_statement,
+)
 
 TWIN_SUFFIX = "_rebuild"
 PRE_SUFFIX = "_pre_rebuild"  # the old table after the tool's swap, kept for rollback
@@ -128,6 +136,31 @@ def twin_statement(stmt: str, table: str, twin: str) -> str:
     if n != 1:
         raise ValueError(f"not the target statement of loom.{table}")
     return out
+
+
+def twin_ddl(ch: Any, table: str, stmt: str) -> tuple[str, dict[str, int]]:
+    """The statement creating `loom.<table>_rebuild` from the target, and the
+    settings to send with it. A vector column of the live table that is coded
+    keeps its codec and width in the twin: the runner codes it at install time
+    where the server allows (`vector_codec_ddl`), so the file cannot state it."""
+    width = live_vector_width(ch, table)
+    settings: dict[str, int] = {}
+    if width is not None:
+        codec = CodecSettings.from_rows(ch.query(CODEC_SETTINGS_SQL).result_rows)
+        stmt, settings = codec.statement(rewrite_statement(stmt, width) or stmt)
+    return twin_statement(stmt, table, table + TWIN_SUFFIX), settings
+
+
+def live_vector_width(ch: Any, table: str) -> int | None:
+    """The width the live table's coded vector columns hold, None when it has none."""
+    if table not in CODED_TABLES:
+        return None
+    live = columns(ch, table)
+    for name in CODED_TABLES[table][0]:
+        width = codec_width(str(live[name][3])) if name in live else None
+        if width is not None:
+            return width
+    return None
 
 
 def find_target(table: str, mig_dir: Path = MIGRATIONS_DIR) -> tuple[str, str]:
@@ -257,7 +290,8 @@ def apply(ch: Any, table: str, stmt: str) -> None:
         if row_count(ch, twin):
             raise RebuildBlocked(f"loom.{twin} holds rows: a {TOOL} run is in progress")
         ch.command(f"DROP TABLE loom.{twin} SYNC")
-    ch.command(twin_statement(stmt, table, twin))
+    create, settings = twin_ddl(ch, table, stmt)
+    ch.command(create, settings=settings or None)
     same_columns(ch, table, twin)
     ch.command(f"EXCHANGE TABLES loom.{table} AND loom.{twin}")
     # A write that raced the exchange sits in the old table; move it over.
