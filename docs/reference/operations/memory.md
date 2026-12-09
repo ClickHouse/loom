@@ -526,6 +526,7 @@ List the namespace's copy rules by id, or the one named.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
+| `unattended_runs_enabled` | `bool` | False while this deployment refuses scheduled and requested runs of copy rules (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way. |
 
 ## `memory.copy_rule.run`
 
@@ -539,8 +540,8 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
 | `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
 | `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
-| `dry_run` | `bool` | `True` | True, the default, previews and writes nothing; false writes each new match as a proposal, and needs the owner's token, an enabled rule and `revision`. |
-| `revision` | `int \| None` | `None` | The rule's revision the caller previewed, required when `dry_run` is false: a run of a rule that changed since answers 409. |
+| `dry_run` | `bool` | `True` | True, the default, previews and writes nothing; false writes each new match as a proposal. |
+| `revision` | `int \| None` | `None` | The rule's revision the caller previewed: required of the owner when `dry_run` is false, optional for a service account, and a run of a rule that changed since answers 409. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -548,18 +549,21 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `revision` | `int` | The revision of the rule's conditions that was evaluated. |
 | `from_namespace` | `str` | The namespace the rule reads. |
 | `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
-| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000. |
-| `would_apply` | `int` | Memories a run would propose; 0 in the answer of a run that wrote. |
-| `noop` | `int` | Memories whose copy the destination holds, or that wait for room under the rule's bound of 25 undecided proposals, and that a run leaves as they are. |
-| `refused` | `int` | Memories a run does not copy. |
-| `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
-| `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
-| `reasons` | `dict[str, int]` | How many memories each `reason` names. |
+| `source_counts` | `Literal['served', 'withheld']` | `served`, or `withheld` for a service account's run when the account does not read the rule's source: `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and `rows`… |
+| `matched` | `int \| None` | Source memories the conditions select that the run reads, at most 1000. |
+| `would_apply` | `int \| None` | Memories a run would propose; 0 in the answer of a run that wrote. |
+| `noop` | `int \| None` | Memories whose copy the destination holds, or that wait for room under the rule's bound of 25 undecided proposals, and that a run leaves as they are. |
+| `refused` | `int \| None` | Memories a run does not copy. |
+| `already_copied` | `int \| None` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
+| `truncated` | `bool \| None` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
+| `reasons` | `dict[str, int] \| None` | How many memories each `reason` names. |
 | `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, then the copies whose source stopped matching, by key; at most `limit`. |
 | `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
 | `applied` | `int` | Proposals this call wrote. |
 | `failed` | `int` | Memories whose write failed; the next run tries them again. |
 | `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
+| `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals and nothing was proposed), `refused` or `failed`. |
+| `reason` | `str \| None` | Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code for `refused` or `failed`. |
 
 ## `memory.copy_rule.set`
 
