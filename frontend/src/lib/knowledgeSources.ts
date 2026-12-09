@@ -312,10 +312,6 @@ const UNAVAILABLE_WORDS = new Map([
     "worker_copies_off",
     "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
   ],
-  [
-    "worker_team_reads_off",
-    "Nobody can read this source: an operator of this deployment has team reads of worker sources turned off.",
-  ],
   ["worker_paused", "Nobody can read this source while it is paused."],
 ]);
 

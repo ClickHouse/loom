@@ -413,11 +413,16 @@ def _worker_rule(
     src: KnowledgeSource,
     *,
     auth_on: bool = True,
+    mirrors_on: bool = True,
     team_reads_on: bool = True,
     copies_on: bool = True,
 ) -> AccessRule:
     return access_rule(
-        src, auth_on=auth_on, mirrors_on=True, team_reads_on=team_reads_on, copies_on=copies_on
+        src,
+        auth_on=auth_on,
+        mirrors_on=mirrors_on,
+        team_reads_on=team_reads_on,
+        copies_on=copies_on,
     )
 
 
@@ -425,11 +430,13 @@ def _deployment(
     monkeypatch: pytest.MonkeyPatch,
     *,
     auth_on: bool = True,
+    mirrors_on: bool = True,
     team_reads_on: bool = True,
     copies_on: bool = True,
 ) -> None:
     """The switches as the handlers, the sync and the setup read them."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", mirrors_on)
     monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", team_reads_on)
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", copies_on)
 
@@ -464,9 +471,13 @@ def test_no_mode_takes_later_matches(monkeypatch: pytest.MonkeyPatch) -> None:
     # names exact resources, so the answer needs no item the caller is not shown.
     stated = 0
     for mode, policy, paused in itertools.product(_MODES, _POLICIES, (False, True)):
-        for auth_on, team_reads_on, copies_on in itertools.product([True, False], repeat=3):
+        for auth_on, mirrors_on, team_reads_on, copies_on in _SWITCHES:
             _deployment(
-                monkeypatch, auth_on=auth_on, team_reads_on=team_reads_on, copies_on=copies_on
+                monkeypatch,
+                auth_on=auth_on,
+                mirrors_on=mirrors_on,
+                team_reads_on=team_reads_on,
+                copies_on=copies_on,
             )
             answered = source_ops._access_rule(
                 _registration(mode, policy, paused=paused), items_shown=False
@@ -494,31 +505,44 @@ def test_sign_in_off_answers_unavailable(mode: str, policy: str) -> None:
         assert rule == AccessRule(domain.POLICY_UNAVAILABLE, domain.REASON_AUTH_OFF)
 
 
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_mirrored_sources_off_answers_unavailable_for_a_live_registration(policy: str) -> None:
+    # Fails when a live registration names a reader while every live read is refused.
+    for team_reads_on, copies_on in _WORKER_SWITCHES:
+        rule = _worker_rule(
+            _registration("live", policy),
+            mirrors_on=False,
+            team_reads_on=team_reads_on,
+            copies_on=copies_on,
+        )
+        assert rule == AccessRule(
+            domain.POLICY_UNAVAILABLE, domain.REASON_MIRRORED_SOURCES_OFF, stores_copy=False
+        )
+
+
 @pytest.mark.parametrize("mode", ["snapshot", "selected_refresh"])
 def test_copies_turned_off_answer_unavailable_for_a_snapshot(mode: str) -> None:
-    # Fails when the rule says a copy is stored, or names the owner, while the sync
-    # keeps none and no read serves one.
+    # Fails when the rule names the owner while no read serves a copy, or claims a copy
+    # state: one written while the switch was on stays stored.
     rule = _worker_rule(_registration(mode), copies_on=False)
-    assert rule == AccessRule(
-        domain.POLICY_UNAVAILABLE, domain.REASON_WORKER_COPIES_OFF, stores_copy=False
-    )
+    assert rule == AccessRule(domain.POLICY_UNAVAILABLE, domain.REASON_WORKER_COPIES_OFF)
 
 
-def test_team_reads_turned_off_answer_unavailable_for_a_team_source() -> None:
-    # Fails when a team source names its members while every team read is refused.
+def test_team_reads_turned_off_leave_a_team_source_to_its_owner() -> None:
+    # Fails when a team source names its members while every team read is refused, or
+    # says nobody reads it while its owner's read is served.
     rule = _worker_rule(_registration("live", "current_team_access"), team_reads_on=False)
-    assert rule == AccessRule(
-        domain.POLICY_UNAVAILABLE, domain.REASON_WORKER_TEAM_READS_OFF, stores_copy=False
-    )
+    assert rule == AccessRule(domain.POLICY_OWNER_ONLY, stores_copy=False)
     # The switch stops no owner-only source.
     owner = _worker_rule(_registration("live"), team_reads_on=False)
     assert owner.reader_policy == domain.POLICY_OWNER_ONLY
 
 
-def test_a_paused_snapshot_stores_no_copy() -> None:
-    # Fails when a paused registration, whose copy the sync drops, claims one.
+def test_a_paused_snapshot_claims_no_copy_state() -> None:
+    # Fails when a paused registration, which the sync no longer refreshes, claims a
+    # copy state.
     for mode in ("snapshot", "selected_refresh"):
-        assert _worker_rule(_registration(mode, paused=True)).stores_copy is False
+        assert _worker_rule(_registration(mode, paused=True)).stores_copy is None
         assert copy_kept(_config(mode, paused=True), copies_on=True) is False
 
 
@@ -534,7 +558,9 @@ def test_a_paused_registration_answers_unavailable(mode: str, policy: str) -> No
             copies_on=copies_on,
         )
         assert rule == AccessRule(
-            domain.POLICY_UNAVAILABLE, domain.REASON_WORKER_PAUSED, stores_copy=False
+            domain.POLICY_UNAVAILABLE,
+            domain.REASON_WORKER_PAUSED,
+            stores_copy=False if mode == "live" else None,
         )
 
 
@@ -559,17 +585,32 @@ def test_the_rule_agrees_with_the_sync_and_the_read_path(
 ) -> None:
     # Fails when the rule and the sync derive "a copy is kept" differently, or when the
     # rule names a reader of a registration the deployment does not serve.
-    readers = (domain.POLICY_OWNER_ONLY, domain.POLICY_CURRENT_TEAM_ACCESS)
     for mode, policy, paused in itertools.product(_MODES, _POLICIES, (False, True)):
-        for team_reads_on, copies_on in _WORKER_SWITCHES:
-            _deployment(monkeypatch, team_reads_on=team_reads_on, copies_on=copies_on)
+        for mirrors_on, (team_reads_on, copies_on) in itertools.product(
+            (True, False), _WORKER_SWITCHES
+        ):
+            _deployment(
+                monkeypatch, mirrors_on=mirrors_on, team_reads_on=team_reads_on, copies_on=copies_on
+            )
             row = _registration(mode, policy, paused=paused)
-            rule = _worker_rule(row, team_reads_on=team_reads_on, copies_on=copies_on)
-            case = (mode, policy, paused, team_reads_on, copies_on)
+            rule = _worker_rule(
+                row, mirrors_on=mirrors_on, team_reads_on=team_reads_on, copies_on=copies_on
+            )
+            case = (mode, policy, paused, mirrors_on, team_reads_on, copies_on)
             if rule.stores_copy is not None:
                 assert rule.stores_copy is worker_copied(row), case
-            served = servable(_setup(mode, policy)) and not paused
-            assert (rule.reader_policy in readers) is served, case
+            # Every live read needs mirrored sources; a stored copy's read does not.
+            open_ = not paused and (mirrors_on or mode != "live")
+            served = open_ and servable(_setup(mode, policy))
+            # The owner of a live team source reads it with team reads off.
+            owner_alone = open_ and mode == "live" and policy == "current_team_access"
+            if policy == "owner_only":
+                assert (rule.reader_policy == domain.POLICY_OWNER_ONLY) is served, case
+            else:
+                team = rule.reader_policy == domain.POLICY_CURRENT_TEAM_ACCESS
+                assert team is served, case
+                owner = rule.reader_policy == domain.POLICY_OWNER_ONLY
+                assert owner is (owner_alone and not team_reads_on), case
             if rule.stores_copy:
                 assert rule.reader_policy == domain.POLICY_OWNER_ONLY, case
 
@@ -633,7 +674,11 @@ def test_the_preview_and_the_function_answer_one_rule(monkeypatch: pytest.Monkey
             )
             plan = plan_worker_setup(_setup_state(intent, copies_on=copies_on), intent)
             rule = worker_access_rule(
-                plan.config, auth_on=True, team_reads_on=team_reads_on, copies_on=copies_on
+                plan.config,
+                auth_on=True,
+                mirrors_on=True,
+                team_reads_on=team_reads_on,
+                copies_on=copies_on,
             )
             assert (rule.reader_policy, rule.stores_copy) == (
                 plan.preview.reader_policy,

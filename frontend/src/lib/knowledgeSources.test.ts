@@ -653,9 +653,6 @@ describe("accessRuleWords", () => {
       expect(policy("unavailable", "worker_copies_off").policy).toBe(
         "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
       );
-      expect(policy("unavailable", "worker_team_reads_off").policy).toBe(
-        "Nobody can read this source: an operator of this deployment has team reads of worker sources turned off.",
-      );
       expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
       // A reason it does not know keeps the fallback, and a registration that does not
       // decode states no rule.

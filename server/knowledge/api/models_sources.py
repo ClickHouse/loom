@@ -177,13 +177,12 @@ class KnowledgeSourceAccessRule(BaseModel):
     # sign-in, so no reader can be checked), `mirrored_sources_off`
     # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
     # registration, `worker_copies_off` (it keeps a copy and
-    # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off), `worker_team_reads_off` (it is
-    # shared with the team and LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED is off) or
-    # `worker_paused` (it is paused); '' for another policy.
+    # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
+    # paused); '' for another policy.
     reason: str = ""
     # Whether the source stores copies of what it reads: false for a source worker's
-    # `live` registration, and for one whose copy is not kept; None when `not_stated`,
-    # and for a source worker's registration with sign-in off.
+    # `live` registration; None when `not_stated`, and for a source worker's registration
+    # with sign-in off, paused in a copied mode, or with its copies turned off.
     stores_copy: bool | None = None
     # Whether a later pass may bring in documents the items do not name now: false when
     # every item of a gdrive source is one file, true for any other items; None when the

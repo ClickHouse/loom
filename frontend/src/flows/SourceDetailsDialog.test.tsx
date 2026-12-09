@@ -412,7 +412,7 @@ describe("SourceDetailsDialog", () => {
       {
         reader_policy: "unavailable",
         reason: "worker_copies_off",
-        stores_copy: false,
+        stores_copy: null,
         later_matches: false,
         limits: [],
       },
@@ -421,18 +421,8 @@ describe("SourceDetailsDialog", () => {
     expect(rowLines("Access")).toEqual([
       "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
     ]);
-    expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
-    cleanup();
-    await workerRule({
-      reader_policy: "unavailable",
-      reason: "worker_team_reads_off",
-      stores_copy: false,
-      later_matches: false,
-      limits: [],
-    });
-    expect(rowLines("Access")).toEqual([
-      "Nobody can read this source: an operator of this deployment has team reads of worker sources turned off.",
-    ]);
+    // A copy written earlier may still be stored, so the row claims neither state.
+    expect(rowLines("Copies")).toEqual([SELECTED]);
   });
 
   it("words a paused source", async () => {

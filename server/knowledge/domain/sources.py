@@ -685,7 +685,6 @@ POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
 REASON_AUTH_OFF = "auth_off"
 REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
 REASON_WORKER_COPIES_OFF = "worker_copies_off"  # a copied worker source, copies off
-REASON_WORKER_TEAM_READS_OFF = "worker_team_reads_off"  # a team worker source, team reads off
 REASON_WORKER_PAUSED = "worker_paused"  # a paused worker registration
 # `AccessRule.limits`: the provider's shares the permission check does not follow.
 LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
@@ -699,7 +698,8 @@ class AccessRule:
 
     reader_policy: str
     reason: str = ""
-    # Whether the source's mode stores copies; None when the rule is not stated.
+    # Whether the source's mode stores copies; None when the rule is not stated, or
+    # does not claim the copy state (`worker_access_rule`).
     stores_copy: bool | None = None
     limits: tuple[str, ...] = ()
 
@@ -721,12 +721,13 @@ def access_rule(
     src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool, team_reads_on: bool, copies_on: bool
 ) -> AccessRule:
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
-    sign-in; `mirrors_on`: it serves connected and crawl sources; `team_reads_on` and
-    `copies_on`: it serves a worker source's team reads and keeps its copies. An assigned
-    source has one policy: the namespace reads the copy it always keeps. A source
-    worker's registration states `worker_access_rule`. A worker row this build cannot
-    read as one, and an `access` or mode this build does not write, state no rule, never
-    `collection_wide`; a switch that stops every read answers `unavailable`."""
+    sign-in; `mirrors_on`: it serves connected and crawl sources and a worker source's
+    live reads; `team_reads_on` and `copies_on`: it serves a worker source's team reads
+    and keeps its copies. An assigned source has one policy: the namespace reads the
+    copy it always keeps. A source worker's registration states `worker_access_rule`. A
+    worker row this build cannot read as one, and an `access` or mode this build does
+    not write, state no rule, never `collection_wide`; a switch that stops every read
+    answers `unavailable`."""
     if is_assigned(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if is_worker_source(src):
@@ -742,7 +743,11 @@ def access_rule(
         except WorkerSourceRefused:
             return AccessRule(POLICY_NOT_STATED)
         return worker_access_rule(
-            config, auth_on=auth_on, team_reads_on=team_reads_on, copies_on=copies_on
+            config,
+            auth_on=auth_on,
+            mirrors_on=mirrors_on,
+            team_reads_on=team_reads_on,
+            copies_on=copies_on,
         )
     if served(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
@@ -898,7 +903,6 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
-    "REASON_WORKER_TEAM_READS_OFF",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",
