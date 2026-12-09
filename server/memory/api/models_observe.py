@@ -47,6 +47,8 @@ class ObserveRecordInput(BaseModel):
     # `agent_id` and `agent_type` are stored, in the row's value. `duration_ms` is whole
     # milliseconds from 0 to a week; the three ids are strings of 1 to 200 characters.
     # A key of the wrong kind or size is left out, and every other key is not stored.
+    # A string a blacklist pattern of the namespace matches is refused as the narrative
+    # is: the row keeps the step, with none of the call fields.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.

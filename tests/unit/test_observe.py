@@ -845,3 +845,62 @@ async def test_record_tells_two_identical_calls_apart_by_their_call_id(install_c
     )
     assert first.memory_key != second.memory_key
     assert first.memory_key == again.memory_key
+
+
+def _blacklist_on(monkeypatch, label: str) -> list[str]:
+    """Install a blacklist whose one pattern matches `label`; return the pattern ids hit."""
+    from server.memory.app import blacklist_guard
+
+    hits: list[str] = []
+
+    async def _match(*, org: str, namespace: str, value: str) -> Any:
+        return SimpleNamespace(pattern_id="p-1") if label in value else None
+
+    async def _note(pattern_id: str) -> None:
+        hits.append(pattern_id)
+
+    monkeypatch.setattr(blacklist_guard, "find_match", _match)
+    monkeypatch.setattr(blacklist_guard, "note_hit", _note)
+    return hits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["tool_use_id", "agent_id", "agent_type"])
+async def test_record_stores_no_call_field_when_a_blacklist_pattern_matches_only_it(
+    install_ch, monkeypatch, key
+):
+    ch = install_ch(StubCH())
+    hits = _blacklist_on(monkeypatch, "blocked-label")
+    out = await observe_handlers.handle_observe_record(
+        ObserveRecordInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            session_id="s1",
+            tool_name="Bash",
+            tool_input={"command": "ls /srv/app.py"},
+            metadata={**_CALL_FIELDS, key: "blocked-label"},
+        )
+    )
+    # The narrative is clean: the match is in the metadata alone, and answers as a
+    # narrative match does.
+    assert out.skipped_reason == "blacklisted" and hits == ["p-1"]
+    ((table, rows, _),) = ch.insert_calls
+    row = rows[0]
+    assert "blocked-label" not in row["value"] and "app.py" not in row["value"]
+    stored = json.loads(row["value"])
+    assert not set(_CALL_FIELDS) & set(stored)
+    assert "skipped:blacklisted" in row["tags"] and CRYSTALLIZE_DONE_TAG in row["tags"]
+    assert row["entities"] == []
+
+
+@pytest.mark.asyncio
+async def test_record_stores_the_call_fields_when_no_blacklist_pattern_matches_them(
+    install_ch, monkeypatch
+):
+    ch = install_ch(StubCH())
+    hits = _blacklist_on(monkeypatch, "blocked-label")
+    value = await _recorded_value(ch, metadata=_CALL_FIELDS)
+    for key, expected in _CALL_FIELDS.items():
+        assert value[key] == expected
+    assert hits == []

@@ -65,8 +65,8 @@ _ERROR_LIMIT = 600
 # and every other metadata key is dropped. A duration is a non-negative whole number of
 # milliseconds (at most a week); an id is a non-empty string of at most 200 characters.
 # A field of the wrong kind or size is left out, never cut: a shortened id names no call.
-_DURATION_MS_MAX = 7 * 24 * 3600 * 1000
-_CALL_ID_MAX = 200
+_DURATION_MS_MAX = 7 * 24 * 3600 * 1000  # not a setting: the range of a stored field
+_CALL_ID_MAX = 200  # not a setting: the size of a stored field
 _CALL_ID_KEYS = ("tool_use_id", "agent_id", "agent_type")
 
 # Heuristic tool-name → (observation_kind, extra_tags). Substring match,
@@ -265,7 +265,8 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> tuple[str, list
     """(narrative, file paths, skipped reason) the row stores for one tool call.
     A self-referential tool (loom itself, a harness meta tool: the input of a
     memory tool IS a memory) and content a blacklist pattern matches keep the
-    step, not the content."""
+    step, not the content. The content is the narrative and the ids the client sent
+    in `metadata`, which the row stores too."""
     step_only = f"[{kind}] tool={input.tool_name}"
     if is_self_referential(input.tool_name):
         return step_only, [], SELF_REFERENTIAL_REASON
@@ -278,14 +279,14 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> tuple[str, list
     )
     from server.memory.app import blacklist_guard
 
-    hit = await blacklist_guard.find_match(
-        org=input.org, namespace=input.namespace, value=narrative
-    )
-    if hit is not None:
-        # A match: the narrative is at most _NARRATIVE_LIMIT characters, well inside one
-        # request's regex budget.
-        await blacklist_guard.note_hit(hit.pattern_id)
-        return step_only, [], BLACKLISTED_REASON
+    call_ids = [v for v in _call_fields(input.metadata).values() if isinstance(v, str)]
+    for text in (narrative, *call_ids):
+        hit = await blacklist_guard.find_match(org=input.org, namespace=input.namespace, value=text)
+        if hit is not None:
+            # A match: the narrative is at most _NARRATIVE_LIMIT characters and an id at
+            # most _CALL_ID_MAX, well inside one request's regex budget.
+            await blacklist_guard.note_hit(hit.pattern_id)
+            return step_only, [], BLACKLISTED_REASON
     return narrative, _extract_paths(input.tool_input, input.file_paths, narrative), ""
 
 
@@ -318,7 +319,8 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     }
     if has_error:
         value["error"] = _coerce_str(error, _ERROR_LIMIT)
-    value.update(_call_fields(input.metadata))
+    if not blacklisted:
+        value.update(_call_fields(input.metadata))
 
     content_sha = _content_sha256(value)
     memory_key = _observation_memory_key(input.session_id, content_sha)
