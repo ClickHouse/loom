@@ -870,6 +870,9 @@ loom call namespace.findings_history namespace=<ns> days:=30
 | `not_shown`      | The worklist kinds whose listing role is above the caller's role, by key. Their counts are in no other field, and a day that skipped only such kinds is `complete`.                                              |
 | `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
 
+The dashboard's audit card shows the same 30 days as a table, **Over time**
+([Ask AI](dashboard.md#ask-ai)).
+
 A day with no stored row is absent from `days`: a gap, never a zero. Each count was
 computed at its report's default inputs, so it equals what the report answers a caller
 who sets none; a call with another window or scope answers other numbers. A token whose
