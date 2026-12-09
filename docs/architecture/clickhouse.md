@@ -115,9 +115,12 @@ credentials, is in the env. Process caches and file locks are listed in
 - **Retries never duplicate.** Every insert carries an `insert_deduplication_token` from
   the batch and a per-batch nonce (`insert_dedup_token`), so a retry after a dropped socket
   lands the batch once. An async insert is deduplicated by that token only, never by
-  content, so two identical rows in one flush window both land. A caller that passes its
-  own token names the row's identity instead, so two writers of one row land it once:
-  `conversation.save_message` writes a new transcript row this way.
+  content, so two identical rows in one flush window both land. The token takes the
+  deduplication switch of the mode its statement is sent in (`dedup_settings`): an insert
+  given batched settings under a lease, or into a table whose writes carry unknown
+  columns, is sent synchronously and deduplicated as a synchronous one. A caller that
+  passes its own token names the row's identity instead, so two writers of one row land it
+  once: `conversation.save_message` writes a new transcript row this way.
 
 ### Batched inserts
 
