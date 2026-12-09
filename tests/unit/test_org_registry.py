@@ -30,6 +30,7 @@ from server.core.schema import journal, migrate
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import FakePool
 
 _read_row = org_registry._read_row  # conftest stubs it for every other test
 
@@ -701,16 +702,6 @@ async def test_a_failed_early_read_answers_503_not_org_not_found(
     assert refused.value.extra["operation"] == "org_registry"
 
 
-class _Pool:
-    """asyncpg's pool as `pg._acquire` uses it: every connect and release at once."""
-
-    async def acquire(self, *, timeout: float) -> object:  # noqa: ASYNC109 — asyncpg's API
-        return object()
-
-    async def release(self, conn: object, *, timeout: float) -> None:  # noqa: ASYNC109
-        return None
-
-
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_request_on_a_full_pool_stops_waiting_for_the_early_read(
     held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock
@@ -723,7 +714,7 @@ async def test_a_request_on_a_full_pool_stops_waiting_for_the_early_read(
     monkeypatch.setattr(settings, "pg_pool_max_size", 2)
     monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5_000)
-    pool = _Pool()
+    pool = FakePool()
     real_transaction = pg.transaction
 
     @contextlib.asynccontextmanager
@@ -749,10 +740,10 @@ async def test_a_request_on_a_full_pool_stops_waiting_for_the_early_read(
     with pytest.raises(BackendUnavailableError, match="org registry"):
         await asyncio.create_task(_call())
     assert pg_clock() - started == pytest.approx(cell.EARLY_READ_EVERY_S + 3 * 0.25)
+    [early] = [t for t in asyncio.all_tasks() if t.get_name() == "cell-early-read"]
     leave.set()
     await asyncio.gather(*holders)
-    for task in [t for t in asyncio.all_tasks() if t.get_name() == "cell-early-read"]:
-        assert await task  # the read went on, and lands once a connection frees
+    assert await early  # the read went on, and lands once a connection frees
 
 
 @pytest.mark.asyncio

@@ -25,31 +25,12 @@ from server.memory.app.run_feedback import ClaimBusyError
 from server.settings import settings
 from server.settings.catalog import StorageSettings
 from server.workers import child
+from tests.unit.pg_pool_fake import FakePool
 
 ROOT = Path(__file__).resolve().parents[2]
 # A test that waits on a pool or session deadline takes `pg_clock`, which needs a function
 # loop: its time moves only while every task waits, so a paused runner cannot spend one.
 on_clock = pytest.mark.asyncio(loop_scope="function")
-
-
-class _Pool:
-    """asyncpg's pool as `_acquire` uses it: a connect that takes `connect_s`, a release
-    that takes `release_s`."""
-
-    def __init__(self, connect_s: float = 0.0, release_s: float = 0.0) -> None:
-        self.connect_s, self.release_s = connect_s, release_s
-        self.acquired = 0
-        self.released = 0
-
-    async def acquire(self, *, timeout: float) -> object:  # noqa: ASYNC109 — asyncpg's API
-        async with asyncio.timeout(timeout):
-            await asyncio.sleep(self.connect_s)
-        self.acquired += 1
-        return object()
-
-    async def release(self, conn: object, *, timeout: float) -> None:  # noqa: ASYNC109
-        await asyncio.sleep(self.release_s)
-        self.released += 1
 
 
 @pytest.fixture(autouse=True)
@@ -62,13 +43,13 @@ def _fresh_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 400)
 
 
-async def _hold(pool: _Pool, entered: asyncio.Event, leave: asyncio.Event) -> None:
+async def _hold(pool: FakePool, entered: asyncio.Event, leave: asyncio.Event) -> None:
     async with pg._acquire(pool):
         entered.set()
         await leave.wait()
 
 
-async def _fill(pool: _Pool, n: int) -> tuple[asyncio.Event, list[asyncio.Task[None]]]:
+async def _fill(pool: FakePool, n: int) -> tuple[asyncio.Event, list[asyncio.Task[None]]]:
     leave = asyncio.Event()
     holders = []
     for _ in range(n):
@@ -88,7 +69,7 @@ def _answering() -> contextvars.Context:
 async def test_a_request_that_finds_the_pool_full_answers_overloaded_after_its_wait(
     pg_clock,
 ) -> None:
-    pool = _Pool()
+    pool = FakePool()
     leave, holders = await _fill(pool, 2)
 
     async def checkout() -> None:
@@ -118,7 +99,7 @@ async def test_a_request_that_finds_the_pool_full_answers_overloaded_after_its_w
 async def test_background_work_and_a_reserved_saga_wait_for_the_statement_timeout(
     who: str, pg_clock
 ) -> None:
-    pool = _Pool()
+    pool = FakePool()
     leave, holders = await _fill(pool, 2)
 
     async def checkout() -> None:
@@ -144,7 +125,7 @@ async def test_background_work_and_a_reserved_saga_wait_for_the_statement_timeou
 async def test_a_slow_connect_is_an_outage_never_contention(cold: bool, pg_clock) -> None:
     # Free places, and a connect slower than pg_acquire_wait_ms: a cold pool, or one
     # whose idle connections expired, pays the connect within the statement timeout.
-    pool = _Pool(connect_s=0.1)
+    pool = FakePool(connect_s=0.1)
     if not cold:
         async with pg._acquire(pool):
             pass
@@ -157,7 +138,7 @@ async def test_a_slow_connect_is_an_outage_never_contention(cold: bool, pg_clock
     assert reading["overloaded_total"]["pool"] == 0 and reading["in_use"] == 0
 
 
-async def _checkout(pool: _Pool) -> None:
+async def _checkout(pool: FakePool) -> None:
     async with pg._acquire(pool):
         pass
 
@@ -166,7 +147,7 @@ async def _checkout(pool: _Pool) -> None:
 async def test_a_cancelled_release_keeps_the_place_until_asyncpg_has_the_connection(
     pg_clock,
 ) -> None:
-    pool = _Pool(release_s=0.2)
+    pool = FakePool(release_s=0.2)
     leave, holders = await _fill(pool, 2)
     holder = holders[0]
     holder.cancel()  # leaves its block, and its release starts resetting
@@ -410,9 +391,9 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
     class _Stop(Exception):
         pass
 
-    async def create_pool(_dsn: str, **kw: Any) -> _Pool:
+    async def create_pool(_dsn: str, **kw: Any) -> FakePool:
         sent.append(kw["server_settings"])
-        return _Pool()
+        return FakePool()
 
     async def connect(_dsn: str, **kw: Any) -> Any:
         sent.append(kw["server_settings"])

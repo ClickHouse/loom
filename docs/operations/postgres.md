@@ -75,10 +75,14 @@ pool + short sessions + long sessions + 1
 
 The pool is `LOOM_PG_POOL_MAX_SIZE`, opened on first use. A request that finds every
 connection in use waits `LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a
-`Retry-After`; background work, and an erasure that holds its long session, wait up to
-`LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a connection is bounded apart, by the statement
-timeout, and a connect that fails answers 503 `POSTGRES_UNAVAILABLE`, never
-`OVERLOADED`. Boot refuses a pool of fewer than 2, which one request can hold at once.
+`Retry-After`. One for an org with no row waits up to a second for the cell state read and
+three of its own waits, then answers 503 `BACKEND_UNAVAILABLE`, which
+`loom.pg.overloaded_total` does not count ([the org
+registry](../architecture/cells.md#the-org-registry)). Background work, and an erasure
+that holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a
+connection is bounded apart, by the statement timeout, and a connect that fails answers
+503 `POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which
+one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
