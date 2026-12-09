@@ -82,9 +82,10 @@ class Caller(NamedTuple):
     `acting_actor()` names it, the pipeline actor of a server job, or for the single user
     of a single-user server only this machine reaches `human:you` from its own HTTP call
     and `process:you`, its agent, from any other; '' when none names a caller. `person`
-    is the person the token stands for, folded onto one spelling: '' when none stands
-    behind it, None when the directory could not name one; neither matches a report's
-    filer. `admin` is whether the caller administers the namespace."""
+    is the person the token stands for, folded onto one spelling, or `you` for a call
+    without a token on a single-user server: '' when none stands behind it, None when the
+    directory could not name one; neither matches a report's filer. `admin` is whether the
+    caller administers the namespace."""
 
     opener: str
     person: str | None
@@ -499,7 +500,7 @@ async def _claimed(org: str, namespace: str, correction_id: str) -> AsyncIterato
 def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any]:
     """The next version of `row`, cancelled by `caller` for `reason`: every other column
     is the one read. `decided_by` is the canceller's person, whom a user erasure matches,
-    '-' when the call carries no token."""
+    '-' when the call names none."""
     changed = {
         **row,
         "version": int(row["version"]) + 1,
@@ -816,8 +817,11 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         if not (reads and admin):
             raise
         person = None
-    # With no token the single user is the person the row rests on, so its erasure finds it.
-    return Caller(acting_actor(), person or single_user_subject() or person, admin)
+    if person == "":
+        # With no token the single user is the person the row rests on, so its erasure
+        # finds it.
+        person = single_user_subject()
+    return Caller(acting_actor(), person, admin)
 
 
 async def handle_knowledge_corrections_open(

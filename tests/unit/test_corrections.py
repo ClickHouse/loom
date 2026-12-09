@@ -1477,7 +1477,7 @@ def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize("peer", NOT_THE_USER.values())
-def test_a_correction_the_single_user_s_agent_opens_names_no_person(
+def test_a_correction_the_single_user_s_agent_opens_is_the_agent_s(
     store: _Store, monkeypatch: pytest.MonkeyPatch, peer: str
 ) -> None:
     """Fails when a correction opened without a token over MCP (no HTTP peer) or from
@@ -1494,6 +1494,9 @@ def test_a_correction_the_single_user_s_agent_opens_names_no_person(
     assert "you" in row["people"]
     with from_peer(peer):
         assert corrections_app._opened(row, corrections_app.Caller("process:you", None, False))
+        _cancel(opened.correction_id)
+    # The canceller's person is the subject `you`, as an agent's own account stores its own.
+    assert store.rows[opened.correction_id]["decided_by"] == "you"
 
 
 @pytest.mark.parametrize("single_user", [True, False])
