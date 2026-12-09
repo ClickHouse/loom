@@ -2974,6 +2974,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
+
 160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
      `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
      `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
@@ -3002,6 +3003,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
      merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
      checks N's side, and the mixed-version gate does not check this rule.
+
 162. **An upload record's location** (`loom.blob_uploads.location`, migration
      `169_blob_upload_location.sql`): N records the object an end user's upload stores
      before storing it, and a user erasure on N keeps every object another user's record
