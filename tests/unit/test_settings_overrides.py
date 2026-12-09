@@ -105,6 +105,14 @@ async def test_reset_removes_the_override_of_a_setting_this_build_lacks(stored: 
     assert stored == {}
 
 
+async def test_reset_removes_a_stored_row_of_a_setting_read_at_startup(stored: dict) -> None:
+    host = settings.ch_host
+    stored[("ch_host",)] = "elsewhere"  # left by a build that read it live
+    before, after = await so.change("ch_host", clear=True, expected=host)
+    assert stored == {} and settings.ch_host == host
+    assert before is not None and after is not None and before["value"] == after["value"]
+
+
 def test_adopt_lays_the_table_over_this_process_and_restores_what_left_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -414,11 +422,14 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         ("https://user:ab/cd+ef==@h/v1", "https://***@h/v1"),
         # An `@` later in the URL is masked too: it hides more, never less.
         ("http://host/v1?user=a@b", "http://***@b"),
+        # The second span reads what the first left, so the mask runs past the `b@` a
+        # refusal counts.
+        ("//a/b@c d@e/f", "//***@e/f"),
         ("see http://host/v1 or bob@example.org", "see http://host/v1 or bob@example.org"),
         ("user@host, mailto:a@b", "user@host, mailto:a@b"),
     ],
 )
-def test_a_url_userinfo_is_shown_as_stars(value: str, shown: str) -> None:
+def test_a_url_is_starred_at_least_up_to_an_at_after_its_slashes(value: str, shown: str) -> None:
     assert so._redacted(value) == shown
 
 
@@ -437,7 +448,7 @@ def test_redaction_takes_linear_time(unit: str, shown: str) -> None:
         count = size // len(unit)
         started = time.process_time()
         assert so._redacted(unit * count) == shown * count
-        assert so._has_userinfo(unit * count) == (shown != unit)
+        assert so._has_url_at(unit * count) == (shown != unit)
         return time.process_time() - started
 
     assert_linear(cost, 25_000, 100_000, floor=0.05)

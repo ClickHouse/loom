@@ -408,7 +408,12 @@ def test_a_marked_code_search_has_its_own_memo_entry(monkeypatch) -> None:
 
     def key() -> str:
         return search_memo.key_for(
-            search, embedding_model="m", rerank="", token_budget=1000, recent_dirs=[]
+            search,
+            embedding_model="m",
+            rerank="",
+            token_budget=1000,
+            recent_dirs=[],
+            thresholds=(0.3, 0.2, 0.6),
         )
 
     unmarked = key()

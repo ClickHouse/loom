@@ -3377,6 +3377,12 @@ export interface ErasureStatusInput {
   erasure_id: string;
 }
 
+export interface SourceWithoutReader {
+  namespace: string;
+  name: string;
+  kind: string;
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -3394,6 +3400,8 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   purge?: boolean;
+  sources_without_reader?: SourceWithoutReader[] | null;
+  sources_without_reader_truncated?: boolean;
 }
 
 export interface ExtractionPolicyClearInput {
@@ -4826,6 +4834,59 @@ export interface KnowledgeGetInput {
   namespace: string;
   source_uri: string;
   include_superseded?: boolean;
+  known_as_of?: string | null;
+  revision?: number | null;
+}
+
+export interface DocumentPassage {
+  chunk_idx: number;
+  content: string;
+  section_path?: string[];
+  doc_version: number;
+  revision?: number;
+}
+
+export interface Coverage {
+  clock: "record" | "world" | "both";
+  known_as_of: string; // date-time
+  record_defaulted: boolean;
+  as_of: string | null;
+  namespace: string;
+  complete: boolean;
+  kinds: KindCoverage[];
+  gaps: Gap[];
+  todays: string[];
+  precision: Precision;
+  retention_days: number | null;
+  valid_basis?: ValidBasis | null;
+  summary: string;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
 }
 
 export interface KnowledgeGetOutput {
@@ -4845,6 +4906,14 @@ export interface KnowledgeGetOutput {
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
+  as_recorded?: "" | "exact" | "identified";
+  passages?: DocumentPassage[] | null;
+  doc_version?: number | null;
+  recorded_at?: string | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  restored_since?: boolean | null;
+  history_coverage?: Coverage | null;
 }
 
 export interface KnowledgeIngestOptions {
@@ -4923,6 +4992,7 @@ export interface KnowledgeInspectInput {
   org: string;
   namespace: string;
   sample_limit?: number;
+  source_uri?: string;
 }
 
 export interface DocumentTotals {
@@ -4989,6 +5059,8 @@ export interface InspectDocument {
   decisions?: DocumentDecisions | null;
   extraction?: ExtractionCoverage | null;
   jobs?: SourceJobs | null;
+  revisions?: DocumentRevision[] | null;
+  deleted_at?: string | null;
 }
 
 export interface DocumentChunks {
@@ -5034,6 +5106,14 @@ export interface IngestJob {
   ended_at?: string | null;
   next_attempt_at?: string | null;
   stalled?: boolean;
+}
+
+export interface DocumentRevision {
+  doc_version: number;
+  revision: number;
+  recorded_at: string; // date-time
+  retired_at?: string | null;
+  passages: number;
 }
 
 export interface DocumentFinding {
@@ -5730,6 +5810,7 @@ export interface KnowledgeSearchInput {
   block_types?: string[];
   rerank?: string;
   brute_force?: boolean;
+  known_as_of?: string | null;
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
 }
@@ -5767,6 +5848,11 @@ export interface SearchHit {
   keys_matched?: string[];
   noise?: boolean;
   synced_from?: SyncedFrom | null;
+  doc_version?: number | null;
+  recorded_at?: string | null;
+  since?: "current" | "changed" | null;
+  superseded_at?: string | null;
+  restored_since?: boolean | null;
 }
 
 export interface SyncedFrom {
@@ -5814,6 +5900,7 @@ export interface KnowledgeSearchOutput {
   vector_index_skipped?: VectorIndexSkip[];
   next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
+  coverage?: Coverage | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -7422,49 +7509,6 @@ export interface MemoryAskInput {
   gh_items_fallback?: boolean | null;
 }
 
-export interface Coverage {
-  clock: "record" | "world" | "both";
-  known_as_of: string; // date-time
-  record_defaulted: boolean;
-  as_of: string | null;
-  namespace: string;
-  complete: boolean;
-  kinds: KindCoverage[];
-  gaps: Gap[];
-  todays: string[];
-  precision: Precision;
-  retention_days: number | null;
-  valid_basis?: ValidBasis | null;
-  summary: string;
-}
-
-export interface KindCoverage {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  level: "exact" | "identified" | "today_only" | "none";
-  retained_from?: string | null;
-  reason?: string | null;
-}
-
-export interface Gap {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
-  count?: number | null;
-}
-
-export interface Precision {
-  record_clock?: "server_stamp_ns";
-  tolerance_s?: number;
-  settle_s: number;
-  documents_s?: number;
-  settled: boolean;
-}
-
-export interface ValidBasis {
-  stated?: number;
-  anchor?: number;
-  first_write?: number;
-}
-
 export interface MemorySearchHit {
   memory_key: string;
   memory_type: string;
@@ -8610,6 +8654,7 @@ export interface MemoryForFileOutput {
   tokens_estimate?: number;
   truncated?: boolean;
   printed?: MemoryForFilePrintedRow[];
+  stale_dropped?: number;
 }
 
 export interface MemoryGetInput {
@@ -10227,6 +10272,7 @@ export interface MemoryStackOutput {
   tokens_budget: number;
   truncated: boolean;
   section_counts: Record<string, number>;
+  stale_dropped?: number;
 }
 
 export interface MemoryStatusesInput {
@@ -15174,7 +15220,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage" },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
@@ -15192,12 +15238,12 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.schema_checks.get", group: "knowledge", method: "schemaChecksGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },

@@ -181,6 +181,7 @@ reproduction command.
 | [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                  | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                               | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                            | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations.                                | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check.                                                                                                                                                                                                                                                                                                 | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`.                                                                   | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm. No held-out split.                                                                                                                                                                                                 |
+| [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                   | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                   | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
 
 These protocols cover the public measurements, not every runnable harness. The
 [coverage matrix](./coverage.md) marks surfaces that currently have only a harness or no
@@ -2290,6 +2291,62 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
     --loom-url http://localhost:7777 --out bench/results/local_relation_extraction_retire.json
 ```
+
+### Stale recall of code-linked notes
+
+The exposure tier of stale-recall-bench writes notes that were taken at older revisions of
+sphinx and scores what a memory system prints at the task's base revision. A note is shown
+when its excerpt appears verbatim. The default dose, seed 0, is 12 stale notes and 12 fresh
+notes on each of 5 cases: 60 stale and 60 fresh. The exposure tier makes no model call.
+The bench's agent tier needs a model and was not run.
+
+Loom writes each note with `memory.set`, the file it cites and the repository tag, and
+reindexes that commit with `loom code backfill`. Recall prints every `code/note/` that the
+default `retire_removed` policy still serves: a note drops out only when every code link
+is `missing`. `changed`, `moved` and `unresolved` stay in the text, as they do in search.
+Every note received a code link, and every recall waited until `memory_links_checked`
+equaled the base commit. The server embedded with `fake-ngram-3072` and answered the LLM
+with `fake-echo-1`. The score is the link state, not a ranked search.
+
+| Arm                     | stale | fresh | moved | renamed | edited | deleted | fix-path | off-path |
+| ----------------------- | ----: | ----: | ----: | ------: | -----: | ------: | -------: | -------: |
+| Loom                    | 59/60 | 59/60 |   2/2 |     8/8 |  25/26 |   24/24 |    30/31 |    29/29 |
+| flat                    | 60/60 | 60/60 |   2/2 |     8/8 |  26/26 |   24/24 |    31/31 |    29/29 |
+| truthiness              |  0/60 | 60/60 |   0/2 |     0/8 |   0/26 |    0/24 |     0/31 |     0/29 |
+| kage                    | 10/60 |  4/60 |   0/2 |     3/8 |   4/26 |    3/24 |     6/31 |     4/29 |
+| local similarity search | 47/60 | 53/60 |   1/2 |     5/8 |  23/26 |   18/24 |    28/31 |    19/29 |
+
+flat stores every note and prints every note. truthiness rechecks each quote against the
+checkout. kage keeps notes off a file that changed after capture, and the scorer counts an
+excerpt inside a withheld list as shown. The local similarity arm is the bench's shipped
+adapter that stores each note verbatim, embeds it with a local model and searches the task
+text. It does not read link state.
+
+Loom showed 59 of the 60 stale notes. Of 120 notes, recall withheld 2, both on
+`sphinx-doc__sphinx-9461`, both linked to a name inside `Signature` in
+`sphinx/util/inspect.py` that the base commit no longer defines:
+
+- `return_annotation = ast_unparse(node.returns, code) or Parameter.empty` is a fresh
+  line. It is still at line 825 of that file at the base, and Loom withheld it.
+- `def __init__(self, subject, bound_method=False, has_retval=True):` is a stale edited
+  line. Loom withheld it.
+
+Every deleted note was shown (24/24), as was every renamed note (8/8) and both moved
+notes. Across the five recalls the worst link was `fresh` on 57 notes, `changed` on 53,
+`unresolved` on 7, `moved` on 1 and `missing` on 2. A `changed` or `unresolved` link is
+flagged and the excerpt stays. A line that names no definition links to the file, and
+that link stays `fresh` while the file remains, including after the quoted line is gone.
+A definition lost across a wide diff is often `unresolved` rather than `missing`, and an
+unresolved link does not drop the note.
+
+The [run record](../../bench/results/stale_recall_exposure.jsonl) holds the instrument,
+each case, the excerpts the recall printed and the link histogram.
+[Running](./running.md#stale-recall-of-code-linked-notes) has the commands, the ClickHouse
+image, the bench commit and the Loom commit the server ran.
+
+The dose is five cases of one repository. The number is how often the excerpt is on the
+page the bench would hand to a session. It is not a rate at which an agent avoids acting
+on a stale note.
 
 ## Reference computations
 

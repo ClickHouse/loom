@@ -306,6 +306,10 @@ Access patterns where vector-only memory falls down.
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
+  note with `memory.set` and prints it while any code link is not `missing`. No model
+  call. The dose, the score and the command are in
+  [stale recall](../docs/benchmarks/running.md#stale-recall-of-code-linked-notes).
 
 ## Design rationale
 
@@ -365,12 +369,13 @@ Latency, throughput and storage at scale.
   round's database is created from). Three pairs of the base against itself come
   first; the rig is valid when their spread is at most 5% for p50 and 10% for
   p95. Then six interleaved pairs: the median ratio of a hot path may reach 1.03
-  for p50 and 1.05 for p95, of `memory.promote` and `memory.demote` 1.25, and an
+  for p50 and 1.05 for p95, of `memory.promote`, `memory.demote` and
+  `knowledge.restore` 1.25, and an
   op whose ratio from `system.query_log` disagrees by more than 0.02 is
   `inconclusive`. A change that is `over` on a hot path does not ship on by
   default: the work it adds goes behind one boolean setting that is off by
-  default, and the bar is not waived; `memory.promote` and `memory.demote` are
-  held to 1.25 and take no setting. Free with the fake providers; it starts and
+  default, and the bar is not waived; `memory.promote`, `memory.demote` and
+  `knowledge.restore` are held to 1.25 and take no setting. Free with the fake providers; it starts and
   removes its own ClickHouse and Postgres containers (docker).
   `make write-parity [BASE=<rev>] [AUTHORITY=clickhouse|postgres] [OUT=<file>]`
   (each authority in turn without `AUTHORITY`); `--noise-only`, `--keys`,

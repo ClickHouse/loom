@@ -175,7 +175,7 @@ def test_a_stale_grant_watermark_is_reported_but_not_required(monkeypatch) -> No
 
 
 def test_token_state_needs_a_loaded_fresh_snapshot(monkeypatch) -> None:
-    from server.auth.revocation import token_state_ready
+    from server.auth.revocation import token_state_error, token_state_fresh, token_state_ready
     from server.settings import settings
 
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -183,6 +183,10 @@ def test_token_state_needs_a_loaded_fresh_snapshot(monkeypatch) -> None:
     assert not token_state_ready(False, float("inf"), "keyring").ok
     assert "old" in token_state_ready(True, 900.0, "keyring").reason
     assert token_state_ready(True, 10.0, "keyring").ok
+    # A snapshot exactly jwt_revocation_max_stale_seconds old is still fresh.
+    assert token_state_fresh(True, 600.0)
+    assert token_state_error(True, 600.0, "keyring") == ""
+    assert token_state_ready(True, 600.0, "keyring").ok
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     assert token_state_ready(False, float("inf"), "keyring").ok
 

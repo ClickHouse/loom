@@ -77,7 +77,8 @@ def configuration_error() -> str:
     return _answer_token_error()
 
 
-# The reasons `_answer_token_error` gives: the next refresh of that state clears them.
+# The reasons `_answer_token_error` gives: the first clears once this process next reads
+# loom.revoked_tokens from ClickHouse, the second once it reads loom.signing_keys.
 TOKEN_STATE_REASONS = frozenset({"revocation_list_unready", "signing_keyring_unready"})
 
 
@@ -87,11 +88,9 @@ def _answer_token_error() -> str:
     auth on, where the required readiness checks report that state."""
     if settings.auth_actually_required():
         return ""
-    if revocation.token_state_error(
-        revocation.loaded(), revocation.snapshot_age_seconds(), "revocation list"
-    ):
+    if not revocation.token_state_fresh(revocation.loaded(), revocation.snapshot_age_seconds()):
         return "revocation_list_unready"
-    if revocation.token_state_error(keyring.loaded(), keyring.snapshot_age_seconds(), "keyring"):
+    if not revocation.token_state_fresh(keyring.loaded(), keyring.snapshot_age_seconds()):
         return "signing_keyring_unready"
     return ""
 

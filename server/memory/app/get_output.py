@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg
 from server.core.hashing import served_content_sha256
 from server.core.past_time import Coverage
 from server.identity.app.request_scope import request_narrowed
@@ -27,6 +28,12 @@ _STATUS_VERDICT = {
     "rejected": "rejected",
     "tombstoned": "tombstoned",
 }
+
+
+def reads_usage_totals() -> bool:
+    """Whether a get lays the usage totals over the head it read. A Postgres head carries
+    its folded counters; serving them one fold pass late is accepted."""
+    return not pg.enabled()
 
 
 def verdict_from_status(status: Any, duplicate_of: Any = "") -> str:

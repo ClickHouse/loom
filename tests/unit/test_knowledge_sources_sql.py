@@ -40,6 +40,58 @@ async def test_every_source_of_the_namespaces_is_named_active_or_not() -> None:
     assert await store.sources_in("o", [], ch=ch) == []
 
 
+def _kinded(
+    namespace: str,
+    name: str,
+    *,
+    kind: str = "",
+    source_kind: str = "",
+    mode: str = "shared",
+    active: bool = True,
+    org: str = "acme",
+    version: int = 1,
+) -> str:
+    return (
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, kind, source_kind,"
+        f" credential_mode, active, version) VALUES ('{org}', '{namespace}', '{name}',"
+        f" '{kind}', '{source_kind}', '{mode}', {str(active).lower()}, {version})"
+    )
+
+
+@pytest.mark.asyncio
+async def test_collection_sources_lists_live_collection_sources_with_the_list_ops_kind() -> None:
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        _kinded("col-b", "legacy", kind="gdrive"),
+        _kinded("col-a", "native", source_kind="notion"),
+        # A row that holds both columns answers the newer one.
+        _kinded("col-a", "both", kind="gdrive", source_kind="notion"),
+        # A worker row, by its kind, by its legacy kind alone and by its mode alone.
+        _kinded("col-a", "worker", source_kind="mcp", mode="worker"),
+        _kinded("col-a", "worker-legacy", kind="mcp"),
+        _kinded("col-a", "worker-mode", source_kind="gdrive", mode="worker"),
+        # Removed: its newest version is inactive.
+        _kinded("col-a", "removed", kind="gdrive"),
+        _kinded("col-a", "removed", kind="gdrive", active=False, version=2),
+        _kinded("col-hidden", "wiki", kind="gdrive"),
+        _kinded("col-me-dana", "own", kind="gdrive"),
+        _kinded("team", "plain", kind="gdrive"),
+        _kinded("col-a", "elsewhere", kind="gdrive", org="globex"),
+    )
+    listed = await store.collection_sources("acme", hidden=["col-hidden"], limit=10, ch=ch)
+    assert listed == [
+        ("col-a", "both", "notion"),
+        ("col-a", "native", "notion"),
+        ("col-a", "worker", "mcp"),
+        ("col-a", "worker-legacy", "mcp"),
+        ("col-a", "worker-mode", "mcp"),
+        ("col-b", "legacy", "gdrive"),
+    ]
+    assert await store.collection_sources("acme", hidden=[], limit=2, ch=ch) == listed[:2]
+    shown = await store.collection_sources("acme", hidden=[], limit=10, ch=ch)
+    assert shown == [*listed, ("col-hidden", "wiki", "gdrive")]
+
+
 @pytest.mark.asyncio
 async def test_a_namespace_claimed_at_signup_is_told_from_a_shared_one() -> None:
     def _ns(name: str, owner: str, tags: str = "[]") -> str:

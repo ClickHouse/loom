@@ -1,0 +1,131 @@
+"""The rows `memory.consolidate` clusters, read by its own statement on clickhouse-local
+against the real `loom.memory` and `loom.memory_embeddings`: the vector's entities reach
+the clustering and the summary under the name both read."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.memory.api.models_admin import MemoryConsolidateInput
+from server.memory.app import consolidate
+from server.memory.domain.entity_sentinels import (
+    NONE_SENTINEL,
+    PARSE_FAILED_SENTINEL,
+    SENTINEL_ENTITIES,
+)
+from server.memory.domain.memory_types import DEFINITION
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, ddl, run
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+_WIDTH = 3072  # the codec's width
+_ONES = f"arrayWithConstant({_WIDTH}, 1.)"
+# 2379 of 3072 components set: its cosine to `_ONES` is sqrt(2379 / 3072), about 0.88,
+# between the request's threshold (0.85) and the 0.92 that clusters with no shared entity.
+_PART = f"arrayConcat(arrayWithConstant(2379, 1.), arrayWithConstant({_WIDTH - 2379}, 0.))"
+_THRESHOLD = 0.85
+
+
+def _row(key: str, age_s: int, vector: str, entities: list[str]) -> list[str]:
+    """A memory `age_s` seconds old and its vector, which carries `entities`."""
+    return [
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, status, version, created_at) VALUES ('o', 'n', 'a', '-', '-', "
+        f"'{key}', 'semantic', 'value of {key}', 'active', 1, now() - {age_s})",
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+        f"entities) VALUES ('o', 'n', 'a', '-', '-', '{key}', 'm', {_WIDTH}, {vector}, "
+        f"{vector}, {entities})",
+    ]
+
+
+def _candidates(*rows: list[str]) -> list[dict[str, Any]]:
+    setup = [*EMBEDDINGS, ddl("memory"), *(statement for row in rows for statement in row)]
+    params = {
+        "org": "o",
+        "ns": "n",
+        "agent": "a",
+        "uid": "-",
+        "limit": 10,
+        "model": "m",
+        "definition": DEFINITION,
+        "sent": sorted(SENTINEL_ENTITIES),
+        "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+    }
+    return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
+
+
+def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
+    """The row a merge of `cluster` writes."""
+    return consolidate._consolidation_canonical_row(
+        MemoryConsolidateInput(org="o", namespace="n", agent="a"),
+        cluster,
+        canonical_key="dog",
+        canonical_value="Bowie eats kibble.",
+        content_sha256="0" * 64,
+        version=1,
+        now=datetime(2024, 1, 1),
+        sensitivity="",
+    )
+
+
+def test_two_rows_that_share_an_entity_cluster_below_the_no_entity_cosine() -> None:
+    """Fails when the statement answers the entities under a name the clustering does
+    not read: the two rows about `bowie` then stay apart at a cosine of 0.88, and the
+    two rows with the same vector and no entity in common merge instead."""
+    rows = _candidates(
+        _row("dog_name", 100, _ONES, ["bowie"]),
+        _row("dog_food", 200, _PART, ["bowie", "kibble"]),
+        _row("cat_food", 300, _PART, ["acana"]),
+    )
+    assert [r["memory_key"] for r in rows] == ["dog_name", "dog_food", "cat_food"]
+    seed, close = rows[0]["embedding"], rows[1]["embedding"]
+    assert _THRESHOLD <= consolidate._cos(seed, close) < 0.92
+
+    clusters = consolidate._cluster_rows(rows, _THRESHOLD)
+    assert [[r["memory_key"] for r in c] for c in clusters] == [
+        ["dog_name", "dog_food"],
+        ["cat_food"],
+    ]
+    assert [r["entities"] for r in rows] == [["bowie"], ["bowie", "kibble"], ["acana"]]
+
+
+def test_the_summary_carries_its_sources_entities() -> None:
+    """Fails when the summary is written with no entities: the rows it replaces carried
+    them, and the entity legs of search would lose the summary."""
+    cluster = _candidates(
+        _row("dog_name", 100, _ONES, ["bowie"]),
+        _row("dog_food", 200, _PART, ["bowie", "kibble"]),
+    )
+    assert _summary(cluster)["entities"] == ["bowie", "kibble"]
+
+
+@pytest.mark.parametrize("mark", sorted(SENTINEL_ENTITIES))
+def test_an_extractor_mark_is_no_shared_entity(mark: str) -> None:
+    """Two rows at a cosine of 0.88 whose only `entities` value is the mark the entity
+    extractor leaves on a row with no entity, or on one it could not read. Fails when
+    the mark counts as an entity: the two rows, which share none, become one cluster."""
+    rows = _candidates(_row("first", 100, _ONES, [mark]), _row("second", 200, _PART, [mark]))
+    assert [r["entities"] for r in rows] == [[], []]
+    clusters = consolidate._cluster_rows(rows, _THRESHOLD)
+    assert [[r["memory_key"] for r in c] for c in clusters] == [["first"], ["second"]]
+
+
+def test_the_summary_carries_no_extractor_mark() -> None:
+    """Two rows with one vector merge whatever their entities. Fails when a source's
+    mark reaches the summary: the extractor skips a row whose `entities` are not empty,
+    so it would never read the summary's text."""
+    cluster = _candidates(
+        _row("dog_name", 100, _ONES, ["bowie"]),
+        _row("dog_food", 200, _ONES, [NONE_SENTINEL]),
+    )
+    assert len(consolidate._cluster_rows(cluster, _THRESHOLD)) == 1
+    assert _summary(cluster)["entities"] == ["bowie"]
+    marked = _candidates(
+        _row("dog_name", 100, _ONES, [NONE_SENTINEL]),
+        _row("dog_food", 200, _ONES, [PARSE_FAILED_SENTINEL]),
+    )
+    assert _summary(marked)["entities"] == []

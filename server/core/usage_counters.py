@@ -7,9 +7,10 @@ usage events' materialized view sums per (org, namespace, memory_id); a memory k
 id across revisions, so the totals cover every version of it. Every read serves each
 counter as the greater of the two, the rule the usage fold applies to Postgres's counter
 rows: evidence counts the first write plus each evidence event, recall each recall
-credit, and the last recall is the later time. A statement takes the rule as SQL
-(`COUNTERS` with `usage_join`), a read that has the rows already as Python (`raised`
-over `TOTALS_BY_ID`).
+credit, and the last recall is the later time. Under the Postgres authority
+`memory.get` and `memory.bulk_get` serve those counter rows instead, one fold pass
+behind. A statement takes the rule as SQL (`COUNTERS` with `usage_join`), a read that
+has the rows already as Python (`raised` over `TOTALS_BY_ID`).
 
 `loom.memory_usage_totals` is keyed by memory_id, so one writer's memories spread over
 every granule of the namespace's totals. A statement that orders or filters one writer's

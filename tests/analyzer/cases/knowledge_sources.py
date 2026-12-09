@@ -30,6 +30,8 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.listings(ORG, [(_MIRROR, _SOURCE)], ch=ch)
     await source_access.metadata(ORG, [(_MIRROR, _URI)], ch=ch)
     await source_access.group_members(ORG, [(_MIRROR, _SOURCE, "group")], ch=ch)
+    # The sources of the org's collections, which a user erasure's status examines.
+    await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
 
 
 async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:

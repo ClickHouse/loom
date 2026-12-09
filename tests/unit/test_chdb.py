@@ -17,7 +17,7 @@ from typing import Any
 
 import clickhouse_connect
 import pytest
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.exceptions import DatabaseError, ProgrammingError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import ValidationError
 
@@ -201,24 +201,35 @@ class _Recording:
     """A chDB connection that records each statement's text and settings."""
 
     def __init__(
-        self, on_insert: Any = None, on_create: Any = None, fail: dict[str, Exception] | None = None
+        self,
+        on_insert: Any = None,
+        on_create: Any = None,
+        fail: dict[str, Exception] | None = None,
+        on_close: Any = None,
     ) -> None:
         self.sent: list[tuple[str, dict[str, Any] | None]] = []
         self._on_insert = on_insert
         self._on_create = on_create
         # The first word of each statement that raises, and what it raises.
         self._fail = fail or {}
+        # Run before the close, as a chDB connection's close waits for its running statement.
+        self._on_close = on_close
         self.closed = False
+        self.shut = threading.Event()
 
-    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
+    def command(self, sql: str, settings: dict[str, Any] | None = None) -> str:
         self.sent.append((sql, settings))
         if sql.startswith("CREATE") and self._on_create:
             self._on_create()
         if (error := self._fail.get(sql.split(" ", 1)[0])) is not None:
             raise error
+        return f"ran {sql}"
 
     def close(self) -> None:
+        if self._on_close:
+            self._on_close()
         self.closed = True
+        self.shut.set()
 
     def insert(
         self, table: str, data: Any, settings: dict[str, Any] | None = None, **_: Any
@@ -299,21 +310,161 @@ def test_a_connection_whose_drop_fails_is_closed_and_never_reused() -> None:
     assert conn not in client._open
 
 
-def test_a_failed_drop_after_the_client_closed_raises_the_statements_own_error() -> None:
-    # A close empties the open connections while a statement still runs on a worker:
-    # its failure must reach the caller, not a ValueError for a connection already gone.
+@pytest.mark.parametrize("drop_fails", [False, True])
+def test_a_close_while_a_statement_runs_closes_its_connection_and_keeps_its_error(
+    drop_fails: bool,
+) -> None:
+    # The close takes the connection while the statement runs on it: the caller sees the
+    # statement's own failure, and the closed connection is never handed out again.
     client = chdb.AsyncChdbClient(size=1)
     settings, query_id = chdb._with_query_id({})
     inserted = DatabaseError("INSERT failed")
-    conn = _Recording(fail={"INSERT": inserted, "DROP": DatabaseError("DROP failed")})
+    fail = {"INSERT": inserted, **({"DROP": DatabaseError("DROP failed")} if drop_fails else {})}
+    conn = _Recording(on_create=client._force_close, fail=fail)
+    client._open.append(conn)
     client._client = lambda: conn  # type: ignore[method-assign]
-    assert client._open == []
     with pytest.raises(DatabaseError) as raised:
         client._fenced_insert(
             chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
         )
     assert raised.value is inserted
-    assert conn.closed
+    assert conn.shut.wait(10)
+    assert conn not in client._idle
+    assert conn not in client._open
+
+
+async def test_a_statement_that_ends_after_a_close_returns_its_result() -> None:
+    client = chdb.AsyncChdbClient(size=1)
+    conn = _Recording(on_create=client._force_close)
+    client._open.append(conn)
+    client._client = lambda: conn  # type: ignore[method-assign]
+    assert await client.command("CREATE TABLE t (k UInt8)") == "ran CREATE TABLE t (k UInt8)"
+    assert conn.shut.wait(10)
+    assert list(client._idle) == [] and client._open == []
+
+
+def test_a_force_close_returns_while_a_connection_waits_for_its_statement() -> None:
+    # A chDB connection's close waits for the statement running on it, and server.core.ch
+    # force-closes a channel on the event loop: the loop must not wait with it.
+    client = chdb.AsyncChdbClient(size=1)
+    statement_ended = threading.Event()
+    conn = _Recording(on_close=lambda: statement_ended.wait(10))
+    client._open.append(conn)
+    client._force_close()
+    assert not conn.closed
+    statement_ended.set()
+    assert conn.shut.wait(10)
+
+
+def test_no_connection_is_opened_after_a_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A statement queued before the close can start after it: it must not open a
+    # connection that nothing would close.
+    client = chdb.AsyncChdbClient(size=1)
+    monkeypatch.setattr(chdb, "sync_client", lambda **_: pytest.fail("opened after the close"))
+    client._force_close()
+    with pytest.raises(ProgrammingError, match="closed"):
+        client._client()
+
+
+def test_a_connection_opened_while_the_client_closes_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = chdb.AsyncChdbClient(size=1)
+    conn = _Recording()
+
+    def sync_client(**_: Any) -> _Recording:
+        client._force_close()
+        return conn
+
+    monkeypatch.setattr(chdb, "sync_client", sync_client)
+    with pytest.raises(ProgrammingError, match="closed"):
+        client._client()
+    assert conn.shut.wait(10)
+    assert client._open == [] and list(client._idle) == []
+
+
+async def test_a_statement_after_a_close_fails_as_on_a_closed_client() -> None:
+    client = chdb.AsyncChdbClient(size=1)
+    await client.close()
+    for _ in range(2):  # the refusal holds no slot of the one there is
+        with pytest.raises(ProgrammingError, match="closed"):
+            await client.command("SELECT 1")
+
+
+async def test_a_statement_waiting_for_a_slot_when_the_client_closes_fails_as_closed() -> None:
+    client = chdb.AsyncChdbClient(size=1)
+    started, release = threading.Event(), threading.Event()
+    conn = _Recording(on_create=lambda: (started.set(), release.wait(10)))
+    client._open.append(conn)
+    client._client = lambda: conn  # type: ignore[method-assign]
+    running = asyncio.create_task(client.command("CREATE TABLE t (k UInt8)"))
+    assert await asyncio.to_thread(started.wait, 10)
+    waiting = asyncio.create_task(client.command("SELECT 1"))
+    await asyncio.sleep(0)
+    client._force_close()
+    release.set()
+    assert await running == "ran CREATE TABLE t (k UInt8)"
+    with pytest.raises(ProgrammingError, match="closed"):
+        await waiting
+    assert not client._gate.locked()
+
+
+async def test_a_close_closes_every_connection_and_raises_a_failed_one() -> None:
+    client = chdb.AsyncChdbClient(size=1)
+    failed = RuntimeError("close failed")
+
+    def fail() -> None:
+        raise failed
+
+    first, second = _Recording(on_close=fail), _Recording()
+    client._open.extend([first, second])
+    with pytest.raises(RuntimeError) as raised:
+        await client.close()
+    assert raised.value is failed
+    assert second.closed and not first.closed
+
+
+def test_a_failed_close_after_a_force_close_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    client = chdb.AsyncChdbClient(size=1)
+
+    def fail() -> None:
+        raise RuntimeError("close failed")
+
+    conn = _Recording(on_close=fail)
+    client._open.append(conn)
+    with caplog.at_level("WARNING", logger="server.core.chdb"):
+        client._force_close()
+        for thread in threading.enumerate():
+            if thread.name == "chdb-close":
+                thread.join(10)
+    assert [r.getMessage() for r in caplog.records] == [
+        "could not close a chDB connection: close failed"
+    ]
+
+
+async def test_a_cancelled_close_still_closes_every_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The connection's close waits, as for a running statement, while close() is cancelled:
+    # the close still finishes, and its thread ends without an error.
+    errors: list[Any] = []
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    release = threading.Event()
+    client = chdb.AsyncChdbClient(size=1)
+    conn = _Recording(on_close=lambda: release.wait(10))
+    client._open.append(conn)
+    closing = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    client._force_close()  # as server.core.ch's disconnect does after a cut-short close
+    release.set()
+    assert conn.shut.wait(10)
+    for thread in threading.enumerate():
+        if thread.name == "chdb-close":
+            thread.join(10)
+    assert errors == []
 
 
 def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(

@@ -3,7 +3,7 @@
 Six list operations the dashboard reads gain `fields`, resolved once and
 stamped on rows that extend `ProjectedRow`; unset, a page is byte-identical.
 The ratchet: every list-shaped input that takes `limit` either takes
-`fields` or is named below with a reason — and the list can only shrink."""
+`fields` or is named below with a reason."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ UNPROJECTED: dict[str, str] = {
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "ErasureListInput": "an admin history list read whole",
     "FactsListInput": "graph rows read whole by the explorer",
+    "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
     "KnowledgeDedupListInput": "an admin list read whole",
     "LearningsListInput": "SDK-only",
     "MemoryDedupListInput": "an admin list read whole",

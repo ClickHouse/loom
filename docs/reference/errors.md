@@ -41,7 +41,7 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   fields for each typed code and each code listed with its own class; the HTTP status
   decides them for the rest (401 and 403 `auth`, 408 and 429 `capacity` and retryable,
   502, 503 and 504 `dependency` and retryable, other 5xx `internal`, other 4xx `input`).
-  Two cases set their own:
+  Three cases set their own:
   - A 5xx from the handler of an op that is not idempotent is never retryable: the call
     may have written. The rule covers the op endpoints (`POST /v1/<op>` and MCP). A route
     outside the registry (sign-in, an admin route, SCIM) is classed by code and status
@@ -54,6 +54,10 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
     `AUTH_INSUFFICIENT` refusal on a code or tracker index are the exception: they answer
     the same either way, since a restricted namespace is refused before the read that
     fails, and a different answer would tell it from one that does not exist.
+  - With auth off, an `ASSISTANT_UNAVAILABLE` whose `detail.reason` is
+    `revocation_list_unready` or `signing_keyring_unready` is `dependency` and
+    retryable, with a `Retry-After` of 5 seconds ([Retrying](#retrying)); `retryable`
+    is `false` from the `assistant.ask` op, which is not idempotent (the first case).
 
   `retryable: false` on `INTERNAL_ERROR` says the same request is not expected to
   succeed; [Retrying](#retrying) says when one resend of an idempotent op is still
@@ -137,7 +141,7 @@ SDK has no class for raises the class its HTTP status maps to (a 409
 | `AUTH_UNAVAILABLE`          | 503    | Yes, after `Retry-After` (5 s). The process has not loaded the token revocation list yet, or, as a [cell](../architecture/cells.md), has not read its own rows or is configured as its cell's row does not accept, or runs with `LOOM_CELL` unset on a deployment whose cell state gates it (another process behind the same address may serve the call); the op did not run, so the SDKs retry it for any op. |
 | `SCHEMA_PENDING`            | 503    | After the migration it names has run. No `Retry-After`: the wait is an operator action, not a timer.                                                                                                                                                                                                                                                                                                           |
 | `ANALYSIS_UNAVAILABLE`      | 503    | After the analyst user is written as the allowlist says; `loom doctor` (`analysis_user_failing`) names the fix. A replica whose probe has no answer from ClickHouse, or a ClickHouse short of memory, answers `OVERLOADED` instead.                                                                                                                                                                            |
-| `ASSISTANT_UNAVAILABLE`     | 503    | After native assistant configuration is valid: enablement, provider credentials, model and price must permit an answer. Health reports a configured assistant that cannot answer. With auth off, `revocation_list_unready` and `signing_keyring_unready` clear on the next refresh: ask again after `Retry-After`.                                                                                             |
+| `ASSISTANT_UNAVAILABLE`     | 503    | After native assistant configuration is valid: enablement, provider credentials, model and price must permit an answer. Health reports a configured assistant that cannot answer. With auth off, `revocation_list_unready` clears once the process next reads `loom.revoked_tokens`, and `signing_keyring_unready` once it reads `loom.signing_keys`: ask again after `Retry-After`.                           |
 | `ASSISTANT_UPSTREAM_FAILED` | 503    | By asking again explicitly: a native model or tool failed, a citation was unverified, or an answer bound was exhausted. Each answer spends model budget, so the SDKs do not resend one on their own; `retryable` is `true` from the chat route and `false` from the `assistant.ask` op, which is not idempotent, so asking again is the caller's choice.                                                       |
 | `CODED_WIDTH_MISMATCH`      | 503    | After the embedder and the vector tables agree on a width; `/v1/health` (`coded_width_mismatch`) names the fix. A `memory.set`, `bulk_set`, `update` or `knowledge.*` write left nothing behind.                                                                                                                                                                                                               |
 | `TENANCY_REFUSED`           | 503    | No: this cell's Postgres refused a write from a session of this server that lost its tenancy marker; an operator points `LOOM_PG_DSN` straight at Postgres, past any pooler, and `loom doctor` names it.                                                                                                                                                                                                       |
@@ -158,9 +162,10 @@ unknown price, missing model or unusable provider configuration. An operator fix
 configuration; the server does not provision another runtime or retry setup in the
 background. The exceptions, with auth off, are `revocation_list_unready` and
 `signing_keyring_unready`: the token state an answer's tool calls are checked against
-is not fresh, and the next refresh clears it, so they are classed `dependency` with a
-`Retry-After` of 5 seconds (`retryable` is `false` from the `assistant.ask` op, which
-is not idempotent). See [assistant setup](../operations/assistant.md).
+is not fresh, and each clears once the process next reads its own table
+(`loom.revoked_tokens` or `loom.signing_keys`) from ClickHouse, so they are classed
+`dependency` with a `Retry-After` of 5 seconds (`retryable` is `false` from the
+`assistant.ask` op, which is not idempotent). See [assistant setup](../operations/assistant.md).
 
 The SDKs' default policy is under [Python SDK](./python-sdk.md#retries-and-logging) and
 [TypeScript SDK](./typescript-sdk.md#retries-pacing-and-logging); the codes they never
@@ -250,7 +255,7 @@ HTTP 403, raised as `server.core.errors.AssistantSelfCallError`. An assistant an
 
 #### `ASSISTANT_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing. Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native assistant cannot answer: it is disabled, lacks a provider, model, model price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the inference gateway is required. Category `configuration`, retryable: no.
 
 #### `ASSISTANT_UPSTREAM_FAILED`
 

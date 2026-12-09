@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "../../api";
 import { refusalReason } from "./chatStore";
-import { readAssistantCheck } from "./readiness";
+import { readAssistantCheck, readReadiness } from "./readiness";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -38,3 +38,30 @@ it.each([
     ),
   ).toEqual({ kind: "failing" });
 });
+
+it.each(["revocation_list_unready", "signing_keyring_unready"])(
+  "names the token state out of date %s, not a configuration failure, across chat and readiness",
+  async (reason) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ checks: { assistant: { ok: false, reason, required: false } } }), {
+            status: 503,
+          }),
+      ),
+    );
+    expect(await readAssistantCheck()).toBe("token_state");
+    expect(await readReadiness()).toEqual({ kind: "token_state" });
+    expect(
+      refusalReason(
+        new ApiError({
+          status: 503,
+          code: "ASSISTANT_UNAVAILABLE",
+          message: "the native assistant cannot answer",
+          detail: { reason },
+        }),
+      ),
+    ).toEqual({ kind: "token_state" });
+  },
+);

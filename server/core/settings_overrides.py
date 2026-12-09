@@ -14,10 +14,11 @@ once and ignores it, as it does an override that does not hold beside the others
 stored (settings that refuse with no override at all judge none: each is taken as its
 field takes it). Another LIVE field a validator settles from an override (a Vertex
 provider routes the assistant's model) is applied with it, stores nothing, and goes back
-with it. A listing, the audit and a refusal show a URL up to its `@` as `***` (`_SPANS`). A
-check judges the values in force in the process that runs it: a
-`loom settings set` from a CLI started with another environment than the servers' is
-judged against the CLI's, and each server judges the stored set again when it adopts it.
+with it. A listing, the audit and a refusal show a URL's text after its `//` as `***` at
+least up to its last `@` (`_SPANS`). A check judges the values in force in the process
+that runs it: a `loom settings set` from a CLI started with another environment than the
+servers' is judged against the CLI's, and each server judges the stored set again when it
+adopts it.
 """
 
 from __future__ import annotations
@@ -69,9 +70,10 @@ def _masked(m: re.Match[str]) -> str:
     return m.group(0) if at < 0 else f"{slashes}***{span[at:]}"
 
 
-def _has_userinfo(value: Any) -> bool:
-    """Whether a URL in `value` (its JSON text when not a string) may name a user, masked
-    as *** or not: an `@` after its `//`, within either span `_SPANS` masks."""
+def _has_url_at(value: Any) -> bool:
+    """Whether a URL in `value` (its JSON text when not a string) holds an `@` after its
+    `//`, within either span `_SPANS` masks, masked as `***@` or not. Such an `@` may end
+    userinfo, though it need not (`http://host/v1?user=a@b`)."""
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     return any("@" in m.group(2) for span in _SPANS for m in span.finditer(text))
 
@@ -109,7 +111,7 @@ def check_field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
-    if _has_userinfo(value):
+    if _has_url_at(value):
         raise ValidationError(
             f"{name}: a live value is stored and audited, so no URL in it may hold an `@` "
             f"after its `//`: set LOOM_{name.upper()} in the environment instead"
@@ -121,9 +123,10 @@ def check_field(name: str, value: Any) -> Any:
 
 
 def _redacted(value: Any) -> Any:
-    """`value` with every URL in its text shown as `***` up to its `@` (`_SPANS`): a value
-    from the environment may hold a credential, and a listing, the audit and a refusal
-    show it."""
+    """`value` with every URL in its text shown as `***` after its `//`, at least up to its
+    last `@` (`_SPANS`): a value from the environment may hold a credential, and a listing,
+    the audit and a refusal show it. The second span reads what the first left, so it can
+    mask past the `@` a refusal counts (`//a/b@c d@e/f` shows as `//***@e/f`)."""
     if isinstance(value, str):
         for span in _SPANS:
             value = span.sub(_masked, value)
@@ -210,9 +213,10 @@ async def change(
     if expected is not NOT_GIVEN and known:
         try:
             wanted, current = coerce(Settings, name, expected), getattr(settings, name)
-            # A caller sends back what a listing showed it, a URL up to its `@` as ***: no
-            # override holds an `@` after a `//`, so the shown form hides only the
-            # environment's own.
+            # A caller sends back what a listing showed it, a URL at least up to its last `@`
+            # as ***: no override holds an `@` after a `//`, so for a LIVE field the shown
+            # form hides only text from a started-with value. Any other field takes no
+            # override, so its value in force cannot change here.
             matches = wanted == current or (
                 not is_secret_field(name)
                 and "***@" in str(expected)
@@ -411,7 +415,7 @@ def _sources() -> dict[str, str]:
 
 def _shown(name: str, value: Any) -> Any:
     """JSON for the listing and the audit; a set secret shows only its length
-    (`Settings._mask`), a URL up to its `@` as `***` (`_redacted`)."""
+    (`Settings._mask`), a URL at least up to its last `@` as `***` (`_redacted`)."""
     if is_secret_field(name):
         return settings._mask(name, value)
     return _redacted(to_json(Settings, name, value))

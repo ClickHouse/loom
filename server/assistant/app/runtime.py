@@ -291,7 +291,8 @@ async def _afford(org: str, namespace: str) -> None:
     """Refuse unconfigured models, a disabled org or an unreadable or spent share."""
     reason = service.configuration_error()
     if reason in service.TOKEN_STATE_REASONS:
-        # The next refresh clears it, so a client may ask again: not an operator's fix.
+        # It clears once this process next reads the token state from ClickHouse, so a
+        # client may ask again: not an operator's fix.
         raise AssistantUnavailableError(
             "the native assistant cannot answer",
             reason=reason,

@@ -869,10 +869,12 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, or its provider, model
-    price or credentials are missing. With auth off it also refuses while the
-    revocation list or signing keyring its answer tokens are checked against is not
-    fresh, retryable since the next refresh clears it. `detail.reason` names the
+    """The native assistant cannot answer: it is disabled, lacks a provider, model, model
+    price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the
+    inference gateway is required. With auth off it also refuses while the revocation
+    list or signing keyring its answer tokens are checked against is not fresh,
+    retryable since each clears once the process next reads its own table
+    (loom.revoked_tokens or loom.signing_keys) from ClickHouse. `detail.reason` names the
     refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"

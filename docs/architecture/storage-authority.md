@@ -245,8 +245,10 @@ counters from the row and the usage totals themselves (`server/core/usage_counte
 A counter row lags its totals by one fold pass. The totals' `bumped_at` is the time an
 event reached ClickHouse, so an event that lands late (a flush requeued while ClickHouse
 refused inserts) is folded on the next pass too. A heads read under the Postgres authority
-serves the row as it stands; `memory.get` and the other reads that lay the totals over a
-head (`reads.overlay_usage_totals_many`) do not lag.
+serves the row as it stands, `memory.get` and `memory.bulk_get` among them: their head
+statement reads the counter row, and no ClickHouse read of the totals follows it.
+`memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
+row's counters to the totals (`usage_counters.raised`) and do not lag.
 
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
@@ -806,7 +808,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
   same way and reads on past its stale rows, up to four for each hit still missing; the
-  rest is the next page's. Its total stays the parked list's.
+  rest is the next page's. Its total stays the parked list's. `memory.for_file` and
+  `memory.stack` (its pinned and recent-recall sections) drop a row the authority no
+  longer serves at the revision ClickHouse returned, with no refill, and count such rows
+  in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_newest_live`, which holds the live heads by key, then `updated_at` and
