@@ -53,7 +53,7 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return LexicalPage([])
     ch = ch or _default_client()
-    where, common = search._common_where(q)
+    where, common = await search._where(q, ch)
     scored = {
         **common,
         "toks": q.tokens,

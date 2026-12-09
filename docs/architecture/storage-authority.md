@@ -173,6 +173,8 @@ that moves it.
 | Table                                   | Key                                                        | Holds                                                                                                                                                                                                                                                                                                                                                                                   |
 | --------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.authority`                        | singleton                                                  | the recorded authority, its epoch and the deployment id                                                                                                                                                                                                                                                                                                                                 |
+| `loom.authority_mover_scopes`           | `(org, namespace, source_table, partition_id)`             | each scope's fingerprint per ClickHouse partition at its last pre-copy, and the partition's part set ([authority migration](authority-migration.md)); truncated at the switch                                                                                                                                                                                                           |
+| `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                       |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                            |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields, with `memory_id`, `version`, `seq`, `content_sha256` beside it                                                                                                                                                                                                                                         |
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
@@ -389,7 +391,8 @@ sequenceDiagram
 2. **Capture.** The admission captures the policy generations and the namespace's
    published watermark: the last revision number below which every revision's memory
    row and search document are in ClickHouse, a parked revision's left out and a stub's
-   document counted as in (`pg_memory.capture`). Nothing waits here.
+   document counted as in (`pg_memory.capture`), read from the index of the deliveries
+   still owed ([search](#search)). Nothing waits here.
 3. **Verdict.** The embedding and the conflict check run outside any transaction.
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
@@ -490,12 +493,12 @@ finds it all the same: the same-key reads (`newest_wins` supersession, the resol
 owed mark for a key held elsewhere, the guard that refuses a proposal over an accepted
 fact, and `memory.delete_version`'s check of the chunks the key's values serve, the
 deleter's own newer head included) take the authority's heads
-(`pg_memory.live_key_heads`). A bulk write's identity dedup finds a keeper of the same
-bytes under another key among those ClickHouse holds and those it is still owed
-(`pg_memory.unpublished_keepers`), each checked against its head on the authority. A
-revision fences its edges on its new row, a write with relations its facts, and a `high`
-row's fence (`fence_high`) rechecks the head in ClickHouse: each of those waits for its
-own flush.
+(`pg_memory.live_key_heads`). A bulk write's identity dedup finds a keeper of the same bytes
+under another key among those ClickHouse holds and those it is still owed
+(`pg_memory.unpublished_keepers`, read from the index of the deliveries still owed), each
+checked against its head on the authority. A revision fences its edges on its new row, a
+write with relations its facts, and a `high` row's fence (`fence_high`) rechecks the head in
+ClickHouse: each of those waits for its own flush.
 
 Every commit in a flush is sent under its own lease and token, as its writer would send
 it alone, so the guarantees below hold unchanged: the flush runs under the earliest
@@ -620,13 +623,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 - **Barrier.** A search captures, for each namespace it reads, the namespace's current
   generation, and retrieves once every revision through it is published. Usually none is
-  pending, since a flush follows each write at once, or at the publication's pace on a
-  busy process ([publication](#publication)), and the barrier is one query. Otherwise
-  the search publishes what a stopped writer left, within `LOOM_PG_PROJECTION_WAIT_MS`
-  for all its namespaces together, then answers 503 `PROJECTION_BEHIND`; a search that
-  waited reads ClickHouse with sequential consistency. Writes committed after the
-  capture do not move the barrier: it promises coverage through it, not a snapshot
-  across the two stores.
+  pending, since a flush follows each write at once, or at the publication's pace on a busy
+  process ([publication](#publication)), and the barrier is one query. The barrier query
+  reads `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the
+  deliveries still owed and not parked, so settled and parked rows are not read. It stops at
+  a listed namespace's first delivery owing a searched target. Owed rows that owe only other
+  targets are still read: the index leaves `targets` out, so clearing a target stays a
+  heap-only update. When a revision is pending, the search publishes what a stopped writer
+  left, claiming its namespace's due deliveries through the same index, within
+  `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
+  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
+  Writes committed after the capture do not move the barrier: it promises coverage through
+  it, not a snapshot across the two stores.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
@@ -897,7 +905,9 @@ its wait), and then read it sequentially; a parked delivery is not waited for.
 `namespace.worklist` reads at the same barrier and fails the same way; after its
 per-kind limit it lists a row only while the row is its key's live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
-leaves the list and stays in its kind's `total`. The
+leaves the list and stays in its kind's `total`. A call that waited at the barrier
+shares the read of a kind of entries only with calls that waited too, so two reads of
+a kind can run at once for one namespace. The
 diagnostic reports (`namespace.audit`, `namespace.validate`, `namespace.tune`,
 `memory.inspect`, and `knowledge.inspect`'s decision counts and memory findings) start
 at the same barrier, but a wait that runs out, or a Postgres that does not answer, does
@@ -1506,6 +1516,10 @@ epoch. A replica refuses to start when:
 - its first read of the cell state rows fails, with no Postgres migration pending
   ([cells](cells.md#the-tenancy-check-and-placement),
   [troubleshooting](../operations/troubleshooting.md#a-process-with-loom_cell-unset-is-gated)).
+
+The refusals on a ClickHouse deployment that holds memory name `loom authority migrate`,
+which moves it to the Postgres authority, and a record of `migrating` names its
+`--apply` and `--abort` ([authority migration](authority-migration.md)).
 
 A process with `LOOM_BOOT_MIGRATE=0` applies no migration of either store and writes no
 record: it checks the record there is. A ClickHouse one serves without the table when

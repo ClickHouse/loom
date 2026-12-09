@@ -46,6 +46,9 @@ State = Literal["suspected", "alternatives", "allowed"]
 SUSPECTED: State = "suspected"
 ALTERNATIVES: State = "alternatives"
 ALLOWED: State = "allowed"
+# The states that record that a dispute's definitions both stand: nothing waits for a
+# person. A state outside this set, one added later included, is unresolved.
+BOTH_STAND: frozenset[State] = frozenset({ALTERNATIVES, ALLOWED})
 
 
 @dataclass(frozen=True)

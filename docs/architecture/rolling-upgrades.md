@@ -1781,19 +1781,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
      the ingest, or N re-extracts after a parser change and has not healed those files), and
      a brief N builds then whose build names `placement_pending` is not stored. On a
-     rebuild, that replica then serves the old brief for five minutes without building it; a
-     later read once placement runs builds it. Which files N holds during its re-extraction
-     is rule 4's. A build that cannot store its brief writes the old one again with
-     `rebuilt_for` set to its version, with the replaced row's `version` column plus one, so
-     any build stored later replaces it, and neither build tries that row again until a
-     higher version serves, whatever made the build fail; a row whose marker could not be
-     written is built again by the next read. A rebuild's `version` is its host's clock: on
-     a host whose clock runs behind the stale row's writer by more than the time since that
-     write, the stored rebuild loses to the row, and reads build again until the clock
-     passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as newer
-     rows N-1 serves as they are ([PR history](../features/code-index/history-and-prs.md)).
-     No gate holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     rebuild, that server process then serves the old brief for five minutes without
+     building it; a later read once placement runs builds it. Which files N holds during its
+     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
+     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
+     one, so any build stored later replaces it, and neither build tries that row again
+     until a higher version serves, whatever made the build fail, with one exception in N; a
+     row whose marker could not be written is built again by the next read. The exception: N
+     writes no marker for a build refused with `OVERLOADED`, and that server process does
+     not build it again for 30 seconds; N builds again a marker whose notes name
+     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1 keeps
+     honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its
+     host's clock: on a host whose clock runs behind the stale row's writer by more than the
+     time since that write, the stored rebuild loses to the row, and reads build again until
+     the clock passes it. Both builds read the same rows, so a rollback leaves rebuilt
+     briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
@@ -2552,6 +2557,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ([copy rules](copy-rules.md#rolling-upgrades)). `tests/unit/test_copy_rule_ops.py`
      ties the constant to the migration file, and the mixed-version gate does not
      check this rule.
+
+140. **The authority mover's tables** (`loom.authority_mover_scopes` and
+     `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
+     `loom.authority_copy`, migration `162_authority_copy.sql`): N-1's erasure saga and
+     redaction do not reach a `loom authority migrate` pre-copy. So `--precopy` refuses
+     while a live process of any deployment sharing the database reports a schema
+     version below 162, every replica runs N with `LOOM_PG_DSN` set to the mover's
+     Postgres before the first pass, and every other CLI command runs from N until the
+     move ends ([authority migration](authority-migration.md)). Apart from any move,
+     N-1's `loom cell` scan refuses a Postgres N migrated, whose
+     `loom.authority_mover_scopes` has an `org` column its classification lacks, so
+     `loom cell` runs from N from then on; the ClickHouse marker has no `org` column,
+     which the scan does not list. N-1 reads neither table.
+     `tests/unit/test_authority_copy.py` checks the erasure step and
+     `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
 
 ## What checks them
 

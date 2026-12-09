@@ -697,6 +697,7 @@
  "knowledge_source_worker_copies_enabled": false,
  "knowledge_source_worker_copy_concurrency": 1,
  "knowledge_source_worker_copy_max_age_seconds": 604800,
+ "knowledge_source_worker_copy_withhold_seconds": 129600,
  "knowledge_source_worker_frame_timeout_s": 1.0,
  "knowledge_source_worker_live_timeout_s": 8.0,
  "knowledge_source_worker_publication_timeout_s": 2.0,

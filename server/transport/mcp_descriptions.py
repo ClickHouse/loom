@@ -2100,9 +2100,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, reviews that need a person, "
-        "then proposals. A kind gives its total, why its rows wait, and the op and role that "
-        "settle them (`settle_op`, `settle_role`). `kinds` names the kinds to list (omitted: "
+        "order: conflicts, disputed definitions, rows whose verification went stale, reviews "
+        "that need a person, proposals, then skill drafts. A kind gives its total, why its "
+        "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
+        "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
         "value; `entries` are waiting things that are not memory rows: a review names the "
@@ -2505,8 +2506,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, reviews that need a person, "
-        "then proposals. A call lists one kind at most: with no `kinds` it returns each "
+        "order: conflicts, disputed definitions, rows whose verification went stale, reviews "
+        "that need a person, proposals, then skill drafts. A call lists one kind at most: "
+        "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
         "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "

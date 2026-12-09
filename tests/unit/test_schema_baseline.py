@@ -208,6 +208,7 @@ def test_the_journal_files() -> None:
         "159_namespace_finding_counts.sql",
         "160_copy_rule_schedule.sql",
         "161_memory_copy_rule_runs.sql",
+        "162_authority_copy.sql",
     ]
 
 

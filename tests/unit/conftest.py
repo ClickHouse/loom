@@ -169,6 +169,28 @@ class RequestMarkers:
 
 
 @pytest.fixture(autouse=True)
+def _no_authority_copy(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An erasure and a redaction ask ClickHouse whether a `loom authority migrate`
+    pre-copy exists (`server.core.authority_copy.marker`): none does unless a test
+    is marked `authority_copy` and answers it. No `monkeypatch`, as above."""
+    from server.core import authority_copy
+
+    if request.node.get_closest_marker("authority_copy"):
+        yield
+        return
+    real = authority_copy.marker
+
+    async def none(ch: object = None) -> None:
+        return None
+
+    authority_copy.marker = none  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        authority_copy.marker = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def request_markers(monkeypatch):
     """A sync request and a sync turn read and write the source's request marker
     (`server.knowledge.store.source_requests`) beside the registry and the sync state a
@@ -735,6 +757,27 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
         repo_registry.registered_namespaces = _no_namespaces  # type: ignore[assignment]
     yield
     repo_registry.registered, repo_registry.registered_namespaces = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A statement that reads documents or chunks first reads its namespaces' assigned
+    sources and their stamps (`copy_freshness.stamps`), which a process keeps. Unit
+    fakes answer statements by shape, so the read answers no source unless a test is
+    marked `copy_stamps`, and no test sees the stamps another kept."""
+    from server.knowledge.app import copy_freshness
+
+    before = copy_freshness.store.assigned_in
+    if not request.node.get_closest_marker("copy_stamps"):
+
+        async def _none(org: str, namespaces: list[str], **_k: object) -> list[object]:
+            return []
+
+        copy_freshness.store.assigned_in = _none  # type: ignore[assignment]
+    copy_freshness.reset()
+    yield
+    copy_freshness.reset()
+    copy_freshness.store.assigned_in = before
 
 
 @pytest.fixture(autouse=True)

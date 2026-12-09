@@ -559,7 +559,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, stale verifications, reviews, then proposals), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                      |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                  |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                         |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
@@ -669,9 +669,12 @@ in sections called kinds. Three kinds are live memories: `conflict` (rows marked
 content changed after the verification or whose stored content hash cannot confirm it)
 and `proposal` (rows written with `proposed`). The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
-([below](#reviews-in-the-worklist)). The order of kinds is fixed and every answer keeps
-it: conflicts, stale verifications, reviews, then proposals, so what is served wrong
-comes first, then what waits unserved. The
+([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
+definitions disagree ([below](#disputed-definitions-in-the-worklist)), and the
+`skill_draft` kind the skill drafts that wait for an admin
+([below](#skill-drafts-in-the-worklist)). The order of kinds is fixed and every answer
+keeps it: conflicts, disputed definitions, stale verifications, reviews, proposals, then
+skill drafts, so what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
@@ -702,7 +705,21 @@ named in `not_listed` with `cause: role`, whether or not the call named it. A ki
 read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
-whether anything of it waits. The four kinds above are listed to every viewer.
+whether anything of it waits. Every kind above is listed to every viewer, except
+`skill_draft`, which is listed to a writer.
+
+A server process runs one read of a kind of entries at a time for one namespace, limit
+and read scope (two under the Postgres memory authority, where a call that waited for
+ClickHouse to catch up
+[shares a read only with calls that waited too](../architecture/storage-authority.md)).
+A call that asks while that read runs is answered by the read after it,
+together with every other call that asked meanwhile, whoever made it: forty such calls
+at once, from one member of the namespace or from forty, cost two reads of each kind.
+That read starts after the call asked, so the answer holds what the caller wrote before
+the call. Its statements run under the request of the call that asked first, which is
+the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
+in each call it answers, and a read is cancelled once every call it answers was
+cancelled. Nothing is kept once the calls are answered.
 
 #### Reviews in the worklist
 
@@ -725,11 +742,63 @@ A signed-in person who can write the namespace records the review
 (`settle_op: stewardship.review`, `settle_role: writer`); an agent's token cannot. A
 `missing` item leaves the kind when it is live again or an admin ends its stewardship.
 
-The kind is read as `stewardship.list` reads the namespace, once per call, and fails
+The kind is read as `stewardship.list` reads the namespace and fails
 where that read fails: a namespace that holds more items under stewardship than one read
 derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
 and the other kinds answer.
+
+#### Disputed definitions in the worklist
+
+The `definition_dispute` kind lists the names that two or more of the namespace's
+definitions hold while their texts differ, as
+[`memory.definitions.disputes`](../concepts/identities-and-namespaces.md#definitions-that-differ)
+derives them, and in its order. A dispute is listed in every state except the two that
+record that its definitions both stand: `alternatives` (each declares another team or
+product) and `allowed` (an admin recorded that both apply). A `suspected` dispute is
+listed, and so is one in a state a later server answers.
+
+Each one is an entry: `target_kind` is `definition`, `target_key` the dispute's first
+name (folded, and what `memory.definitions.disputes` takes as `term`), `state` the
+dispute's state, and `label` its names joined by ", ", cut to 120 characters with "…" as
+the last. `agent` is `-`, `revision` null and `ref` empty: no definition of a dispute is
+preferred, so the entry names no memory. `waiting_since` is when the newest of its
+definitions was written. An entry carries nothing of a definition: no key, id, hash,
+term as written, alias, body or declared scope.
+
+`total` is the disputes listed. The kind is `capped`, and its total a floor, when the
+dispute read compared fewer definitions than the namespace holds (more than
+`LOOM_MEMORY_SHARED_DEFINITIONS_MAX`, or names past the read's text bound). The read runs
+for every call, also when the kind is only counted. A read that fails puts the kind in
+`not_listed` with `cause: unavailable`, and the other kinds answer.
+
+A name leaves the kind when a writer revises one of its definitions so that their texts
+agree or each declares another team or product (`settle_op: memory.update_by_id`,
+`settle_role: writer`), when an admin records that both apply, or when a definition is
+deleted or expires. An edit to either definition of a pair recorded as both applying
+lists the name again. A name held only by a definition labelled `high` is never compared,
+so it is never listed.
+
+#### Skill drafts in the worklist
+
+The `skill_draft` kind lists the namespace's [skills](../architecture/skills.md) whose
+latest revision is a draft: a saved revision that no reader is served until an admin
+publishes it or sends it back. It is listed to a writer of the namespace
+(`listing_role: writer`), the role `skill.list` shows a draft to. A viewer gets the kind
+in `not_listed` with `cause: role`, and learns neither a draft nor a count.
+
+Each one is an entry: `target_kind` is `skill`, `target_key`, `ref` and `label` the
+skill's name, `revision` the draft's revision number, `state` `draft` and `agent` `-`.
+`waiting_since` is when the draft was saved. An entry carries no description, author,
+hash or file text. The entries are ordered by the draft's save time, oldest first, then
+by name. `total` is exact: the read is every act of the addressed namespace's skills and
+has no cap. Skills of other namespaces the caller reaches and built-in skills are not
+listed.
+
+A draft leaves the kind when an admin publishes or rejects it (`settle_op: skill.decide`,
+`settle_role: admin`) or the skill is deleted. A save over a published or a rejected
+revision is a new draft, listed with its own save time. The draft of an archived skill is
+listed like any other.
 
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
@@ -767,6 +836,8 @@ loom worklist --namespace <ns>                             # each kind's total, 
 loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
 loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
+loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # the disputed names
+loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,
@@ -1097,9 +1168,10 @@ Benchmarks and harnesses write into namespaces under the prefixes in
 `LOOM_NAMESPACE_BENCH_PREFIXES`; auto-register stamps them `kind = bench`. The
 `namespace_gc` worker purges bench namespaces with live memory and no write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (default 24) through one list-scoped erasure saga per
-batch. `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by
-hand; `loom namespaces-adopt` gives namespaces that hold memory but no registry row an
-owner row.
+batch. A pass reads the namespace registry and the write marks and memory rows of
+registered bench namespaces only; it does not read other namespaces' memory.
+`loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by hand;
+`loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner row.
 
 ## Settings
 

@@ -6,15 +6,25 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import pg
+
 _ID = r"[a-z_][a-z0-9_]{0,62}"
+# A column may name the C collation; the catalog check asks C of every text column.
+_COLUMN = rf'{_ID}(?:\s+COLLATE\s+"C")?'
+# A partial index's predicate, on one line, words separated by single spaces. It holds no
+# `;`, `"` or `-`, so no second statement or comment can follow it.
+_WORD = r"[A-Za-z0-9_()<>=':]+"
+_PREDICATE = rf"{_WORD}(?: {_WORD})*"
 _DECLARATION = re.compile(
     rf"-- loom:online-index (?P<schema>{_ID})\.(?P<name>{_ID}) ON "
-    rf"(?P<table_schema>{_ID})\.(?P<table>{_ID}) \((?P<columns>{_ID}(?:, {_ID})*)\)\n"
+    rf"(?P<table_schema>{_ID})\.(?P<table>{_ID}) \((?P<columns>{_ID}(?:, {_ID})*)\)"
+    rf"(?: WHERE (?P<predicate>{_PREDICATE}))?\n"
 )
 _CREATE = re.compile(
     rf"CREATE\s+INDEX\s+CONCURRENTLY\s+(?P<name>{_ID})\s+ON\s+"
     rf"(?P<schema>{_ID})\.(?P<table>{_ID})\s+USING\s+btree\s*"
-    rf'\((?P<columns>{_ID}\s+COLLATE\s+"C"(?:\s*,\s*{_ID}\s+COLLATE\s+"C")*)\)\s*;\s*'
+    rf"\((?P<columns>{_COLUMN}(?:\s*,\s*{_COLUMN})*)\)"
+    rf"(?:\s+WHERE\s+(?P<predicate>{_PREDICATE}))?\s*;\s*"
 )
 
 
@@ -24,6 +34,7 @@ class OnlineIndex:
     name: str
     table: str
     columns: tuple[str, ...]
+    predicate: str | None
     sql: str
 
     @property
@@ -43,7 +54,7 @@ def parse(sql: str) -> OnlineIndex | None:
     actual = tuple(part.split()[0] for part in create["columns"].split(","))
     if (
         declaration["schema"] != declaration["table_schema"]
-        or any(declaration[key] != create[key] for key in ("schema", "name", "table"))
+        or any(declaration[key] != create[key] for key in ("schema", "name", "table", "predicate"))
         or columns != actual
         or len(set(columns)) != len(columns)
     ):
@@ -53,6 +64,7 @@ def parse(sql: str) -> OnlineIndex | None:
         declaration["name"],
         declaration["table"],
         columns,
+        declaration["predicate"],
         sql[declaration.end() :],
     )
 
@@ -60,17 +72,21 @@ def parse(sql: str) -> OnlineIndex | None:
 _CATALOG = """
 SELECT c.relkind::text AS relkind, tn.nspname AS table_schema, t.relname AS table_name,
        am.amname, i.indisvalid, i.indisready, i.indislive,
-       NOT i.indisunique AND NOT i.indisexclusion AND i.indpred IS NULL
+       NOT i.indisunique AND NOT i.indisexclusion
        AND i.indexprs IS NULL AND i.indnkeyatts = i.indnatts
        AND NOT i.indisreplident AND c.reloptions IS NULL AS plain,
        ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum, n)
              JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
              ORDER BY k.n) AS columns,
        ARRAY(SELECT co.collname::text FROM unnest(i.indcollation) WITH ORDINALITY k(oid, n)
-             JOIN pg_collation co ON co.oid = k.oid
-             JOIN pg_namespace ns ON ns.oid = co.collnamespace AND ns.nspname = 'pg_catalog'
+             LEFT JOIN pg_collation co
+             ON co.oid = k.oid AND co.collnamespace = 'pg_catalog'::regnamespace
              ORDER BY k.n) AS collations,
+       ARRAY(SELECT a.attcollation <> 0 FROM unnest(i.indkey) WITH ORDINALITY k(attnum, n)
+             JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+             ORDER BY k.n) AS collatable,
        ARRAY(SELECT v FROM unnest(i.indoption) v) AS options,
+       pg_get_expr(i.indpred, i.indrelid) AS predicate,
        ARRAY(SELECT op.opcdefault FROM unnest(i.indclass) WITH ORDINALITY k(oid, n)
              JOIN pg_opclass op ON op.oid = k.oid ORDER BY k.n) AS default_opclasses,
        EXISTS(SELECT 1 FROM pg_constraint WHERE conindid = c.oid)
@@ -86,6 +102,45 @@ WHERE n.nspname = $1 AND c.relname = $2
 """
 
 
+async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
+    """The declared predicate as this server prints it, from an index on an empty copy of
+    the table in a transaction rolled back, so the comparison holds across Postgres versions.
+
+    The copy needs ACCESS SHARE on the table, which waits behind another replica's ALTER
+    (ACCESS EXCLUSIVE); a wait past `lock_timeout` is retried as an ordinary file's is."""
+    import asyncpg
+
+    if index.predicate is None:
+        return None
+
+    async def _print() -> str:
+        tx = conn.transaction()
+        await tx.start()
+        try:
+            await conn.execute(
+                f'CREATE TEMP TABLE online_index_predicate (LIKE "{index.schema}"."{index.table}")'
+            )
+            await conn.execute(
+                f"CREATE INDEX ON online_index_predicate ({', '.join(index.columns)}) "
+                f"WHERE {index.predicate}"
+            )
+            printed: str = await conn.fetchval(
+                "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
+                "WHERE indrelid = 'pg_temp.online_index_predicate'::regclass"
+            )
+            return printed
+        finally:
+            await tx.rollback()
+
+    try:
+        return await pg.retry_lock_waits(f"online-index {index.qualified} predicate check", _print)
+    except asyncpg.exceptions.InsufficientPrivilegeError as e:
+        raise ValueError(
+            f"online-index {index.qualified}: this role may not create the temporary table "
+            "its predicate check needs: GRANT TEMP ON DATABASE <database> TO <role>"
+        ) from e
+
+
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:
     """Absent, matching incomplete, or matching ready; foreign objects always refuse."""
     row = await conn.fetchrow(_CATALOG, index.schema, index.name)
@@ -98,12 +153,15 @@ async def ready(conn: Any, index: OnlineIndex) -> bool | None:
         "amname": "btree",
         "plain": True,
         "columns": list(index.columns),
-        "collations": ["C"] * len(index.columns),
+        "collations": ["C" if collatable else None for collatable in row["collatable"]],
         "options": [0] * len(index.columns),
         "default_opclasses": [True] * len(index.columns),
         "dependent": False,
     }
     differences = {key: row[key] for key, value in expected.items() if row[key] != value}
+    # The printed predicate costs a DDL transaction: asked only when all else matches.
+    if not differences and row["predicate"] != await _printed_predicate(conn, index):
+        differences["predicate"] = row["predicate"]
     if differences:
         raise ValueError(
             f"online-index {index.qualified} has a different definition or dependency: "
@@ -118,8 +176,16 @@ async def build(conn: Any, index: OnlineIndex, *, recorded: bool) -> None:
         raise ValueError(f"recorded online-index {index.qualified} is absent or invalid")
     if state is True:
         return
+
+    # The build waits for the table's writers and every older snapshot, holding a lock that
+    # no reader or writer conflicts with, so it waits without the session's `lock_timeout`.
+    # A failed build fails the migration, whose owner closes the session: only success
+    # restores the timeout.
+    timeout = await conn.fetchval("SHOW lock_timeout")
+    await conn.execute("SET lock_timeout = 0")
     if state is False:
         await conn.execute(f"DROP INDEX CONCURRENTLY {index.qualified}")
     await conn.execute(index.sql)
+    await conn.execute("SELECT set_config('lock_timeout', $1, false)", timeout)
     if await ready(conn, index) is not True:
         raise ValueError(f"online-index {index.qualified} did not become valid and ready")

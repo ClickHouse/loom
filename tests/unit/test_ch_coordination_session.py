@@ -119,6 +119,22 @@ async def test_the_first_statement_opens_the_session_and_later_ones_check_it(cli
 
 
 @pytest.mark.asyncio
+async def test_a_session_inside_a_share_takes_no_share_slot(client: Any) -> None:
+    """Fails when a session's statement waits on the review brief's share: it holds a proof
+    slot, so it would hold up every request waiting for that proof."""
+    client._share_slots = asyncio.Semaphore(0)  # a share that never frees
+
+    async def _session() -> None:
+        async with client.coordination_session():
+            await client.query_one("SELECT 2")
+
+    with ch.bulk_share():
+        await asyncio.wait_for(_session(), timeout=1.0)
+    assert [sql for sql, _, _ in client.proofs[0].calls] == ["SELECT 2"]
+    await client.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_a_session_that_sends_no_statement_creates_no_session(client: Any) -> None:
     """Fails when entering a session sends anything: a session whose caller sends no
     statement must leave nothing on the server."""

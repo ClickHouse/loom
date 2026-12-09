@@ -3966,6 +3966,12 @@
           "type": "integer",
           "description": "Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it."
         },
+        "knowledge_source_worker_copy_withhold_seconds": {
+          "default": 129600,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds after which the copies of a source assigned to a worker subject stop being served when its last turn with no error (`sync.verified_at`) is older. They are served again when a turn ends with no error, and nothing is deleted. The smaller of this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists everything once a day and misses one turn is still served."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,
@@ -6072,7 +6078,7 @@
           "default": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one erasure saga purges, oldest write first (at least 1)."
+          "description": "Namespaces one erasure saga purges (at least 1)."
         },
         "namespace_gc_idle_hours": {
           "default": 24,

@@ -141,6 +141,13 @@ The enforcing call selects again: a row pinned or verified after the preview is 
 out, and a row that matches since is taken in. A pin does not refuse a delete or an
 expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
 
+On the dashboard, **Expire by filter** on the Memories page sends the same request for one
+agent's memories that are filed under no user and no session. A tag, a type, a key prefix
+or a creation date (before the start of that day in UTC) selects; **Preview** shows the
+totals and each row with its marks, and pinned and verified rows are left out unless their
+boxes are unticked. The write is offered only for the request that was previewed, and not
+when more than 1,000 rows match.
+
 ### Configured retention
 
 All off by default (0 = keep forever).
@@ -396,11 +403,12 @@ store: a run in progress, a census that could not run or left a store uncounted,
 written by a build that keeps no census. The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
-  names, `pg:<table>` for the Postgres authority, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a provider
-  rebuild's copies, 0 when none exists (counted deployment-wide when a copy has no org
-  column). A count is the rows the census counts as residue in this scope: live rows, or
-  every row when the saga purges or the table keeps no tombstone ([the census
+  names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
+  `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
+  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
+  no org column). A count is the rows the census counts as residue in this scope: live
+  rows, or every row when the saga purges or the table keeps no tombstone ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
 - `purge`: the scope's delete-or-tombstone mode (a single namespace's is tombstone

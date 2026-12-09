@@ -24,7 +24,8 @@ import logging
 import os
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from asyncio import sleep
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Any
 from uuid import UUID
@@ -299,6 +300,21 @@ def idle_timeout_ms() -> str:
     """How long the server keeps a transaction a client left idle (a cancelled request, a
     stalled process) before it ends it and releases its locks."""
     return str(settings.pg_statement_timeout_ms * 2)
+
+
+def idle_across_ch_read_ms() -> int:
+    """How long a transaction may sit idle while one ClickHouse read runs: every attempt
+    the client makes of it (`ch_replica_bound_retries` more after the first, each up to
+    the read timeout) and 10 s for its reconnects, never below the pool's own limit; 0
+    (none) when reads are unbounded. A process that stops mid-transaction then releases
+    its locks within that time."""
+    from server.core.ch import class_timeout_s
+
+    read_s = class_timeout_s("read")
+    if read_s <= 0:
+        return 0
+    attempts = 1 + settings.ch_replica_bound_retries
+    return max(int(idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
 
 
 def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
@@ -962,6 +978,21 @@ async def wait_out(leases_left_s: list[float]) -> None:
     if wait > 0:
         log.info("waiting %.0f s for the publishers of removed deliveries to stop", wait)
         await asyncio.sleep(wait)
+
+
+async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
+    """Await `attempt`, trying again after a lock wait past `lock_timeout`, five tries in
+    all; the last one's error is raised."""
+    import asyncpg
+
+    attempts = 5
+    for n in range(1, attempts):
+        try:
+            return await attempt()
+        except asyncpg.exceptions.LockNotAvailableError:
+            log.warning("%s waited too long for a lock; retrying", what)
+            await sleep(n)
+    return await attempt()
 
 
 # The advisory lock of an org's idempotency keys (`$1`, the org): a request claiming a key
