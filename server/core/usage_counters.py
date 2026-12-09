@@ -49,10 +49,18 @@ _SCOPES = {
 }
 
 
-def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
+def usage_join(scope: Literal["namespace", "org", "all"], writer: str = "") -> str:
     """LEFT JOIN each `loom.memory` row to its memory's summed usage, reading the totals
     of the statement's namespace, its org, or every org. The totals' columns come out as
-    `usage_*`, so none shadows a `loom.memory` column."""
+    `usage_*`, so none shadows a `loom.memory` column.
+
+    `writer`, a predicate over `loom.memory`'s identity columns in the statement's own
+    parameters, keeps the totals to the memories of the rows it matches: a statement
+    that reads one writer's rows by the sort key's prefix then pays for that writer's
+    totals, not for every writer's in the namespace."""
+    where = _SCOPES[scope]
+    if writer:
+        where += f" AND memory_id IN (SELECT memory_id FROM loom.memory WHERE {where} AND {writer})"
     return f"""
         LEFT JOIN (
             SELECT org AS usage_org, namespace AS usage_namespace, memory_id AS usage_mid,
@@ -60,7 +68,7 @@ def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
                    sum(recall_count) AS usage_recalls,
                    max(last_recalled_at) AS usage_last_recalled
             FROM loom.memory_usage_totals
-            WHERE {_SCOPES[scope]}
+            WHERE {where}
             GROUP BY org, namespace, memory_id
         ) AS usage
           ON usage.usage_org = memory.org AND usage.usage_namespace = memory.namespace

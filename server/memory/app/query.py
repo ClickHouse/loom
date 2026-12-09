@@ -495,12 +495,14 @@ async def _list_by_score(
         "ns": input.namespace,
         "lim": input.limit + 1,
     }
+    # The identity predicates, which also narrow the usage totals the score reads.
+    writer = scope_where(request_scope(), params)
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
         "status != 'rejected'",
-        *scope_where(request_scope(), params),
+        *writer,
     ]
     # `*` on an identity axis drops that axis from WHERE, the rule the recency path
     # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
@@ -513,7 +515,8 @@ async def _list_by_score(
     ):
         val = getattr(input, axis)
         if val != "*":
-            where.append(f"{col} = {{{pname}:String}}")
+            writer.append(f"{col} = {{{pname}:String}}")
+            where.append(writer[-1])
             params[pname] = val
     if not served["include_duplicates"]:
         where.append("status != 'duplicate'")
@@ -553,7 +556,7 @@ async def _list_by_score(
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
-        {usage_counters.usage_join("namespace")}
+        {usage_counters.usage_join("namespace", " AND ".join(writer))}
         WHERE {" AND ".join(where)}
         ORDER BY (evidence_count + recall_count * 0.5) DESC, created_at DESC
         LIMIT {{lim:UInt64}}

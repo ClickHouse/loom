@@ -101,6 +101,39 @@ async def test_the_counters_are_the_row_raised_to_its_own_usage_totals(kept: Kep
     assert _served(rows) == SERVED
 
 
+async def test_a_writer_predicate_joins_only_that_writers_totals(kept: KeptCH) -> None:
+    """Another writer's memory in the namespace takes none of its totals through a join
+    narrowed to writer x, and x's rows serve the same counters as the namespace's join."""
+    other = "6b47c9b7-0000-0000-0000-000000000004"
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
+        f"created_at) VALUES ('{ORG}', '{NS}', 'y', '-', '-', 'other', '{other}', '\"v\"', "
+        f"1, 1, 0, NULL, '{OLD}')"
+    )
+    await kept.insert(
+        "loom.memory_usage_totals",
+        [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "memory_id": other,
+                "evidence_count": 5,
+                "recall_count": 5,
+                "last_recalled_at": RECALLED,
+                "bumped_at": RECALLED,
+            }
+        ],
+    )
+    rows = await kept.query_all(
+        f"SELECT memory_key, {usage_counters.COUNTERS} FROM loom.memory FINAL "
+        f"{usage_counters.usage_join('namespace', 'agent = {agent:String}')} "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        {"org": ORG, "ns": NS, "agent": "x"},
+    )
+    assert _served(rows) == {**SERVED, "other": (1, 0, None)}
+
+
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
     """`memory.get`, `memory.list` and the bulk get serve the counters the statements do."""
     from server.memory.store import reads

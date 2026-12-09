@@ -220,7 +220,12 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "medium_ok": 1 if medium_ok else 0,
     }
     scope = scope_and(request_scope(), params)
-    # The WHERE's and ORDER BY's counters are the select list's: raised to the usage totals.
+    # The WHERE's and ORDER BY's counters are the select list's: raised to the usage totals
+    # of this writer's memories, the only rows the WHERE reads.
+    usage = usage_counters.usage_join(
+        "namespace",
+        "agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}",
+    )
     recent_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, {usage_counters.COUNTERS}, actor,
@@ -229,7 +234,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
-        {usage_counters.usage_join("namespace")}
+        {usage}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}

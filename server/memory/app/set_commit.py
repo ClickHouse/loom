@@ -861,15 +861,13 @@ async def _set_merge(
         fresh=True,
         strong=True,  # the conflict check just saw it; read the latest head
         scope=WHOLE_NAMESPACE,
+        include_usage_totals=True,  # earlier merges' evidence events count
     )
     # A row outside the caller's read scope (or one a bounded read could not
     # check) still absorbs the write, but the answer names no id, hash or key of it.
     merged_into_id = conflict_result.existing_memory_id or ""
     if not _peer_in_read_scope(existing):
         existing, merged_into_id = None, ""
-    if existing is not None:
-        # Its evidence count with the evidence events of earlier merges.
-        [existing] = await memory_repo.overlay_usage_totals_many([existing], ch=ch)
     existing_sha = (
         served_content_sha256(existing.value)
         if existing is not None and existing.value is not None

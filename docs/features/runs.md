@@ -509,9 +509,8 @@ reach. It leaves:
 
 - the `evidence_count` and `recall_count` kept on the memory row, the counts of its last
   write. A read serves the greater of the row's evidence count and one more than the usage
-  totals', so the list score's evidence count drops as labels are retracted, down to the
-  row's. `memory.get` shows the usage totals' evidence count while it is above zero, and
-  the row's once a retraction brings the totals to zero;
+  totals', so the evidence count that `memory.get` and the list score serve drops as labels
+  are retracted, down to the row's;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second, and

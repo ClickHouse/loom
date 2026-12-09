@@ -12,6 +12,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import usage_counters
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -150,11 +151,18 @@ async def test_memory_stack_orders_pinned_before_recent_and_skips_repeats(
         raise RuntimeError("no profile in this test")
 
     monkeypatch.setattr("server.memory.app.profile.handle_profile_render", _no_profile)
-    pinned = {"memory_key": "p1", "memory_type": "semantic", "value": "pinned fact"}
+    pinned = {
+        "memory_key": "p1",
+        "memory_type": "semantic",
+        "value": "pinned fact",
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+    }
     fake = ch({})
     reads: list[str] = []
 
     async def query_all(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if sql == usage_counters.TOTALS_BY_ID:
+            return []  # the pinned rows' usage, read by id
         fake.calls.append((sql, dict(params or {})))
         if "pinned = 1" in sql:
             reads.append("pinned")

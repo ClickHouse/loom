@@ -1472,6 +1472,10 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   a pass stops at its time budget, and a complete pass stores its watermark as
   `(watermark + 1 s, "", "", "")`. A cold start resumes from the saved cursor.
 
+  A statement that reads one writer's rows (`memory.list` by score, the stack's recent
+  section) joins only the totals of that writer's memories, so its cost follows the
+  writer's rows rather than the namespace's.
+
   A row's counters are those of its last write, so a full-version insert cannot undo a
   fold, and there is nothing to repair. The usage events remain authoritative; the
   totals are their sum.

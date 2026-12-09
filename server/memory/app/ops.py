@@ -180,19 +180,14 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
 
     # The evidence count memory.get serves: the row's raised to its usage totals.
-    usage = await ch.query_one(
-        usage_counters.TOTALS_BY_ID,
-        params={"org": input.org, "ns": input.namespace, "ids": [memory_id]},
-    )
-    evidence_count = usage_counters.raised({"evidence_count": row.evidence_count}, usage)[
-        "evidence_count"
-    ]
+    totals = await memory_repo.usage_totals_by_id(input.org, input.namespace, [memory_id], ch=ch)
+    raised = usage_counters.raised({"evidence_count": row.evidence_count}, totals.get(memory_id))
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes loops
     return MemoryOutcomeOutput(
         recorded=True,
-        evidence_count_after=evidence_count,
+        evidence_count_after=raised["evidence_count"],
         quarantined=quarantined,
     )
 

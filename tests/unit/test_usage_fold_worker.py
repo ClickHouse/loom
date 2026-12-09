@@ -7,6 +7,7 @@ ends the pass; a full batch is followed by another batch.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core import ch_params
+from server.core.datetimes import UNIX_EPOCH
 from server.memory.workers import usage_fold
 from server.memory.workers.usage_fold import UsageFoldConfig, run_pass
 from server.workers import pass_context
@@ -156,13 +158,6 @@ def _rc(ch: StubCH, key: str = "k", agent: str = "bot") -> int:
 def _key(memory_id: str, namespace: str = "ns") -> tuple[str, str, str]:
     """A memory's fold key: its org, namespace and id."""
     return ("clickhouse", namespace, memory_id)
-
-
-def _start() -> datetime:
-    """The watermark of a process that has folded nothing and found no saved cursor."""
-    from server.core.datetimes import UNIX_EPOCH
-
-    return UNIX_EPOCH
 
 
 async def test_noop_when_no_usage_at_all() -> None:
@@ -527,7 +522,7 @@ async def test_failed_fold_leaves_watermark_for_idempotent_retry() -> None:
     _seed_active_pass(ch, totals=[_totals_row()], idents=[_ident_row()])
     with pytest.raises(RuntimeError):
         await run_pass(ch=ch)
-    assert usage_fold.current_watermark() == _start()
+    assert usage_fold.current_watermark() == UNIX_EPOCH
     status = get_registry().snapshot()["usage_fold"]
     assert status["consecutive_failures"] == 1
 
@@ -641,7 +636,7 @@ async def test_a_failing_clickhouse_insert_still_folds_postgres(pg_folds) -> Non
     with pytest.raises(RuntimeError, match="readonly"):
         await run_pass(ch=ch)
     assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
-    assert usage_fold.current_watermark() == _start()
+    assert usage_fold.current_watermark() == UNIX_EPOCH
 
 
 async def test_a_failing_postgres_fold_still_folds_clickhouse(monkeypatch) -> None:
@@ -661,7 +656,7 @@ async def test_a_failing_postgres_fold_still_folds_clickhouse(monkeypatch) -> No
     with pytest.raises(RuntimeError, match="postgres down"):
         await run_pass(ch=ch)
     assert _rc(ch) == 1 + 3
-    assert usage_fold.current_watermark() == _start()
+    assert usage_fold.current_watermark() == UNIX_EPOCH
 
 
 async def test_the_identity_read_is_cut_by_size_too() -> None:
@@ -774,7 +769,7 @@ async def test_a_time_limited_tie_scan_resumes_after_handover() -> None:
 def test_invalid_resume_cursor_restarts_from_the_start(saved: str) -> None:
     pass_context.begin("usage_fold", resume_cursor=saved)
     try:
-        assert usage_fold._saved_cursor() == (_start(), "", "", "")
+        assert usage_fold._saved_cursor() == (UNIX_EPOCH, "", "", "")
     finally:
         pass_context.clear()
 
@@ -782,8 +777,6 @@ def test_invalid_resume_cursor_restarts_from_the_start(saved: str) -> None:
 async def test_a_cold_start_resumes_at_the_saved_cursor() -> None:
     """A new leader reads from where the last pass's saved cursor left off, not from the
     start of the totals."""
-    import json
-
     saved = (T0, *usage_fold._cursor_identity(*_key(MID)))
     ch = StubCH()
     _seed_active_pass(ch, totals=[_totals_row(memory_id=MID2)], idents=[_ident_row(memory_id=MID2)])
@@ -800,15 +793,13 @@ async def test_a_cold_start_resumes_at_the_saved_cursor() -> None:
 async def test_a_saved_cursor_behind_the_watermark_takes_it_back() -> None:
     """Another leader's saved cursor short of this process's watermark: the pass reads
     from it, so what that leader left unfolded is folded here; one ahead is skipped."""
-    import json
-
     ch = StubCH()
     _seed_later_batch(ch)
     await run_pass(ch=ch)
     assert usage_fold.current_watermark() == (LATER - timedelta(seconds=1)).replace(tzinfo=UTC)
     for at, after in (
         (T0, (T0.replace(tzinfo=UTC), "", "", "")),
-        (LATER + timedelta(hours=1), (_start(), "", "", "")),
+        (LATER + timedelta(hours=1), (UNIX_EPOCH, "", "", "")),
     ):
         next_ch = StubCH()
         pass_context.begin("usage_fold", resume_cursor=json.dumps((at.isoformat(), "", "", "")))

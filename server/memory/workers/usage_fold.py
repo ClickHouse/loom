@@ -52,12 +52,13 @@ chunk of memories.
 Each batch folds both stores, each whatever the other does, and the
 watermark moves past the batch only once both have it. The watermark
 retains the boundary second. A cursor on bumped_at, fixed-width identity
-digests, and memory_id pages through ties and is saved in worker_status
-after each batch; a complete pass saves its watermark there as a cursor
-with empty digests. A cold start resumes from that saved cursor, so a new
-leader folds what the last one had not reached, a retraction included
-(every usage event, a compensation too, bumps its memory's totals). Digests
-keep supported identity sizes within its cursor limit.
+digests, and memory_id pages through ties; it is set after each batch and
+saved on the pass's worker_status row, and a complete pass leaves its
+watermark there as a cursor with empty digests. A cold start resumes from
+that saved cursor, so a new leader folds what the last one had not reached,
+a retraction included (every usage event, a compensation too, bumps its
+memory's totals). Digests keep supported identity sizes within its cursor
+limit.
 
 A usage event carries the time it was recorded as `ts`. One that lands after
 the watermark passed that time (a flush requeued while ClickHouse refused
@@ -509,6 +510,7 @@ async def _fold_batch(
     try:
         await _fold_postgres_counters(rows, cfg.write_chunk_rows)
     except Exception as e:  # noqa: BLE001 — ClickHouse still folds the batch; raised below
+        log.warning("usage fold: postgres fold failed: %s", e)
         pg_failure = e
 
     # Resolve each (org, namespace, memory_id) to the keys holding it, with their
