@@ -2181,9 +2181,9 @@ In a call that is read:
 - a word that starts another command is no program, since the flags after it are not
   its own: `time`, `env`, `exec`, `command`, `nohup`, `nice`, `timeout`, `gtimeout`,
   `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `uv`, `poetry`, `pipx`, `npx`, `pdm`,
-  `hatch`, `pipenv`, `bunx`, `stdbuf`, `strace`, `ltrace`, `parallel`, `caffeinate`,
-  `xvfb-run`, `valgrind`, `unbuffer`, `mpiexec`, `mpirun`, `ionice`, `taskset` and
-  `setsid`. A wrapper that is not on this list is a program, and a flag after a script
+  `hatch`, `pipenv`, `bunx`, `uvx`, `pnpx`, `stdbuf`, `strace`, `ltrace`, `parallel`,
+  `caffeinate`, `xvfb-run`, `valgrind`, `unbuffer`, `mpiexec`, `mpirun`, `ionice`,
+  `taskset` and `setsid`. A wrapper that is not on this list is a program, and a flag after a script
   it runs by its path is counted as its own;
 - an interpreter that is given a script is no program: `bash`, `sh`, `zsh`, `dash`,
   `ksh`, `csh`, `tcsh`, `fish`, `ash`, `busybox`, `pwsh`, `powershell`, `node`,
@@ -2489,14 +2489,19 @@ test run, or a build and an echo of its status. Each command of the call is one 
   is the call's program or that a word before it starts (`make -j8 check`,
   `make V=1 check`, `npm --prefix web run build`, `uv run make -j8 check`), where a
   redirect after it leaves the runner (`make > build.log`); the `run` of a tool whose
-  `run` takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn`
-  (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`,
-  `npm exec -- tsc`); and a
-  shell, an interpreter or a wrapper started by `npx`, `bunx`, the `run` of `uv`,
-  `poetry`, `pdm`, `hatch` or `pipenv`, or the `exec` of `npm`, `pnpm` or `yarn`
-  (`uv run python scripts/build.py`, `npx tsx build.ts`, `pnpm exec node build.js`).
-  Any other word after a program is its own, a target, a script, a folder or a
-  filter: `make eval`, `npm run profile`, `tox run`, `vitest run`, `mypy python`. The
+  `run` takes a program or a file and the `exec`, `x` or `dlx` of `npm`, `pnpm`, `yarn`
+  or `bun` (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`,
+  `npm exec -- tsc`, `pnpm dlx --package typescript tsc`); and a shell, an interpreter
+  or a wrapper started by `npx`, `bunx`, `uvx` or `pnpx`, the `run` of `uv`, `poetry`,
+  `pdm`, `hatch` or `pipenv`, or the `exec`, `x` or `dlx` of `npm`, `pnpm`, `yarn` or
+  `bun` (`uv run python scripts/build.py`, `npx tsx build.ts`,
+  `pnpm exec node build.js`). `npx`, `bunx`, `uvx` and `pnpx` start a program only as
+  the call's program or after a word that starts one: after any other word they are
+  that word's target (`make npx`). Any other word after a program is its own, a
+  target, a script, a folder or a filter: `make eval`, `npm run profile`, `tox run`,
+  `vitest run`, `mypy python`. A wrapper outside these lists is not known as one
+  (`corepack npx tsx build.ts` is named `corepack npx tsx`), nor is `uv tool run`, nor
+  `cargo make` before a flag (`cargo make --no-workspace build` is `cargo make`). The
   quick programs are a closed list, so any other program is timed, and the words after
   it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter

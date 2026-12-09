@@ -2164,14 +2164,20 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     is the call's program or that a word before it starts
     (`make -j8 check`, `make V=1 check`, `uv run make -j8 check`), where a
     redirect after it leaves the runner; the `run` of a tool whose `run`
-    takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn`
-    (`RUN_TAKES`: `uv run --extra dev pytest`, `go run ./cmd/server`,
-    `npm exec -- tsc`); and a shell, an interpreter or a word of
-    `OTHER_COMMAND` that the word before it starts (`starts`:
+    takes a program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
+    `go run ./cmd/server`) and the `exec`, `x` or `dlx` of `npm`, `pnpm`,
+    `yarn` or `bun` (`EXEC_LAUNCHERS`: `npm exec -- tsc`,
+    `pnpm dlx --package typescript tsc`); and a shell, an interpreter or a
+    word of `OTHER_COMMAND` that the word before it starts (`starts`:
     `uv run python scripts/build.py`, `npx tsx build.ts`,
-    `pnpm exec node build.js`). Any other word after a program is its
+    `pnpm exec node build.js`). `npx`, `bunx`, `uvx` and `pnpx` start a
+    program only as the call's program or after a word that starts one
+    (`make npx` is a target). Any other word after a program is its
     own (`make eval`, `npm run profile`, `tox run`, `vitest run`,
-    `mypy python`). The quick
+    `mypy python`). Not known: a wrapper outside these lists
+    (`corepack npx tsx build.ts` is `corepack npx tsx`), `uv tool run`, and
+    `cargo make` before a flag (`cargo make --no-workspace build` is
+    `cargo make`). The quick
     programs are a closed list (`QUICK`, `READ_PROGRAMS`): any other
     program is timed, and the words after it, quoted or not, are read as
     its bare words. Any other command is of unknown cost: a
