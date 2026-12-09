@@ -424,6 +424,41 @@ async def test_redact_announces_the_memory_and_each_profile_key_it_scrubbed(monk
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+@pytest.mark.authority_copy
+async def test_a_redaction_reaches_a_pre_copy_after_its_announcement(monkeypatch) -> None:
+    """While a `loom authority migrate` pre-copy exists, the redaction removes the
+    namespace from it after receivers heard of the scrub: a removal that fails (no copy
+    Postgres here) answers the error, and the caller's retry reaches the copy."""
+    from server.core import authority_copy
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app import curation, webhooks
+
+    _redact_setup(monkeypatch)
+    calls: list[Any] = []
+    copy = authority_copy.Marker("d", "c")
+
+    async def announce(events: list[tuple[str, Any]]) -> None:
+        calls.append("announce")
+
+    async def marker(ch: Any = None) -> authority_copy.Marker:
+        return copy
+
+    async def forget(marked: Any, org: str, namespaces: Any) -> int:
+        calls.append(("forget", marked, org, list(namespaces)))
+        raise RuntimeError("set LOOM_PG_DSN")
+
+    monkeypatch.setattr(webhooks, "announce", announce)
+    monkeypatch.setattr(authority_copy, "marker", marker)
+    monkeypatch.setattr(authority_copy, "forget", forget)
+    with pytest.raises(RuntimeError, match="LOOM_PG_DSN"):
+        await curation.handle_memory_redact(
+            MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
+        )
+    assert calls == ["announce", ("forget", copy, "o", ["n"])]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 async def test_redacting_a_version_that_does_not_exist_scrubs_nothing(monkeypatch) -> None:
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.app import curation
