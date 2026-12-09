@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core.errors import caller_text
+from server.core.errors import RateLimitedError, caller_text
 from server.memory.domain.import_keys import IMPORT_KEY_MATCH
 from server.memory.domain.search_types import SearchQuery
 from server.observability import degradations
@@ -87,6 +87,8 @@ async def key_axis_auto(
         )
         if rows:
             share = float((rows[0] or {}).get("reused_share") or 0.0)
+    except RateLimitedError:
+        raise  # a full ClickHouse workload is the search's 429, never a cached "off"
     except Exception as e:  # noqa: BLE001 — a probe, never a failure; off is the cheaper side
         degradations.partial("memory.search", "key_axis_dropped", e)
         log.warning("memory.search: key-axis auto probe failed for %s/%s: %s", org, namespace, e)

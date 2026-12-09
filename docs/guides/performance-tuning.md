@@ -187,6 +187,9 @@ with `LOOM_MEMORY_SEARCH_WORKLOADS='{"acme": "loom_search_gold", "*": "loom_sear
   read's class deadline (`LOOM_CH_TIMEOUT_READ_S`) bounds the wait. The 429 comes at the
   read that meets the full workload, after the search's model calls and inside an
   assistant's tool calls, unless the op drops the part that read, as it does on any failure.
+  A read that otherwise falls back to a default (a namespace's search defaults or
+  calibration, the key-axis probe, the knowledge index, a mirrored document's access check)
+  answers the 429 too, and caches nothing.
 - Tested on 26.4.5.143 and 26.11.3.10. 26.4, Loom's own minimum, has everything this needs
   but the slot wait. Prefer 26.8.19 or later on the 26.8 line, or 26.10 or later, which fix
   a query hang under CPU scheduling with preemption on.

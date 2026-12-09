@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from server.core.error_summary import error_summary
+from server.core.errors import RateLimitedError
 from server.core.logging_config import log_value
 from server.knowledge.app import copy_freshness, search, vector_index_state
 from server.knowledge.domain import vector_index as vi
@@ -272,6 +273,8 @@ async def page(
     indexes for `INDEX_SKIP_SECONDS`, and the caller scans."""
     try:
         hits = await _whole_page(q, namespaces, ch, rows)
+    except RateLimitedError:
+        raise  # a full ClickHouse workload: a scan now would only add to it
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
         log.warning(
             "vector index read failed for org %s; its namespaces are scanned: %s",

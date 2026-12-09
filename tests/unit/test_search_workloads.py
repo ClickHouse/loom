@@ -697,3 +697,103 @@ async def test_the_search_trace_and_memory_ask_run_in_the_orgs_workload(
         with tenant_slots.hold("gold-org"), pytest.raises(_Seen) as e:
             await call()
         assert e.value.args == ("gold",)
+
+
+# ---------------------------------------------------------------------------
+# A full workload is the search's 429 at the reads that otherwise fail open.
+# ---------------------------------------------------------------------------
+
+
+class _FullWorkload:
+    """A client whose first read meets a full workload and whose later ones answer."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.reads, self.row = 0, row
+
+    async def query_one(self, sql: str, params: Any = None) -> Any:
+        return (await self.query_all(sql, params))[0]
+
+    async def query_all(self, sql: str, params: Any = None) -> Any:
+        self.reads += 1
+        if self.reads == 1:
+            raise RateLimitedError("full")
+        return [self.row]
+
+
+async def test_a_full_workload_caches_no_namespace_defaults() -> None:
+    from server.memory.app import namespace_retrieval_defaults as defaults
+
+    defaults.clear_cache()
+    ch = _FullWorkload({"retrieval_defaults": ""})
+    with pytest.raises(RateLimitedError):
+        await defaults.resolve("o", "ns", ch)
+    assert await defaults.resolve("o", "ns", ch) == {} and ch.reads == 2
+    defaults.clear_cache()
+
+
+async def test_a_full_workload_caches_no_key_axis_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.retrieval import key_axis
+
+    monkeypatch.setattr(key_axis, "_KEY_AXIS_AUTO", {})
+    ch = _FullWorkload({"reused_share": 0.0})
+    with pytest.raises(RateLimitedError):
+        await key_axis.key_axis_auto("o", "ns", ch=ch)
+    assert key_axis._KEY_AXIS_AUTO == {}
+
+
+async def test_a_full_workload_caches_no_namespace_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import embedder_calibration as calibration
+
+    monkeypatch.setattr(calibration, "_ns_overrides", {})
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _FullWorkload({}))
+    with pytest.raises(RateLimitedError):
+        await calibration.get_namespace_calibration("o", "ns")
+    assert calibration._ns_overrides == {}
+
+
+async def test_a_full_workload_does_not_turn_a_knowledge_read_to_scans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import vector_index_read
+
+    async def full(*args: Any) -> Any:
+        raise RateLimitedError("full")
+
+    monkeypatch.setattr(vector_index_read, "_whole_page", full)
+    vector_index_read.reset_skips()
+    q = SimpleNamespace(org="o", top_k=5)
+    with pytest.raises(RateLimitedError):
+        await vector_index_read.page(q, ("ns",), None)  # type: ignore[arg-type]
+    assert not vector_index_read._skip_until
+    vector_index_read.reset_skips()
+
+
+async def test_a_full_workload_is_not_read_as_lost_document_access() -> None:
+    from server.knowledge.app.source_corpus import Proofs
+    from server.knowledge.app.source_search_proofs import SearchProofs
+
+    async def full(*args: Any) -> Any:
+        raise RateLimitedError("full")
+
+    item = SimpleNamespace(
+        candidate={
+            "namespace": "ns",
+            "source_uri": "u",
+            "chunk_idx": 0,
+            "doc_version": 1,
+            "revision": 1,
+        },
+        namespace="ns",
+        document={"version": 1, "revision": 1, "ingested_at": datetime(2026, 1, 1)},
+        serving=None,
+    )
+    for proofs in (
+        lambda plan: Proofs(plan, (item,)),
+        lambda plan: SearchProofs(plan, "m", (item,)),
+    ):
+        plan = SimpleNamespace(org="o", failed=False, unread=False, check=full)
+        with pytest.raises(RateLimitedError):
+            await proofs(plan).check()
+        assert not plan.failed

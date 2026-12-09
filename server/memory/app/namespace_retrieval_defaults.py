@@ -23,6 +23,7 @@ import logging
 import time
 from typing import Any
 
+from server.core.errors import RateLimitedError
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -144,6 +145,8 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
             params={"org": org, "ns": namespace},
         )
         defaults = parse((row or {}).get("retrieval_defaults"))
+    except RateLimitedError:
+        raise  # a full ClickHouse workload is the search's 429, never a cached "none"
     except Exception as exc:  # noqa: BLE001 — a directory read must never change a search's shape
         log.warning("namespace retrieval_defaults lookup failed (%s); none applied", exc)
         defaults = {}

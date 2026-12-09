@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.core import readiness
-from server.core.errors import caller_text
+from server.core.errors import RateLimitedError, caller_text
 from server.llm import customer
 from server.memory.store.rows import next_version
 from server.observability import degradations
@@ -751,6 +751,8 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
             """,
             params={"org": org, "ns": namespace},
         )
+    except RateLimitedError:
+        raise  # a full ClickHouse workload is the search's 429, never a cached "none"
     except Exception as e:  # noqa: BLE001 — cache None: the global calibration serves
         # Table missing or CH down — cache None so we don't hammer CH
         # on every search.

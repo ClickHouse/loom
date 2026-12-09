@@ -10,6 +10,7 @@ from typing import Any
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import to_naive_utc_second
 from server.core.diagnostics import private_work
+from server.core.errors import RateLimitedError
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -86,6 +87,8 @@ class Proofs:
             except LostCorpus:
                 self.invalid = True
                 raise
+            except RateLimitedError:
+                raise  # a full ClickHouse workload says nothing about the documents
             except Exception:  # noqa: BLE001 — conditional proof failures disclose no backend details
                 self.invalid = self.plan.failed = True
                 raise LostCorpus() from None

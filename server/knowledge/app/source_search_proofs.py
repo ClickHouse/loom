@@ -7,6 +7,7 @@ from dataclasses import InitVar, dataclass, field
 
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
+from server.core.errors import RateLimitedError
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.store import source_candidates as store
@@ -84,6 +85,8 @@ class SearchProofs:
             except LostCorpus:
                 self.invalid = True
                 raise
+            except RateLimitedError:
+                raise  # a full ClickHouse workload says nothing about the documents
             except Exception:  # noqa: BLE001 — conditional proof failures disclose no backend details
                 self.invalid = self.plan.failed = True
                 raise LostCorpus() from None
