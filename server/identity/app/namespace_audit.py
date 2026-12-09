@@ -104,7 +104,9 @@ _HASH_KEY_SEGMENT_RE = r"(^|[/:])[0-9a-fA-F]{24,}$|(^|[/:])[0-9a-fA-F]{40,}([/:]
 _TOKEN_SPLIT_RE = re.compile(r"""[\s"',\[\]{}()<>\\]+""")
 
 _LEDGER_GETS = "('memory.get', 'memory.bulk_get')"
-_LEDGER_SEARCHES = "('memory.search', 'memory.ask')"
+# A recall by meaning: `search.query` is what an MCP client's `loom_search` calls, and the
+# default MCP listing carries no other search (`mentor_rules.RECALLS` counts the same ops).
+_LEDGER_SEARCHES = "('memory.search', 'memory.ask', 'search.query')"
 _LEDGER_SETS = (
     "('memory.set', 'memory.append_batch', 'memory.bulk_set', 'memory.update', "
     "'memory.update_by_id', 'memory.set_from_messages')"
@@ -184,10 +186,11 @@ _TEXT: dict[str, tuple[str, str]] = {
     ),
     "exact_key_store": (
         "Exact-key reads (memory.get, memory.bulk_get) counted against searches "
-        "(memory.search, memory.ask) in the window; critical once reads reach "
+        "(memory.search, memory.ask, search.query) in the window; critical once reads reach "
         f"{EXACT_KEY_STORE_MIN_GETS} and {EXACT_KEY_STORE_RATIO:g}× the searches — the "
         "namespace is then an object store, and nothing in it is recalled by meaning.",
-        "Write readable keys and recall with `memory.search` (tags carry the facets); "
+        "Write readable keys and recall with `search.query` (`loom_search` over MCP) or "
+        "`memory.search` (tags carry the facets); "
         "keep leases and pointers in `working_memory`, not `memory.set`. "
         f"See {_RECIPE}.",
     ),
@@ -323,7 +326,8 @@ _CONTRACT: dict[str, RuleContract] = {
         # 2: reads of structured-by-design rows are left out of the gauge.
         # 3: so is a coding-agent plugin's read of a repository's test cost row.
         # 4: and its read of the repository's command conventions row.
-        4,
+        # 5: a `search.query` (an MCP client's `loom_search`) counts as a search.
+        5,
         windowed=True,
         exceptions=(
             "Reads of rows whose type is structured by design are not counted "
