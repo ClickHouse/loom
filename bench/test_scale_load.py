@@ -462,6 +462,11 @@ class _Stores:
     the org's keys (none, then `keys_after`), parts (3 active, then 7), merges, limits and
     part_log."""
 
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
     def __init__(self, events: list[Any], keys_after: int = 5) -> None:
         self.events = events
         self.published = iter([0, keys_after])
@@ -843,6 +848,8 @@ def test_the_parts_run_samples_around_its_window_on_clients_of_its_own(
     # time
     assert ("watcher_client", id(made[1])) in events
     assert run.inserted_by == {id(made[2]), id(made[3])} and len(made) == 4
+    # the sampler's and the publishers' clients are closed; the run's own reads on after them
+    assert [c.closed for c in made] == [False, True, True, True]
     sleeps = [e[1:] for e in events if isinstance(e, tuple) and e[0] == "sleep"]
     assert sleeps == [(0.25, "sampling"), (30.0, "sampling")]
     settle = events.index(("sleep", 30.0, "sampling"))
@@ -1051,8 +1058,11 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
                 went_on.set()
             super().command(sql, settings)
 
+    now = [1000.0]  # `time.time`, which only the run's wait moves: a 0.5 s window
+
     def sleep(seconds: float) -> None:  # the run ends once a batch followed the refusal
-        went_on.wait(5)
+        assert went_on.wait(5)
+        now[0] += 0.5
 
     def client(env: Any) -> _Stores:
         # the run's and the sampler's clients connect, then the first publisher's cannot
@@ -1066,7 +1076,7 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
     monkeypatch.setattr(scale_load, "ch_client", client)
     monkeypatch.setattr(scale_load, "own_stores", lambda ch: None)
     _fake_watcher(monkeypatch, events)
-    clock = SimpleNamespace(monotonic=time.monotonic, sleep=sleep, time=time.time)
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=sleep, time=lambda: now[0])
     monkeypatch.setattr(scale_load, "time", clock)
     args = argparse.Namespace(
         env=".env",
@@ -1085,8 +1095,7 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
     assert (out["org"], out["interval_ms"], out["keys_per_insert"]) == ("scale-parts-r", 50.0, 3)
     assert out["offered_batches_per_s"] == 40.0
     # the rate sent counts the landed batches alone, not the refused one or the failed connect
-    batches = out["sent_batches_per_s"] * out["seconds"]
-    assert abs(batches - sent["batches"]) < 1.5
+    assert out["seconds"] == 0.5 and out["sent_batches_per_s"] == sent["batches"] / 0.5
     # the publisher that connected went on past its refused insert
     assert sent.pop("connect: ConnectionError") == 1 and sent.pop("TimeoutError") == 1
     assert set(sent) == {"batches"} and sent["batches"] >= 1
@@ -1133,6 +1142,7 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
     events: list[Any] = []
     now = [0.0]  # `time.monotonic`, moved by the slow insert and the publisher's waits
     sent_at: list[float] = []
+    stamped: list[int] = []  # each batch's `created_at`
     lock = threading.Lock()
 
     run_over = threading.Event()  # the clock reached the run's end
@@ -1156,6 +1166,7 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
             if sql.lstrip().startswith("INSERT INTO loom.memory ("):
                 with lock:
                     sent_at.append(now[0])
+                    stamped.append(int(re.findall(r"toDateTime\((\d+)\)", sql)[0]))
                     if len(sent_at) == 1:
                         now[0] += 0.3
             super().command(sql, settings)
@@ -1171,7 +1182,10 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
     # the module's own names only: the threading and time modules stay as they are
     harness_threading = SimpleNamespace(Thread=threading.Thread, Event=_Clocked)
     clock = SimpleNamespace(
-        monotonic=lambda: now[0], sleep=sleep, time=time.time, perf_counter=time.perf_counter
+        monotonic=lambda: now[0],
+        sleep=sleep,
+        time=lambda: 1000 + now[0] * 10,  # a wall clock ten times as fast, in whole seconds
+        perf_counter=time.perf_counter,
     )
     monkeypatch.setattr(scale_load, "threading", harness_threading)
     monkeypatch.setattr(scale_load, "time", clock)
@@ -1187,6 +1201,8 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
     )
     publish_parts(args)
     assert [round(t, 6) for t in sent_at] == [0.0, 0.3, 0.3, 0.3, 0.4]
+    # each batch created when it is sent, as a flush's keys are, not at the run's start
+    assert stamped == [1000, 1003, 1003, 1003, 1004]
     keys = [e[1] for e in events if isinstance(e, tuple) and e[0] == "keys"]
     assert keys == [(str(3 * i), "3") for i in range(5)]
 

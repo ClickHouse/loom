@@ -1044,10 +1044,9 @@ def _sampled_run[T](
     sample_errors: list[str] = []
     stop = threading.Event()
     # a daemon thread: an interrupted run takes its sampler down with it
+    sampler = ch_client(env)
     watcher = threading.Thread(
-        target=_sample_every_second,
-        args=(ch_client(env), stop, samples, sample_errors),
-        daemon=True,
+        target=_sample_every_second, args=(sampler, stop, samples, sample_errors), daemon=True
     )
     watcher.start()
     t0, t1, result = run_window()
@@ -1055,6 +1054,7 @@ def _sampled_run[T](
     time.sleep(settle)
     stop.set()
     watcher.join()
+    sampler.close()
     after = _after_run(lambda: _partition_sample(ch))
     figures = {
         "backlog": backlog(before, samples, after if isinstance(after, dict) else None),
@@ -1116,13 +1116,14 @@ def publish_parts(args: argparse.Namespace) -> None:
         # Each publisher connects before the window starts, so a slow connect is not counted
         # as time it could have sent in; daemon threads: an interrupted run takes its
         # publishers down with it.
-        loops = []
+        loops, clients = [], []
         for sent in counts:
             try:
                 client = ch_client(env)
             except Exception as e:  # noqa: BLE001 — a publisher that cannot connect is counted
                 sent[f"connect: {type(e).__name__}"] += 1
                 continue
+            clients.append(client)
             loops.append(threading.Thread(target=publish, args=(client, sent), daemon=True))
         t0 = time.time()
         for t in loops:
@@ -1133,7 +1134,10 @@ def publish_parts(args: argparse.Namespace) -> None:
         # sent, and its parts count.
         for t in loops:
             t.join()
-        return t0, time.time(), None
+        t1 = time.time()
+        for client in clients:
+            client.close()
+        return t0, t1, None
 
     t0, t1, _, figures = _sampled_run(ch, env, args.settle, run_window)
     rates = _after_run(lambda: _part_rates_after(ch, t0, t1))
