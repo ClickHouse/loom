@@ -94,6 +94,24 @@ impl Server {
     }
 
     fn respond_with(make: impl FnOnce(&str) -> Vec<String>) -> Self {
+        Self::respond_with_gate(make, None)
+    }
+
+    fn with_response_gate(
+        responses: Vec<String>,
+        index: usize,
+    ) -> (Self, std::sync::mpsc::Sender<()>) {
+        let (release, wait) = std::sync::mpsc::channel();
+        (
+            Self::respond_with_gate(|_| responses, Some((index, wait))),
+            release,
+        )
+    }
+
+    fn respond_with_gate(
+        make: impl FnOnce(&str) -> Vec<String>,
+        mut gate: Option<(usize, std::sync::mpsc::Receiver<()>)>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let responses = make(&url);
@@ -104,7 +122,7 @@ impl Server {
         let worker = thread::spawn(move || {
             let mut paired: Option<TcpStream> = None;
             let mut held_bodies = Vec::new();
-            for response in responses {
+            for (index, response) in responses.into_iter().enumerate() {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut stream = loop {
                     if stopped.load(Ordering::Relaxed) || Instant::now() >= deadline {
@@ -146,6 +164,10 @@ impl Server {
                     continue;
                 }
                 sender.send(request).unwrap();
+                if gate.as_ref().is_some_and(|(held, _)| *held == index) {
+                    let (_, wait) = gate.take().unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
                 if response == "hold" {
                     thread::park_timeout(Duration::from_millis(250));
                 } else if response == "pair" {

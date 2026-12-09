@@ -1,5 +1,5 @@
 use super::*;
-use clickhouse_loom::{CallOptions, RouteRequest, RunBeginInput, RunState};
+use clickhouse_loom::{CallOptions, RouteRequest, RunBeginInput, RunFinishError, RunState};
 
 fn begin(id: &str) -> String {
     response(
@@ -56,17 +56,19 @@ async fn explicit_begin_scope_survives_blank_base_identity_into_write_and_finish
 
 #[tokio::test]
 async fn nested_begin_counts_as_parent_work_and_terminal_clones_cannot_start_runs() {
-    let server = Server::new(vec![
-        begin("a"),
-        format!("delayed:{}", begin("b")),
-        complete("a"),
-    ]);
+    let (server, release) =
+        Server::with_response_gate(vec![begin("a"), begin("b"), complete("a")], 1);
     let mut parent = server.client().start_run("parent").await.unwrap();
     server.request().await;
     let bound = parent.client().clone();
     let pending = tokio::spawn(async move { bound.start_run("child").await });
     server.request().await;
-    assert!(parent.complete("too early").await.is_err());
+    assert!(matches!(
+        parent.complete("too early").await,
+        Err(RunFinishError::Busy { in_flight: 1 })
+    ));
+    assert_eq!(parent.state(), RunState::Active);
+    release.send(()).unwrap();
     let child = pending.await.unwrap().unwrap();
     drop(child);
     let bound = parent.client().clone();
