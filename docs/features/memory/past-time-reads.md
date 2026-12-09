@@ -399,7 +399,8 @@ to a search:
   (`degraded` names the provider). It is listed for the kind whose candidates may be
   missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
-  search did not judge ranks at or above the last hit.
+  search did not judge ranks at or above the last hit, and when a leg returned as many
+  candidates of the kind as it may and each of them ranks above the last hit.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
@@ -437,7 +438,8 @@ with no text (`withheld: "refused"`), and so is a copy whose record of the rows 
 promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
 no hit and takes none of the `top_k` places: the next ranked copy is served.
 `candidates_total` counts the ranked copies, less each one read that the history no
-longer serves. A copy that is not served takes no judged place from a private row.
+longer serves. A copy that is not served does not reduce the number of private rows the
+search judges.
 While an erasure that may reach the namespace is unfinished no shared copy is served,
 whoever it was promoted from, and the answer states the shared copies as for a
 namespace that shares nothing: no gap of theirs and none of them in

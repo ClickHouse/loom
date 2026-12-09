@@ -706,11 +706,54 @@ async def test_an_unjudged_private_row_that_outranks_the_hit_is_a_cut_of_the_mem
     assert _gaps(out) == [("memory", "cut")]
 
 
+async def test_a_full_leg_whose_candidates_outrank_the_hit_is_a_cut_of_its_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """About a world time every candidate is judged. The words leg over the private
+    rows returns as many candidates as it may, the guards turn each one down, and a
+    copy that ranks below them fills `top_k`. A private row past the leg's limit may
+    outrank the copy: `cut` is a gap of the memory. Fails when `cut` is listed for a
+    short answer and for an unjudged candidate alone."""
+    from server.core.past_time import Instants
+
+    about = Instants(clock="world", record_ns=INSTANTS.record_ns, world=NOW - timedelta(days=90))
+    _copies_held(monkeypatch, 1)
+    asked = _asked(top_k=1, search_mode="lexical")
+    limit = past_time._leg_limit(asked, about)
+    unheld = [Candidate(("a", "-", "-", f"p{n:03d}"), "abc", 5.0 - n / 1000) for n in range(limit)]
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        return unheld
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(asked, about)
+    assert [h.memory_key for h in out.results] == ["s00"]
+    assert ("memory", "cut") in _gaps(out) and ("shared", "cut") not in _gaps(out)
+
+
+async def test_a_private_answer_that_fills_top_k_above_its_unjudged_rows_is_not_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thirty private rows match a search for three: 23 are judged, the three best are
+    the hits and the unjudged rows rank below them, so no gap is listed."""
+    kept = [
+        (("a", "-", f"s{n:02d}", f"key-{n:02d}"), _row(VERSION, memory_key=f"key-{n:02d}"))
+        for n in range(30)
+    ]
+    _sessions_held(monkeypatch, kept)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(top_k=3), INSTANTS)
+    assert [h.memory_key for h in out.results] == ["key-00", "key-01", "key-02"]
+    assert _gaps(out) == [] and out.candidates_total == 30
+
+
 async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A leg that returned as many candidates as it may, and a candidate past the
-    judged reach, mark the kind they are of: the private rows or the shared copies."""
+    judged reach, mark the kind they are of: the private rows or the shared copies. A
+    full leg's mark is the score of its lowest candidate."""
     names = [f"s{n:02d}" for n in range(60)]
     shared = reads.SharedSet({n: reads.SharedCopy(n, 300, "current", None) for n in names}, 100)
     copies = [
@@ -730,10 +773,16 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     monkeypatch.setattr(past_time, "_shared_legs", _shared_legs)
     search, _ = past_time._search_set(_asked(), INSTANTS)
 
-    async def full(private: list[Candidate], copies: list[Candidate]) -> tuple[bool, bool]:
+    async def ranked(private: list[Candidate], copies: list[Candidate]) -> past_time._Ranked:
         found.update(private=private, shared=copies)
-        ranked = await past_time._ranked(_asked(top_k=5), INSTANTS, search, shared, None, "m", 0)
-        return ranked.full_private, ranked.full_shared
+        return await past_time._ranked(_asked(top_k=5), INSTANTS, search, shared, None, "m", 0)
+
+    async def full(private: list[Candidate], copies: list[Candidate]) -> tuple[bool, bool]:
+        out = await ranked(private, copies)
+        return (
+            out.floor_private is not None or bool(out.unjudged(shared=False)),
+            out.floor_shared is not None or bool(out.unjudged(shared=True)),
+        )
 
     assert await full(rows[:3], copies[:3]) == (False, False)
     # 25 candidates of each kind are judged, whichever kind ranks first.
@@ -745,3 +794,8 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     assert await full(below, copies[:3]) == (True, False)
     assert await full(rows[:3], copies) == (False, True)
     assert await full(rows, copies) == (True, True)
+    # Only a leg that is full sets the score its unseen candidates rank below.
+    out = await ranked(rows[:40], copies)
+    assert out.floor_private is None and out.floor_shared == out.fused[-1].score
+    out = await ranked(rows, copies)
+    assert (out.floor_private, out.floor_shared) == (out.fused[59].score, out.fused[-1].score)

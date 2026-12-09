@@ -493,10 +493,10 @@ class _Ranked:
     # The candidates the guards judge: the first of each kind, the private rows and the
     # shared copies, up to the judged reach.
     judged: list[_Fused]
-    # Per kind: a leg over the kind returned as many candidates as it may, or
-    # candidates of the kind stayed unjudged.
-    full_private: bool
-    full_shared: bool
+    # Per kind, when a leg over the kind returned as many candidates as it may: the
+    # score a candidate past that leg's limit ranks below. None when no leg was full.
+    floor_private: float | None
+    floor_shared: float | None
 
     def of(self, key: KeyId) -> _Fused:
         """The judged candidate of `key`."""
@@ -544,11 +544,19 @@ async def _ranked(
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
     rows = [c for c in fused if not _is_shared(c.key)]
     copies = [c for c in fused if _is_shared(c.key)]
+    scores = {c.key: c.score for c in fused}
+
+    def floor(legs: Sequence[Sequence[Candidate]]) -> float | None:
+        # A candidate past a full leg's limit ranks below every candidate of that leg.
+        full = [leg for leg in legs if len(leg) >= limit]
+        lowest = [min((scores[c.key] for c in leg if c.key in scores), default=0.0) for leg in full]
+        return max(lowest, default=None)
+
     return _Ranked(
         fused,
         [*rows[:reach], *copies[:reach]],
-        full_private=any(len(leg) >= limit for leg in found[:2]) or len(rows) > reach,
-        full_shared=any(len(leg) >= limit for leg in found[2:]) or len(copies) > reach,
+        floor_private=floor(found[:2]),
+        floor_shared=floor(found[2:]),
     )
 
 
@@ -558,19 +566,23 @@ def _cuts(
     """Whether candidates may be missing from `hits`, the answer in rank order: of the
     private rows, and of the shared copies. A kind may miss candidates when the vector
     leg did not run, when fewer than `top_k` hits are left although a leg over the kind
-    was full or candidates of it stayed unjudged, and when an unjudged candidate of the
-    kind ranks at or above the last hit. Each kind is judged to its own reach, so one
-    kind can fill `top_k` while an unjudged candidate of the other outranks those hits."""
+    was full or candidates of it stayed unjudged, when an unjudged candidate of the kind
+    ranks at or above the last hit, and when every candidate of a full leg over the
+    kind ranks above the last hit: a candidate past that leg's limit may too. Each kind
+    is judged to its own reach, so one kind can fill `top_k` while a candidate of the
+    other, unjudged or past a leg's limit, outranks those hits."""
     short = len(hits) < top_k
     last = hits[-1].rank_score if hits else 0.0
 
-    def cut(full: bool, unjudged: Sequence[_Fused]) -> bool:
+    def cut(floor: float | None, unjudged: Sequence[_Fused]) -> bool:
+        more = floor is not None or bool(unjudged)
         outranked = bool(unjudged) and unjudged[0].score >= last
-        return embed_failed or (short and full) or outranked
+        beyond = floor is not None and floor > last
+        return embed_failed or (short and more) or outranked or beyond
 
     return (
-        cut(ranked.full_private, ranked.unjudged(shared=False)),
-        cut(ranked.full_shared, ranked.unjudged(shared=True)),
+        cut(ranked.floor_private, ranked.unjudged(shared=False)),
+        cut(ranked.floor_shared, ranked.unjudged(shared=True)),
     )
 
 
