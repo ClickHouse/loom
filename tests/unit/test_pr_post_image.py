@@ -318,8 +318,12 @@ def test_a_mirror_without_the_branch_has_no_merge_base_and_no_failed_read(
     async def base(*a: Any) -> str:
         raise AssertionError("no branch to read a merge base against")
 
+    async def generation(*a: Any) -> int:
+        raise AssertionError("nothing to cache, so no store read")
+
     monkeypatch.setattr(history_bound, "pull_tips", tips)
     monkeypatch.setattr(gitrepo, "merge_base", base)
+    monkeypatch.setattr(po, "_state_generation", generation)
 
     async def load() -> tuple[po.PrOverlay, list[str]]:
         degradations.begin()
@@ -329,7 +333,7 @@ def test_a_mirror_without_the_branch_has_no_merge_base_and_no_failed_read(
         return ov, degradations.current()
 
     ov, notes = asyncio.run(load())
-    assert ov.reason == po.NO_MERGE_BASE and notes == []
+    assert ov.reason == po.NO_MERGE_BASE and notes == [] and ov.head_sha == "a" * 40
 
 
 @pytest.mark.parametrize("failing", ["merge_base", "run", "diff_name_only"])

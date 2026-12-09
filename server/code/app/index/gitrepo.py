@@ -115,12 +115,12 @@ def is_local_remote(remote: str) -> bool:
 
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
-    from the server but PATH, HOME, LANG and TMPDIR, with git's messages in English
-    (LC_MESSAGES=C); no system or global git
-    config is read; only the https and ssh transports are allowed (plus local
-    paths when `remote` itself is one), so `ext::`, `file://` and the rest are
-    refused for submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a
-    missing credential a failure, not a hang.
+    from the server but PATH, HOME, LANG and TMPDIR; git's messages are English
+    (LC_MESSAGES=C), since callers match their text; no system or global git config
+    is read; only the https and ssh transports are allowed (plus local paths when
+    `remote` itself is one), so `ext::`, `file://` and the rest are refused for
+    submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a missing credential a
+    failure, not a hang.
 
     `token` rides an `http.<url>.extraheader` keyed to the remote's owner
     (`https://host/owner/`; the whole host for a remote with no owner path), so
@@ -130,7 +130,7 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     Git matches the prefix byte for byte, so an owner spelled in another case
     gets none either."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
-    env["LC_MESSAGES"] = "C"  # callers match git's English error text
+    env["LC_MESSAGES"] = "C"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -358,7 +358,7 @@ async def _read_until(
 ) -> tuple[bool, int | None, bytes]:
     """Run a read-only git command and hand each piece of its stdout to `take`, which
     says whether to stop: (stopped, the exit code, stderr). A stopped command is killed;
-    either way it is reaped. A timeout is a GitError."""
+    either way it is reaped. A timeout is a GitTimedOut."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,

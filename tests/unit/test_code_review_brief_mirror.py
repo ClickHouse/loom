@@ -1598,7 +1598,7 @@ async def test_an_open_build_reads_the_branch_tip_before_the_merge_base(
     assert notes == [
         "git_mirror: brief_missing (no_merge_base)"
         if absent
-        else "git_mirror: merge_base_unread (GitError)"
+        else "git_mirror: branch_tip_unread (GitError)"
     ]
 
 

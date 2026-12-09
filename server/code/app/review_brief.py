@@ -715,8 +715,12 @@ async def _build_open(
     else:
         # every miss below is noted, so a rebuild is held, not marked
         try:
-            # a mirror without the branch has no base to read, which is no failed read
             tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if git_dir else ""
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "branch_tip_unread", e)
+            return _Served(None, "missing", po.LOAD_FAILED)
+        try:
+            # a mirror without the branch has no base to read, which is no failed read
             base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
         except gitrepo.GitError as e:
             degradations.partial("git_mirror", "merge_base_unread", e)

@@ -117,13 +117,14 @@ def test_git_inherits_no_server_environment(monkeypatch) -> None:
     monkeypatch.setenv("GIT_SSH_COMMAND", "evil")
     env = gitrepo.auth_env("tok", "https://github.com/o/r.git")
     assert "LOOM_JWT_SECRET" not in env and "GIT_SSH_COMMAND" not in env
-    inherited = {"PATH", "HOME", "LANG", "TMPDIR", "LC_MESSAGES"}
-    assert set(env) - inherited <= {k for k in env if k.startswith("GIT_")}
+    inherited = {"PATH", "HOME", "LANG", "TMPDIR"}
+    assert set(env) - inherited - {"LC_MESSAGES"} <= {k for k in env if k.startswith("GIT_")}
 
 
 def test_git_answers_in_english_whatever_the_server_locale(monkeypatch) -> None:
     """Blame and merge-base read git's error text, which a translated git would change."""
     monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    monkeypatch.setenv("LC_MESSAGES", "de_DE.UTF-8")
     env = gitrepo.auth_env()
     assert env["LANG"] == "de_DE.UTF-8" and env["LC_MESSAGES"] == "C"
 

@@ -457,6 +457,10 @@ async def load_pr_overlay(
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov
+    ov.head_sha = head
+    if not tip:  # the mirror lacks the branch
+        ov.reason = NO_MERGE_BASE
+        return ov
     generation = await _state_generation(repo, org, ns)
     key = (
         (
@@ -475,10 +479,6 @@ async def load_pr_overlay(
     hit = _CACHE.get(key) if key else None
     if hit is not None:
         return hit
-    ov.head_sha = head
-    if not tip:  # the mirror lacks the branch
-        ov.reason = NO_MERGE_BASE
-        return ov
     try:
         base = await gitrepo.merge_base(git_dir, head, tip)
     except gitrepo.GitError as e:
