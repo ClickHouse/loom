@@ -116,8 +116,10 @@ either changes while the mirror stands still.
 
 An open read that builds no brief names why in `overlay_note`: the mirror's gap
 (`no_git_mirror: ...` or `no_git_history: ...`), `head_not_in_mirror`, `no_merge_base`
-(noted `git_mirror: brief_missing (no_merge_base)`) or `no_repo_entry`; otherwise it is ''
-(a failed build is named in `degraded`).
+(noted `git_mirror: brief_missing (no_merge_base)`), `no_repo_entry`, or `error` for a
+failed read of the PR head, the branch tip or the merge base (noted
+`git_mirror: open_head_unread` or `git_mirror: merge_base_unread`); otherwise it is '' (a
+failed build is named in `degraded`).
 
 `code.blame_range` and `code.first_build` also answer across the branches of one
 repository. For them a commit counts when the indexed head of the addressed namespace
