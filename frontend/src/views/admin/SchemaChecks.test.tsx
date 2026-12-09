@@ -292,6 +292,25 @@ describe("the Schema checks tab", () => {
     expect(listSchemaChecks).toHaveBeenCalledTimes(2);
     expect(screen.getByText("In this namespace: 3 schema checks")).toBeVisible();
     expect(chip("missing", 0)).toBeVisible();
+    // The button that held the focus went with its row: the first row takes it.
+    await waitFor(() => expect(screen.getByRole("button", { name: "recipes/revenue.md" })).toHaveFocus());
+  });
+
+  // Fails when the detach of the last check a filter matched leaves the focus on the page:
+  // the table went with the row, and the next Tab would start from the top of the document.
+  it("a detach that leaves no row hands the focus to the first state", async () => {
+    window.history.replaceState(null, "", `${TAB}&check_state=missing`);
+    vi.mocked(listSchemaChecks).mockResolvedValueOnce({ items: [ITEMS[2]], counts: COUNTS });
+    vi.mocked(listSchemaChecks).mockResolvedValue({
+      items: [],
+      counts: { total: 3, by_state: { drift: 1, unable: 1, passed: 1 } },
+    });
+    seed("admin");
+    render(<SchemaChecksPanel />);
+    await table();
+    await userEvent.click(detachButton("old-recipe"));
+    expect(await screen.findByText("No schema checks match the filters in force")).toBeVisible();
+    await waitFor(() => expect(chip("drift", 1)).toHaveFocus());
   });
 
   // Fails when a run that could not judge reads as a failure of the content, hides why, or

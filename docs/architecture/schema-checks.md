@@ -401,9 +401,9 @@ for each namespace the pass derives. The task holds the number alone. The key is
 out while a live replica is older than the table, and a count that cannot be read ends
 the namespace's turn in that pass with nothing posted.
 
-A failing check is seen in two places: this count in the week's task, and
-[the Schema checks tab](#the-schema-checks-tab) of the Review queue, which names each
-check and its state.
+Without opening its item, a failing check is seen in two places: this count in the week's
+task, and [the Schema checks tab](#the-schema-checks-tab) of the Review queue, which names
+each check and its state.
 
 ## Bounds
 

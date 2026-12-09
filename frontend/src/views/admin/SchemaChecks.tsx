@@ -31,7 +31,7 @@ import {
 } from "../../lib/schemaChecks";
 import { setViewParam, useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
-import { useRowNav } from "../../lib/useRowNav";
+import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { useUrlParam } from "../../lib/useUrlParam";
 
@@ -60,11 +60,7 @@ const targetOf = (i: SchemaCheckSummary): ItemTarget =>
   isDocument(i)
     ? { kind: "document", uri: i.target_key }
     : { kind: "memory", key: i.target_key, agent: i.agent || "-" };
-const ROWS = {
-  key: rowKey,
-  rows: (box: HTMLDivElement | null): Array<[string, HTMLElement]> =>
-    [...(box?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [el.dataset.key ?? "", el]),
-};
+const ROWS = { key: rowKey, rows: openButtonRows };
 
 /** The states the address names, in the chips' order: a value that is no state is dropped. */
 function chosenStates(named: string | null): string[] {
@@ -135,12 +131,15 @@ export function SchemaChecksPanel() {
   // The keys are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({ enabled: !inspectedMemoryKey && shown.length > 0 });
   // A detach removes the row whose button held the focus: once the list is read again,
-  // focus that fell to the page goes to the first row.
+  // focus that fell to the page goes to the first row, or to the first state when the
+  // filter matches no row.
   const refocus = useRef(false);
+  const chips = useRef<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
     if (!refocus.current || answered !== asked) return;
     refocus.current = false;
-    if (document.activeElement === document.body) ROWS.rows(box.current)[0]?.[1].focus();
+    if (document.activeElement === document.body)
+      (ROWS.rows(box.current)[0]?.[1] ?? chips.current?.querySelector<HTMLElement>("button"))?.focus();
   }, [answered, asked, box]);
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
@@ -156,7 +155,7 @@ export function SchemaChecksPanel() {
   const byState = list.counts?.by_state ?? {};
   // While a read is out, the rows held answer the read before it, under another filter.
   const reading = answered !== asked;
-  if (total === 0 || (items.length === 0 && states.length === 0 && !reading))
+  if (total === 0)
     return (
       <ListState
         kind="empty"
@@ -204,7 +203,7 @@ export function SchemaChecksPanel() {
           In this namespace: {fmtInt(total)} {total === 1 ? "schema check" : "schema checks"}
         </p>
         {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
-        <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
+        <span ref={chips} role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
           {STATES.map((state) => (
             <Chip
               key={state}
