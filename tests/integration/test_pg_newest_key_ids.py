@@ -1,7 +1,7 @@
 """The row a usage credit or a served row lands on, read from the Postgres authority's
 heads (`pg_memory.newest_live_ids`): the newest live head of each asked pair inside the
-reader's scope, one entry of `memory_current_newest_live` per pair, never a scan of the
-namespace or of a key's copies."""
+reader's scope. A namespace-wide pick reads one entry of `memory_current_newest_live` per
+pair, never a scan of the namespace or of a key's copies."""
 
 from __future__ import annotations
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -343,7 +342,7 @@ def test_one_orgs_failing_lookup_leaves_the_org_behind_it_credited(events) -> No
     )
 
 
-def test_lookups_a_slow_postgres_fails_stop_at_their_budget_and_the_fold_runs(
+def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
     events, monkeypatch
 ) -> None:
     """A slow Postgres fails every org's lookup, each after 5 s: the lookups stop once
@@ -353,7 +352,7 @@ def test_lookups_a_slow_postgres_fails_stop_at_their_budget_and_the_fold_runs(
     from server.workers import pass_context
 
     clock = [0.0]
-    monkeypatch.setattr(usage_fold, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(usage_fold.time, "monotonic", lambda: clock[0])
 
     class SlowDown(LookupDown):
         async def query_all(self, sql, params=None):
