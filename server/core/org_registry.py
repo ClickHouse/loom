@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 GATE_MIGRATION = 164
 
 PAGE = 5_000  # not a setting: rows per load page and per delta page
-READER_ROW_DAYS = 1  # not a setting: far past a fence's window (the stale bound plus one refresh)
+READER_ROW_DAYS = 1  # not a setting: far past a fence's window (about the stale bound)
 SWEEP_EVERY_S = 600.0  # not a setting: the rows it deletes are a day old
 
 _MAX_SEQ = "SELECT coalesce(max(change_seq), 0) FROM loom.orgs"
@@ -97,12 +97,15 @@ _cursor = 0
 _required = False
 _swept_at = -math.inf
 _acknowledged = False  # whether this process's last read was acknowledged
+_acknowledged_at = -math.inf  # when that acknowledgement started (monotonic)
+_now = time.monotonic  # the seam the tests replace
 
 
 def _reset_for_tests() -> None:
     global _holds, _loaded, _orgs, _cursor, _required, _swept_at, _acknowledged
+    global _acknowledged_at
     _holds = _loaded = _required = _acknowledged = False
-    _orgs, _cursor, _swept_at = {}, 0, -math.inf
+    _orgs, _cursor, _swept_at, _acknowledged_at = {}, 0, -math.inf, -math.inf
 
 
 def hold() -> None:
@@ -165,10 +168,15 @@ def apply(found: RegistryRead) -> None:
 
 async def enroll() -> None:
     """Write this process's reader row at seq 0, committed before the read, unless the
-    previous read was acknowledged; raise when it is not written, failing the read."""
+    previous read was acknowledged within one refresh and one statement timeout; raise
+    when it is not written, failing the read."""
     global _acknowledged
-    if _acknowledged:
-        _acknowledged = False  # set again only once this read is acknowledged
+    # Monotonic time runs while the process is stopped, so a read that resumes after a
+    # freeze enrolls even though the read before it was acknowledged.
+    recent = settings.tenancy_mode_cache_s + settings.pg_statement_timeout_ms / 1000
+    skip = _acknowledged and _now() - _acknowledged_at < recent
+    _acknowledged = False  # set again only once this read is acknowledged
+    if skip:
         return
     async with pg.transaction() as conn:
         await conn.execute(_ENROLL, str(process_identity()))
@@ -176,7 +184,8 @@ async def enroll() -> None:
 
 async def acknowledge() -> bool:
     """Record the seq this process has applied, after `apply`; False when not written."""
-    global _acknowledged
+    global _acknowledged, _acknowledged_at
+    started = _now()  # no later than the row's `read_at`
     try:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
@@ -184,7 +193,7 @@ async def acknowledge() -> bool:
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)
         return False
-    _acknowledged = True
+    _acknowledged, _acknowledged_at = True, started
     return True
 
 

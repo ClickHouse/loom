@@ -1316,25 +1316,31 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   failed read keeps the map, and the cell gate's stale bound applies to it as to the state
   rows. A writer must take each `change_seq` from one sequence under one lock held to
   commit, so a reader that has seen seq N has seen every commit below N.
-- **Acknowledgement.** The cell-state read writes nothing. Before a read whose previous read
-  was not acknowledged (its first read, or one after a failed read or acknowledgement), a
-  process writes its `loom.cell_readers` row at `orgs_seq` 0 with a fresh `read_at` and
-  commits it, and a failed write fails the read, so the process stays gated. A fence that
-  reads the table after its write committed either finds the fresh row, or missed a row
-  that committed later, and the read then starts after the write, however long the read
-  takes. A read that follows an acknowledged one starts within one refresh of it, well
-  inside the fence's window for that row. Once each read's delta is applied, the
-  process upserts its row in a transaction of its own: `read_at` on the cell Postgres's
-  clock and `orgs_seq`, the seq it has just applied. The participant is the process
-  identity, so a server process and its workers child are two. An acknowledgement commits
-  with `synchronous_commit = local`, so a stalled standby never holds it, and a failover can
-  lose the last one, leaving the older row. A failed acknowledgement fails the read: the
-  process keeps the fresh map but not the read's time, so its gate closes at the stale bound
-  counted from its last acknowledged read. A writer's fence therefore waits, for each
-  participant, for an acknowledgement at or past its seq, or for the participant's last
-  `read_at` to be older than a window that covers `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
-  plus one `LOOM_TENANCY_MODE_CACHE_S`. The heartbeat leader deletes rows not read for a
-  day, in a task apart from its beat.
+- **Acknowledgement.** The cell-state read writes nothing. A process skips enrolling only
+  when its previous read was acknowledged and that acknowledgement started within one
+  `LOOM_TENANCY_MODE_CACHE_S` plus one `LOOM_PG_STATEMENT_TIMEOUT_MS`, on its monotonic
+  clock, which runs while the process is stopped. Before any other read (its first, one
+  after a failed read or acknowledgement, or one that starts later because the process was
+  stopped or its loop blocked) it writes its `loom.cell_readers` row at `orgs_seq` 0 with
+  a fresh `read_at` and commits it, and a failed write fails the read, so the process
+  stays gated. A fence that reads the table after its write committed either finds the
+  fresh row, or missed a row that committed later, and the read then starts after the
+  write. The gate's stale bound counts from the start of a read, before it enrolls, so
+  however long a read takes, its gate has closed by the time a fence passes its row as
+  outside the window below: a read that enrolled started before its row's `read_at`, and
+  one that skipped started within one refresh and one statement timeout of it. Once each
+  read's delta is applied, the process upserts its row in a transaction of its own:
+  `read_at` on the cell Postgres's clock and `orgs_seq`, the seq it has just applied. The
+  participant is the process identity, so a server process and its workers child are two.
+  An acknowledgement commits with `synchronous_commit = local`, so a stalled standby never
+  holds it, and a failover can lose the last one, leaving the older row. A failed
+  acknowledgement fails the read: the process keeps the fresh map but not the read's time,
+  so its gate closes at the stale bound counted from its last acknowledged read. A
+  writer's fence therefore waits, for each participant, for an acknowledgement at or past
+  its seq, or for the participant's last `read_at` to be older than a window that covers
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` plus one `LOOM_TENANCY_MODE_CACHE_S` plus one
+  `LOOM_PG_STATEMENT_TIMEOUT_MS`. The heartbeat leader deletes rows not read for a day, in
+  a task apart from its beat.
 - **The gate.** `tenancy.ensure_held` asks the registry about the org every verified call
   acts in, held orgs included. A row in any state but `active` answers 403 `ORG_SUSPENDED`,
   so a state a later build adds is refused here. A cross-org caller (a platform admin, a `*`

@@ -572,9 +572,12 @@ async def refresh() -> bool:
 async def _read_and_apply() -> bool:
     """`refresh`'s read, for a caller that holds `_reading`."""
     global _view
+    # The view's time is the read's start: a read that stalls before its delta, the
+    # process stopped or its loop blocked, lands already past the stale bound.
+    started = time.monotonic()
     try:
         row, found = await _read_state()
-        view = _decoded(row)
+        view = _decoded(row, started)
     except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
         # The reason reaches callers in a 503: only what a caller may see.
         _view = dataclasses.replace(_view, error=caller_text(e))
@@ -635,12 +638,12 @@ class MalformedRow(ValueError):
     """A cell row whose value is not the shape this build reads."""
 
 
-def _decoded(row: Any) -> _View:
-    """`READ`'s one row (a SELECT with no FROM always returns one)."""
+def _decoded(row: Any, read_at: float) -> _View:
+    """`READ`'s one row (a SELECT with no FROM always returns one), read at `read_at`."""
     first = json_object(row["first"])
     own = json_object(row["own"])
     return _View(
-        read_at=time.monotonic(),
+        read_at=read_at,
         first=(bool(first["is_first"]), str(first["cell"])) if first else None,
         mode=str(row["mode"] or ""),
         current=json_object(own.get("current_fp")) if own else None,
