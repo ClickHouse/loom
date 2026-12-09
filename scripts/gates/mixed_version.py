@@ -28,7 +28,8 @@ Then it writes from each build and reads from the other, and checks:
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
   without the reference and refuses more evidence on it with a 422, and a base build
-  that knows the kind serves the reference;
+  that knows the kind serves the reference (skipped where the base build has no report
+  table);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -732,7 +733,12 @@ class Scenario:
         no source. A base build that does not know the reference kind serves the report
         without the reference and refuses more evidence on it, since it validates the
         stored list with the new one; N serves the reference and takes more evidence. A
-        base build that knows the kind serves the reference as N does."""
+        base build that knows the kind serves the reference as N does. Skipped where
+        N-1 has no report table: N files no report while such a replica serves."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_knowledge_reports.sql")):
+            print("  skip  knowledge.reports.submit: N-1 has no report table")
+            return
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         key, result_id = "recipes/checked", str(uuid.uuid4())
         self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": "orders by day"})

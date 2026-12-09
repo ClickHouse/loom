@@ -19,8 +19,8 @@ and `loom call knowledge.schema_checks.list`.
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
-authorization path reads a check, and attaching or running one writes nothing to the
-target. A run makes no model call.
+authorization path of the content reads a check, and attaching or running one writes
+nothing to the target. A run makes no model call.
 
 ## What a definition binds
 
@@ -268,7 +268,7 @@ result as evidence with the reference `schema_check:<result id>`, the `result_id
 ```bash
 loom call knowledge.reports.submit kind=outdated target_kind=memory \
   target_key=<memory key> agent=<agent> problem=<text> \
-  evidence='["schema_check:<result id>"]'
+  evidence:='["schema_check:<result id>"]'
 ```
 
 Whoever files the report cites the result: a writer of the namespace, a person or an

@@ -2,8 +2,9 @@
 the namespace, the reflection memory at that key under the report's identity tuple, and a
 gap of the latest build, for an admin only and while `knowledge.gaps.list` shows it. A
 schema check's result is readable when it is a result of the report's own target, read
-in the report's namespace. A correction's inputs add a report, a memory by its id and the namespace's own document,
-each read with its revision, its hash and the person it belongs to."""
+in the report's namespace. A correction's inputs add a report, a memory by its id and the
+namespace's own document, each read with its revision, its hash and the person it belongs
+to."""
 
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ CHECKED_KEY = "recipes/daily-users"
 
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
-    """What exists: runs, reflection keys and gaps; returns each lookup made."""
+    """What exists: runs, reflection keys, gaps and one check result; returns each lookup made."""
     asked: list[tuple[str, ...]] = []
 
     async def run_exists(org: str, namespace: str, run_id: str) -> bool:

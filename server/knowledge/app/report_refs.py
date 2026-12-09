@@ -186,12 +186,11 @@ def _checked_target(report: dict[str, Any]) -> tuple[str, str, str] | None:
     """The item of a report a schema check can be attached to, as the check's rows key
     it (target_kind, target_key, agent): the shared memory row the report is about, or
     the namespace's own document, stored under agent '-'. None for a report with no
-    target, one about a user's or a session's memory, one about a mirrored copy, and a
-    record that is no report."""
-    kind, key = report.get("target_kind"), report.get("target_key", "")
+    target, one about a user's or a session's memory, and one about a mirrored copy."""
+    kind, key = report["target_kind"], report["target_key"]
     if kind == "memory" and (report["user_id"], report["session_id"]) == ("-", "-"):
         return ("memory", key, report["agent"])
-    if kind == "document" and not report.get("target_copy"):
+    if kind == "document" and not report["target_copy"]:
         return ("document", key, "-")
     return None
 

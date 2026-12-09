@@ -709,6 +709,9 @@ def test_a_report_citing_a_check_result_is_read_as_each_build_knows_the_kind(
     target than the report's."""
     from types import SimpleNamespace
 
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "137_knowledge_reports.sql").write_text("SELECT 1;\n")
     rules = tmp_path / "server" / "knowledge" / "domain" / "reports.py"
     rules.parent.mkdir(parents=True)
     kinds = '("gap", "reflection", "run", "schema_check")' if known else '("gap", "run")'
@@ -753,6 +756,35 @@ def test_a_report_citing_a_check_result_is_read_as_each_build_knows_the_kind(
     )
     assert sent["memory.set"]["memory_key"] == row["key"]
     assert stored == report["evidence"] if known else stored[1:] == ["run:r1"]
+
+
+def test_no_report_is_filed_beside_a_base_build_without_the_report_table(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N files no report while a replica without the table serves: fails when the case
+    calls a build or writes the result row."""
+    from types import SimpleNamespace
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "135_knowledge_suite_drafts.sql").write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    written: list[dict[str, str]] = []
+    sent: dict[str, dict[str, object]] = {}
+
+    def call(_build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent[op] = body
+        return {}
+
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, _query, params: written.append(params))
+    scenario.check_evidence_across()
+    assert sent == {}
+    assert written == []
+    assert scenario.failures == []
 
 
 @pytest.mark.parametrize(
