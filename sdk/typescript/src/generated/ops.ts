@@ -1303,6 +1303,7 @@ export interface CodeIndexStatusOutput {
   namespace: string;
   provider?: string;
   profile?: string;
+  indexer?: string;
   compiler_candidates?: string[];
   quality_warnings?: string[];
   git_head?: string;
@@ -1719,6 +1720,7 @@ export interface CodeRepoSummary {
   source?: string;
   stage?: string;
   stage_detail?: string;
+  indexer?: string;
   chunks_total?: number;
   chunks_embedded?: number;
   embedding_coverage?: number;

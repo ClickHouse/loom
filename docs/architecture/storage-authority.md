@@ -997,7 +997,7 @@ replay after a restore does not run it; a resumed saga that runs `pg_memory.dele
 again runs it again too, and an erasure requeued after a Postgres restore runs both
 captures again, which record only what ClickHouse still holds, so a refusal the restore
 undid whose source rows the saga already removed stays lost
-([rolling-upgrade rule 152](rolling-upgrades.md#the-rules) says why, and names the
+([rolling-upgrade rule 153](rolling-upgrades.md#the-rules) says why, and names the
 replay that loses refusals the same way). Each removed id's evidence in
 `loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
 still land a row: a run that finds the rows already gone (an earlier one deleted them
