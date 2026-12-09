@@ -70,6 +70,10 @@ def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[
     async def _no_codes() -> str:
         return ""
 
+    async def _shares_nothing(*_a: Any) -> reads.SharedSet:
+        return reads.SharedSet()
+
+    monkeypatch.setattr(reads, "shared_at", _shares_nothing)
     monkeypatch.setattr(store, "candidates", _candidates)
     monkeypatch.setattr(store, "codes_settings", _no_codes)
     monkeypatch.setattr(past_time, "get_embedder", lambda: embedder)

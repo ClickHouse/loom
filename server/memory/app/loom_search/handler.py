@@ -28,14 +28,14 @@ from server.observability import degradations
 log = logging.getLogger(__name__)
 
 # The kinds the search returns with no time field and not with one.
-_NOT_READ_AT_A_PAST_TIME: tuple[Kind, ...] = ("shared", "documents", "conversations", "tracker")
+_NOT_READ_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
 
 
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
     """The search at another time: the memory section alone, over the addressed
     namespace and every agent, as `memory.search` answers there with the same time
-    fields. No other section is run; each comes back empty, and `coverage` names the
-    kinds left out."""
+    fields, the namespace's shared copies at that time among its hits. No other section
+    is run; each comes back empty, and `coverage` names the kinds left out."""
     from server.memory.app.search.past_time import search_at
 
     with degradations.unit():

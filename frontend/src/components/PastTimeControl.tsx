@@ -62,8 +62,15 @@ const GAP_WORDS: Record<string, string> = {
   below_precision: "A change is recorded in the very instant asked: it is counted, and may have come just after.",
 };
 
+// A gap of the shared copies counts the copies it leaves out.
+const SHARED_GAP_WORDS: Record<string, string> = {
+  before_retained_history: "Shared copies promoted before their history was kept are not shown.",
+  pending: "Shared copies still arriving in the history are not shown.",
+};
+
 function gapLine(gap: CoverageGap): string {
-  const words = GAP_WORDS[gap.reason] ?? gap.reason;
+  const shared = gap.kind === "shared" ? SHARED_GAP_WORDS[gap.reason] : undefined;
+  const words = shared ?? GAP_WORDS[gap.reason] ?? gap.reason;
   return gap.count == null ? words : `${words} (${gap.count})`;
 }
 

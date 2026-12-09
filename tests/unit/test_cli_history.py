@@ -639,6 +639,34 @@ def test_history_search_prints_hits_and_coverage_last(
     assert (code, out) == (3, "")
 
 
+def test_history_search_shared_sends_the_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--shared` searches the namespace's shared copies alone, and a shared copy is
+    marked after its key whichever scope returned it. `--shared` beside `--answer` is
+    refused before any call: memory.ask has no scope. Fails when the flag sends no
+    scope: the search then returns the caller's own rows too."""
+    copy = {**HIT, "memory_key": "team/runbook", "agent": "_shared", "since": "deleted"}
+    answer = {"results": [copy, {**HIT, "agent": "bot"}], "coverage": COVERAGE}
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("deploy window", "--known-as-of", "2030-01-01T09:00:00Z")
+    code, out, err = _run_history(capsys, "search", *args, "--shared")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert (path, body["scope"]) == ("/v1/memory.search", "shared")
+    assert out.splitlines()[:2] == [
+        "team/runbook (shared)  2029-12-30T10:00:00Z  words  deleted  "
+        "ship on Tuesday\\nafter the freeze",
+        "deploy/window  2029-12-30T10:00:00Z  words  changed  ship on Tuesday\\nafter the freeze",
+    ]
+    wire.calls.clear()
+    code, _, _ = _run_history(capsys, "search", *args)
+    assert code == 0 and "scope" not in wire.calls[0][1]
+    wire.calls.clear()
+    code, out, err = _run_history(capsys, "search", *args, "--shared", "--answer")
+    assert (code, out, wire.calls) == (2, "", []) and "--shared" in err
+
+
 def test_history_search_answer_asks_and_prints_the_answer_above_the_hits(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

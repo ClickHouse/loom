@@ -1,7 +1,7 @@
 """memory.search at a past record time or about a world time.
 
 A search with a time field reads the version history of the addressed namespace and
-nothing else. The set searched is the as-of set
+the history of its shared copies, and nothing else. The set searched is the as-of set
 (`server.memory.store.past_time_search`): each key's head at the record bound, chosen,
 scoped and fenced in one statement, less every key that may not come back by meaning
 (deleted since, redacted or anonymized, `high` in any version, written by a
@@ -11,6 +11,12 @@ and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
 erasure fence, the rule and the refusal probe. Every field of a hit comes from the
 version row.
+
+The namespace's shared copies at the record time asked
+(`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
+`loom.shared_versions`, enter the same fusion and are served under their own guards
+(`serve_shared`): with `scope: "private"` beside the private rows, as a search with no
+time field adds the namespace's shared rows, and with `scope: "shared"` alone.
 
 The search has this one ranking. `search_mode` `semantic` and `lexical` select one leg;
 no other option that shapes the ranking of a search with no time field is read. The
@@ -26,10 +32,11 @@ of each hit served with its text, and one exposure-ledger row. Nothing else is w
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core.ch import caller_shaped, sequential_reads
@@ -40,7 +47,14 @@ from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
-from server.memory.app.past_time import NARROW_SEARCH, KeyAnswer, ReadRule
+from server.memory.app.past_time import (
+    NARROW_SEARCH,
+    KeyAnswer,
+    RankedRead,
+    ReadRule,
+    SharedServed,
+    SharedSet,
+)
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search.embed import _bounded_query_embed
@@ -58,7 +72,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -69,8 +83,9 @@ _RRF_K = 60.0
 # The most candidates one search judges: what one read of keys walks at once.
 # not a setting: bounds the versions one search holds in this process
 _JUDGED_MAX = 4096
-# The kinds memory.search and memory.ask return with no time field and not with one.
-MEMORY_KINDS: tuple[Kind, ...] = ("shared",)
+# The kinds memory.search and memory.ask return with no time field and not with one:
+# none. Shared copies are returned at the time asked.
+MEMORY_KINDS: tuple[Kind, ...] = ()
 
 
 def asked(op: str, input: Any) -> Instants | None:
@@ -85,7 +100,6 @@ def asked(op: str, input: Any) -> Instants | None:
         stated_dates_only=input.stated_dates_only,
         todays={
             "namespace_scope": input.namespace_scope == "all_mine",
-            "scope": getattr(input, "scope", "private") == "shared",
             "page": getattr(input, "page", ""),
             "legs": "sessions" in (getattr(input, "legs", None) or ()),
             "bodies": input.bodies in ("unit", "source"),
@@ -186,6 +200,28 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
         return None
 
 
+def _leg_limit(input: MemorySearchInput, instants: Instants) -> int:
+    """The most candidates one leg returns: `max(4 x top_k, 60)`, three times that about
+    a world time, where the rule may turn candidates down."""
+    return max(4 * int(input.top_k), 60) * (1 if instants.world is None else 3)
+
+
+def _words_query(input: MemorySearchInput, model: str, mode: str = "") -> SearchQuery:
+    """The query the lexical score and the fusion weight are built from; `mode`
+    `lexical` for the score, which the request's own mode would leave out."""
+    query = SearchQuery(
+        org=input.org,
+        namespace=input.namespace,
+        scope="private",
+        agent="*",
+        embedding_model=model,
+        query_vec=[],
+        top_k=int(input.top_k),
+        query_text=input.query,
+    )
+    return replace(query, search_mode=mode) if mode else query
+
+
 async def _legs(
     input: MemorySearchInput,
     instants: Instants,
@@ -193,14 +229,13 @@ async def _legs(
     vector: list[float] | None,
     model: str,
     started_s: int,
-) -> tuple[list[Candidate], list[Candidate], int]:
-    """The candidates of the vector leg and of the words leg, each in its order, and the
-    most either returns: `max(4 x top_k, 60)`, three times that about a world time,
-    where the rule may turn candidates down. Neither leg reads the other's rows, so they
-    run at once: the search waits for the slower one."""
+    limit: int,
+) -> tuple[list[Candidate], list[Candidate]]:
+    """The candidates of the vector leg and of the words leg among the private rows,
+    each in its order and at most `limit` of them. Neither leg reads the other's rows,
+    so they run at once: the search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
-    limit = max(4 * int(input.top_k), 60) * (1 if instants.world is None else 3)
     as_of = store.as_of_set(
         search,
         instants.record_ns,
@@ -218,25 +253,14 @@ async def _legs(
     async def by_words() -> list[Candidate]:
         if input.search_mode == "semantic":
             return []
-        words = SearchQuery(
-            org=input.org,
-            namespace=input.namespace,
-            scope="private",
-            agent="*",
-            embedding_model=model,
-            query_vec=[],
-            top_k=int(input.top_k),
-            query_text=input.query,
-            search_mode="lexical",
-        )
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(words, score_params)
+        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
         sql, params = store.words_leg(as_of, score, limit)
         return await store.candidates(sql, params | score_params, "score")
 
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
         vectors, words = await asyncio.gather(by_vector(), by_words())
-    return vectors, words, limit
+    return vectors, words
 
 
 def _iso(at: Any) -> str:
@@ -359,12 +383,231 @@ def _matches(search: SearchSet) -> Any:
     return matches
 
 
+def _shared_key(memory_key: str) -> KeyId:
+    return (*store.SHARED_IDENTITY, memory_key)
+
+
+def _is_shared(key: KeyId) -> bool:
+    return key[:3] == store.SHARED_IDENTITY
+
+
+async def _shared_set(input: MemorySearchInput, search: SearchSet, instants: Instants) -> SharedSet:
+    """The namespace's shared copies at the record time asked, less the keys the
+    request excludes. A shared copy carries no tag, run, user or session: a request
+    that filters by one reads none. A world time does not narrow them: a shared copy has
+    no validity columns and is judged by the record time alone."""
+    query = search.query
+    if (
+        search.tags
+        or search.run_id is not None
+        or search.session_ids
+        or query.user_id not in ("*", "-")
+        or query.session_id not in ("*", "-")
+    ):
+        return SharedSet()
+    shared = await past_time.shared_at(input.org, input.namespace, instants.record_ns)
+    if not search.exclude_keys:
+        return shared
+    kept = {k: c for k, c in shared.copies.items() if k not in search.exclude_keys}
+    return replace(shared, copies=kept)
+
+
+async def _shared_legs(
+    input: MemorySearchInput,
+    search: SearchSet,
+    shared: SharedSet,
+    vector: list[float] | None,
+    model: str,
+    limit: int,
+) -> tuple[list[Candidate], list[Candidate]]:
+    """The candidates of the vector leg and of the words leg among `shared`'s copies,
+    each in its order and at most `limit` of them. The vector leg ranks the stored
+    vector of a copy unchanged since the time asked; the words leg scores the text of
+    every copy, so a copy that changed since is found by its words alone. No text of a
+    past copy is embedded."""
+    pairs = [(c.memory_key, c.version) for c in shared.copies.values()]
+    if not pairs:
+        return [], []
+    org, namespace = input.org, input.namespace
+    types = (search.memory_type, search.excluded_types)
+
+    async def by_vector() -> list[Candidate]:
+        if vector is None:
+            return []
+        sql, params = store.shared_vector_leg(org, namespace, model, vector, limit, *types)
+        sql += await store.codes_settings()
+        return await store.shared_candidates(sql, params, pairs, "value_distance")
+
+    async def by_words() -> list[Candidate]:
+        if input.search_mode == "semantic":
+            return []
+        score_params: dict[str, Any] = {}
+        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        sql, params = store.shared_words_leg(org, namespace, score, limit, *types)
+        return await store.shared_candidates(sql, params | score_params, pairs, "score")
+
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        vectors, words = await asyncio.gather(by_vector(), by_words())
+    return vectors, words
+
+
+def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _MemorySearchHit:
+    """One hit for a shared copy, every field from the row of the history of shared
+    copies: the identity a shared row carries with no time field, the version that was
+    current at the time asked and who promoted it. A refused text is a hit with no
+    text; a copy only the words leg returned carries the distance of no similarity."""
+    copy, row = served.copy, served.row
+    by_vector = c.distance is not None
+    distance = float(c.distance) if c.distance is not None else 1.0
+    agent, user_id, session_id = store.SHARED_IDENTITY
+    hit = _MemorySearchHit(
+        memory_key=copy.memory_key,
+        memory_type=str(row["memory_type"]),
+        content_excerpt=(
+            "" if served.refused else build_excerpt(str(row["value"]), memory_key=copy.memory_key)
+        ),
+        distance=distance,
+        similarity=max(0.0, 1.0 - distance),
+        rank_score=c.score,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        namespace=input.namespace,
+        version=copy.version,
+        superseded_at=_iso(copy.superseded_at) or None,
+        matched_on="vector" if by_vector else "words",
+        recorded_at=version_time(copy.version),
+        actor=str(row["promoted_by"]),
+        since=copy.since,
+        withheld="refused" if served.refused else None,
+    )
+    hit._row_identity = store.SHARED_IDENTITY
+    return hit
+
+
+@dataclass(frozen=True)
+class _Ranked:
+    """The candidates of a search at another time, fused."""
+
+    fused: list[_Fused]
+    # The first of `fused` the guards judge.
+    judged: list[_Fused]
+    # A leg returned as many candidates as it may, or candidates stayed unjudged.
+    full: bool
+
+    def of(self, key: KeyId) -> _Fused:
+        """The judged candidate of `key`."""
+        return self._by_key[key]
+
+    @functools.cached_property
+    def _by_key(self) -> dict[KeyId, _Fused]:
+        return {c.key: c for c in self.judged}
+
+
+async def _ranked(
+    input: MemorySearchInput,
+    instants: Instants,
+    search: SearchSet,
+    shared: SharedSet,
+    vector: list[float] | None,
+    model: str,
+    started_s: int,
+) -> _Ranked:
+    """The private candidates (none with `scope: "shared"`) and the shared copies of
+    `shared`, ranked by the two legs and fused."""
+    limit = _leg_limit(input, instants)
+    legs: list[list[Candidate]] = [[], []]
+    if input.scope != "shared":
+        legs = list(await _legs(input, instants, search, vector, model, started_s, limit))
+    legs += await _shared_legs(input, search, shared, vector, model, limit)
+    # Each leg's order holds the private candidates and the shared copies by one
+    # measure: two statements ranked them, over two tables, so they are merged here.
+    by_vector = sorted([*legs[0], *legs[2]], key=lambda c: c.measure)
+    by_words = sorted([*legs[1], *legs[3]], key=lambda c: -c.measure)
+    fused = fuse(by_vector, by_words, _rrf_lexical_weight(_words_query(input, model)))
+    # About the record alone the as-of set has applied the rule, so the guards turn few
+    # candidates down; about a world time the rule judges every candidate.
+    reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
+    judged = fused[:reach]
+    full = any(len(leg) >= limit for leg in legs) or len(fused) > len(judged)
+    return _Ranked(fused, judged, full)
+
+
+# A hit, and the version row it serves with its text: the row a receipt is left for.
+_Served = tuple[_MemorySearchHit, MemoryRow | None]
+
+
+async def _private_hits(
+    input: MemorySearchInput,
+    instants: Instants,
+    search: SearchSet,
+    rule: ReadRule,
+    ranked: _Ranked,
+) -> tuple[RankedRead, list[_Served]]:
+    """The private candidates of `ranked` the guards serve (`past_time.read_ranked`),
+    as hits in rank order."""
+    scores = {c.key: c.score for c in ranked.judged}
+    # The cap of a search with no time field: none for a query that reads every row of
+    # a key. It runs on the candidates the rule kept, before any text is read.
+    intent = parse_query_intent(input.query, input.observation_date or None)
+    cap = rows_per_key(intent.query_shape if intent else "")
+    block: dict[KeyId, Seat] = {}
+
+    def choose(kept: Sequence[tuple[KeyId, MemoryRow]]) -> list[KeyId]:
+        block.update(seats(input.namespace, kept, scores, cap))
+        return list(block)
+
+    read = await past_time.read_ranked(
+        input.org,
+        input.namespace,
+        instants,
+        [(c.key, c.sha) for c in ranked.judged if not _is_shared(c.key)],
+        limit=int(input.top_k),
+        stated_dates_only=input.stated_dates_only,
+        rule=rule,
+        matches=_matches(search),
+        choose=choose,
+    )
+    served: list[_Served] = []
+    for key, answer in read.served.items():
+        row = answer.row
+        if row is not None:
+            hit = _hit(input, answer, row, ranked.of(key), block[key])
+            served.append((hit, None if answer.refused else row))
+    return read, served
+
+
+async def _shared_hits(
+    input: MemorySearchInput, shared: SharedSet, ranked: _Ranked, started_s: int
+) -> tuple[SharedSet, list[_Served]]:
+    """The shared copies of `ranked` the guards serve (`past_time.serve_shared`), as
+    hits in rank order, and `shared` as the coverage states it: while an erasure may
+    reach the namespace it answers as one that shares nothing, with no hit, no start
+    of history and no gap. No receipt is left for a shared copy."""
+    if shared == SharedSet():
+        return shared, []
+    top_k = int(input.top_k)
+    copies = [shared.copies[c.key[3]] for c in ranked.judged if _is_shared(c.key)][:top_k]
+    served = await past_time.serve_shared(input.org, input.namespace, copies, started_s)
+    if served is None:
+        return SharedSet(), []
+    return shared, [
+        (_shared_hit(input, s, ranked.of(_shared_key(key))), None) for key, s in served.items()
+    ]
+
+
 async def search_at(
     input: MemorySearchInput, instants: Instants, *, searched: Sequence[Kind] = MEMORY_KINDS
 ) -> MemorySearchOutput:
     """memory.search at `instants`, over the addressed namespace alone, with what it
     covers. `searched` names the kinds the calling op returns with no time field and
     not with one.
+
+    The private scope returns the rows the identity held at the time asked and the
+    namespace's shared copies at that time, as a search with no time field adds the
+    namespace's shared rows; the shared scope returns the shared copies alone. The
+    shared copies enter the two legs' orders beside the private candidates and the one
+    fusion, and are then served under their own guards (`past_time.serve_shared`).
 
     Under the Postgres authority the search first waits until ClickHouse holds the
     namespace's committed revisions, or answers 503 PROJECTION_BEHIND. A store or a
@@ -382,66 +625,43 @@ async def search_at(
     vector = await _query_vector(input, embedder)
     embed_failed = vector is None and input.search_mode != "lexical"
     search, rule = _search_set(input, instants)
-    by_vector, by_words, leg_limit = await _legs(input, instants, search, vector, model, started_s)
-    words = SearchQuery(
-        org=input.org,
-        namespace=input.namespace,
-        scope="private",
-        agent="*",
-        embedding_model=model,
-        query_vec=[],
-        top_k=int(input.top_k),
-        query_text=input.query,
-    )
-    fused = fuse(by_vector, by_words, _rrf_lexical_weight(words))
-    # About the record alone the as-of set has applied the rule, so the guards turn few
-    # candidates down; about a world time the rule judges every candidate.
-    reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
-    judged = fused[:reach]
-    by_key = {c.key: c for c in judged}
-    scores = {c.key: c.score for c in judged}
-    # The cap of a search with no time field: none for a query that reads every row of
-    # a key. It runs on the candidates the rule kept, before any text is read.
-    intent = parse_query_intent(input.query, input.observation_date or None)
-    cap = rows_per_key(intent.query_shape if intent else "")
-    block: dict[KeyId, Seat] = {}
-
-    def choose(kept: Sequence[tuple[KeyId, MemoryRow]]) -> list[KeyId]:
-        block.update(seats(input.namespace, kept, scores, cap))
-        return list(block)
-
-    read = await past_time.read_ranked(
-        input.org,
-        input.namespace,
-        instants,
-        [(c.key, c.sha) for c in judged],
-        limit=int(input.top_k),
-        stated_dates_only=input.stated_dates_only,
-        rule=rule,
-        matches=_matches(search),
-        choose=choose,
-    )
-    hits: list[_MemorySearchHit] = []
-    for key, answer in read.served.items():
-        row = answer.row
-        if row is None:
-            continue
-        hits.append(_hit(input, answer, row, by_key[key], block[key]))
-        if not answer.refused:
+    shared = await _shared_set(input, search, instants)
+    ranked = await _ranked(input, instants, search, shared, vector, model, started_s)
+    read: RankedRead | None = None
+    served: list[_Served] = []
+    if input.scope != "shared":
+        read, served = await _private_hits(input, instants, search, rule, ranked)
+    shared, shared_served = await _shared_hits(input, shared, ranked, started_s)
+    # The private hits and the shared copies, each in rank order, as one order.
+    served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
+    served = served[: int(input.top_k)]
+    hits = [hit for hit, _ in served]
+    for _, row in served:
+        if row is not None:
             note_row(row)  # the revision this search served with its text
     _apply_bodies(hits, input)
     # Candidates may be missing: the vector leg did not run, or fewer than `top_k` are
     # left although a leg was full or candidates stayed unjudged.
-    full = len(by_vector) >= leg_limit or len(by_words) >= leg_limit or len(fused) > len(judged)
-    cut = embed_failed or (len(hits) < input.top_k and full)
+    cut = embed_failed or (len(hits) < input.top_k and ranked.full)
     _schedule_exposure(input, hits)
+    if read is None:
+        coverage = past_time.shared_coverage(
+            instants, input.namespace, shared, searched=searched, cut=cut
+        )
+    else:
+        coverage = read.coverage(
+            instants, input.namespace, searched=searched, cut=cut, shared=shared
+        )
     return MemorySearchOutput(
         results=hits,
-        coverage=read.coverage(instants, input.namespace, searched=searched, cut=cut),
+        coverage=coverage,
         namespaces_searched=[input.namespace],
-        # The pool at the time asked: the judged candidates the rule kept, and those
-        # past the judged reach, which no rule has turned down.
-        candidates_total=read.pool + len(fused) - len(judged),
+        # The pool at the time asked: the judged candidates the rule kept, the shared
+        # copies served, and the candidates past the judged reach, which no rule has
+        # turned down.
+        candidates_total=(
+            (read.pool if read else 0) + len(shared_served) + len(ranked.fused) - len(ranked.judged)
+        ),
         embedding_model=model,
         top_k_ceiling=ceiling,
         degraded=degradations.current(),

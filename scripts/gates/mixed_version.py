@@ -469,6 +469,7 @@ class Scenario:
         self.analysis_across()
         self.sign_in_across()
         self.dashboard_loads_across()
+        self.shared_history_across()
         self.one_leader()
         return self.failures
 
@@ -490,6 +491,26 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def shared_history_across(self) -> None:
+        """A promote by each build is in the history of shared copies: the view copies
+        a row whichever build inserted it. After each promote N states where the
+        history of the namespace's shared copies starts and counts no copy as written
+        before it, which it would for a copy whose row the history did not receive."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for label in self.builds:
+            self.call(label, "memory.promote", {**self.ident, "memory_key": f"facts/{label}"})
+            block = self.call("N", "namespace.history_coverage", scope).get("coverage") or {}
+            shared = [k for k in block.get("kinds") or [] if k.get("kind") == "shared"]
+            early = [
+                g
+                for g in block.get("gaps") or []
+                if (g.get("kind"), g.get("reason")) == ("shared", "before_retained_history")
+            ]
+            self.check(
+                bool(shared and shared[0].get("retained_from")) and not early,
+                f"the history of shared copies holds the copy {label} promoted",
+            )
 
     def past_time_get_across(self) -> None:
         """A read at another time on each build. N answers from the key's history with a

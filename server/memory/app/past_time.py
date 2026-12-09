@@ -40,7 +40,7 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -60,6 +60,7 @@ from server.core.past_time import (
     GapReason,
     Instants,
     Kind,
+    KindCoverage,
     ValidBasis,
     bound_time,
     build_coverage,
@@ -67,8 +68,10 @@ from server.core.past_time import (
     resolve_instants,
 )
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
 from server.memory.store import past_time as store
@@ -83,6 +86,10 @@ Since = Literal["current", "changed", "deleted"]
 # The tag a consolidation leaves on the row it writes from several users' rows.
 _CONSOLIDATED = "consolidated"
 _BASES = ("stated", "anchor", "first_write")
+# The user and session a shared copy lies under: none.
+_SHARED_IDENTITY = ("-", "-")
+# Why a read by key and a list name shared copies at level `none`.
+_NO_SHARED_COPY = "this op reads no shared copy"
 
 
 def instants_of(
@@ -540,6 +547,7 @@ def _coverage(
     every_kind: bool = False,
     searched: Sequence[Kind] | None = None,
     cut: bool = False,
+    shared: SharedSet | None = None,
 ) -> Coverage:
     """The coverage of `answers`. `counted` (a list) puts on each gap the number of
     answers it applies to. `every_kind` (a statement of what the namespace can answer
@@ -547,7 +555,10 @@ def _coverage(
     `KIND_LEVELS` gives it, and counts no basis: there is no answer to count.
     `searched` (a search) names the kinds the search with no time field returns and
     this one does not, each at its level and never as a gap, and says the order, the
-    vectors and the grants are today's; `cut` says candidates may be missing."""
+    vectors and the grants are today's; `cut` says candidates may be missing. `shared`
+    (a search, which returns shared copies) names shared copies after memory with
+    where their history starts, and lists their gaps. A read by key and a list read no
+    shared copy and name the kind at level `none`."""
     tally = _Tally()
     for answer in answers:
         for reason in answer.gaps:
@@ -581,8 +592,13 @@ def _coverage(
     if tally.undated:
         gaps.append(Gap(kind=kind, reason="date_not_stated", count=tally.undated))
     kinds = [kind_coverage(kind, retained_from=history.retained_from)]
-    if every_kind:
+    if shared is not None:
+        kinds.append(shared.kind())
+        gaps += shared.gaps()
+    elif every_kind:
         kinds += [kind_coverage(other) for other in KIND_LEVELS if other != kind]
+    elif searched is None:
+        kinds.append(KindCoverage(kind="shared", level="none", reason=_NO_SHARED_COPY))
     kinds += [kind_coverage(other) for other in searched or ()]
     return build_coverage(
         instants,
@@ -1361,10 +1377,16 @@ class RankedRead:
     pool: int
 
     def coverage(
-        self, instants: Instants, namespace: str, *, searched: Sequence[Kind], cut: bool
+        self,
+        instants: Instants,
+        namespace: str,
+        *,
+        searched: Sequence[Kind],
+        cut: bool,
+        shared: SharedSet,
     ) -> Coverage:
         """What the search covers: its counts are of the hits and of the candidates a
-        gap left out."""
+        gap left out, and `shared` is what it holds of the namespace's shared copies."""
         return _coverage(
             instants,
             namespace,
@@ -1374,6 +1396,7 @@ class RankedRead:
             counted=True,
             searched=searched,
             cut=cut,
+            shared=shared,
         )
 
 
@@ -1617,3 +1640,238 @@ async def history_guard(
             if len(members) == 1 or await matches(user_id, erasure_only, [r]):
                 refused.add((r.memory_id, r.version))
     return replace(guard, refused_rows=frozenset(refused))
+
+
+# -- shared copies ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SharedCopy:
+    """A shared copy a read at a record bound may serve, before its text is read."""
+
+    memory_key: str
+    # The version that was current at the bound.
+    version: int
+    # `deleted`: the copy was demoted since. A demote records no request to remove
+    # content, so the copy is served and marked.
+    since: Since
+    superseded_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class SharedSet:
+    """The shared copies of a namespace at a record bound, with no text read, and what
+    the history of shared copies cannot answer for there."""
+
+    # By key.
+    copies: dict[str, SharedCopy] = field(default_factory=dict)
+    # The oldest version stamp the history holds in the namespace; 0 when it holds none.
+    oldest: int = 0
+    # The time asked is before that version, or the history holds none while the
+    # namespace shares a copy: no copy is served.
+    before_history: bool = False
+    # The live copies written at or before the time asked that the history does not
+    # hold: written before the history began and unchanged since.
+    predate: int = 0
+    # The copies whose current row the history does not hold yet.
+    pending: int = 0
+
+    @property
+    def retained_from(self) -> datetime | None:
+        """When the oldest version the history holds was recorded; None for none."""
+        return bound_time(self.oldest) if self.oldest else None
+
+    def kind(self) -> KindCoverage:
+        return kind_coverage("shared", retained_from=self.retained_from)
+
+    def gaps(self) -> list[Gap]:
+        """`before_retained_history`, for the whole kind or with the number of copies
+        that predate the history, and `pending` with its number."""
+        gaps: list[Gap] = []
+        if self.before_history:
+            gaps.append(Gap(kind="shared", reason="before_retained_history"))
+        elif self.predate:
+            gaps.append(Gap(kind="shared", reason="before_retained_history", count=self.predate))
+        if self.pending:
+            gaps.append(Gap(kind="shared", reason="pending", count=self.pending))
+        return gaps
+
+
+def judge_shared(
+    keys: Sequence[store.SharedKey], heads: Mapping[str, tuple[int, bool]], record_ns: int
+) -> SharedSet:
+    """The shared copies at `record_ns`, from the history's row of each key (`keys`)
+    and the current row of each key (`heads`: its version, and whether it is retired).
+
+    A key is served when the history holds a row of it at or below the bound, that row
+    is not a demote's, and the head check passes. The head check serves nothing for a
+    key with no current row (the copy was deleted), for a current row that is retired
+    where the history's row at that version is not (an erasure stamped it in place), and
+    for a current row the history's newest row is not; each is absent and uncounted. A
+    current row above the history's newest is counted as `pending`.
+
+    A time before the history's first row in the namespace serves nothing, and so does
+    an empty history beside a live copy. After it, a live copy at or below the bound
+    that the history holds no row of was written before the history began: it is
+    counted and not served, since text is read from the history alone."""
+    live = {key: version for key, (version, retired) in heads.items() if not retired}
+    if not keys:
+        return SharedSet(before_history=bool(live))
+    oldest = min(k.first for k in keys)
+    if record_ns < oldest:
+        return SharedSet(oldest=oldest, before_history=True)
+    held = {k.memory_key for k in keys}
+    unheld = [version for key, version in live.items() if key not in held]
+    predate = sum(version <= record_ns for version in unheld)
+    pending = len(unheld) - predate
+    copies: dict[str, SharedCopy] = {}
+    for k in keys:
+        head = heads.get(k.memory_key)
+        if not k.at_k or k.retired_at_k or head is None:
+            continue
+        version, retired = head
+        if version > k.newest:
+            pending += 1
+        elif version == k.newest and retired == k.retired_now:
+            since: Since = (
+                "current" if k.at_k == k.newest else "deleted" if k.retired_now else "changed"
+            )
+            copies[k.memory_key] = SharedCopy(
+                k.memory_key,
+                k.at_k,
+                since,
+                version_time(k.next_after) if k.next_after else None,
+            )
+    return SharedSet(copies, oldest, False, predate, pending)
+
+
+async def shared_at(org: str, namespace: str, record_ns: int) -> SharedSet:
+    """The namespace's shared copies at `record_ns` (`judge_shared`), read with two
+    statements and no text: the history's row of each key, then the current row of
+    each. A shared copy lies under no user, so a caller whose read scope is narrowed to
+    a user or a session reads none, as with no time field. A store that fails fails the
+    request."""
+    if not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
+        return SharedSet()
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        keys = await store.shared_keys(org, namespace, record_ns)
+        heads = await store.shared_heads(org, namespace)
+    return judge_shared(keys, heads, record_ns)
+
+
+async def shared_fenced(org: str, namespace: str, started_s: int) -> bool:
+    """Whether an erasure that was unfinished when the read started, or has finished
+    since, may reach the namespace's shared copies. Any that may reach the namespace
+    does: a copy is tied to its users through `promoted_from`, and through summaries
+    that only the saga resolves, so a user's erasure may remove any copy. A ledger that
+    cannot be read fails the request."""
+    from server.erasure.app import ledger_reads
+    from server.erasure.domain.scopes import may_cover
+
+    rows = await ledger_reads.unfinished_reaching(
+        org, namespace, None, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
+    )
+    return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows)
+
+
+@dataclass(frozen=True, slots=True)
+class SharedServed:
+    """A shared copy as a read at a record bound serves it."""
+
+    copy: SharedCopy
+    # The row of the history of shared copies, every column.
+    row: dict[str, Any]
+    # The text matches a deletion and is not served.
+    refused: bool = False
+
+
+async def _shared_refused(
+    org: str, namespace: str, rows: Mapping[str, tuple[SharedCopy, dict[str, Any]]]
+) -> set[str]:
+    """The keys of `rows` whose text matches a refusal, by the read-only digest probe.
+    A copy is probed in the scope of each user its `promoted_from` may name, as a
+    promotion is; a copy demoted since is retained history, which only an erasure's
+    refusal withholds, as a retirement is judged. A group that matches is probed a
+    copy at a time."""
+    from server.core.hashing import served_row_value
+    from server.memory.domain.promotion_source import promotion_users
+
+    groups: dict[tuple[str, bool], list[str]] = {}
+    for key, (copy, row) in rows.items():
+        users = promotion_users(list(row.get("promoted_from") or []), org, namespace)
+        for user in sorted(users) if users else ["-"]:
+            groups.setdefault((user or "-", copy.since == "deleted"), []).append(key)
+    ch = get_client()
+    refused: set[str] = set()
+
+    async def matches(user: str, erasure_only: bool, keys: Sequence[str]) -> bool:
+        return await refusal_store.refused_values(
+            ch,
+            (org, namespace, user),
+            [served_row_value(rows[key][1]) for key in keys],
+            erasure_only=erasure_only,
+        )
+
+    for (user, erasure_only), keys in groups.items():
+        left = [key for key in keys if key not in refused]
+        if not left or not await matches(user, erasure_only, left):
+            continue
+        for key in left:
+            if len(left) == 1 or await matches(user, erasure_only, [key]):
+                refused.add(key)
+    return refused
+
+
+async def serve_shared(
+    org: str, namespace: str, copies: Sequence[SharedCopy], started_s: int
+) -> dict[str, SharedServed] | None:
+    """`copies` with their text, as the guards of a read of the past serve them, by key
+    and in the order given; None when the erasure fence hides every shared copy of the
+    namespace.
+
+    The text is read from the history of shared copies alone. A copy the history no
+    longer holds, and one whose value a redaction scrubbed, is absent. The ledger is
+    read after the content statement, so an erasure that started during it is seen. A
+    text that matches a refusal is served as a marker with no text. Nothing is
+    written: no touch, no credit, no stored answer. A store, a ledger or a probe that
+    fails fails the request."""
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        rows = await store.shared_rows(org, namespace, [(c.memory_key, c.version) for c in copies])
+    if await shared_fenced(org, namespace, started_s):
+        return None
+    held = {
+        c.memory_key: (c, row)
+        for c in copies
+        if (row := rows.get((c.memory_key, c.version))) is not None
+        and row["value"] != REDACTED_VALUE
+    }
+    refused = await _shared_refused(org, namespace, held) if held else set()
+    return {key: SharedServed(copy, row, key in refused) for key, (copy, row) in held.items()}
+
+
+def shared_coverage(
+    instants: Instants,
+    namespace: str,
+    shared: SharedSet,
+    *,
+    searched: Sequence[Kind],
+    cut: bool,
+) -> Coverage:
+    """What a search of the namespace's shared copies alone covers: the kind with where
+    its history starts and its gaps, `pending` while the time asked is not settled and
+    `cut` when candidates may be missing. A shared copy has no validity columns: it is
+    judged by the record time alone and counted under no basis."""
+    gaps = shared.gaps()
+    if not instants.settled and not shared.pending:
+        gaps.append(Gap(kind="shared", reason="pending"))
+    if cut:
+        gaps.append(Gap(kind="shared", reason="cut"))
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=[shared.kind(), *(kind_coverage(other) for other in searched)],
+        gaps=gaps,
+        todays=["ranking", "vectors", "access"],
+        retention_days=None,
+        searched=True,
+    )

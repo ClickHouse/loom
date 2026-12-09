@@ -190,6 +190,10 @@ COMMUNITY_ROWS_IN = (
 # table with a user_id column.
 LIVE = "tombstoned_at IS NULL"
 UID = "user_id = {uid:String}"
+# A shared row promoted from one of the user's memories: an entry of
+# `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
+# fourth segment is the user.
+PROMOTED_FROM_USER = "arrayExists(x -> splitByChar('/', x)[4] = {uid:String}, promoted_from)"
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased

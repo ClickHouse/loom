@@ -1096,3 +1096,112 @@ async def change_counts(
         f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
     )
     return {str(r["kind"]): int(r["n"]) for r in rows}
+
+
+# -- shared copies ------------------------------------------------------------------
+# `loom.shared` holds one current row a key; `loom.shared_versions` keeps every row
+# committed to it (`loom.shared_versions_mv`). A read at a record bound takes the text of
+# a shared copy from the history alone, and the head only to decide whether the copy may
+# still be served.
+
+_SHARED_KEYS_SQL = """
+        SELECT memory_key,
+               maxIf(version, version <= {k:UInt64}) AS at_k,
+               argMaxIf(tombstoned_at IS NOT NULL, version, version <= {k:UInt64})
+                   AS retired_at_k,
+               max(version) AS newest,
+               argMax(tombstoned_at IS NOT NULL, version) AS retired_now,
+               minIf(version, version > {k:UInt64}) AS next_after,
+               min(version) AS first
+        FROM loom.shared_versions
+        WHERE org = {org:String} AND namespace = {ns:String}
+        GROUP BY memory_key
+        """
+
+_SHARED_HEADS_SQL = """
+        SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
+        FROM loom.shared FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        """
+
+# Every column of a shared row, as `loom.shared` and its history hold them.
+_SHARED_COLUMNS = (
+    "org, namespace, memory_key, value, memory_type, confidence, promoted_from, "
+    "promotion_event, promoted_from_candidate_id, promoted_by, rationale, promoted_at, "
+    "reversible_until, superseded_by, tombstoned_at, version"
+)
+
+_SHARED_ROWS_SQL = f"""
+        SELECT {_SHARED_COLUMNS}
+        FROM loom.shared_versions FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class SharedKey:
+    """One key of the history of shared copies, against a record bound. A version of 0
+    is none."""
+
+    memory_key: str
+    # The newest version at or below the bound, and whether it is a demote's row.
+    at_k: int
+    retired_at_k: bool
+    # The newest version held, and whether it is a demote's row.
+    newest: int
+    retired_now: bool
+    # The lowest version above the bound.
+    next_after: int
+    # The oldest version held.
+    first: int
+
+
+async def shared_keys(
+    org: str, namespace: str, record_ns: int, *, ch: _CHClient | None = None
+) -> list[SharedKey]:
+    """Every key the namespace's history of shared copies holds, against `record_ns`.
+    One aggregate statement over the namespace's range of the history; no text is read."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(_SHARED_KEYS_SQL, {"org": org, "ns": namespace, "k": int(record_ns)})
+    return [
+        SharedKey(
+            str(r["memory_key"]),
+            int(r["at_k"]),
+            bool(r["retired_at_k"]),
+            int(r["newest"]),
+            bool(r["retired_now"]),
+            int(r["next_after"]),
+            int(r["first"]),
+        )
+        for r in rows
+    ]
+
+
+async def shared_heads(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, bool]]:
+    """The current row of each shared key of the namespace: its version, and whether it
+    is retired (a demote's row, or one an erasure stamped in place). No text is read."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(_SHARED_HEADS_SQL, {"org": org, "ns": namespace})
+    return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
+
+
+async def shared_rows(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """Each of `pairs`, a shared key and a version of it, whole and with its text, from
+    the history of shared copies; one the history no longer holds is absent."""
+    if not pairs:
+        return {}
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "pairs": [(k, int(v)) for k, v in pairs]}
+    return {
+        (str(r["memory_key"]), int(r["version"])): dict(r)
+        for r in await query_all_sliced(ch, _SHARED_ROWS_SQL, params, "pairs")
+    }

@@ -2660,6 +2660,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
      migration's file name and the read a build one release behind makes; the
      mixed-version gate does not check this rule.
+145. **The history of shared copies** (`loom.shared_versions`, filled by
+     `shared_versions_mv`, migration `164_shared_versions.sql`): the view copies every
+     row inserted into `loom.shared`, whichever build inserts it, so a promote or a
+     demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
+     does not pin `deduplicate_blocks_in_dependent_materialized_views`; the history is
+     sorted by `(org, namespace, memory_key, version)`, so a block N-1 sends twice
+     leaves one row there. N-1 answers a search at a past time with no shared copy, as
+     before. N-1 does not know the table: an erasure N-1 runs retires the copies in
+     `loom.shared` and leaves their history rows, and a `memory.redact` N-1 serves
+     scrubs `loom.shared` alone. N serves none of those rows: a copy whose current row
+     an erasure retired or deleted in place is served at no time, and N's erasure fence
+     hides every shared copy of the namespace while the erasure runs. The rows stay on
+     disk until N removes them, so after the roll run
+     `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
+     counts the table for each erasure completed since and reopens
+     `shared_versions.delete`, and repeat each `memory.redact` of a promoted version
+     that N-1 served during the roll. After a rollback the view keeps filling the table
+     and nothing reads it. `tests/integration/test_past_time_shared.py` checks that an
+     insert with none of N's settings fills the history once; the mixed-version gate
+     checks that a promote by each build is in the history (`shared_history_across`).
 
 ## What checks them
 

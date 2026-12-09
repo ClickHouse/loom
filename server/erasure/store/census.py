@@ -36,6 +36,7 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PROMOTED_FROM_USER,
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
@@ -128,6 +129,16 @@ _CENSUS: tuple[Substrate, ...] = (
     # Counted in the namespace scope, where `shared.tombstone` takes every promoted row of
     # the namespace; a user erasure's `shared.tombstone` matches by provenance, uncounted.
     Substrate("loom.shared", LIVE, None, "shared.tombstone", None),
+    # Every version of a shared copy, which a read at a past record time serves from. In
+    # the user scope the count is of the copies promoted from the user's own memories;
+    # the step also takes those promoted from a summary of them.
+    Substrate(
+        "loom.shared_versions",
+        "1",
+        PROMOTED_FROM_USER,
+        "shared_versions.delete",
+        "shared_versions.delete",
+    ),
     Substrate(
         "loom.memory_embeddings",
         LIVE,

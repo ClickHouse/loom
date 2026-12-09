@@ -32,6 +32,7 @@ from server.erasure.store.predicates import (
     ORG_NS,
     ORG_UID,
     PARENT_KEYS_IN,
+    PROMOTED_FROM_USER,
     SUMMARY_CHUNKS_IN,
     UID,
 )
@@ -207,14 +208,10 @@ async def delete_last_seen_by_user(
     )
 
 
-# A shared row promoted from one of the user's memories: an entry of
-# `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
-# fourth segment is the user.
-_PROMOTED_FROM_USER = "arrayExists(x -> splitByChar('/', x)[4] = {uid:String}, promoted_from)"
-# Or from a summary of the user's memories, by the whole entry: a key or a session may
-# hold slashes.
+# A shared row promoted from one of the user's memories (`PROMOTED_FROM_USER`), or from
+# a summary of them, by the whole entry: a key or a session may hold slashes.
 _PROMOTED_FROM_SUMMARY = "hasAny(promoted_from, {sources:Array(String)})"
-_PROMOTED_FROM = f"({_PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
+_PROMOTED_FROM = f"({PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
 
 
 async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dict[str, Any]]:
@@ -243,6 +240,26 @@ async def tombstone_shared_by_user(
     for params in await _promoted_slices(org, user_id, ch=ch):
         total += await tombstone_scoped(
             "loom.shared", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch
+        )
+    return total
+
+
+async def delete_shared_versions_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete every version of a shared copy promoted from the user's memories, or
+    from a summary of them, in the history of shared copies (loom.shared_versions),
+    across namespaces: the rows `shared.tombstone` matches, by the same predicate. A
+    read at a past record time serves a shared copy from this history, so the rows go,
+    not a tombstone."""
+    ch = ch or _default_client()
+    total = 0
+    for params in await _promoted_slices(org, user_id, ch=ch):
+        total += await delete_scoped(
+            "loom.shared_versions", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch
         )
     return total
 
@@ -315,6 +332,18 @@ async def tombstone_shared_by_namespace(
     `memory_embeddings.tombstone`."""
     return await tombstone_scoped(
         "loom.shared", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_shared_versions_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete the namespace's history of shared copies (loom.shared_versions)."""
+    return await delete_scoped(
+        "loom.shared_versions", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 

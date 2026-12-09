@@ -288,6 +288,12 @@ flowchart TD
   and the consolidated summaries built from them, are tombstoned first and deleted in
   `memory.retire`, after every step that reads those keys. Refusal fingerprints are
   recorded before this content is removed and survive the erasure.
+- **The history of shared copies** (`loom.shared_versions`, every row written to
+  `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
+  the rows of every copy promoted from that user's rows, in `shared_versions.delete`,
+  the step after the one that retires the copies. The census counts the table. Until
+  the erasure finishes, a search at a past record time serves no shared copy of a
+  namespace it may reach.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,

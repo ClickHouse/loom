@@ -485,9 +485,10 @@ key that lands while the purge runs can copy the record being deleted, as the su
 row it leaves behind. A repeat of the redaction deletes that copy.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
-away, is no longer found: its search row, which `FINAL` no longer serves, stays until a
-later purge of the key, and cached answers under a key other than the redacted one stay
-until they expire.
+away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed
+there, so a search at a past record time does not return it. A copy written before that
+table existed and merged away since is in neither table and is not found. Cached answers
+under a key other than the redacted one stay until they expire.
 
 A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, so a memory
 that holds that text itself and was promoted loses its search rows to the next redact of its

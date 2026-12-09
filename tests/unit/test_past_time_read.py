@@ -2329,6 +2329,15 @@ def _no_erasure(monkeypatch: pytest.MonkeyPatch, erasures: list[list[dict[str, s
     monkeypatch.setattr(ledger_reads, "unfinished_reaching", _ledger)
 
 
+def _shares_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace has no shared copy and no history of one."""
+
+    async def _none(*_a: Any) -> past_time.SharedSet:
+        return past_time.SharedSet()
+
+    monkeypatch.setattr(past_time, "shared_at", _none)
+
+
 async def test_coverage_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     """The erasure ledger is read after the bounds and the counts: when that read fails
     the request fails, and no bound or count read before it is returned."""
@@ -2623,6 +2632,7 @@ async def test_coverage_with_no_time_field_is_the_instant_now(
 
     _stub(monkeypatch, "none")
     _no_erasure(monkeypatch, [[]])
+    _shares_nothing(monkeypatch)
 
     async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}
@@ -2664,6 +2674,7 @@ async def test_coverage_of_a_period_is_priced_as_its_own_shape(
 
     _stub(monkeypatch, "none")
     _no_erasure(monkeypatch, [[]])
+    _shares_nothing(monkeypatch)
 
     async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}

@@ -120,7 +120,10 @@ async def test_list_at_k_excludes_later_keys_and_edits(client, me, ch_client) ->
     assert (out["total"], out["today"], out["namespace_version"]) == (0, 0, "")
     cov = out["coverage"]
     assert (cov["clock"], cov["record_defaulted"], cov["complete"]) == ("record", False, True)
-    assert [(k["kind"], k["level"]) for k in cov["kinds"]] == [("memory", "exact")]
+    assert [(k["kind"], k["level"]) for k in cov["kinds"]] == [
+        ("memory", "exact"),
+        ("shared", "none"),
+    ]
     assert cov["todays"] == ["access"]
     assert "later" in _keys(await _list(client, me))
 
