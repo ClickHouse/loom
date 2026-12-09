@@ -1277,9 +1277,11 @@ async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
-    _require_mined(src, input.mine_decisions)
     if input.paused is not None:
+        # Before the mining check: `paused` beside any other change of a worker source,
+        # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
         return await _set_paused(src, input, input.paused)
+    _require_mined(src, input.mine_decisions)
     _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import update

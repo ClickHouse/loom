@@ -541,6 +541,7 @@ def test_a_live_or_native_source_refuses_what_does_not_apply(
         {"remove_links": ["https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"]},
         {"include": ["pdf"]},
         {"mine_decisions": False},
+        {"mine_decisions": True},
     ):
         mixed = _post(
             base,
