@@ -45,8 +45,9 @@
 //   `uv run make -j8 check`), where a redirect after it leaves the runner
 //   (`make > build.log`); the `run` of a tool whose `run` takes a program
 //   or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
-//   `go run ./cmd/server`) and the `exec`, `x` or `dlx` of `npm`, `pnpm`,
-//   `yarn` or `bun` (`EXEC_LAUNCHERS`: `npm exec -- tsc`,
+//   `go run ./cmd/server`) and the `exec` of `npm`, `pnpm` or `yarn` by any
+//   of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
+//   (`EXEC_WORDS`: `npm exec -- tsc`,
 //   `pnpm dlx --package typescript tsc`); and a shell, an interpreter or a
 //   wrapper that a word before it starts (`starts`:
 //   `uv run python scripts/build.py`, `npx tsx build.ts`,
@@ -118,13 +119,17 @@ export const RUNNERS = wordSet(
     "uv poetry pdm hatch pipenv npx bunx uvx pnpx deno bun swift dart",
 );
 // The runners whose next word is a program (`npx tsc`), those whose `run`
-// takes one (`uv run pytest`), those whose `exec`, `x` or `dlx` does
-// (`pnpm exec tsc`, `bun x vite`), and those whose `run` takes a program, a
-// script or a file.
+// takes one (`uv run pytest`), those with a word of their own that does
+// (`pnpm exec tsc`, `bun x vite`: any other word after them is a script's
+// name), and those whose `run` takes a program, a script or a file.
 const LAUNCHERS = wordSet("npx bunx uvx pnpx");
 const RUN_LAUNCHERS = wordSet("uv poetry pdm hatch pipenv");
-const EXEC_LAUNCHERS = wordSet("npm pnpm yarn bun");
-const EXEC_WORDS = wordSet("exec x dlx");
+const EXEC_WORDS = new Map([
+  ["npm", wordSet("exec x")],
+  ["pnpm", wordSet("exec dlx")],
+  ["yarn", wordSet("exec dlx")],
+  ["bun", wordSet("x")],
+]);
 const RUN_TAKES = new Set([...RUN_LAUNCHERS, ...wordSet("npm pnpm yarn bun deno go cargo swift dart bazel")]);
 // A command whose time is not the repository's, beside the programs that
 // only read (`READ_PROGRAMS`): a shell builtin, a program that moves files
@@ -202,7 +207,7 @@ function lead(words) {
   const starts = (i) =>
     (LAUNCHERS.has(named[i]) && (i === head - 1 || starts(i - 1))) ||
     (named[i] === "run" && RUN_LAUNCHERS.has(named[i - 1])) ||
-    (EXEC_WORDS.has(named[i]) && EXEC_LAUNCHERS.has(named[i - 1]));
+    Boolean(EXEC_WORDS.get(named[i - 1])?.has(named[i]));
   const at = named.length - 1;
   const last = named[at];
   const runner = RUNNERS.has(last) && (named.length === head || starts(at - 1));

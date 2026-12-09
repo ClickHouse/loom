@@ -2165,8 +2165,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     (`make -j8 check`, `make V=1 check`, `uv run make -j8 check`), where a
     redirect after it leaves the runner; the `run` of a tool whose `run`
     takes a program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
-    `go run ./cmd/server`) and the `exec`, `x` or `dlx` of `npm`, `pnpm`,
-    `yarn` or `bun` (`EXEC_LAUNCHERS`: `npm exec -- tsc`,
+    `go run ./cmd/server`) and the `exec` of `npm`, `pnpm` or `yarn` by any
+    of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
+    (`EXEC_WORDS`: `npm exec -- tsc`,
     `pnpm dlx --package typescript tsc`); and a shell, an interpreter or a
     word of `OTHER_COMMAND` that the word before it starts (`starts`:
     `uv run python scripts/build.py`, `npx tsx build.ts`,
@@ -2246,7 +2247,7 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     (`pdm run watch --port 3000`) or one that sends a `run`'s output to a
     file (`cargo run > out.log`). A wrapper script of a build tool is no
     runner (`./gradlew --info test` is `gradlew`), and an interpreter that
-    `pnpm`, `yarn` or `bun` starts with no `exec` stays in the name
+    `pnpm`, `yarn` or `bun` starts with no `exec`, `x` or `dlx` stays in the name
     (`pnpm tsx build.ts` is `pnpm tsx`). It notes no call with a substitution,
     a loop, a shell keyword as a word (`echo done`), a wrapper, a script
     file or a later `cd`, and reads no later stage of a pipeline. The same

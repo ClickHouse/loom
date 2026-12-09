@@ -104,6 +104,9 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     // A program a launcher starts is part of the name, by any of the launcher's spellings.
     ["uvx ruff check .", ["uvx ruff check"]],
     ["yarn dlx prettier --check .", ["yarn dlx prettier"]],
+    // `x` and `dlx` are a script's name after a tool that has no such word.
+    ["yarn x --prod", ["yarn x"]],
+    ["bun exec --watch", ["bun exec"]],
     // Not known as launchers: a wrapper outside the lists, `uv tool run`, `cargo make` before a flag.
     ["corepack npx tsx build.ts", ["corepack npx tsx"]],
     ["uv tool run ruff check .", ["uv tool run"]],
