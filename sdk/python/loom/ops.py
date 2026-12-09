@@ -16286,6 +16286,9 @@ class ApplyFilter(TypedDict, total=False):
     created_after: NotRequired[Optional[str]]
     confidence_lte: NotRequired[Optional[float]]
     source_trace: NotRequired[Optional[str]]
+    pinned: NotRequired[Optional[bool]]
+    verified: NotRequired[Optional[bool]]
+    has_files: NotRequired[Optional[bool]]
 
 
 class ApplySearch(TypedDict, total=False):
@@ -16349,7 +16352,16 @@ class MemoryApplyOutput(TypedDict, total=False):
     noop: NotRequired[int]
     failed: NotRequired[int]
     truncated: NotRequired[bool]
+    protected: NotRequired["ApplyProtected"]
     rows: NotRequired[list["ApplyRow"]]
+
+
+class ApplyProtected(TypedDict, total=False):
+    "How many rows of the answer carry each mark. A row with two marks counts in both."
+
+    pinned: NotRequired[int]
+    verified: NotRequired[int]
+    has_files: NotRequired[int]
 
 
 class ApplyRow(TypedDict, total=False):
@@ -16361,6 +16373,9 @@ class ApplyRow(TypedDict, total=False):
     status: Required[Literal["would_apply", "applied", "refused", "noop", "failed"]]
     version: NotRequired[Optional[int]]
     detail: NotRequired[str]
+    pinned: NotRequired[bool]
+    verified: NotRequired[bool]
+    has_files: NotRequired[bool]
 
 
 class MemoryAskInput(TypedDict, total=False):

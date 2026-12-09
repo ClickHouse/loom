@@ -56,6 +56,7 @@ from server.memory.api.models_crud import MemoryDeleteInput, MemoryTouchInput
 from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
+from server.memory.domain import trust
 from server.memory.domain.search_types import hit_row_key, names_row
 
 log = logging.getLogger(__name__)
@@ -100,10 +101,37 @@ def _in_window(f: ApplyFilter, created_at: datetime | None) -> bool:
     )
 
 
+def _marks(row: Any) -> dict[str, bool]:
+    """The three marks a wide write shows of a row before it writes: the row is pinned,
+    its attestation binds its current content (the stored hash, as
+    `copy_rules.verified_by_another` reads it), and it carries file rules."""
+    return {
+        "pinned": bool(row.pinned),
+        "verified": trust.attests(row.verified_by, row.verified_sha256, row.content_sha256),
+        "has_files": bool(row.files),
+    }
+
+
+def _mark_clauses(f: ApplyFilter) -> list[str]:
+    """The ClickHouse form of the filter's narrowing predicates, one constant clause for
+    each one given: the rows `_marks` marks, or with `false` the rows it does not."""
+    from server.memory.store.sql import attested_sql
+
+    clauses = []
+    if f.pinned is not None:
+        clauses.append("pinned = 1" if f.pinned else "pinned = 0")
+    if f.verified is not None:
+        clauses.append(attested_sql() if f.verified else "NOT " + attested_sql())
+    if f.has_files is not None:
+        clauses.append("notEmpty(files)" if f.has_files else "empty(files)")
+    return clauses
+
+
 def _matches(f: ApplyFilter, row: Any) -> bool:
     """Whether a row matches the filter, as the ClickHouse read selects it: times to the
     second (a DateTime) and `confidence` as a Float32."""
     tags = set(row.tags or [])
+    marks = _marks(row)
     return (
         row.tombstoned_at is None
         and (not f.memory_type or row.memory_type == f.memory_type)
@@ -115,6 +143,9 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
             f.confidence_lte is None or float32(row.confidence or 0.0) <= float32(f.confidence_lte)
         )
         and (not f.source_trace or row.source_trace == f.source_trace)
+        and (f.pinned is None or marks["pinned"] is f.pinned)
+        and (f.verified is None or marks["verified"] is f.verified)
+        and (f.has_files is None or marks["has_files"] is f.has_files)
     )
 
 
@@ -183,6 +214,7 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
         if f.source_trace:
             where.append("source_trace = {st:String}")
             params["st"] = f.source_trace
+        where += _mark_clauses(f)
         from server.core.ch import get_client
 
         ch = get_client()
@@ -337,6 +369,8 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         "agent": row.agent,
         "user_id": row.user_id,
         "session_id": row.session_id,
+        # the row as the call selected it, before any write
+        **_marks(row),
     }
     ident = {
         "org": row.org,

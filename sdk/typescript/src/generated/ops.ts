@@ -7023,6 +7023,9 @@ export interface ApplyFilter {
   created_after?: string | null;
   confidence_lte?: number | null;
   source_trace?: string | null;
+  pinned?: boolean | null;
+  verified?: boolean | null;
+  has_files?: boolean | null;
 }
 
 export interface ApplySearch {
@@ -7071,6 +7074,12 @@ export interface MemoryApplyInput {
   demote?: ApplyDemote | null;
 }
 
+export interface ApplyProtected {
+  pinned?: number;
+  verified?: number;
+  has_files?: number;
+}
+
 export interface ApplyRow {
   memory_key: string;
   memory_id?: string;
@@ -7080,6 +7089,9 @@ export interface ApplyRow {
   status: "would_apply" | "applied" | "refused" | "noop" | "failed";
   version?: number | null;
   detail?: string;
+  pinned?: boolean;
+  verified?: boolean;
+  has_files?: boolean;
 }
 
 export interface MemoryApplyOutput {
@@ -7093,6 +7105,7 @@ export interface MemoryApplyOutput {
   noop?: number;
   failed?: number;
   truncated?: boolean;
+  protected?: ApplyProtected;
   rows?: ApplyRow[];
 }
 

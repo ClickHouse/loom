@@ -1947,6 +1947,12 @@ fn memory_apply() {
         "memory.apply:truncated"
     );
     assert_eq!(
+        encoded["protected"],
+        serde_json::from_str::<serde_json::Value>("{\"pinned\":0,\"verified\":0,\"has_files\":0}")
+            .unwrap(),
+        "memory.apply:protected"
+    );
+    assert_eq!(
         encoded["rows"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.apply:rows"

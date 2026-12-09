@@ -99,6 +99,9 @@ type ApplyFilter struct {
 	CreatedAfter  Optional[string]  `json:"created_after,omitempty"`
 	ConfidenceLte Optional[float64] `json:"confidence_lte,omitempty"`
 	SourceTrace   Optional[string]  `json:"source_trace,omitempty"`
+	Pinned        Optional[bool]    `json:"pinned,omitempty"`
+	Verified      Optional[bool]    `json:"verified,omitempty"`
+	HasFiles      Optional[bool]    `json:"has_files,omitempty"`
 }
 
 // ApplyLabel is a model used by Loom operations.
@@ -114,6 +117,13 @@ type ApplyLock struct {
 	TTLSeconds Optional[int64]  `json:"ttl_seconds,omitempty"`
 }
 
+// ApplyProtected is a model used by Loom operations.
+type ApplyProtected struct {
+	Pinned   *int64 `json:"pinned,omitempty"`
+	Verified *int64 `json:"verified,omitempty"`
+	HasFiles *int64 `json:"has_files,omitempty"`
+}
+
 // ApplyRow is a model used by Loom operations.
 type ApplyRow struct {
 	MemoryKey string          `json:"memory_key"`
@@ -124,6 +134,9 @@ type ApplyRow struct {
 	Status    string          `json:"status"`
 	Version   Optional[int64] `json:"version,omitempty"`
 	Detail    *string         `json:"detail,omitempty"`
+	Pinned    *bool           `json:"pinned,omitempty"`
+	Verified  *bool           `json:"verified,omitempty"`
+	HasFiles  *bool           `json:"has_files,omitempty"`
 }
 
 // ApplySearch is a model used by Loom operations.
@@ -8025,6 +8038,7 @@ type MemoryApplyOutput struct {
 	Noop        *int64             `json:"noop,omitempty"`
 	Failed      *int64             `json:"failed,omitempty"`
 	Truncated   *bool              `json:"truncated,omitempty"`
+	Protected   *ApplyProtected    `json:"protected,omitempty"`
 	Rows        *[]ApplyRow        `json:"rows,omitempty"`
 }
 

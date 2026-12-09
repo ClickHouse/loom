@@ -20494,6 +20494,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "memory": {
+     "prog": "loom memory",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -20575,7 +20599,8 @@
     "proposals": "loom proposals",
     "history": "loom history",
     "corrections": "loom corrections",
-    "worklist": "loom worklist"
+    "worklist": "loom worklist",
+    "memory": "loom memory"
    },
    "choices_help": [
     {
@@ -20972,6 +20997,11 @@
      "dest": "worklist",
      "help": "Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`).",
      "metavar": "worklist"
+    },
+    {
+     "dest": "memory",
+     "help": "Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`).",
+     "metavar": "memory"
     }
    ]
   }
