@@ -1093,7 +1093,8 @@ parts may arrive in any order, and a part sent again with the same content store
 nothing. The answer has `parts_received`, `total_parts` and `complete`; once every part
 is stored the `code_paths_apply` worker applies the batch. Send every part of a batch
 before part 0 of the next: a batch that lacks a part is passed over, and a delta that
-follows it is refused.
+follows it is refused. A batch takes the parts it lacks for six days after its part 0;
+after that, start another batch.
 
 `code.paths_status` reports one batch: its `status` (`pending`, `applied` or `failed`),
 `parts_received` and the first 1,000 `missing_parts`, `paths` and `paths_applied`, the
@@ -1119,7 +1120,7 @@ What `code.paths_ingest` refuses, and what the uploader does:
 | 422 `INDEXER_MISMATCH`               | the header's build, extractor stamps, repository or row-shaping settings differ from the deployment's; the message names the first with both values | run the indexer instance at this deployment's build with the same entry settings, then ship a complete snapshot |
 | 503 `OVERLOADED`, `retry_after_s` 1  | another batch of the namespace is being started, another upload of the same part is being stored, or the lease of either is not available           | send the same part again after the delay                                                                        |
 | 422 `BATCH_NOT_STARTED`              | a part arrived before part 0                                                                                                                        | send part 0 first                                                                                               |
-| 422 `BATCH_CONFLICT`                 | another header for the batch, other content for a stored part, or a part for a batch that is applied, failed or being applied                       | start another batch under another id                                                                            |
+| 422 `BATCH_CONFLICT`                 | another header for the batch, other content for a stored part, or a part for a batch that is applied, failed, being applied or over six days old    | start another batch under another id                                                                            |
 
 The one-second retry can repeat for up to a minute after an upload was cut off while
 its row was being written: the lease it held stands until it expires.

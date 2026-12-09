@@ -115,7 +115,12 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
     every namespace asked: a first shipment's namespace holds no row yet. A part writes
     under a lease of its own, and its insert ends with that lease, so a namespace that
     holds a batch is held until that long, and the ledger's clock margin, have passed
-    since the second the erasure was recorded in."""
+    since the second the erasure was recorded in.
+
+    A namespace that holds no batch row has no part on its way. Under its lease a part
+    is stored only for a batch whose row is there and was started at most
+    `PARTS_WINDOW_DAYS` days ago (`code.paths_ingest`), and that row lasts thirty days:
+    it is still there when the part lands, and for weeks after."""
     from server.code.app.index.entry_lock import entry_lease_name
     from server.code.app.ingest import refresh_lease_name
     from server.code.app.paths_ingest import PART_LEASE_TTL_S, start_lease_name

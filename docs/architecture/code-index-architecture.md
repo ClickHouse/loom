@@ -591,7 +591,10 @@ as a typed field and starts the batch; each later part carries a slice of the bo
 stored header and a stored part never change: the same content again is accepted and
 other content is refused, so the apply reads a batch that cannot move under it. A batch
 the worker has taken takes no part at all: a part of it that is missing by then has
-expired, and no hash is left to hold an upload to.
+expired, and no hash is left to hold an upload to. Nor does a batch started more than
+six days ago: that is less than the seven days a stored part lasts, so no batch is
+completed over parts that have expired, and far inside the thirty days of its row, so a
+part that passed its checks lands beside a row that a namespace's purge finds.
 `code.paths_status` (viewer) reports the parts stored and missing and how far the batch
 is applied. The batch row is in `code_paths_batches` and the parts are in
 `code_paths_parts` (`server/code/store/index/paths_staging.py`); both expire by TTL.

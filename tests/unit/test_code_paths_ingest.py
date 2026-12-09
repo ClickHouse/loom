@@ -476,6 +476,49 @@ def test_a_batch_whose_apply_has_begun_takes_no_part(repo: _Repo) -> None:
     assert _ingest(0, first).parts_received == 1 and repo.part_inserts == 3
 
 
+def test_a_batch_takes_parts_only_in_its_first_six_days(
+    repo: _Repo, locks: FakeLockTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch takes a part it lacks for six days after it was started: less than the
+    seven days a stored part lasts, so no batch is completed over parts that have
+    expired, and far inside the thirty days of its row, so the row is there when the
+    part lands and a namespace's purge finds it. Past that the part is refused, and so
+    is one whose batch row is gone by the time the part is stored."""
+    first, last = _payloads()
+    key = (ORG, NS, BATCH)
+    _ingest(0, first)
+    started = repo.batches[key]["created_at"]
+    window = timedelta(days=h.PARTS_WINDOW_DAYS)
+    assert window == timedelta(days=6)
+
+    monkeypatch.setattr(h, "naive_utc_now", lambda: started + window)  # its last moment
+    assert _ingest(1, last).complete and repo.part_inserts == 2
+    del repo.parts[key][1]  # the part's row is gone
+    monkeypatch.setattr(h, "naive_utc_now", lambda: started + window + timedelta(seconds=1))
+    refused = _refused("BATCH_CONFLICT", seq=1, payload=last)
+    assert refused.message == (
+        f"batch {BATCH} was started more than 6 days ago and takes no further part; "
+        "start a new batch"
+    )
+    assert repo.part_inserts == 2 and sorted(repo.parts[key]) == [0]
+    # a part that is still stored is a replay, as for any batch
+    assert _ingest(0, first).parts_received == 1 and repo.part_inserts == 2
+
+    # the batch row is gone when the part is stored: no part is stored beside no row
+    monkeypatch.setattr(h, "naive_utc_now", lambda: started)
+    read_hash = repo.paths_part_hash
+
+    async def gone_under_the_lease(org: str, ns: str, batch_id: str, seq: int) -> str:
+        if locks.keys:  # the read under the part's lease
+            repo.batches.pop(key, None)
+        return await read_hash(org, ns, batch_id, seq)
+
+    monkeypatch.setattr(repo, "paths_part_hash", gone_under_the_lease)
+    refused = _refused("BATCH_CONFLICT", seq=1, payload=last)
+    assert refused.message == f"batch {BATCH} is no longer stored; start a new batch"
+    assert repo.part_inserts == 2
+
+
 def test_a_part_over_the_cap_or_not_gzip_is_refused(
     repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

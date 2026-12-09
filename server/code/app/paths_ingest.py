@@ -64,6 +64,11 @@ _START_LEASE_TTL_S = 30  # not a setting: the lease protocol between replicas
 # the lease's time, and a part is megabytes. A namespace's purge waits this long for a
 # part upload that began before its erasure (`erasing._holder`).
 PART_LEASE_TTL_S = 60  # not a setting: the lease protocol between replicas
+# How many days after it was started a batch takes parts. Less than the seven days a
+# stored part lasts, so no batch is completed over parts that have expired. And far
+# inside the thirty days of its row: a part that passed its checks lands while that row
+# is there, where a namespace's purge finds it (`erasing._holder`).
+PARTS_WINDOW_DAYS = 6  # not a setting: it follows from the staging tables' two TTLs
 
 
 def start_lease_name(org: str, ns: str) -> str:
@@ -283,20 +288,38 @@ async def _stored(
     return bool(stored)
 
 
-async def _require_not_begun(repo: CodeRepo, org: str, ns: str, batch_id: str, seq: int) -> None:
-    """Refuse a part of a batch the apply worker has taken: its row has a cursor, which
-    the worker writes before it reads any part of the batch. A batch is taken once
-    every part of it is stored, so a part that is missing after that has expired: a
-    stored part lasts seven days, the batch row and its cursor thirty. No hash is left
-    to hold an upload of that number to, and the worker may have read the bytes that
-    are gone: its cursor is counted in them. Read under the part's lease, right before
-    the insert; the apply fails such a batch at the part it cannot read."""
+async def _require_taking_parts(repo: CodeRepo, org: str, ns: str, batch_id: str, seq: int) -> None:
+    """Refuse a part that its batch no longer takes, on the batch row as it is under the
+    part's lease, right before the insert.
+
+    A batch the apply worker has taken takes none: its row has a cursor, which the
+    worker writes before it reads any part of the batch. A batch is taken once every
+    part of it is stored, so a part that is missing after that has expired: a stored
+    part lasts seven days, the batch row and its cursor thirty. No hash is left to hold
+    an upload of that number to, and the worker may have read the bytes that are gone:
+    its cursor is counted in them. The apply fails such a batch at the part it cannot
+    read.
+
+    Nor does a batch started more than `PARTS_WINDOW_DAYS` days ago, or one whose row is
+    gone. So a part is stored only beside a batch row that has weeks left: the row is
+    there when the part lands, and a namespace that holds no batch row has no part on
+    its way."""
     with sequential_reads():
         batch = await repo.get_paths_batch(org, ns, batch_id)
-    if batch is not None and batch["cursor"]:
+    if batch is None:
+        raise ValidationError(
+            f"batch {batch_id} is no longer stored; start a new batch", code="BATCH_CONFLICT"
+        )
+    if batch["cursor"]:
         raise ValidationError(
             f"batch {batch_id} is being applied and part {seq} of it is no longer stored; "
             "start a new batch",
+            code="BATCH_CONFLICT",
+        )
+    if naive_utc_now() - batch["created_at"] > timedelta(days=PARTS_WINDOW_DAYS):
+        raise ValidationError(
+            f"batch {batch_id} was started more than {PARTS_WINDOW_DAYS} days ago and takes "
+            "no further part; start a new batch",
             code="BATCH_CONFLICT",
         )
 
@@ -309,9 +332,10 @@ async def _store_part(
     missing part is stored under its own lease, where its hash is read once more: two
     uploads of one part that both found it missing would both insert it, and the apply,
     which reads the newer of two rows, could then read another part than the one its
-    saved cursor was counted in. Under that lease, too, no part is stored for a batch
-    the apply worker has taken (`_require_not_begun`), nor in a namespace erased since
-    the upload began (`_require_not_erased_since`)."""
+    saved cursor was counted in. Under that lease, too, no part is stored in a namespace
+    erased since the upload began (`_require_not_erased_since`), nor for a batch that
+    the apply worker has taken or that is past the days in which it takes parts
+    (`_require_taking_parts`)."""
     batch_id, seq = input.batch_id, input.seq
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if await _stored(repo, org, ns, input, payload_hash):
@@ -325,8 +349,8 @@ async def _store_part(
         unavailable="the lease this part is stored under is not available; retry",
     ):
         if not await _stored(repo, org, ns, input, payload_hash):
-            await _require_not_begun(repo, org, ns, batch_id, seq)
-            await _require_not_erased_since(org, ns, began)
+            await _require_not_erased_since(org, ns, began)  # an erasure is the answer first
+            await _require_taking_parts(repo, org, ns, batch_id, seq)
             await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
 
 

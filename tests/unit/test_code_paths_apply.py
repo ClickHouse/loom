@@ -39,6 +39,7 @@ from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
+from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.llm import customer
 from server.observability import degradations
@@ -1425,6 +1426,7 @@ async def test_a_batch_the_worker_has_read_takes_no_part_in_place_of_one_that_is
 
     batch_id = _ship(env, 1, [_file(f"src/f{i}.py", f"f{i}") for i in range(3)])
     key = (ORG, NS, batch_id)
+    env.store.batches[key]["created_at"] = naive_utc_now()  # inside the days it takes parts
     _, other = kit.parts([_file("src/other.py", "k")], cfg=_cfg())
     read, at_the_read = env.store.paths_parts, []
 
@@ -1435,6 +1437,7 @@ async def test_a_batch_the_worker_has_read_takes_no_part_in_place_of_one_that_is
             del env.store.parts[key][0]  # the part's row expires
             with pytest.raises(ValidationError) as refused:
                 await _upload(env, batch_id, 0, other[0])
+            assert "is being applied and part 0 of it is no longer stored" in refused.value.message
             at_the_read.append(refused.value.to_detail()["code"])
         return rows
 
@@ -1456,6 +1459,7 @@ async def test_a_part_stored_again_before_the_take_is_the_part_the_worker_reads(
     number again with other content: the batch is not taken, so it takes the part. The
     worker then takes the batch and reads the part that is stored, from its start."""
     batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    env.store.batches[(ORG, NS, batch_id)]["created_at"] = naive_utc_now()
     del env.store.parts[(ORG, NS, batch_id)][0]  # the part's row expires
     result = await worker.run_pass()  # a part short: not ready, and not taken
     assert result.batches_applied == 0 and env.store.batch(batch_id)["cursor"] == ""
