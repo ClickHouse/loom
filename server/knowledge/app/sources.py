@@ -484,14 +484,20 @@ def _access_rule(
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
     assigned source's follows from its `selection` (`_assignment`): it lists a container
-    (`listed`) or reads the documents it names."""
+    (`listed`) or reads the documents it names. A source worker's registration names
+    exact resources and no mode adds one, so its answer is false for every reader."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
         mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
+        team_reads_on=bool(settings.knowledge_source_worker_team_reads_enabled),
+        copies_on=bool(settings.knowledge_source_worker_copies_enabled),
     )
     later_matches = None
-    if items_shown and rule.reader_policy != domain.POLICY_NOT_STATED:
+    stated = rule.reader_policy != domain.POLICY_NOT_STATED
+    if stated and domain.is_worker_source(src) and not domain.is_assigned(src):
+        later_matches = False
+    elif stated and items_shown:
         later_matches = (
             selection == "listed"
             if domain.is_assigned(src)

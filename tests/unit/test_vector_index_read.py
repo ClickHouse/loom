@@ -670,12 +670,14 @@ async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""
     _hold(_state(build_age_ms=700_000))
-    before = provider_health.status()
+    # The state is the process's: a record another test left would age between two
+    # reads, so the search starts from none.
+    provider_health.reset()
 
     await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
 
     assert degradations.current() == [NOTE.format("unverified")]
-    assert provider_health.status() == before
+    assert provider_health.status() == {"degraded": False, "providers": {}}
 
 
 def test_the_answer_carries_the_methods_and_the_skipped_namespaces(

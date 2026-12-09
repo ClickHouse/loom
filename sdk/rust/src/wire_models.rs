@@ -24056,6 +24056,14 @@ pub enum ErasureStatusOutputStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SourceWithoutReader {
+    pub namespace: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureStatusOutput {
     pub found: bool,
     pub erasure_id: String,
@@ -24087,6 +24095,10 @@ pub struct ErasureStatusOutput {
     pub census: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_status_output_purge")]
     pub purge: bool,
+    #[serde(default = "default_erasure_status_output_sources_without_reader")]
+    pub sources_without_reader: Option<Vec<SourceWithoutReader>>,
+    #[serde(default = "default_erasure_status_output_sources_without_reader_truncated")]
+    pub sources_without_reader_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45921,6 +45933,8 @@ pub struct MemoryForFileOutput {
     pub truncated: bool,
     #[serde(default = "default_memory_for_file_output_printed")]
     pub printed: Vec<MemoryForFilePrintedRow>,
+    #[serde(default = "default_memory_for_file_output_stale_dropped")]
+    pub stale_dropped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54343,6 +54357,8 @@ pub struct MemoryStackOutput {
     pub tokens_budget: Integer,
     pub truncated: bool,
     pub section_counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_memory_stack_output_stale_dropped")]
+    pub stale_dropped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69654,6 +69670,36 @@ impl SkillSaveInputSkillSource {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillEvidenceKind {
+    #[serde(rename = "run")]
+    Run,
+    #[serde(rename = "memory")]
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillEvidence {
+    pub kind: SkillEvidenceKind,
+    pub namespace: String,
+    pub id: String,
+}
+impl SkillEvidence {
+    pub fn new(
+        kind: SkillEvidenceKind,
+        namespace: impl Into<String>,
+        id: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            namespace: namespace.into(),
+            id: id.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillSaveInput {
@@ -69694,6 +69740,12 @@ pub struct SkillSaveInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub evidence: Option<Vec<SkillEvidence>>,
 }
 impl SkillSaveInput {
     pub fn new(files: Vec<SkillFile>) -> Self {
@@ -69705,6 +69757,7 @@ impl SkillSaveInput {
             note: None,
             source: None,
             source_class: None,
+            evidence: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -69733,6 +69786,10 @@ impl SkillSaveInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn evidence(mut self, evidence: Vec<SkillEvidence>) -> Self {
+        self.evidence = Some(evidence);
         self
     }
     pub async fn send(
@@ -79093,6 +79150,12 @@ fn default_erasure_status_output_census() -> Option<std::collections::HashMap<St
 fn default_erasure_status_output_purge() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_erasure_status_output_sources_without_reader() -> Option<Vec<SourceWithoutReader>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_status_output_sources_without_reader_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_extraction_policy_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -82033,6 +82096,9 @@ fn default_memory_for_file_printed_row_binding() -> bool {
 fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_for_file_output_stale_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -83103,6 +83169,9 @@ fn default_stack_entry_actor() -> String {
 }
 fn default_stack_entry_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_stack_output_stale_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_status_superseded_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")

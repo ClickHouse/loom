@@ -1241,6 +1241,9 @@ two deployment switches named below; `later_matches` follows from the items and 
 only to a caller who is shown them. The rule reads nothing a mirror holds. One
 function computes it (`access_rule` in `server/knowledge/domain/sources.py`), and the
 sync writer asks the same predicate (`owner_only`) when it stores a document's list.
+A source worker's registration takes its rule from its mode, reader policy and paused
+flag ([the registration's access rule](mcp-source-worker-boundary.md#the-registrations-access-rule)),
+and answers `later_matches` as `false` to every reader.
 
 The model has four parts: mirrored documents live in a companion namespace no grant
 opens; each document carries its permission list; every read through that namespace

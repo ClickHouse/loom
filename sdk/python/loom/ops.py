@@ -11746,6 +11746,14 @@ class ErasureStatusOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
     purge: NotRequired[bool]
+    sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
+    sources_without_reader_truncated: NotRequired[bool]
+
+
+class SourceWithoutReader(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
 
 
 class ExtractionPolicyClearInput(TypedDict, total=False):
@@ -18859,6 +18867,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     tokens_estimate: NotRequired[int]
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
+    stale_dropped: NotRequired[int]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -21348,6 +21357,7 @@ class MemoryStackOutput(TypedDict, total=False):
     tokens_budget: Required[int]
     truncated: Required[bool]
     section_counts: Required[dict[str, int]]
+    stale_dropped: NotRequired[int]
 
 
 class StackEntry(TypedDict, total=False):
@@ -25371,6 +25381,15 @@ class SkillSaveInput(TypedDict, total=False):
     note: NotRequired[str]
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
+    evidence: NotRequired[list["SkillEvidence"]]
+
+
+class SkillEvidence(TypedDict, total=False):
+    "One row a draft was built from, named by its id. No text of the row is stored."
+
+    kind: Required[Literal["run", "memory"]]
+    namespace: Required[str]
+    id: Required[str]
 
 
 class SkillSaveBody(TypedDict, total=False):
@@ -25383,6 +25402,7 @@ class SkillSaveBody(TypedDict, total=False):
     note: NotRequired[str]
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
+    evidence: NotRequired[list["SkillEvidence"]]
 
 
 class SkillSaveOutput(TypedDict, total=False):

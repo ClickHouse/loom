@@ -305,10 +305,15 @@ provider. In Add a source, the Account choice says that everyone who can see the
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
-(`collection_wide`, `source_permission_checked`, `owner_only` or `unavailable`): with no
-`access_rule`, `not_stated` or a policy it does not know, the dialog says the server did
-not say who can read the copies and asks to check again. A code the dashboard does not
-know never reads as one it knows.
+(`collection_wide`, `source_permission_checked`, `owner_only`, `current_team_access` or
+`unavailable`): with no `access_rule`, `not_stated` or a policy it does not know, the
+dialog says the server did not say who can read the copies and asks to check again. A
+code the dashboard does not
+know never reads as one it knows. A source worker's registration shows how it reads
+beside its kind on the source's row: read live, a snapshot, or refreshed on its
+interval, and that a copy is stored when the rule says one is kept. Its details word the
+policy or the reason nobody reads it, whether a copy is kept, and that only the
+selected resources are read.
 
 | Operation                                                                                         | Role   | Does                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -474,6 +479,13 @@ its copies are retired, while a shared-credential source keeps syncing, and in a
 collection only that person read its documents stay until the collection is erased: by
 `collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
 it or an org admin requests.
+
+The sources of a collection left with no reader keep syncing: Loom retires none of them.
+The status of any user erasure in the org (`erasure.status`, and the details of an erasure
+on the dashboard's Erasures page) names them, as the org stands when it is read
+([sources left without a reader](./memory/retention-and-erasure.md#sources-left-without-a-reader)).
+An org admin then erases the collection with a `namespace` erasure, or asks a platform
+admin to grant it a reader.
 
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps
@@ -891,23 +903,37 @@ states it in `access_rule`, as codes:
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                         |
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
-| `owner_only`                | At most the source's owner: a connected `notion` source.                                                                                                                                                                                                                           |
+| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                   |
+| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                               |
 | `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
-| `not_stated`                | The answer does not say. It never means nobody: the readers of a worker source that is not assigned follow from its registration, and a source another build wrote may be served by that build.                                                                                    |
+| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                              |
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
   (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
-  crawl source).
+  crawl source and every live read of a source worker's registration). A source
+  worker's registration has two more: `worker_copies_off` (a `snapshot` or
+  `selected_refresh` registration while `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED`
+  is off, so no copy is written or served; one written earlier stays stored until the
+  source is removed) and `worker_paused` (a paused registration, of which every read
+  is refused). A `live` registration shared with the team answers `owner_only` while
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` is off: that switch refuses every
+  member's read and not the owner's.
 - `limits`, on a `source_permission_checked` source, name the provider's shares the
   check does not follow: `groups_not_expanded` (a share to a group admits nobody),
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
-  policy is `not_stated`. It stays `true` on an `unavailable` source, whose copies are
-  kept and not served. A connected source's owner also gets live results from the
-  provider in their own searches.
+  policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
+  shared mirrored source, whose copies are kept and not served. A connected source's
+  owner also gets live results from the provider in their own searches. A source
+  worker's registration answers `true` only while the sync keeps its copy: an unpaused,
+  owner-only `snapshot` or `selected_refresh` registration with
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` on. It answers `false` for a `live`
+  registration, which is read from the provider when asked, and `null` with sign-in
+  off and for a `snapshot` or `selected_refresh` registration that is paused or whose
+  copies are turned off, which may still hold copies written earlier.
 - `later_matches`: whether a later sync pass may bring in documents the items do not
   name now. `false` when every item of a `gdrive` source is one `file`; `true` for a
   folder, shared drive, filter, page, database or project, and for a `recording` source,
@@ -915,7 +941,9 @@ states it in `access_rule`, as codes:
   when it lists a container and `false` when it names its documents. `null` when the
   policy is `not_stated`, and for a
   caller who is not shown the items: a reader who is not a connected source's owner gets
-  the other four fields.
+  the other four fields. A source worker's registration answers `false` to every
+  reader whenever its policy is stated: it reads the resources it selected, in every
+  mode, and its mode and interval say how fresh they are.
 
 A sign-in session, and a personal token that reads as its creator, read as that person.
 A service account's token, an agent's token and a request on behalf of someone read as

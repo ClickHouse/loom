@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -35,6 +37,7 @@ from server.memory.store import (
     MemoryRow,
     pg_memory,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import heads_from
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -315,6 +318,9 @@ async def test_the_candidate_read_binds_the_definition_type(
     await handle_memory_consolidate(_input())
     sql, params = ch.reads[0]
     assert "m.memory_type != {definition:String}" in sql and params["definition"] == DEFINITION
+    # every parameter the statement names is bound: ClickHouse refuses the read otherwise
+    assert set(re.findall(r"\{(\w+):", sql)) == set(params)
+    assert params["sent"] == ["_none_", "_parse_failed_"]  # the entity extractor's marks
 
 
 # ----------------------------------------------------------------------
@@ -750,7 +756,9 @@ async def test_lossy_merge_is_refused_and_sources_stay(
     assert out.clusters_failed == 1 and out.clusters_refused_lossy == 1
     assert not [t for t, _ in ch.inserts if t in ("loom.memory", "loom.memory_embeddings")]
     runs = [r for t, rs in ch.inserts if t == "loom.consolidation_runs" for r in rs]
-    assert len(runs) == 1 and runs[0]["status"] == "refused_lossy"
+    # a refusal is a `failed` run: the ledger's column lists no status of its own for it
+    assert len(runs) == 1 and runs[0]["status"] == "failed"
+    assert runs[0]["failure_reason"].startswith("merge lost distinguishing values: ")
     # what was lost, by kind and count: the sources' values never reach the run table
     assert "dates: 1" in runs[0]["failure_reason"] and "quantities: 1" in runs[0]["failure_reason"]
     assert "300" not in runs[0]["failure_reason"] and "march" not in runs[0]["failure_reason"]
@@ -776,6 +784,33 @@ async def test_lossy_merge_is_refused_and_sources_stay(
     )
     out2 = await handle_memory_consolidate(_input())
     assert out2.clusters_refused_lossy == 0 and len(out2.consolidated) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_merge_guard_refuses_a_cluster_a_shared_entity_alone_formed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rows at a cosine of 0.88, under the 0.92 that clusters with no shared entity,
+    are one cluster through the entity both carry. Fails when such a cluster is merged
+    without the guard: the summary below drops a date and a quantity."""
+    rows = _two_row_cluster()
+    rows[0]["value"] = "Bowie eats Acana kibble, 300 g a day."
+    rows[1]["value"] = "The dog adopted on 3 March 2023 is named Bowie."
+    rows[1]["embedding"] = [0.88, 0.475, 0.0, 0.0]
+    assert 0.85 <= consolidate._cos(rows[0]["embedding"], rows[1]["embedding"]) < 0.92
+    ch = _CH(rows)
+    answer = json.dumps({"canonical_key": "dog", "canonical_value": "Bowie eats kibble."})
+    _wire(monkeypatch, ch, _LLM(answer), guard=True)
+    out = await handle_memory_consolidate(_input())
+    assert (out.clusters_found, out.clusters_refused_lossy, out.consolidated) == (1, 1, [])
+    assert _memory_rows(ch) == []
+    # without the shared entity the two rows are no cluster, and no model is asked
+    apart = _two_row_cluster()
+    apart[1].update(embedding=[0.88, 0.475, 0.0, 0.0], entities=["acana"])
+    ch = _CH(apart)
+    _wire(monkeypatch, ch, _LLM(answer), guard=True)
+    out = await handle_memory_consolidate(_input())
+    assert (out.examined, out.clusters_found) == (2, 0)
 
 
 @pytest.mark.asyncio
@@ -1797,24 +1832,58 @@ async def test_a_row_deleted_before_the_run_is_not_recorded_as_merged(
     assert run["failure_reason"] == ""
 
 
-@pytest.mark.parametrize("status", ["failed", "refused_lossy"])
-@pytest.mark.asyncio
-async def test_a_run_that_wrote_nothing_records_no_ids(
-    monkeypatch: pytest.MonkeyPatch, status: str
-) -> None:
-    """No summary, so no row was tombstoned and no id is recorded."""
+async def _unmerged_run(monkeypatch: pytest.MonkeyPatch, *, lossy: bool) -> _CH:
+    """A consolidation of one cluster the model does not merge: its answer drops a date
+    and a quantity (`lossy`), or is no JSON."""
     rows = _two_row_cluster()
     rows[0]["value"] = "Bowie eats Acana kibble, 300 g a day."
     rows[1]["value"] = "The dog adopted on 3 March 2023 is named Bowie."
     ch = _CH(rows)
     answer = json.dumps({"canonical_key": "dog", "canonical_value": "Bowie eats kibble."})
-    lossy = status == "refused_lossy"
     _wire(monkeypatch, ch, _LLM(answer if lossy else "Sorry, I cannot merge these."), guard=lossy)
     await handle_memory_consolidate(_input())
+    return ch
+
+
+_UNMERGED = pytest.mark.parametrize("lossy", [False, True], ids=["unparseable", "lossy"])
+
+
+@_UNMERGED
+@pytest.mark.asyncio
+async def test_a_run_that_wrote_nothing_records_no_ids(
+    monkeypatch: pytest.MonkeyPatch, lossy: bool
+) -> None:
+    """No summary, so no row was tombstoned and no id is recorded."""
+    ch = await _unmerged_run(monkeypatch, lossy=lossy)
     [run] = _runs(ch)
-    assert run["status"] == status
+    assert run["status"] == "failed"
     assert (run["source_memory_ids"], run["output_memory_id"]) == ([], None)
     assert _memory_rows(ch) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@_UNMERGED
+@pytest.mark.asyncio
+async def test_an_unmerged_run_fits_the_ledger_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lossy: bool
+) -> None:
+    """The run row of a failed or refused merge, inserted into `loom.consolidation_runs`
+    as schema.sql defines it. Fails when the row carries a status the column's Enum8
+    does not list: ClickHouse refuses the insert and the run is recorded nowhere."""
+    [run] = _runs(await _unmerged_run(monkeypatch, lossy=lossy))
+    ledger = KeptCH(tmp_path, ddl("consolidation_runs"))
+    await ledger.insert("loom.consolidation_runs", [run])
+    [stored] = await ledger.query_all(
+        "SELECT CAST(status AS String) AS status, failure_reason, source_memory_keys, "
+        "cluster_size FROM loom.consolidation_runs"
+    )
+    assert stored == {
+        "status": "failed",
+        "failure_reason": run["failure_reason"],
+        "source_memory_keys": run["source_memory_keys"],
+        "cluster_size": 2,
+    }
+    assert stored["failure_reason"].startswith("merge lost distinguishing values: ") == lossy
 
 
 @pytest.mark.asyncio

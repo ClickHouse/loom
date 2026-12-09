@@ -192,12 +192,15 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
 });
 
-/** The memory rows the session's hooks read by key, each as its key names it under the repository. */
+/** The memory rows the session's hooks read by key, each as its key names it under the repository, sorted: the reads start together. */
 const rowReads = (s) =>
-  s.requests.filter((r) => r.op === "memory.get").map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""));
+  s.requests
+    .filter((r) => r.op === "memory.get")
+    .map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""))
+    .sort();
 // What a bug report reads in a session with no test report: the command
-// conventions row, on a POSIX host only.
-const CONVENTIONS = process.platform === "win32" ? [] : ["command-flags/shell"];
+// cost row and the command conventions row, on a POSIX host only.
+const CONVENTIONS = process.platform === "win32" ? [] : ["command-cost/shell", "command-flags/shell"];
 
 test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out, and a bug report reads the conventions row unless code mode or the prompt's context switched off rules it out", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([

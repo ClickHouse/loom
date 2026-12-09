@@ -104,8 +104,8 @@ class MentorBriefOutput(BaseModel):
     # Distinct client-named sessions of this agent in the window (`-` and `*` not counted).
     sessions: int
     # Calls per operation by this agent in the window, leaving out a coding-agent plugin's
-    # reads of a repository's test cost and command conventions rows
-    # (`repo:<id>/test-cost/pytest`, `repo:<id>/command-flags/shell`).
+    # reads of a repository's rows (`repo:<id>/test-cost/pytest`,
+    # `repo:<id>/command-flags/shell`, `repo:<id>/command-cost/shell`).
     usage: dict[str, int] = Field(default_factory=dict)
     # Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage`
     # counts) and whether it is available.

@@ -251,7 +251,10 @@ class PreconditionFailedError(LoomServerError):
     a request on a restricted namespace with no admin, which nobody could approve: ask
     again once the namespace has an admin. `knowledge.vector_search_set` answers it with
     `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
-    is the sentence `knowledge.vector_search_status` answers as `refusal`."""
+    is the sentence `knowledge.vector_search_status` answers as `refusal`.
+    `skill.decide` answers it for a publish of a skill revision whose evidence is gone
+    (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
+    contributor saves the revision again without those entries."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -869,13 +872,13 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, or its provider, model
-    price or credentials are missing. With auth off it also refuses while the
-    revocation list or signing keyring its answer tokens are checked against is not
-    fresh, retryable since each clears once the process next reads its own table
-    (loom.revoked_tokens or loom.signing_keys) from ClickHouse. `detail.reason` names
-    the refusal;
-    `/v1/health` reports a configured assistant that cannot answer."""
+    """The native assistant cannot answer: it is disabled, lacks a provider, model, model
+    price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the
+    inference gateway is required. With auth off it also refuses while the revocation
+    list or signing keyring its answer tokens are checked against is not fresh,
+    retryable since each clears once the process next reads its own table
+    (loom.revoked_tokens or loom.signing_keys) from ClickHouse. `detail.reason` names the
+    refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503

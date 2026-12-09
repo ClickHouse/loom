@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -838,7 +839,28 @@ def test_with_auth_off_stale_token_state_raises_the_assistant_problem(
         return
     found = _by_code(problems, "assistant_service_failing")
     assert found.severity == "warn" and found.message.endswith(reason)
-    assert "loom.revoked_tokens or loom.signing_keys" in found.fix
+    assert "revocation_list_unready clears once this process next reads loom.revoked_tokens" in (
+        found.fix
+    )
+    assert "signing_keyring_unready once it reads loom.signing_keys" in found.fix
+
+
+def test_the_assistant_fix_names_every_reason_configuration_error_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Read from the function's source, so a reason added later fails until the fix names it.
+    # A disabled assistant (not_configured) raises no problem, so the fix need not name it.
+    from server.assistant.app import service as assistant_service
+
+    source = inspect.getsource(assistant_service.configuration_error)
+    reasons = set(re.findall(r'return "([a-z_]+)"', source)) - {"not_configured"}
+    reasons |= assistant_service.TOKEN_STATE_REASONS
+    assert {"budget_required", "bedrock_requires_direct_route"} <= reasons
+    state = HealthState(env={}, assistant_ok=False, assistant_error="budget_required")
+    found = _by_code(collect_problems(_settings(monkeypatch), state), "assistant_service_failing")
+    assert [r for r in sorted(reasons) if r not in found.fix] == []
+    assert "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero" in found.fix
+    assert "set LOOM_ASSISTANT_PROVIDER to anthropic or openai" in found.fix
 
 
 @pytest.mark.parametrize(("live", "shown"), [(True, None), (False, "warn")])

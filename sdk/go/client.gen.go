@@ -3626,6 +3626,9 @@ type SkillDeleteInput = wire.SkillDeleteInput
 // SkillDeleteOutput is the response from skill.delete.
 type SkillDeleteOutput = wire.SkillDeleteOutput
 
+// SkillEvidence is a model used by Loom operations.
+type SkillEvidence = wire.SkillEvidence
+
 // SkillFetchSubject is a model used by Loom operations.
 type SkillFetchSubject = wire.SkillFetchSubject
 
@@ -3712,6 +3715,9 @@ type SourceJobs = wire.SourceJobs
 
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
+
+// SourceWithoutReader is a model used by Loom operations.
+type SourceWithoutReader = wire.SourceWithoutReader
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry

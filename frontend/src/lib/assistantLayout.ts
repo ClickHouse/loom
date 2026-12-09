@@ -28,6 +28,7 @@ export type AssistantReason =
   | { kind: "token_expires_soon"; leftS?: number }
   | { kind: "not_configured" }
   | { kind: "failing" }
+  | { kind: "token_state" }
   | { kind: "model_calls_off" };
 
 /** The launcher tooltip's few words for a reason. */
@@ -37,6 +38,7 @@ export const SHORT_REASON: Record<AssistantReason["kind"], string> = {
   token_expires_soon: "this token expires too soon",
   not_configured: "chat not set up",
   failing: "configuration failed",
+  token_state: "token state out of date",
   model_calls_off: "model calls are off",
 };
 

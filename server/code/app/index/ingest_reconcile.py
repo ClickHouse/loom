@@ -3,6 +3,7 @@ live rows, inserting what is new, re-emitting what moved and tombstoning what is
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
@@ -500,7 +501,12 @@ async def _reconcile_call_guards(
     calls is conditional has no record and so no row — the table is sparse."""
     from server.code.domain.extract.call_guards import extract_call_guards
 
-    records = extract_call_guards(pf, edges)
+    # The walk reads the whole parse — seconds of CPU on a large file — so it runs in a
+    # worker thread and the loop keeps serving. The deep-limit retry around this stage
+    # still binds the walk: a recursion limit belongs to the interpreter, not to the
+    # thread that recurses, and Python-to-Python frames cost no C stack, so a worker
+    # thread's stack carries the walk as deep as the tree nests.
+    records = await asyncio.to_thread(extract_call_guards, pf, edges)
     await write_guard_diff(repo, org, ns, path, records, commit_sha, stats)
 
 

@@ -6559,6 +6559,65 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row
 
 
+def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`skill.save` takes `evidence`: ids of runs and memories, each with its namespace.
+    Fails when the body for a row in a namespace the caller cannot read differs, in
+    anything, from the body for an id that does not exist there or in the caller's own
+    namespace, or when a refused save writes a row."""
+    org = unique_org("skill-evidence")
+    tag = uuid.uuid4().hex[:6]
+    home, theirs = f"bob-{tag}", f"ann-{tag}"
+    ann = mint_test_token(org=org, namespaces=[theirs], roles=["writer"], subject=f"ann-{tag}")
+    bob = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"bob-{tag}")
+    files = [
+        {
+            "path": "SKILL.md",
+            "text": f"---\nname: notes-{tag}\ndescription: How a release is cut.\n---\n\nTag it.\n",
+        }
+    ]
+
+    def ok(token: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, {"org": org, **payload})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    memory = {"agent": "a", "memory_key": "k", "memory_type": "semantic", "value": _canary()}
+    memory_id = ok(ann, "memory.set", {"namespace": theirs, **memory})["memory_id"]
+    run_id = ok(ann, "run.begin", {"namespace": theirs, "agent": "a", "goal": "answer"})["run_id"]
+
+    def cited(token: str, namespace: str, kind: str, where: str, id: str) -> dict[str, Any]:
+        entry = {"kind": kind, "namespace": where, "id": id}
+        return ok(
+            token, "skill.save", {"namespace": namespace, "files": files, "evidence": [entry]}
+        )
+
+    # The rows exist and their own namespace's writer may cite them: no entry is refused.
+    # The second save holds the first's files with other evidence and no
+    # `expected_revision`, so it is a conflict.
+    for kind, id in (("memory", memory_id), ("run", run_id)):
+        landed = cited(ann, theirs, kind, theirs, id)
+        assert landed["revision"] >= 1 and not landed["refusals"], landed
+
+    for kind, id, absent in (
+        ("memory", memory_id, str(uuid.uuid4())),
+        ("run", run_id, f"run-{uuid.uuid4().hex[:8]}"),
+    ):
+        unreadable = cited(bob, home, kind, theirs, id)
+        assert (unreadable["written"], unreadable["revision"]) == (False, 0)
+        assert [r["code"] for r in unreadable["refusals"]] == ["evidence_unreadable"]
+        assert theirs not in json.dumps(unreadable) and str(id) not in json.dumps(unreadable)
+        assert cited(bob, home, kind, theirs, absent) == unreadable
+        assert cited(bob, home, kind, home, absent) == unreadable
+    stored = ch_client.query(
+        "SELECT namespace, count() FROM loom.skills WHERE org = {org:String} GROUP BY namespace",
+        parameters={"org": org},
+    )
+    # The save that landed is there, and no refused one.
+    assert dict(stored.result_rows) == {theirs: 1}
+
+
 def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_token) -> None:
     """Fails when `knowledge.get` or `knowledge.search` with `known_as_of` tells any
     caller anything of a mirrored copy, which keeps no history: a caller the copy's

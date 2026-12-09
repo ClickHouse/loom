@@ -134,10 +134,11 @@ reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
 The drawer of a memory the whole namespace shares has **Schema check** under its other
-sections, with the state, the findings, **Run check** and **History** that a document's
-preview shows in the Library. It reads when it is opened, so opening a memory reads no
-check, and one user's or one session's memory and a sensitive memory have no such
-section. See [schema checks](../architecture/schema-checks.md#in-the-dashboard).
+sections, with the state, the findings, **Run check**, **History** and the admin's
+controls that a document's preview shows in the Library. It reads when it is opened, so
+opening a memory reads no check, and one user's or one session's memory and a sensitive
+memory have no such section. See
+[schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
@@ -174,7 +175,12 @@ the check's state in words (passed, drift, could not check and why, never run, a
 to earlier content, target missing), the source's name, when and by whom it was last
 checked, each object that is not as declared and how many are. A writer runs the check
 again with **Run check**, which a role below writer sees unavailable with the role it
-needs; **History** lists the earlier results. See
+needs; **History** lists the earlier results. A namespace admin declares the check there:
+**Attach check** and **Change check** open a dialog that takes a registered source and
+the tables and columns the content depends on, **Keep these objects for the current
+content** attaches the same declaration after the content changed, and **Detach** removes
+the check after a confirmation. A role below admin sees each of them unavailable with the
+role it needs, and the source's name is shown to everyone who reads the item. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 The Library's **Sources** section adds a source to a destination picked in the dialog:
@@ -1036,13 +1042,20 @@ starters without a question field. If an invalid provider or budget configuratio
 draft editable while **Ask** and **Edit** remain blocked; correcting the
 configuration lets the caller continue with that draft.
 
+With auth off, a server that has not read its token revocation list or signing keys from
+ClickHouse recently (`revocation_list_unready` or `signing_keyring_unready`) says "Chat
+can't answer yet", and the state clears once the server reads them. The panel, the
+launcher's tooltip ("token state out of date") and the Assistant row in Health say so in
+place of the configuration wording; otherwise the state behaves as an invalid
+configuration does.
+
 **Why it cannot answer** is said for the person reading it, with a link only for someone who
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
 (`/v1/health/ready`'s `assistant` check, read when the panel opens and every 10 s while its
-configuration fails; a read that takes over 10 s counts as failed, and the chat route's refusal
-then decides), and the chat route's refusals by their `detail.reason`: an org-wide
-or narrowed token (also read from the token's own claims), a token that expires before an
-answer could finish, and model calls switched off for the org (see [the
+configuration fails or its token state is out of date; a read that takes over 10 s counts as
+failed, and the chat route's refusal then decides), and the chat route's refusals by their
+`detail.reason`: an org-wide or narrowed token (also read from the token's own claims), a token
+that expires before an answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
 reads readiness again and asks a refused question again once nothing refuses it, with what
 the chip shows then; when the chip's line would make it longer than the route accepts it
