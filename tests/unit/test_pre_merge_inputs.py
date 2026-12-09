@@ -891,7 +891,14 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
     from server.code.app.index import review_brief_build
 
     inp = rb.BriefInputs(
-        org=ORG, ns=NS, pr_number=1, merge_sha="", title="", changed_paths=[], diff=""
+        org=ORG,
+        ns=NS,
+        pr_number=1,
+        merge_sha="",
+        title="",
+        changed_paths=[],
+        diff="",
+        diff_unread=False,
     )
     impact = {
         "touched_symbols": [

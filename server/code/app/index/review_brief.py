@@ -1278,7 +1278,7 @@ class BriefInputs:
     diff: str
     # the PR changed files but their diff could not be read; an empty diff git returned
     # counts as read
-    diff_unread: bool = False
+    diff_unread: bool
     parent_sha: str = ""
     indexed_commit: str = ""
     path_prefixes: tuple[str, ...] = ()

@@ -377,7 +377,7 @@ async def _rebuild(
         )
     finally:
         _HELD_REBUILDS.pop(held_key)
-    if hold:
+    if hold is not None:
         _HELD_REBUILDS.put(held_key, hold, ttl_s=_hold_ttl_s(hold))
     return served
 
@@ -444,17 +444,15 @@ async def _rebuild_under_hold(
         else:
             hold = (REBUILD_FAILED, notes or [BRIEF_UNSTORED])
         return _stale_served(stale, *hold), hold
+    # only a merged PR's rebuild gets here: an open one that finds nothing notes why
     return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
 
 
 async def _mark_found_nothing(
     repo: CodeRepo, org: str, ns: str, stale: dict[str, Any], sha: str, pr_number: int
 ) -> _Served:
-    """Mark a row whose rebuild found nothing (`FOUND_NOTHING_FOR`), unless another build
-    stored or marked it meanwhile, and serve the stored brief. Only a merged PR's rebuild
-    gets here: an open PR's build that finds nothing notes why, except with no head or no
-    repository entry, and neither reaches a rebuild (no stored row is read without a head,
-    and a namespace with no repository entry has no mirror)."""
+    """Mark a row whose merged rebuild found nothing and noted nothing, unless another
+    build stored or marked it meanwhile; serve the stored brief."""
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
@@ -688,15 +686,14 @@ async def _build_open(
     its merge-base, with the title and author of the items ledger's row (`gh_pr_head`)
     unless the ledger records the PR as merged after the indexed head. A host without the
     mirror builds a posted post-image's brief with no git read and no clone started for it,
-    and the brief names why (`gap`). A miss names the overlay reason (`no_repo_entry`, or
-    `no_merge_base` when no mirror here places the head against its branch), or '' when the
-    build raised (its note is in `degraded`)."""
+    and the brief names why (`gap`). A miss names `no_merge_base` when no mirror here
+    places the head against its branch."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
-        return _Served(None, "missing", po.NO_REPO)
+        return _Served(None, "missing")
     img = po.posted(pr_number)
     git_dir, gap = await history_dir(cfg, clone=img is None)
     if img is not None:

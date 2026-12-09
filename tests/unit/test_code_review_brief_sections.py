@@ -714,6 +714,7 @@ def _inputs() -> rb.BriefInputs:
         title="Fix wrong ILIKE results (#117354)",
         changed_paths=PATHS,
         diff=DIFF,
+        diff_unread=False,
         parent_sha=PARENT,
         indexed_commit=SHA,
         path_prefixes=("src/", "tests/"),
@@ -755,6 +756,21 @@ async def test_a_merge_whose_diff_git_read_empty_does_not_settle_on_whole_files(
     # with the rationale settled too, so only the sections built here decide
     got, why = rb.brief_verdict({**secs, rb.RATIONALE: {"verdict": "none"}})
     assert got == "unsettled" and "paths:diff_empty" in why
+
+
+@pytest.mark.asyncio
+async def test_a_merge_whose_diff_git_could_not_read_sends_impact_its_files() -> None:
+    """A diff git could not read is not an empty one: impact is sent the PR's files, and
+    the paths section names `diff_unread`, not `diff_empty`."""
+    inp = dataclasses.replace(_inputs(), diff="", diff_unread=True)
+    calls = _ImpactCalls()
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["causes"] == ["diff_unread"]
+    impact = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact["files"] == PATHS[: rb.SEED_FILES] and impact["diff"] == ""
 
 
 @pytest.mark.asyncio
@@ -3818,6 +3834,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 title=kw["title"],
                 changed_paths=kw["changed_paths"],
                 diff=DIFF,
+                diff_unread=False,
                 parent_sha=PARENT,
                 indexed_commit=SHA,
                 path_prefixes=kw["path_prefixes"],

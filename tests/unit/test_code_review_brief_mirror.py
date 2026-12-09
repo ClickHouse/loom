@@ -1560,20 +1560,6 @@ async def test_an_open_read_without_a_merge_base_notes_it_and_writes_no_marker(
 
 
 @pytest.mark.asyncio
-async def test_an_open_read_that_posts_a_diff_without_a_repository_entry_says_so(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An open read that posts its diff in a namespace with no repository entry builds
-    nothing and answers `missing` with `overlay_note: no_repo_entry`."""
-    import server.code.domain.index.repos as repos_mod
-
-    monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda o, n: None)
-    out, notes = await _read(open=True, pr_diff=DEMO_DIFF)
-    assert out.source == "missing" and out.overlay_note == "no_repo_entry"
-    assert demo["repo"].inserted == [] and notes == []
-
-
-@pytest.mark.asyncio
 async def test_an_open_build_without_its_items_row_answers_unstored(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1654,6 +1640,7 @@ async def test_ledger_backed_build_carries_no_provenance_and_serialises_as_befor
             title="t",
             changed_paths=[],
             diff=DIFF,
+            diff_unread=False,
             parent_sha=PARENT,
             indexed_commit=SHA,
             path_prefixes=("src/",),

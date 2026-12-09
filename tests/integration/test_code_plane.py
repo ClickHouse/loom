@@ -2177,6 +2177,7 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         title="Reject getMergeTreeSetting under a row policy",
         changed_paths=list(facts.paths),
         diff=diff,
+        diff_unread=False,
         parent_sha=parent,
         indexed_commit=merge,
     )

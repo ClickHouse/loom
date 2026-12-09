@@ -168,9 +168,9 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # Why no open brief exists (the mirror's gap, `head_not_in_mirror`, `no_merge_base`,
-    # `no_repo_entry`; '' if the build failed, see `degraded`), or on a served one '', why
-    # its overlay was off, or how many changed files it did not fully read. The mirror's gap
-    # is `no_git_mirror: ...` or `no_git_history: ...`.
+    # `no_repo_entry` with no posted diff, else ''), or on a served one '', why its overlay
+    # was off, or how many changed files it did not fully read. The mirror's gap is
+    # `no_git_mirror: ...` or `no_git_history: ...`.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"

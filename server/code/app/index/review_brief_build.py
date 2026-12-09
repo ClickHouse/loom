@@ -1485,12 +1485,11 @@ async def build_for_merge(
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
                 parent = ""
-        # an empty diff git returned counts as read
         diff, diff_unread = "", bool(changed_paths)
         if parent and git_dir:
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
-                diff_unread = False
+                diff_unread = False  # an empty diff git returned counts as read
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
                 logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
                 if changed_paths:
