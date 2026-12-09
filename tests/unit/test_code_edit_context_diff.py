@@ -160,7 +160,8 @@ def test_a_copy_names_no_line_of_its_source() -> None:
 
 
 def test_the_diff_reads_its_changed_lines_as_names() -> None:
-    close = edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py", start_line=30, end_line=40)
+    span = {"start_line": 30, "end_line": 40}
+    close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
     out = run_edit_context(EditRepo([GET_IN_X, close]), diff=DIFF)
     assert [(t.name, t.status) for t in out.edit_targets] == [
         ("pkg/a/x.py:1", "not_found"),
@@ -191,7 +192,7 @@ def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
 
     monkeypatch.setattr(symbol, "_edit_context_for_target", counted)
     rows = [
-        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=n, end_line=n)
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
         for n in range(1, 41, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
@@ -212,7 +213,7 @@ def test_a_diffs_runs_are_read_in_one_call_eight_at_a_time(monkeypatch) -> None:
 )
 def test_a_diff_past_eight_runs_is_priced_as_a_diff_batch(runs: int, shape: str) -> None:
     rows = [
-        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=n, end_line=n)
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
         for n in range(1, 2 * runs, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * runs, 2))
@@ -242,7 +243,8 @@ def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
                 Counted.reading -= 1
 
     rows = [
-        edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py", start_line=1, end_line=3) for n in range(20)
+        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
+        for n in range(20)
     ]
     diff = "".join(
         f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)
@@ -308,6 +310,24 @@ def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> Non
     assert out.names_not_read == names[8:] == ["pkg/a/x.py:171"]
 
 
+def test_runs_past_the_listed_bound_in_definitions_read_are_read(monkeypatch) -> None:
+    """Three hundred runs in three definitions, more than the bound plus the names a
+    response lists: one call reads every run and lists none."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    rows = [
+        edit_row(
+            f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=200 * n + 1, end_line=200 * n + 200
+        )
+        for n in range(3)
+    ]
+    lines = list(range(1, 600, 2))
+    out = run_edit_context(EditRepo(rows), diff=_runs(lines))
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in lines]
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert [d.unit_id for d in out.definitions] == ["f0", "f1", "f2"]
+    assert not out.names_not_read and not out.names_not_listed
+
+
 def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> None:
     """Fifteen runs in three definitions, past a bound of eight: one call reads them all."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
@@ -322,13 +342,7 @@ def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> N
 def test_a_files_lines_are_placed_as_each_line_alone_is(seed: int) -> None:
     """One sort of a file's rows places all its lines, nested and tied spans included, as
     a scan of every row for each line does."""
-    from server.code.app.symbol.resolve import (
-        _containing,
-        _near_miss,
-        _nearest,
-        definitions_at_lines,
-        near_line_candidates,
-    )
+    from server.code.app.symbol.resolve import _containing, definitions_at_lines
 
     rng = random.Random(seed)
     rows = []
@@ -339,11 +353,6 @@ def test_a_files_lines_are_placed_as_each_line_alone_is(seed: int) -> None:
     lines = rng.sample(range(1, 400), 50)
     placed = definitions_at_lines(rows, lines)
     assert placed == {line: _containing(rows, line)[:2] for line in lines}
-    outside = [line for line in lines if not placed[line]]
-    candidates = near_line_candidates(rows, outside, limit=3)
-    assert candidates == {
-        line: [_near_miss(row) for row in _nearest(rows, line, limit=3)] for line in outside
-    }
 
 
 def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -> None:
@@ -470,8 +479,8 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
 
 
 def test_runs_past_the_listed_bound_are_counted(monkeypatch) -> None:
-    """The call takes the bound plus DIFF_NAMES_LISTED runs, lists at most
-    DIFF_NAMES_LISTED names and counts the runs past them."""
+    """One name per definition past the bound is listed, at most DIFF_NAMES_LISTED, and
+    the rest are counted."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     count = 8 + DIFF_NAMES_LISTED + 5
     out = run_edit_context(
@@ -504,7 +513,7 @@ def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
 
     monkeypatch.setattr(symbol, "_edit_context_for_target", first_fails)
     rows = [
-        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=n, end_line=n)
+        {**edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py"), "start_line": n, "end_line": n}
         for n in range(1, 41, 2)
     ]
     hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 41, 2))
@@ -621,7 +630,8 @@ def test_a_failed_file_read_cancels_the_queued_files() -> None:
                 running.difference_update(paths)
 
     rows = [
-        edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py", start_line=1, end_line=3) for n in range(20)
+        {**edit_row("f", f"pkg.m{n}::f", f"pkg/m{n}.py"), "start_line": 1, "end_line": 3}
+        for n in range(20)
     ]
     diff = "".join(
         f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -2,1 +2,1 @@\n-a\n+b\n" for n in range(20)

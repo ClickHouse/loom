@@ -287,9 +287,9 @@ merged PR's merge base. The names are answered in one call, as one batch of `nam
 under two bounds: `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live; "the bound" below) and
 the 256 names a response lists.
 
-- Taken: the first runs, up to the bound + 256, stopping before the first run of a file
-  once the runs taken span as many files as the bound. The call reads each such file's
-  definitions once and, under `at_commit`, runs one git diff per file.
+- Taken: every run of the first files the diff names, up to the bound. The call reads
+  each such file's definitions once and, under `at_commit`, runs one git diff per file,
+  whatever the file's run count.
 - Read: every run taken in the first definitions the runs reach, up to the bound,
   wherever those runs fall in the diff, since runs in one definition share its read. A
   run in a nested function, such as a lambda, reads it with the function around it, a
@@ -299,9 +299,9 @@ the 256 names a response lists.
   near its line as `candidates`, as a `names` item is, from the read of its file.
 - Listed: `names_not_read` holds, in the diff's order, one name for each definition past
   the bound (its first changed line, which stands for all of its runs), each run in no
-  definition past the bound, and each run the call did not take, at most 256 names.
-  Send them as `names`, eight per call, with the same `at_commit`. `names_not_listed`
-  counts the runs past them.
+  definition past the bound, and each run of a file past the ones taken, at most 256
+  names. Send them as `names`, eight per call, with the same `at_commit`.
+  `names_not_listed` counts the runs past them.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's

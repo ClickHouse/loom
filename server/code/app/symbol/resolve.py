@@ -5,10 +5,8 @@ the chunk body and file row of a definition.
 
 from __future__ import annotations
 
-import heapq
 import logging
 import re
-from bisect import bisect_left, bisect_right
 from difflib import get_close_matches
 from typing import Any, NamedTuple
 
@@ -143,44 +141,27 @@ def definitions_at_lines(
 _NEAR_LIMIT = 10
 
 
-def near_line_candidates(
-    rows: list[dict[str, Any]], lines: list[int], *, limit: int = _NEAR_LIMIT
-) -> dict[int, list[dict[str, Any]]]:
-    """The candidates `near_misses` gives each of `lines`, lines of one file in no
-    definition, from one sort of its rows by end and one by start: the rows nearest such
-    a line end just before it or start just after it."""
-    if not lines:
-        return {}
-    spans = [_extent(row) for row in rows]
-    # Ties keep the rows' order: the last rows of `by_end` below a line are the earliest.
-    by_end = sorted(range(len(rows)), key=lambda i: (spans[i][1], -i))
-    by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
-    ends = [spans[i][1] for i in by_end]
-    starts = [spans[i][0] for i in by_start]
-    candidates: dict[int, list[dict[str, Any]]] = {}
-    for line in lines:
-        before, after = bisect_left(ends, line), bisect_right(starts, line)
-        near = {*by_end[max(0, before - limit) : before], *by_start[after : after + limit]}
-        nearest = _nearest([rows[i] for i in sorted(near)], line, limit=limit)
-        candidates[line] = [_near_miss(row) for row in nearest]
-    return candidates
+def line_candidates(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
+    """The candidates `near_misses` gives a line of a file in no definition, from the
+    file's `rows`."""
+    return [_near_miss(row) for row in _nearest(rows, line, limit=_NEAR_LIMIT)]
 
 
 class AtLine(NamedTuple):
-    """What a `path:line` finds: the definitions containing the line, innermost first, and,
-    when there are none, the definitions nearest it."""
+    """What a `path:line` finds: the definitions containing the line, innermost first, and
+    every definition of its file, for the candidates of a line in none."""
 
     rows: list[dict[str, Any]]
-    candidates: list[dict[str, Any]]
+    file_rows: list[dict[str, Any]]
 
 
 async def symbols_at_locations(
     repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
 ) -> dict[tuple[str, int], AtLine]:
-    """For each `(path, line)`, the rows `_symbols_at_location` gives it and, for a line
-    in no definition, the candidates `near_misses` gives it. One read per distinct file,
-    at most eight side by side, each keeping the row bound of a read of it alone; one
-    sweep of a file's rows places all its lines, as a diff can place hundreds."""
+    """For each `(path, line)`, the rows `_symbols_at_location` gives it and its file's
+    rows. One read per distinct file, at most eight side by side, each keeping the row
+    bound of a read of it alone; one sweep of a file's rows places all its lines, as a
+    diff can place hundreds."""
     file_lines: dict[str, list[int]] = {}
     for path, line in locations:
         file_lines.setdefault(path, []).append(line)
@@ -191,11 +172,9 @@ async def symbols_at_locations(
 
     at: dict[tuple[str, int], AtLine] = {}
     for path, rows in zip(paths, await gather_edit_reads(paths, read_file), strict=True):
-        lines = file_lines[path]
-        containing = definitions_at_lines(rows, lines)
-        near = near_line_candidates(rows, [line for line in lines if not containing[line]])
-        for line in lines:
-            at[path, line] = AtLine(containing[line], near.get(line, []))
+        containing = definitions_at_lines(rows, file_lines[path])
+        for line in file_lines[path]:
+            at[path, line] = AtLine(containing[line], rows)
     return at
 
 
@@ -335,7 +314,7 @@ def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int) -> list[dict[
         lo, hi = _extent(r)
         return 0 if lo <= line <= hi else min(abs(line - lo), abs(line - hi))
 
-    return heapq.nsmallest(limit, rows, key=dist)
+    return sorted(rows, key=dist)[:limit]
 
 
 def _near_outline_names(
