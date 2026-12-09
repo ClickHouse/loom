@@ -199,12 +199,6 @@ def kind_coverage(kind: Kind, *, retained_from: datetime | None = None) -> KindC
     return KindCoverage(kind=kind, level=level, retained_from=retained_from, reason=reason)
 
 
-def not_read(kind: Kind) -> KindCoverage:
-    """`kind` as an answer that reads none of it names it, whatever level a read of the
-    kind answers at."""
-    return KindCoverage(kind=kind, level="none", reason=_NOT_READ)
-
-
 class Gap(BaseModel):
     """One reason the answer may leave something out."""
 
@@ -299,7 +293,7 @@ def _subject(kind: Kind) -> str:
     return "Shared copies" if kind == "shared" else kind.capitalize()
 
 
-def _further_kind(kind: KindCoverage, gaps: list[Gap], said: Mapping[GapReason, str]) -> str:
+def _further_kind(kind: KindCoverage, gaps: list[Gap]) -> str:
     """The sentence of a kind named after the first: its level, and for shared copies
     what the answer holds of them: complete, from where their history starts, or each
     gap of the kind."""
@@ -307,7 +301,8 @@ def _further_kind(kind: KindCoverage, gaps: list[Gap], said: Mapping[GapReason, 
         return f"{_subject(kind.kind)}: {kind.level.replace('_', ' ')}."
     own = [g for g in gaps if g.kind == kind.kind]
     if own:
-        state = "; ".join(_gap_phrase(g, kind.retained_from, said) for g in own)
+        # The words a read gives for a reason are of its first kind, not of this one.
+        state = "; ".join(_gap_phrase(g, kind.retained_from, {}) for g in own)
     elif kind.retained_from is not None:
         state = f"complete from {_day(kind.retained_from)}"
     else:
@@ -344,8 +339,8 @@ def summary_sentence(
     retained_from = first.retained_from if first is not None else None
     said = gap_phrases or {}
     # Shared copies named after the first kind say their own gaps in their sentence.
-    apart = {k.kind for k in kinds[1:] if k.kind == "shared"}
-    own = [g for g in gaps if g.kind not in apart]
+    shared_apart = any(k.kind == "shared" for k in kinds[1:])
+    own = [g for g in gaps if not (shared_apart and g.kind == "shared")]
     if own:
         state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from, said) for g in own) + "."
     elif retained_from is not None:
@@ -357,7 +352,7 @@ def summary_sentence(
     parts = [f"{lead}{where}: {state}"]
     if searched:
         parts.append("Only this namespace was searched.")
-    parts += [_further_kind(k, gaps, said) for k in kinds[1:] if k.level != "none"]
+    parts += [_further_kind(k, gaps) for k in kinds[1:] if k.level != "none"]
     shown = [t for t in todays if t != "access"]
     if shown:
         verb = "is" if len(shown) == 1 else "are"

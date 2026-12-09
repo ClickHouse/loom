@@ -65,7 +65,6 @@ from server.core.past_time import (
     bound_time,
     build_coverage,
     kind_coverage,
-    not_read,
     resolve_instants,
 )
 from server.identity.app.request_scope import request_scope
@@ -90,6 +89,9 @@ _BASES = ("stated", "anchor", "first_write")
 _SHARED_IDENTITY = ("-", "-")
 # Why a read by key and a list name shared copies at level `none`.
 _NO_SHARED_COPY = "this op reads no shared copy"
+# Why a search names a kind it returns with no time field and not with one at level
+# `none`, whatever a read of the kind itself answers at.
+_NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
 def instants_of(
@@ -616,7 +618,7 @@ def _coverage(
         kinds += [kind_coverage(other) for other in KIND_LEVELS if other != kind]
     elif searched is None:
         kinds.append(KindCoverage(kind="shared", level="none", reason=_NO_SHARED_COPY))
-    kinds += [not_read(other) for other in searched or ()]
+    kinds += _not_searched(searched or ())
     return build_coverage(
         instants,
         namespace=namespace,
@@ -1897,6 +1899,10 @@ async def serve_shared(
     return {key: SharedServed(copy, row, key in refused) for key, (copy, row) in held.items()}
 
 
+def _not_searched(kinds: Sequence[Kind]) -> list[KindCoverage]:
+    return [KindCoverage(kind=kind, level="none", reason=_NOT_SEARCHED) for kind in kinds]
+
+
 def shared_coverage(
     instants: Instants,
     namespace: str,
@@ -1917,7 +1923,7 @@ def shared_coverage(
     return build_coverage(
         instants,
         namespace=namespace,
-        kinds=[shared.kind(), *(not_read(other) for other in searched)],
+        kinds=[shared.kind(), *_not_searched(searched)],
         gaps=gaps,
         todays=["ranking", "vectors", "access"],
         retention_days=None,

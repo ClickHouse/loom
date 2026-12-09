@@ -174,7 +174,7 @@ def test_a_search_names_a_kind_it_leaves_out_at_none() -> None:
     of it."""
     at = Instants("record", record_bound_ns(datetime(2026, 3, 4, 10, tzinfo=UTC)), settled=True)
     left_out = ("documents", "conversations", "tracker")
-    not_read = ("none", "this kind is not read at a past time")
+    not_read = ("none", "this search does not read this kind at a past time")
     shared = reads.shared_coverage(at, "team-a", SharedSet(), searched=left_out, cut=False)
     assert [(k.kind, k.level, k.reason) for k in shared.kinds] == [
         ("shared", "exact", None),

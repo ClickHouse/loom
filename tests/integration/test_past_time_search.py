@@ -47,7 +47,7 @@ PAST_HIT_FIELDS = {
     "withheld",
 }
 OPS = ("memory.search", "memory.ask", "search.query")
-NOT_READ = "this kind is not read at a past time"
+NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
 @pytest.fixture
@@ -625,7 +625,8 @@ async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch
     kinds = {k["kind"]: (k["level"], k["reason"]) for k in out["coverage"]["kinds"]}
     assert kinds.pop("memory") == ("exact", None)
     assert kinds.pop("shared") == ("exact", None)
-    assert kinds == {kind: ("none", NOT_READ) for kind in ("documents", "conversations", "tracker")}
+    left_out = ("documents", "conversations", "tracker")
+    assert kinds == {kind: ("none", NOT_SEARCHED) for kind in left_out}
     for section in ("knowledge", "conversations", "tracker"):
         assert out.get(section, {}).get("results", []) == [], section
 

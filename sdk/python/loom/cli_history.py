@@ -289,7 +289,7 @@ def _add_search(actions: Any) -> None:
     search.add_argument(
         "--shared",
         action="store_true",
-        help="search only the copies the namespace shared then (not with --answer)",
+        help="search only the copies the namespace shared then (not with --answer or --documents)",
     )
     search.add_argument(
         "--documents",

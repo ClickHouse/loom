@@ -391,9 +391,10 @@ to a search:
   them leaves `complete` as it is.
 - `kinds` names `shared` at level `exact`, with `retained_from` where the history of
   the namespace's shared copies starts, and every kind the op returns with no time
-  field and does not read at another time at level `none` with its reason: documents,
-  conversations and tracker records on `search.query`. The sentence says that only
-  this namespace was searched.
+  field and does not read at another time at level `none`, with the reason
+  `this search does not read this kind at a past time`: documents, conversations and
+  tracker records on `search.query`, whatever a read of the kind itself answers at.
+  The sentence says that only this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be

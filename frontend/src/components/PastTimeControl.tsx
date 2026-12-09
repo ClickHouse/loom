@@ -169,10 +169,8 @@ export function PastTimeControl({
   const kinds = stated?.kinds ?? [];
   // A search says what in its answer is today's.
   const todays = coverage?.todays ?? [];
-  // The gap names the kind whose history starts after the time asked: memory or the
-  // shared copies on a page of memory, the one kind read on a page of a skill, a guide
-  // or a document. A counted gap is not a time asked too early: it counts the shared
-  // copies promoted before their history began.
+  // An uncounted gap is a time asked before the history of its kind starts; a counted
+  // one counts the shared copies promoted before theirs began.
   const early = gaps
     .filter((gap) => gap.reason === "before_retained_history" && gap.count == null)
     .map((gap) => gap.kind);
