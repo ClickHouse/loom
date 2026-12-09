@@ -487,6 +487,9 @@ class MemorySearchInput(BaseModel):
     # Internal: the read makes no LLM call whatever its recipe (context.pack's
     # search), as the fast posture does, but keeps the recipe's recall width.
     _llm_free: bool = False
+    # Internal: False serves this search's definitions without their dispute mark.
+    # memory.ask sets it: it marks the definitions of its whole pool in one read.
+    _dispute_mark: bool = True
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -612,6 +615,10 @@ class _MemorySearchHit(BaseModel):
     # The hash of a governed definition's shared copy as the term leg read it, in the
     # form a definition claim's `content_sha256` takes.
     _claim_sha256: str = ""
+    # Set by memory.ask on a definition: the keys of its other claims whose text the ask
+    # keeps from its answering model, as it holds such a row out of its pool
+    # (`probation.row_is_probationary`). The hit's `use_guidance` serves them whole.
+    _ask_withheld_claims: frozenset[str] = frozenset()
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None

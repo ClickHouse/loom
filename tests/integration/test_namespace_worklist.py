@@ -4,7 +4,8 @@ with each kind's whole count, and `kinds` choosing which kinds are listed. The i
 under stewardship whose review needs a person are entries of the `review` kind, in the
 order `stewardship.list` keeps; the names whose definitions disagree are entries of the
 `definition_dispute` kind, and the skill drafts that wait for an admin are entries of
-the `skill_draft` kind, listed to a writer.
+the `skill_draft` kind, listed to a writer; the open problem reports are entries of
+the `report` kind, listed to an admin, the oldest filed first.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -27,6 +28,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
 from server.memory.domain import trust
 from server.memory.domain.stewardship import MAX_ITEMS
 from server.memory.store.rows import version_time
@@ -45,6 +47,9 @@ BASE_AT = datetime(2026, 1, 1, tzinfo=UTC)
 STALE = "stale_verification"
 DISPUTE = "definition_dispute"
 DRAFT = "skill_draft"
+REPORT = "report"
+# What a report written directly holds that no worklist answer may carry.
+REPORT_WORDS = ("The stored text is wrong.", "reporter@example.test")
 # The team each of two definitions of one name says it applies to.
 SALES, SUPPORT = {"applies_to": {"team": "sales"}}, {"applies_to": {"team": "support"}}
 # Two content hashes, as the columns hold one: 64 hex digits.
@@ -168,6 +173,39 @@ class _Tenant:
                 "at",
             ],
         )
+
+    def reports(self, count: int, **columns: Any) -> list[str]:
+        """`count` waiting reports written directly in one insert, each about its own
+        memory key and in the next of the three waiting states. Each is filed a second
+        after the one before and last changed a second before it: the oldest filed is
+        the newest changed. `columns` sets columns by name on every row; one left out
+        takes its default. Returns the ids, the oldest filed first; an id says nothing
+        of the order."""
+        ids = [uuid.uuid4().hex for _ in range(count)]
+        rows = [
+            {
+                "org": self.org,
+                "namespace": self.ns,
+                "report_id": report_id,
+                "version": 1,
+                "kind": "incorrect",
+                "state": OPEN_STATES[n % len(OPEN_STATES)],
+                "target_kind": "memory",
+                "target_key": f"policy/{n:04d}",
+                "problem": REPORT_WORDS[0],
+                "reporter": REPORT_WORDS[1],
+                "created_at": BASE_AT + timedelta(seconds=n),
+                "updated_at": BASE_AT + timedelta(days=1, seconds=count - n),
+                **columns,
+            }
+            for n, report_id in enumerate(ids)
+        ]
+        self.ch.insert(
+            "loom.knowledge_reports",
+            [list(row.values()) for row in rows],
+            column_names=list(rows[0]),
+        )
+        return ids
 
     def row(
         self,
@@ -509,6 +547,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     assert [k["kind"] for k in out["kinds"]] == [
         "conflict",
         DISPUTE,
+        REPORT,
         STALE,
         REVIEW,
         "proposal",
@@ -543,6 +582,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         REVIEW: 0,
         DISPUTE: 0,
         DRAFT: 0,
+        REPORT: 0,
     }
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
@@ -566,7 +606,15 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})
 
     out = tenant.worklist()
-    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0}
+    assert _totals(out) == {
+        "conflict": 1,
+        "proposal": 1,
+        STALE: 0,
+        REVIEW: 0,
+        DISPUTE: 0,
+        DRAFT: 0,
+        REPORT: 0,
+    }
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
         ("proposal", waiting["memory_id"]),
@@ -578,6 +626,7 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
         ("conflict", 0, False),
         (DISPUTE, 0, False),
+        (REPORT, 0, False),
         (STALE, 0, False),
         (REVIEW, 0, False),
         ("proposal", 0, False),
@@ -585,13 +634,14 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     ]
     assert out["items"] == [] and out["served_recorded"] is False
     # An admin lists every kind, and no item is under stewardship, no name is disputed
-    # and no skill has a draft: nothing is an entry or withheld.
+    # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill drafts, which are their writers'.
+    # Every reader lists every kind but the skill drafts, which are their writers', and
+    # the reports, which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {DRAFT: "writer"}
+    } == {DRAFT: "writer", REPORT: "admin"}
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -727,6 +777,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
     assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
         ("conflict", 1),
         (DISPUTE, 0),
+        (REPORT, 0),
         (STALE, 1),
         (REVIEW, 0),
         ("proposal", 1),
@@ -781,7 +832,15 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
     tenant.row("search/resize", "proposed")
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     out = tenant.worklist()
-    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0}
+    assert _totals(out) == {
+        "conflict": 1,
+        "proposal": 1,
+        STALE: 0,
+        REVIEW: 0,
+        DISPUTE: 0,
+        DRAFT: 0,
+        REPORT: 0,
+    }
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
     tenant.read_until_served(
@@ -807,7 +866,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
 def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
-    whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0}
+    whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -829,7 +888,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
 
 
 def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tenant) -> None:
-    seeded, readers, stewarded, drafted = 200, 40, MAX_ITEMS, 200
+    seeded, readers, stewarded, drafted, reported = 200, 40, MAX_ITEMS, 200, 200
     statuses = ("conflicted", "proposed")
     writing = threading.Event()
     # A namespace at the stewardship ceiling: every read derives each item's state.
@@ -838,6 +897,8 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     # skill acts the draft read is held to: every read compares and folds them.
     tenant.definitions(settings.memory_shared_definitions_max + 1)
     tenant.skills(drafted, 20)
+    # The open reports every read counts and lists the oldest of.
+    tenant.reports(reported)
     # Forty members of the namespace, each with a token of its own: no two reads are
     # one caller's.
     members = [tenant.token_for("admin", f"member-{n}") for n in range(readers)]
@@ -880,6 +941,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         STALE: 0,
         REVIEW: stewarded,
         DRAFT: drafted,
+        REPORT: reported,
     }
     assert len(out["items"]) == seeded
     # One read of every kind alone is held to OP_BUDGETS_P99_MS as declared. Forty at once
@@ -976,8 +1038,11 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the one a writer lists.
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(DRAFT, "role")]
+    # A viewer reads every kind but the one an admin lists and the one a writer lists.
+    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+        (REPORT, "role"),
+        (DRAFT, "role"),
+    ]
     # The list's order: by state, so the item with no review comes before the late one.
     first, second = out["entries"]
     assert (first["target_key"], first["state"]) == (never, "never_reviewed")
@@ -1297,7 +1362,9 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    assert (out["items"], out["not_listed"]) == ([], [])
+    # A writer reads every kind but the reports, which an admin lists.
+    assert out["items"] == []
+    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(REPORT, "role")]
     listed = {
         s["name"]: s["open_draft"]
         for s in tenant.call("skill.list", {"kind": "team", "state": "all"}, author)["skills"]
@@ -1359,7 +1426,8 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
         out = tenant.call("namespace.worklist", asked, viewer)
         assert DRAFT not in _kinds(out)
         assert out["not_listed"] == [
-            {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""}
+            {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out["entries"] == [] and name not in str(out)
     # The writer who saved it is listed it.
@@ -1447,7 +1515,8 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        assert out["not_listed"] == []
+        # No read failed: the one kind not listed is the reports, above a writer's role.
+        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(REPORT, "role")]
         assert 1 <= _kinds(out)[DRAFT]["total"] <= skills
         assert {(e["target_key"], e["revision"]) for e in out["entries"]} <= drafted
     # Once the saves are done each skill's last save is its draft.
@@ -1477,3 +1546,212 @@ def test_two_hundred_skills_with_twenty_revisions_answer_inside_the_budget(
         assert {e["revision"] for e in out["entries"]} == {revisions}
         assert len(out["entries"]) == 100 and out["not_listed"] == []
     assert max(took) <= OP_BUDGETS_P99_MS["namespace.worklist"], sorted(took)
+
+
+def _open_reports(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [REPORT], **body}, token)
+    return out
+
+
+def test_open_reports_are_listed_to_an_admin_oldest_first(tenant: _Tenant) -> None:
+    """One report more than the limit, the oldest filed being the newest changed. Fails
+    when the oldest is not listed, when the newest is, when `truncated` is false, when
+    the order follows the last change, or when an entry carries a word of its report."""
+    limit = 3
+    ids = tenant.reports(limit + 1)
+    out = _open_reports(tenant, limit=limit)
+    kind = _kinds(out)[REPORT]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (limit + 1, True, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "knowledge.reports.update",
+        "admin",
+        "admin",
+    )
+    assert (out["items"], out["not_listed"]) == ([], [])
+    assert [e["ref"] for e in out["entries"]] == ids[:limit]
+    for n, entry in enumerate(out["entries"]):
+        waiting_since = entry.pop("waiting_since")
+        assert entry == {
+            "kind": REPORT,
+            "target_kind": "memory",
+            "target_key": f"policy/{n:04d}",
+            "agent": "-",
+            "ref": ids[n],
+            "revision": None,
+            "state": OPEN_STATES[n % len(OPEN_STATES)],
+            "label": "incorrect",
+        }
+        # Since the report was filed, not since it last changed.
+        assert _since(waiting_since) == BASE_AT + timedelta(seconds=n)
+    served = str(out)
+    assert not [word for word in REPORT_WORDS if word in served]
+    # Counted only, no report is listed.
+    counted = tenant.worklist(kinds=[], limit=limit)
+    assert (_totals(counted)[REPORT], counted["entries"]) == (limit + 1, [])
+    whole = _open_reports(tenant, limit=limit + 1)
+    assert [e["ref"] for e in whole["entries"]] == ids
+    assert _kinds(whole)[REPORT]["truncated"] is False
+
+
+def test_a_writer_and_a_viewer_get_the_report_kind_in_not_listed(tenant: _Tenant) -> None:
+    """Fails when a caller below admin gets a total, an entry, a report id or a reported
+    key anywhere in the answer, or when a reporter no longer reads their own report."""
+    writer = tenant.token_for("writer", "sa:reporter")
+    ids = tenant.reports(2)
+    filed = tenant.call(
+        "knowledge.reports.submit", {"kind": "missing", "problem": "No refund policy."}, writer
+    )["report_id"]
+    withheld = {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""}
+    for token in (writer, tenant.token_for("viewer", "sa:reader")):
+        for asked in ({}, {"kinds": [REPORT]}, {"kinds": []}):
+            out = tenant.call("namespace.worklist", asked, token)
+            assert REPORT not in _kinds(out)
+            assert withheld in out["not_listed"]
+            assert out["entries"] == []
+            served = str(out)
+            assert not [held for held in (*ids, filed, "policy/0", "refund") if held in served]
+    # The reporter reads their own report through the report operations.
+    got = tenant.call("knowledge.reports.get", {"report_id": filed}, writer)
+    assert got["found"] is True and got["report"]["report_id"] == filed
+    # An admin is listed all three.
+    out = _open_reports(tenant)
+    assert _kinds(out)[REPORT]["total"] == 3 and out["not_listed"] == []
+    assert {e["ref"] for e in out["entries"]} == {*ids, filed}
+
+
+def test_a_resolved_or_dismissed_report_leaves_the_list(tenant: _Tenant) -> None:
+    """Three reports of missing knowledge filed through the operation. Fails when the
+    one an admin resolved or the one an admin dismissed is still counted or listed, or
+    when the one an admin took is not."""
+    resolved, dismissed, taken = (
+        tenant.call("knowledge.reports.submit", {"kind": "missing", "problem": f"No {what}."})[
+            "report_id"
+        ]
+        for what in ("refund policy", "returns policy", "pricing page")
+    )
+    out = _open_reports(tenant)
+    assert [(e["ref"], e["target_kind"], e["target_key"], e["state"]) for e in out["entries"]] == [
+        (report_id, "report", "", "open") for report_id in (resolved, dismissed, taken)
+    ]
+    assert {e["label"] for e in out["entries"]} == {"missing"}
+    tenant.remember("policy/refunds", "Refunds are paid within 14 days.")
+    for report_id, change in (
+        (
+            resolved,
+            {
+                "action": "resolve",
+                "resolution_kind": "memory",
+                "resolution_key": "policy/refunds",
+                "resolution_agent": "bot",
+            },
+        ),
+        (dismissed, {"action": "dismiss", "reason": "The returns policy is on the wiki."}),
+        (taken, {"action": "take"}),
+    ):
+        tenant.call("knowledge.reports.update", {"report_id": report_id, **change})
+    out = _open_reports(tenant)
+    assert _kinds(out)[REPORT]["total"] == 1
+    assert [(e["ref"], e["state"]) for e in out["entries"]] == [(taken, "taken")]
+    tenant.call(
+        "knowledge.reports.update",
+        {"report_id": taken, "action": "dismiss", "reason": "Not ours to write."},
+    )
+    out = _open_reports(tenant)
+    assert (_kinds(out)[REPORT]["total"], out["entries"], out["not_listed"]) == (0, [], [])
+
+
+def test_a_report_on_a_mirrored_document_names_no_address(tenant: _Tenant) -> None:
+    """Fails when the address of a mirrored copy, or of a document the namespace does
+    not hold, is anywhere in the answer, or when the address of a document the namespace
+    holds is not named."""
+    held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
+    tenant.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
+    document = {"target_kind": "document"}
+    (own,) = tenant.reports(1, **document, target_key=held, target_copy="")
+    (gone,) = tenant.reports(1, **document, target_key=never_held, target_copy="")
+    copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
+    (copied,) = tenant.reports(1, **document, target_key=mirrored, target_copy=copy)
+    # A mirrored copy at the address of a document the namespace holds.
+    (shadow,) = tenant.reports(1, **document, target_key=held, target_copy=copy)
+    out = _open_reports(tenant)
+    assert _kinds(out)[REPORT]["total"] == 4
+    named = {e["ref"]: (e["target_kind"], e["target_key"]) for e in out["entries"]}
+    assert named == {
+        own: ("document", held),
+        gone: ("document", ""),
+        copied: ("document", ""),
+        shadow: ("document", ""),
+    }
+    served = str(out)
+    assert not [held_back for held_back in (never_held, mirrored, copy) if held_back in served]
+
+
+def test_reports_filed_and_resolved_during_the_read_never_fail_it(
+    lone_tenant: _Tenant, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fifty reports filed, each then taken or dismissed, one call after another, while
+    twenty reads run at once. Fails on a call that is not answered 200, on a read where
+    the kind is not listed, or on an entry in a final state or of a report never filed."""
+    filings, readers = 50, 20
+    tenant = lone_tenant
+    # The reads draw from the namespace's `default` bucket and the report writes from
+    # its `knowledge.add` bucket: the operator's override raises both on this namespace,
+    # which no other test holds.
+    platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
+    for op_class in ("default", "knowledge.add"):
+        raised = httpx.post(
+            f"{control_plane_url}/v1/admin/ratelimit.set",
+            json={"namespace": tenant.ns, "op_class": op_class, "capacity": 2000, "rate": 200},
+            headers={"Authorization": f"Bearer {platform}"},
+            timeout=30.0,
+        )
+        assert raised.status_code == 200, raised.text
+    overrides_adopted_sync()
+    dismissed = threading.Event()
+
+    def write() -> tuple[list[int], dict[str, str]]:
+        """Each call's status, and each filed report's last state."""
+        statuses, states = [], {}
+        for n in range(filings):
+            body = {"kind": "missing", "problem": f"No page on topic {n}."}
+            filed = tenant.post("knowledge.reports.submit", body)
+            statuses.append(filed.status_code)
+            if filed.status_code != 200:
+                continue
+            report_id = filed.json()["report_id"]
+            change = (
+                {"action": "dismiss", "reason": "Out of scope."} if n % 2 else {"action": "take"}
+            )
+            changed = tenant.post("knowledge.reports.update", {"report_id": report_id, **change})
+            statuses.append(changed.status_code)
+            states[report_id] = "dismissed" if n % 2 else "taken"
+            if n % 2:
+                dismissed.set()
+        return statuses, states
+
+    def read() -> httpx.Response:
+        return tenant.post("namespace.worklist", {"kinds": [REPORT], "limit": 100})
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        writer = pool.submit(write)
+        # The reads start once a report is dismissed, all at once, while the rest land:
+        # each read finds a report in a final state in the table.
+        assert dismissed.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        statuses, states = writer.result()
+    assert statuses == [200] * (2 * filings)
+    assert [r.status_code for r in answers] == [200] * readers
+    for r in answers:
+        out = r.json()
+        assert out["not_listed"] == []
+        assert 0 <= _kinds(out)[REPORT]["total"] <= filings
+        assert not [e for e in out["entries"] if e["state"] in FINAL_STATES], out["entries"]
+        assert {e["state"] for e in out["entries"]} <= set(OPEN_STATES)
+    # Once the writes are done the taken reports are the ones that wait.
+    out = _open_reports(tenant, limit=100)
+    taken = {report_id for report_id, state in states.items() if state == "taken"}
+    assert {e["ref"] for e in out["entries"]} == taken
+    assert (_kinds(out)[REPORT]["total"], {e["state"] for e in out["entries"]}) == (
+        filings // 2,
+        {"taken"},
+    )

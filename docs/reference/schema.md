@@ -62,7 +62,8 @@ and projections, then the clauses the table below extracts:
   `idempotency`, …). Operators can add retention and
   tiering for the managed tables (`LOOM_RETENTION_<TABLE>_DAYS`,
   `LOOM_TIERING_<TABLE>_WARM_DAYS` for `audit_log`, `agent_events`, `memory`,
-  `memory_embeddings`, `conversations`, `chunks`, `documents`) and per namespace (`retention_days`,
+  `memory_embeddings`, `conversations`, `chunks`, `documents`; the memory window also
+  expires `memory_versions`) and per namespace (`retention_days`,
   `warm_days` on the namespace row); the leader applies those at boot as one
   `ALTER TABLE … MODIFY TTL` per managed table (`server/storage/retention_overrides.py`),
   and the `retention_reconcile` worker re-applies them on a timer, so a

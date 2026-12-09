@@ -428,6 +428,9 @@ with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-
 `retention_days` or `warm_days` overrides become a `multiIf` in the same TTL expression
 (`server/storage/retention_overrides.py`). Audit deletion uses only its dedicated
 `LOOM_RETENTION_AUDIT_LOG_DAYS`; namespace `warm_days` can still tier audit rows.
+The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
+tier, so a key's version history leaves with the key
+([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
 The worker leader applies them at boot and
 `retention_reconcile` keeps them in step, skipping unchanged tables because each
 `MODIFY TTL` is a mutation. When the last window on a table is cleared, the same pass

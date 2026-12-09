@@ -807,7 +807,7 @@ the table it stored.
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Disputed definitions, Stale verifications, Reviews, Proposals, Skill drafts) with why its
+Disputed definitions, Reports, Stale verifications, Reviews, Proposals, Skill drafts) with why its
 rows wait and its count, or "N of M
 listed" when more wait than the card lists; a count the server could only bound reads "at
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
@@ -824,6 +824,10 @@ Reviews is a memory or a document under stewardship whose review needs a person,
 opens the Review queue's Stewardship tab at that item. A row under Disputed definitions
 is a name whose definitions disagree: it shows the dispute's names and its state ("Needs
 review"), and opens the Review queue's Definitions tab filtered to the name. A row under
+Reports is an open problem report: it shows the report's kind ("Missing", "Incorrect" or
+"Outdated"), the key of what it is about when the answer names one, and its state in the
+Reports tab's words ("Open", "Taken", "Needs evidence"), and opens the Review queue's
+Reports tab at that report. It shows no word of the report. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision, where an admin publishes it or sends it back.
 A kind the caller's role may not

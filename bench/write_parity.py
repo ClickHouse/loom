@@ -51,6 +51,8 @@ round's database is created from the template.
   client-side ratio alone, and an op that is `over` there reads `inconclusive`.
 - `--schema-pair` adds one pair of A on A's schema against A on B's schema, for a
   branch that adds a migration.
+- `--server-env NAME=VALUE` starts the server of every round, of both builds, with
+  that setting, for a branch whose difference shows only under a setting.
 
 The output is one JSON file: for each authority every round's p50, p95 and p99, the
 pair ratios, their medians, the noise spreads and each verdict (`pass`, `fail`,
@@ -64,7 +66,8 @@ its exact name; without docker it exits 2 before any round.
     PYTHONPATH=$PWD .venv/bin/python bench/write_parity.py --out bench/out/write_parity.json \\
         [--base REV] [--authority clickhouse|postgres] [--schema-pair] \\
         [--noise-only] [--noise-pairs 3] \\
-        [--keys 250000] [--versions-per-key 10] [--calls-divisor 1]
+        [--keys 250000] [--versions-per-key 10] [--calls-divisor 1] \\
+        [--server-env LOOM_<SETTING>=VALUE ...]
 
 `tests/integration/test_write_statement_shapes.py` formats its snapshot lines with
 `shape_counts` and `shape_lines` below.
@@ -614,6 +617,7 @@ class Rig:
         self.work, self.trees, self.snapshots = work, trees, snapshots
         self.postgres = postgres
         self.steps = plan(args.keys, args.calls_divisor)
+        self.server_env = tuple(args.server_env)
         self.ids: dict[str, str] | None = None
         self.versions: dict[str, int] = {}
         self.rounds = 0
@@ -626,6 +630,7 @@ class Rig:
         server = store.BuildServer(
             f"{build.lower()}{self.rounds}", self.trees[build], ch.port, self.work / "logs"
         )
+        server.server_env = self.server_env
         try:
             ch.start()
             if self.postgres is not None:
@@ -708,6 +713,15 @@ def measured(authority: str, work: Path, trees: dict[str, Path], args: Any) -> d
             shutil.rmtree(snapshot, ignore_errors=True)
 
 
+def server_setting(text: str) -> tuple[str, str]:
+    """`NAME=VALUE` of `--server-env` as a pair. Only a `LOOM_` name is taken: the
+    servers start with no other variable of the run's environment changed."""
+    name, eq, value = text.partition("=")
+    if not eq or not name.startswith("LOOM_") or name == "LOOM_":
+        raise argparse.ArgumentTypeError(f"expected LOOM_<SETTING>=VALUE, got {text!r}")
+    return name, value
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out", required=True, help="the JSON file of the run")
@@ -721,6 +735,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keys", type=int, default=store.KEYS)
     p.add_argument("--versions-per-key", type=int, default=store.VERSIONS)
     p.add_argument("--calls-divisor", type=int, default=1, help="divide every call count by this")
+    p.add_argument(
+        "--server-env",
+        action="append",
+        default=[],
+        type=server_setting,
+        metavar="NAME=VALUE",
+        help="a LOOM_ setting both builds' servers start with in every round; repeatable",
+    )
     args = p.parse_args(argv)
     if not store.docker_reachable():
         print("write-parity cannot run: docker is not reachable")
@@ -749,7 +771,11 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         report["failed"] = failed
     report["exit_code"] = max([int(bool(failed)), *(int(r["exit_code"]) for r in reports.values())])
-    report.update(versions_per_key=args.versions_per_key, calls_divisor=args.calls_divisor)
+    report.update(
+        versions_per_key=args.versions_per_key,
+        calls_divisor=args.calls_divisor,
+        server_env=dict(args.server_env),
+    )
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     for authority, seen in reports.items():

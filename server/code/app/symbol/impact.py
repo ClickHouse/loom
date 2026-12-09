@@ -25,10 +25,10 @@ from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
+    _coverage_and_marks,
     _declined_safe,
     _env_fields,
     _graph_paths,
-    _scip_coverage,
     _unindexed_paths,
 )
 from server.code.app.symbol.diff import (
@@ -606,7 +606,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         (
             (impacted, capped),
             (unresolved_n, ambiguous_n),
-            scip_paths,
+            (scip_paths, marked),
             unindexed,
             dispatch_missing,
             (linked_rows, links),
@@ -622,7 +622,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
                 overlay=overlay,
             ),
             _declined_safe(repo, org, ns, seeds),
-            _scip_coverage(repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds),
+            _coverage_and_marks(repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds),
             _unindexed_paths(repo, org, ns, bare_paths),
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
@@ -647,14 +647,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
 
     if diff_shaped:
-        # "You changed these files; these often change WITH them and are absent from this
-        # change." Same precision floor as the PR pack (support >= 4 of the PRs considered,
-        # confidence >= 15%, at most 5): a looser floor (2-of-50, up to 15 leads) measured
-        # 25% precision and a PR reviewer agent chased every lead (+63% cost, findings
-        # unchanged); this floor measures ~36%.
-        from server.code.app.index.packs import render_co_change_gaps
-
-        co_change_missing = render_co_change_gaps(co_changed, list(seed_paths))
+        co_change_missing = _co_change_gaps(co_changed, seed_paths)
 
     impacted_sorted, paged = _page_by_hop(
         impacted, per_hop_limit=input.per_hop_limit, offset=input.offset
@@ -668,6 +661,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
+        scip_stale=bool(marked),
         truncated=truncated,
     )
     if unplaced:
@@ -762,6 +756,22 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
     out._paths = list(seed_paths)
     return out
+
+
+def _co_change_gaps(
+    co_changed: list[dict[str, Any]], seed_paths: list[str]
+) -> list[dict[str, Any]]:
+    """The files that often change WITH the files a change touches and leaves out.
+
+    "You changed these files; these often change WITH them and are absent from this
+    change." Same precision floor as the PR pack (support >= 4 of the PRs considered,
+    confidence >= 15%, at most 5): a looser floor (2-of-50, up to 15 leads) measured
+    25% precision and a PR reviewer agent chased every lead (+63% cost, findings
+    unchanged); this floor measures ~36%.
+    """
+    from server.code.app.index.packs import render_co_change_gaps
+
+    return render_co_change_gaps(co_changed, list(seed_paths))
 
 
 async def _symbol_seeds(
