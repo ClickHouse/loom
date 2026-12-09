@@ -744,6 +744,29 @@ async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_ref_read_of_the_window_end_is_noted(wired) -> None:
+    """The end's tag read alone fails: the start is a sha, so no release cut is read."""
+    _repo, git, _ = wired
+    git.fail["for-each-ref"] = _BAD
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha="a" * 40,
+                to_version="26.3.1.1",
+            )
+        )
+        assert degradations.current() == [_WINDOW_UNREAD]
+    assert out.causes == ["window_unresolved"]
+    assert [c[0] for c in git.calls].count("for-each-ref") == 1
+
+
+@pytest.mark.asyncio
 async def test_a_failed_function_or_comment_read_leaves_its_half_empty_and_named() -> None:
     class _Down(_Repo):
         async def functions_for_paths(self, org, ns, paths, *, limit=400, **_kw):
