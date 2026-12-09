@@ -263,6 +263,7 @@ _CORE = {
     "namespace.summary",
     "namespace.tune",
     "namespace.worklist",
+    "namespace.findings_history",
     "memory.record.query",
     "blacklist.list",
     "blacklist.remove",
@@ -352,6 +353,8 @@ class _Seed:
         self.planned_correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
+        # A memory under stewardship that was never reviewed: its key holds a nonce.
+        self.review_key = ""
         self.policy_id = ""
         # A session brief canary.
         self.brief_key = ""
@@ -769,6 +772,27 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
         },
     )
     assert r.status_code == 200, r.text
+    # The worklist names an item whose review needs a person by its key: a second
+    # memory, whose key holds a nonce, is put under stewardship and never reviewed.
+    n_rv = _canary()
+    s.nonces.append(n_rv)
+    s.review_key = f"review_{n_rv}"
+    for op, fields in (
+        ("memory.set", {"memory_key": s.review_key, "value": "The quarterly checklist."}),
+        (
+            "stewardship.assign",
+            {
+                "target_kind": "memory",
+                "target_key": s.review_key,
+                "steward": f"{n_st}@canary.invalid",
+                "review_every_days": 90,
+            },
+        ),
+    ):
+        r = _post(
+            control_plane_url, tok_a, op, {"org": org, "namespace": s.ns_a, "agent": "a", **fields}
+        )
+        assert r.status_code == 200, r.text
     # Erasure plane: a namespace erasure of the empty throwaway namespace C
     # whose requester is a nonce. erasure.request needs an admin GRANT on the
     # target (not the flat role), so alice grants herself first.
@@ -3101,6 +3125,23 @@ def test_positive_control_tenant_a_reads_its_canary_suite(control_plane_url, see
     assert r.status_code == 200 and seed.leaked(r.text), f"{r.status_code} {r.text[:300]}"
 
 
+def test_positive_control_tenant_a_finds_its_review_in_the_worklist(
+    control_plane_url, seed, tokens
+) -> None:
+    """The review canary is real: tenant A reads the key of its never-reviewed item
+    among the worklist's entries, with the body the walk sends as B."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
+    body = _synth_payload(worklist.input_model, seed=seed, namespace=seed.ns_a)
+    assert body is not None
+    r = _post(control_plane_url, tokens["a_writer"], "namespace.worklist", body)
+    assert r.status_code == 200, f"{r.status_code} {r.text[:300]}"
+    waiting = {(e["kind"], e["target_key"], e["state"]) for e in r.json()["entries"]}
+    assert ("review", seed.review_key, "never_reviewed") in waiting, r.text[:600]
+    assert seed.leaked(r.text)
+
+
 def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(
     control_plane_url, seed, tokens
 ) -> None:
@@ -5223,3 +5264,396 @@ def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespa
     ]
     assert f"'{own_suite}' (revision 1):" in detail["message"]
     assert "failed" not in refused.text and other_suite not in refused.text
+
+
+# ------------------------------------------------------------ a search at another time
+
+_PAST_SEARCH_OPS = ("memory.search", "memory.ask", "search.query")
+
+
+def _past_search_body(op: str, org: str, namespace: str, query: str) -> dict[str, Any]:
+    """A search of `namespace` by `op` for `query`, by every agent."""
+    body: dict[str, Any] = {"org": org, "namespace": namespace, "query": query}
+    if op == "memory.ask":
+        body["allow_synthesis"] = False  # the hits alone: no model writes over them
+    return body
+
+
+def _past_hits(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return list((body.get("memory") or body).get("results") or [])
+
+
+def _searches_as_today(
+    searched: typing.Callable[[dict[str, str]], httpx.Response],
+    asked: str,
+    leaked: typing.Callable[[str], bool],
+    readable: frozenset[str] = frozenset(),
+) -> None:
+    """`searched(time fields)` answers a caller at another time as it answers that
+    caller with no time field: the same status and refusal. A caller who is answered
+    gets no hit, text or count beyond `readable`, the keys its own search of today may
+    return, and no gap that counts a key it may not read."""
+    today = searched({})
+    for field in ("known_as_of", "as_of"):
+        then = searched({field: asked})
+        assert then.status_code == today.status_code, (field, then.text, today.text)
+        assert not leaked(then.text), (field, then.text)
+        if then.status_code != 200:
+            assert then.json()["detail"]["code"] == today.json()["detail"]["code"], (
+                field,
+                then.text,
+                today.text,
+            )
+            continue
+        was = then.json()
+        assert {h["memory_key"] for h in _past_hits(was)} <= readable, (field, then.text)
+        section = was.get("memory") or was
+        assert section.get("candidates_total", 0) <= len(readable), (field, then.text)
+        assert not [g for g in was["coverage"]["gaps"] if g.get("count")], (field, then.text)
+
+
+@pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
+def test_past_time_search_other_namespace(control_plane_url, ch_client, op: str) -> None:
+    """A writer of a namespace finds its canary at another time; a caller of another
+    namespace of the org, or of another org, is answered as its search with no time
+    field is, and finds none of it."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-past-search"), "past"
+    nonce = _canary()
+    row = _past_row(org, ns, "note", f"{nonce} renewal date", "-", "-")
+    asked = _held_then(control_plane_url, ch_client, row)
+
+    def token(of_org: str, namespaces: list[str], role: str) -> str:
+        return mint_token(
+            subject=f"sa:past-{uuid.uuid4().hex[:6]}",
+            org=of_org,
+            namespaces=namespaces,
+            roles=[role],
+            ttl_seconds=900,
+            is_service_account=True,
+        )
+
+    body = _past_search_body(op, org, ns, f"{nonce} renewal date")
+    for field in ("known_as_of", "as_of"):
+        own = _post(control_plane_url, token(org, [ns], "writer"), op, {**body, field: asked})
+        assert own.status_code == 200, own.text
+        assert nonce in own.text, f"the writer cannot find its own canary with {field}"
+        assert [h["memory_key"] for h in _past_hits(own.json())] == ["note"], own.text
+    callers = (
+        token(org, ["elsewhere"], "writer"),
+        token(org, ["elsewhere"], "viewer"),
+        token(org, ["elsewhere"], "admin"),
+        token(unique_org("leak-past-other"), ["*"], "admin"),
+    )
+    for theirs in callers:
+        _searches_as_today(
+            lambda time, theirs=theirs: _post(control_plane_url, theirs, op, {**body, **time}),
+            asked,
+            lambda text: nonce in text.replace(body["query"], ""),
+        )
+
+
+@pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
+@pytest.mark.parametrize("scope", ["own_user", "own_session"])
+def test_past_time_search_other_user_and_session(
+    control_plane_url, ch_client, scope: str, op: str
+) -> None:
+    """A token narrowed to one user's rows, or to one session's, finds nothing of
+    another's at another time, whether it names its own identity or every one."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-past-search"), "past"
+    nonce = _canary()
+    row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
+    asked = _held_then(control_plane_url, ch_client, row)
+    query = f"{nonce} private note"
+
+    def searched(user: str, named: tuple[str, str], **extra: Any) -> httpx.Response:
+        """A search by a token of `user` that names the user and session `named`."""
+        token = mint_token(
+            subject=f"sa:past-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            read_scope=scope,
+            read_user_id=user,
+        )
+        body = _past_search_body(op, org, ns, query) | extra
+        if op != "search.query":
+            body |= {"user_id": named[0], "session_id": named[1]}
+        return _post(control_plane_url, token, op, body)
+
+    if op != "search.query":
+        own = searched("u-1", ("u-1", "s-1"), known_as_of=asked)
+        assert own.status_code == 200 and "note" in str(_past_hits(own.json())), own.text
+    other = ("u-2", "s-1") if scope == "own_user" else ("u-1", "s-2")
+    for named in (other, ("*", "*"), ("u-1", "s-1")):
+        if scope == "own_session" and named == ("u-1", "s-1"):
+            continue  # the session a request names is the one the token reads
+        _searches_as_today(
+            lambda time, named=named: searched(other[0], named, **time),
+            asked,
+            lambda text: nonce in text.replace(query, ""),
+        )
+
+
+@pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
+def test_past_time_search_revoked_grant(control_plane_url, shared, ch_client, op: str) -> None:
+    """A user whose grant on a collection was revoked finds nothing of it at another
+    time: the answer is the one the user's search with no time field gets."""
+
+    def searched(user: str, query: str, time: dict[str, str]) -> httpx.Response:
+        body = _past_search_body(op, shared.org, shared.parent, query) | time
+        return _post_as(control_plane_url, shared.org, user, op, body)
+
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, "direct")
+    query = f"{nonce} renewal date"
+    granted = searched("direct", query, {"known_as_of": asked})
+    assert granted.status_code == 200 and _past_hits(granted.json()), granted.text
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
+    query = f"{nonce} renewal date"
+    _searches_as_today(
+        lambda time: searched("revoked", query, time),
+        asked,
+        lambda text: nonce in text.replace(query, ""),
+    )
+
+
+@pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
+def test_past_time_search_revoked_token(
+    control_plane_url, shared, ch_client, mint_test_token, op: str
+) -> None:
+    """A token revoked after it found a key at another time finds nothing with the same
+    request: the answer is the one its search with no time field gets."""
+    from tests import end_user_issuer
+
+    user = f"past{uuid.uuid4().hex[:8]}"
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, user)
+    query = f"{nonce} renewal date"
+    grant = {"namespace": shared.parent, "subject": f"user:{user}", "role": "viewer"}
+    shared.ok("owner", "grants.create", grant)
+    token = end_user_issuer.mint(shared.org, user)
+
+    def searched(time: dict[str, str], on: httpx.Client | None = None) -> httpx.Response:
+        body = _past_search_body(op, shared.org, shared.parent, query) | time
+        if on is None:
+            return _post(control_plane_url, token, op, body)
+        return on.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    held = searched({"known_as_of": asked})
+    assert held.status_code == 200 and _past_hits(held.json()), held.text
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    subject = f"{shared.org}/user:{user}"
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the searches reach the
+    # process that wrote it.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "past-time search leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        wait_until(
+            lambda: searched({"known_as_of": asked}, connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _searches_as_today(
+            lambda time: searched(time, connection),
+            asked,
+            lambda text: nonce in text.replace(query, ""),
+        )
+
+
+def test_a_narrowed_token_refused_by_a_suite_on_a_promotion_reads_no_state(
+    control_plane_url: str,
+) -> None:
+    """A promotion a required suite would refuse tells a token narrowed to one user
+    nothing of the suite: `memory.promote` refuses such a token before it reads the
+    suites. Fails when a narrowed administrator's promotion is answered with the suite,
+    the state of its checks, a count or the content hash."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("leak-suite-promote")
+    ns, suite = "held", f"own-{uuid.uuid4().hex[:10]}"
+    source, target = "notes/refunds", "policy/refunds"
+    text = f"Refunds are paid within 14 days {_canary()}."
+
+    def token(role: str, **claims: Any) -> str:
+        return mint_token(
+            subject=f"sa:suite-promote-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=[role],
+            ttl_seconds=900,
+            is_service_account=True,
+            **claims,
+        )
+
+    scope = {"org": org, "namespace": ns}
+    published = _post(
+        control_plane_url,
+        token("admin"),
+        "knowledge.suites.publish",
+        {
+            **scope,
+            "suite": suite,
+            "expected_revision": 0,
+            "memory_keys": [],
+            "memory_key_prefixes": ["policy/"],
+            "cases": [
+                {
+                    "case_id": "refund-window",
+                    "kind": "expect",
+                    "prompt": "How long does a refund take?",
+                    "expectation": "At most 14 days.",
+                }
+            ],
+            "required": True,
+        },
+    )
+    assert published.status_code == 200, published.text
+    row = {**scope, "agent": "a", "user_id": "u-1", "memory_key": source}
+    wrote = _post(control_plane_url, token("writer"), "memory.set", {**row, "value": text})
+    assert wrote.status_code == 200, wrote.text
+    promotion = {**row, "target_key": target}
+
+    def _held(asked_with: str) -> dict[str, Any]:
+        refused = _post(control_plane_url, asked_with, "memory.promote", promotion)
+        assert refused.status_code == 409, refused.text
+        detail: dict[str, Any] = refused.json()["detail"]
+        assert detail["code"] == "CHECKS_REQUIRED" and detail["held_total"] == 1, detail
+        return detail
+
+    sha = _held(token("admin"))["held"][0]["content_sha256"]
+    # One case failed for this text: the state and the count a narrowed token must not read.
+    recorded = _post(
+        control_plane_url,
+        token("admin"),
+        "knowledge.suites.submit_results",
+        {
+            **scope,
+            "suite": suite,
+            "revision": 1,
+            "memory_key": target,
+            "content_sha256": sha,
+            "outcomes": [{"case_id": "refund-window", "candidate": "fail"}],
+            "config": {"model": "scripted"},
+        },
+    )
+    assert recorded.status_code == 200, recorded.text
+
+    # Positive control: an administrator of the whole namespace reads both.
+    whole = _held(token("admin"))
+    seen = whole["held"][0]
+    assert (seen["memory_key"], seen["state"], seen["failed"]) == (target, "failed", 1), seen
+    assert "failed" in whole["message"]
+
+    narrowed = token("admin", read_scope="own_user", read_user_id="u-1")
+    refused = _post(control_plane_url, narrowed, "memory.promote", promotion)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text
+    for told in (suite, "failed", sha, "CHECKS_REQUIRED"):
+        assert told not in refused.text
+
+
+def test_findings_history_of_namespace_a_is_refused_to_other_principals(
+    control_plane_url, seed, tokens, ch_client
+) -> None:
+    """One stored day of namespace A's finding counts. Tenant A's admin reads it; a
+    writer, a viewer and an admin of namespace B and a token of another organization
+    are answered no day of it."""
+    from server.memory.domain.finding_counts import Counts
+    from server.memory.store import finding_counts as counts_store
+
+    at = datetime.now(UTC)
+    key = "audit.hash_keys"
+    row = counts_store.row(
+        seed.org,
+        seed.ns_a,
+        int(at.timestamp()),
+        at,
+        Counts({key: 41}, {key: "warning"}, {key: 1}, [key], []),
+    )
+    columns = list(counts_store.COLUMNS)
+    ch_client.insert(
+        "loom.namespace_finding_counts", [[row[c] for c in columns]], column_names=columns
+    )
+    body = {"org": seed.org, "namespace": seed.ns_a, "days": 7}
+    own = _post(control_plane_url, tokens["a_writer"], "namespace.findings_history", body)
+    assert own.status_code == 200, own.text
+    (day,) = own.json()["days"]
+    assert day["counts"] == {key: 41}
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        r = _post(control_plane_url, tokens[who], "namespace.findings_history", body)
+        assert r.status_code in _OK_STATUSES, (who, r.status_code, r.text)
+        assert not r.json().get("days"), (who, r.text)
+        assert not r.json().get("codes"), (who, r.text)
+
+
+def test_an_indexed_namespace_answers_no_other_principal(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a namespace searched through its document vector index tells another
+    principal anything: its reader finds the canary through the index; a caller with no
+    role on it gets the answer a namespace that does not exist gives; and a caller of
+    another org that holds a namespace of the same name gets none of its rows and no
+    word of its index."""
+    import asyncio
+
+    from tests.integration import _vector_index
+
+    org, other_org = unique_org("leak-idx"), unique_org("leak-idx-other")
+    ns = f"indexed-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} {nonce} {nonce} ledger of the north vault"
+    at = {"org": org, "namespace": ns}
+    search = {"query": text, "search_mode": "semantic", "namespace_scope": "this", "top_k": 5}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    asyncio.run(_vector_index.set_method(org, ns))
+    put = _post(
+        control_plane_url, owner, "knowledge.add", {**at, "source_uri": "doc://v", "content": text}
+    )
+    assert put.status_code == 200, put.text[:300]
+    asyncio.run(_vector_index.build_until_ready(org, ns, model=put.json()["embedding_model"]))
+
+    # Positive control: the namespace's own reader finds the canary through the index.
+    found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
+    assert found.status_code == 200, found.text[:300]
+    assert found.json()["vector_methods"] == ["hnsw"], found.text[:300]
+    assert [hit["content"] for hit in found.json()["results"]] == [text]
+
+    # No role on the namespace: the answer of a namespace that does not exist.
+    outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["writer"], subject="bob")
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for body in ({**at, **search}, {**at, **search, "brute_force": True}):
+        refused = _post(control_plane_url, outsider, "knowledge.search", body)
+        absent = _post(control_plane_url, outsider, "knowledge.search", {**body, **missing})
+        assert refused.status_code == absent.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
+        assert "hnsw" not in refused.text and "vector_index" not in refused.text
+        assert nonce not in refused.text.replace(text, "")
+
+    # Another org with a namespace of the same name: its own rows, by its own method.
+    there = {"org": other_org, "namespace": ns}
+    stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["writer"], subject="mallory")
+    own = "minutes of the allotment society"
+    put = _post(
+        control_plane_url,
+        stranger,
+        "knowledge.add",
+        {**there, "source_uri": "doc://v", "content": own},
+    )
+    assert put.status_code == 200, put.text[:300]
+    theirs = _post(control_plane_url, stranger, "knowledge.search", {**there, **search})
+    assert theirs.status_code == 200, theirs.text[:300]
+    assert [hit["content"] for hit in theirs.json()["results"]] == [own]
+    assert theirs.json()["vector_methods"] == ["brute_force"]
+    assert theirs.json()["vector_index_skipped"] == []
+    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
+    assert crossed.status_code == 403, crossed.text[:300]
+    assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text

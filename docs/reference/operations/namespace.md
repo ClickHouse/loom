@@ -91,6 +91,29 @@ Tombstone a namespace and stop accepting writes against it; the document sources
 | `updated_at` | `datetime` | When the soft-delete was written, or the time of the call when nothing changed. |
 | `sources_retired` | `list[str]` | The document sources this delete retired, also when `deleted` is false. |
 
+## `namespace.findings_history`
+
+Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the…
+
+`POST /v1/namespace.findings_history` · MCP `loom_namespace_findings_history` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The organization that holds the namespace. |
+| `namespace` | `str` | required | The namespace whose stored finding counts are read. |
+| `days` | `int` | `30` | How many UTC days, ending today, to answer; 1 to 90, default 30. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The organization that holds the namespace. |
+| `namespace` | `str` | The namespace the counts are of. |
+| `window_days` | `int` | The `days` the call asked for. |
+| `scheduled` | `bool` | Whether a count is stored from now on: the curator worker runs and the namespace's curator mode is not `off`. |
+| `cadence_seconds` | `int` | The seconds between two scheduled passes of a namespace. |
+| `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
+| `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
+| `not_shown` | `list[str]` | The stored keys of worklist kinds the caller's role may not list: named, and in no other list or map of the answer. |
+
 ## `namespace.get`
 
 Fetch one namespace's metadata + settings (owner, visibility, feature flags, retention).
@@ -510,6 +533,8 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `truncated` | `bool` | More keys differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
 | `applied_at` | `datetime \| None` | When the rollback was written; None on a dry run or when no key differed. |
+| `held` | `list[ChecksHeld]` | Up to 50 reinstated keys a required regression suite holds, in plan order, each as the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`. |
+| `held_total` | `int` | How many reinstated keys are held, listed or not. |
 
 ## `namespace.search_categories`
 

@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { Identity, RequestOpts, SearchScope } from "../api";
+import type { Coverage, Identity, RequestOpts, SearchScope } from "../api";
 
 // ===== memory.search =====
 
@@ -37,6 +37,18 @@ export interface SearchHit {
   /** Signed ranking terms (key_match, date_proximity_boost, entity, ...)
    *  beside the base `rank_score`; same gating as `explanation`. */
   score_components?: Record<string, number>;
+  // Only a hit of a search at another time carries the fields below.
+  /** What matched the hit: its stored vector (a text unchanged since) or its words. */
+  matched_on?: "vector" | "words" | null;
+  /** When the version served was recorded, and who wrote it. */
+  recorded_at?: string | null;
+  actor?: string | null;
+  /** `current` while the key still holds that text, else `changed`. */
+  since?: "current" | "changed" | null;
+  /** When the next version replaced the one served. */
+  superseded_at?: string | null;
+  /** `refused` on a hit whose text a later deletion withholds: `content_excerpt` is "". */
+  withheld?: "refused" | null;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
@@ -65,9 +77,17 @@ export async function searchMemory(
     // ["memory"]: it renders memory cards and never a session digest, and the
     // session-summary legs cost about a third of a keystroke's read.
     legs?: ("memory" | "sessions")[];
+    // A search at another time: what was recorded by `known_as_of` (an instant), what
+    // held on `as_of` (a date), and with `stated_dates_only` only versions whose writer
+    // stated a date. With a time field the answer carries `coverage`.
+    known_as_of?: string;
+    as_of?: string;
+    stated_dates_only?: boolean;
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
+  /** What the answer covers; present exactly when a time field was read. */
+  coverage?: Coverage | null;
   embedding_model: string;
   graph_seeds?: number;
   graph_neighbors_added?: number;
@@ -105,6 +125,9 @@ export async function searchMemory(
   if (opts.namespace_scope) body["namespace_scope"] = opts.namespace_scope;
   if (opts.bodies) body["bodies"] = opts.bodies;
   if (opts.explain !== undefined) body["explain"] = opts.explain;
+  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
+  if (opts.as_of) body["as_of"] = opts.as_of;
+  if (opts.stated_dates_only) body["stated_dates_only"] = true;
   return post("/v1/memory.search", body, opts.signal);
 }
 

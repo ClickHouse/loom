@@ -131,7 +131,9 @@ async def fetch_previews(
 ) -> dict[tuple[str, int], Preview]:
     """The `Preview` of each located (memory_id, version) in `pairs`, read without
     FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
-    its value is readable by key only, so the caller leaves it out."""
+    its value is readable by key only, so the caller leaves it out. Neither does a pair
+    whose row was written again and merged since the locate, which keeps the newer
+    version alone: the caller serves that row as not read."""
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}

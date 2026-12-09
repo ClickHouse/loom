@@ -5,9 +5,16 @@ a later pass of the day replaces the day's row; two writers of one day leave one
 the later pass's; a pass stopped before it stored leaves none and the next pass stores
 its own; and a tick over twenty namespaces stores twenty rows.
 
+`namespace.findings_history` answers the stored days newest first, each compared with
+the stored day before it, and says whether a count is stored from now on; ninety days
+read by fifty callers at once stay inside the op's budget, one statement a call. The
+weekly reminder carries the newest row's critical audit findings and validation errors,
+and says so when the counts stopped being stored.
+
 The tick runs in-process, as the supervisor would call it, on the store the server
-under test writes to, and the ops are called over HTTP as the org's admin. The table is
-read through `ch_client`, since no op serves it.
+under test writes to, and the ops are called over HTTP as the org's admin. A pass's row
+is read through `ch_client`; a row of an earlier day is stored through it, since a pass
+stores today's.
 """
 
 from __future__ import annotations
@@ -16,21 +23,37 @@ import asyncio
 import functools
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
-from server.memory.app import finding_counts
+from server.core.datetimes import naive_utc_now
+from server.identity.api.models_findings_history import NamespaceFindingsHistoryInput
+from server.identity.app.namespace_findings_history import handle_namespace_findings_history
+from server.memory.app import curator_gates, finding_counts
 from server.memory.domain import curator as codes
+from server.memory.domain import reminders as reminder_rules
 from server.memory.domain.finding_counts import Counts
 from server.memory.domain.worklist import KINDS
 from server.memory.store import finding_counts as counts_store
 from server.memory.workers import curator as worker
+from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.domain.reminders import REMINDER_KIND
 from server.workers import pass_context
-from tests.integration._resources import past_rate_limit
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_curator_pass import OWNER, _Org, _propose
+from tests.integration.test_namespace_reminder import (  # noqa: F401 — fixtures
+    NOTHING_ELSE,
+    Pass,
+    _Api,
+    _reminded,
+    api,
+    own_passes,
+    server_ch,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -323,3 +346,353 @@ async def test_twenty_namespaces_in_one_tick_store_twenty_rows(org: _Org, ch_cli
         # Each report answered inside its bound: none is skipped by its source name.
         assert not {"audit", "validate", "worklist"} & set(stored["rules_skipped"])
         assert {key.split(".")[0] for key in stored["counts"]} == {"audit", "validate", "worklist"}
+
+
+# ---------------------------------------------------------------- the stored days read
+
+HISTORY = "namespace.findings_history"
+_A, _V = "audit.hash_keys", "validate.orphan_vectors"
+
+
+def _counted(
+    counts: dict[str, int],
+    *,
+    versions: dict[str, int] | None = None,
+    severity: dict[str, str] | None = None,
+    skipped: tuple[str, ...] = (),
+) -> Counts:
+    """The counts of one pass: every key at rule version 1 and every audit and validation
+    key a warning, unless given."""
+    graded = {k: "warning" for k in counts if not k.startswith("worklist.")}
+    return Counts(
+        counts,
+        graded if severity is None else severity,
+        {**dict.fromkeys(counts, 1), **(versions or {})},
+        sorted(counts),
+        list(skipped),
+    )
+
+
+def _store_days(
+    ch_client: Any, org: str, namespace: str, today: date, days: dict[int, Counts]
+) -> None:
+    """One stored row for each day of `days`, keyed by how many days before `today`, as
+    the pass that started at three in the morning of that day stores it."""
+    rows = []
+    for ago, counts in days.items():
+        started = datetime(today.year, today.month, today.day, 3, tzinfo=UTC) - timedelta(days=ago)
+        rows.append(counts_store.row(org, namespace, int(started.timestamp()), started, counts))
+    ch_client.insert(
+        "loom.namespace_finding_counts",
+        [[row[column] for column in counts_store.COLUMNS] for row in rows],
+        column_names=list(counts_store.COLUMNS),
+    )
+
+
+def _shown(day: dict[str, Any]) -> dict[str, Any]:
+    """An answered day without the moment its pass started."""
+    return {k: v for k, v in day.items() if k != "computed_at"}
+
+
+async def test_history_answers_the_days_stored_newest_first(org: _Org, ch_client: Any) -> None:
+    """Fails when a stored day is missing or out of order, a day with no row is answered,
+    a count is compared with a row other than the stored day before it or across a rule
+    version, a rule that did not run reads as zero, or `days` answers a day outside the
+    window."""
+    team = await org.namespace("off")
+    today = datetime.now(UTC).date()
+    _store_days(
+        ch_client,
+        org.org,
+        team,
+        today,
+        {
+            0: _counted({_A: 12, _V: 1}, versions={_A: 2}),
+            # The integrity report did not answer in this pass.
+            1: _counted({_A: 10}, versions={_A: 2}, skipped=("validate",)),
+            2: _counted({_A: 9, _V: 2}, versions={_A: 2}),
+            3: _counted({_A: 4, _V: 0}),
+            # No row four and five days ago.
+            6: _counted({_A: 1, _V: 0}),
+        },
+    )
+    out = await org.call(HISTORY, namespace=team)
+
+    def at(ago: int, **held: Any) -> dict[str, Any]:
+        empty = {"not_run": [], "rules_skipped": [], "rose": [], "rule_changed": []}
+        return {"day": str(today - timedelta(days=ago)), "complete": True, **empty, **held}
+
+    assert [_shown(d) for d in out["days"]] == [
+        # The integrity check did not run the day before, so its count did not rise.
+        at(0, counts={_A: 12, _V: 1}, rose=[_A]),
+        at(1, counts={_A: 10}, complete=False, not_run=[_V], rules_skipped=["validate"], rose=[_A]),
+        at(2, counts={_A: 9, _V: 2}, rule_changed=[_A], rose=[_V]),
+        # Compared with the stored day before it, three days earlier.
+        at(3, counts={_A: 4}, rose=[_A]),
+        at(6, counts={_A: 1}),
+    ]
+    assert out["days"][0]["computed_at"].startswith(f"{today}T03:00:00")
+    assert (out["window_days"], out["not_shown"]) == (30, [])
+    assert [(c["key"], c["severity"], c["rule_version"]) for c in out["codes"]] == [
+        (_A, "warning", 2),
+        (_V, "warning", 1),
+    ]
+    assert all(c["meaning"] for c in out["codes"])
+    # The curator worker of the server under test is off, or the namespace's mode is.
+    assert (out["scheduled"], out["cadence_seconds"]) == (False, settings.curator_cadence_seconds)
+
+    # Two days: today and yesterday, the day before them read as yesterday's base only.
+    two = await org.call(HISTORY, namespace=team, days=2)
+    assert [_shown(d) for d in two["days"]] == [_shown(d) for d in out["days"][:2]]
+    assert two["window_days"] == 2
+    assert [c["key"] for c in two["codes"]] == [_A, _V]
+    # Another namespace of the org stored nothing.
+    other = await org.namespace("off")
+    empty = await org.call(HISTORY, namespace=other)
+    assert (empty["codes"], empty["days"], empty["not_shown"]) == ([], [], [])
+
+
+async def test_scheduled_follows_the_curator_mode_and_the_worker_switch(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `scheduled` is true with the curator worker off or the namespace's mode
+    off, false with both on, or when the stored days are withheld where it is false."""
+    on, off = await org.namespace("findings"), await org.namespace("off")
+    today = datetime.now(UTC).date()
+    for namespace in (on, off):
+        _store_days(ch_client, org.org, namespace, today, {0: _counted({_A: 3})})
+    enabled: set[str] = set()
+    monkeypatch.setattr(curator_gates, "enabled_worker_names", lambda: enabled)
+    answered = {}
+    for workers in ((), ("curator",)):
+        enabled.clear()
+        enabled.update(workers)
+        for namespace in (on, off):
+            out = await handle_namespace_findings_history(
+                NamespaceFindingsHistoryInput(org=org.org, namespace=namespace)
+            )
+            assert [d.counts for d in out.days] == [{_A: 3}]
+            answered[bool(workers), namespace == on] = out.scheduled
+    # (the worker is enabled, the mode is on) to `scheduled`.
+    assert answered == {
+        (False, False): False,
+        (False, True): False,
+        (True, False): False,
+        (True, True): True,
+    }
+
+
+# not a setting: the size of the load test
+_DAYS, _CODES, _READERS = 90, 60, 50
+# Stored days long before the window, which a read with a day bound leaves alone.
+_OLDER = range(125, 390)
+
+
+async def _timed_history(
+    org: _Org, namespace: str, request_id: str
+) -> tuple[dict[str, Any], float]:
+    """The answer to one call with `days=90` and the milliseconds it took. A call the
+    namespace's rate limit refuses waits the time the refusal names and is sent again;
+    only the answered call is timed."""
+    took = 0.0
+
+    async def send() -> httpx.Response:
+        nonlocal took
+        started = time.perf_counter()
+        response = await org.client.post(
+            f"/v1/{HISTORY}",
+            json={"org": org.org, "namespace": namespace, "days": _DAYS},
+            headers={"Authorization": f"Bearer {org.token}", "X-Request-Id": request_id},
+        )
+        took = (time.perf_counter() - started) * 1000
+        return response
+
+    response = await past_rate_limit(send)
+    assert response.status_code == 200, response.text[:300]
+    return response.json(), took
+
+
+def _read_of_every_day(ch_client: Any, org: str, namespace: str, since: datetime) -> int:
+    """The rows a read of the namespace with no day bound reads: its stored days in
+    every partition, and the rows of other namespaces that share their granules."""
+    comment = f"fh-every-day-{uuid.uuid4().hex}"
+    ch_client.query(
+        "SELECT day, counts FROM loom.namespace_finding_counts FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": namespace},
+        settings={"log_comment": comment},
+    )
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    ((read_rows,),) = ch_client.query(
+        "SELECT read_rows FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND event_time >= {since:DateTime} "
+        "AND log_comment = {comment:String}",
+        parameters={"since": since, "comment": comment},
+    ).result_rows
+    return int(read_rows)
+
+
+async def test_ninety_days_for_fifty_parallel_readers_stay_inside_the_budget(
+    org: _Org, ch_client: Any
+) -> None:
+    """A namespace with 90 stored days of 60 codes each, the day before them, and 265
+    days long before. One caller at a time answers inside the op's budget. Fifty at
+    once wait for a turn in the server's processes and for a core in ClickHouse, so
+    their latency and their statements' durations hold the wait and follow the host's
+    free cores. What is held for each of the fifty is the processor time ClickHouse
+    logs for its statement, which holds no wait: it stays inside the budget. And the
+    slowest of them answers no later than fifty such calls made one after another
+    would, which a call that held the others up would not.
+    Fails when a call fails or answers fewer days, when a call makes more than one
+    statement on the table, when a statement's work passes the budget, or when a
+    statement reads the namespace's days before the window. Those days are in other
+    monthly partitions than the window, so a read that leaves them alone reads at least
+    265 rows fewer than a read of the namespace with no day bound, whatever other
+    namespaces the table holds."""
+    team = await org.namespace("off")
+    today = datetime.now(UTC).date()
+    keys = [f"audit.code_{n:02d}" for n in range(_CODES - 20)]
+    keys += [f"validate.check_{n:02d}" for n in range(15)]
+    keys += [f"worklist.kind_{n:02d}" for n in range(5)]
+    assert len(keys) == _CODES
+    stored = {
+        ago: _counted({key: (ago * 7 + n) % 50 for n, key in enumerate(keys)})
+        for ago in (*range(_DAYS + 1), *_OLDER)
+    }
+    _store_days(ch_client, org.org, team, today, stored)
+    (since,) = ch_client.query("SELECT now()").result_rows[0]
+    since = since.replace(tzinfo=None)
+
+    # Read before and after the calls: a row another namespace stores in between is in
+    # the later number, and a version a merge drops in between is in the earlier one.
+    every_day = _read_of_every_day(ch_client, org.org, team, since)
+    mark = uuid.uuid4().hex[:8]
+    await _timed_history(org, team, f"fh-{mark}-warm")  # warm the grant caches
+    alone = sorted([(await _timed_history(org, team, f"fh-{mark}-one-{n}"))[1] for n in range(5)])
+    requests = [f"fh-{mark}-{n:02d}" for n in range(_READERS)]
+    answers = await asyncio.gather(*(_timed_history(org, team, rid) for rid in requests))
+    # A call that ran across midnight UTC answers one day fewer.
+    whole = _DAYS if datetime.now(UTC).date() == today else _DAYS - 1
+    for answer, _ in answers:
+        assert len(answer["days"]) >= whole, len(answer["days"])
+        assert len(answer["codes"]) == _CODES
+    timings = sorted(ms for _, ms in answers)
+    p99 = timings[len(timings) * 99 // 100 - 1]
+    budget = OP_BUDGETS_P99_MS[HISTORY]
+    median = alone[len(alone) // 2]
+
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    logged = ch_client.query(
+        "SELECT splitByChar(' ', log_comment)[2] AS request, count(), max(read_rows), "
+        "max(query_duration_ms), "
+        "max(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])"
+        " / 1000 "
+        "FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND query_kind = 'Select' "
+        "AND event_time >= {since:DateTime} "
+        "AND has(tables, 'loom.namespace_finding_counts') "
+        "AND startsWith(log_comment, {op:String}) AND request IN {requests:Array(String)} "
+        "GROUP BY request",
+        parameters={"since": since, "op": f"{HISTORY} ", "requests": requests},
+    ).result_rows
+    print(
+        "\nfindings-history-load "
+        f"one caller p50={median:.0f}ms; fifty callers "
+        f"p50={timings[len(timings) // 2]:.0f}ms p99={p99:.0f}ms max={timings[-1]:.0f}ms, "
+        f"statement max={max((ms for *_, ms, _ in logged), default=0)}ms "
+        f"cpu max={max((cpu for *_, cpu in logged), default=0):.0f}ms"
+    )
+    assert budget == 300
+    assert median < budget, alone
+    assert p99 <= _READERS * median, (timings[-5:], alone)
+    assert sorted(request for request, *_ in logged) == requests
+    every_day = max(every_day, _read_of_every_day(ch_client, org.org, team, since))
+    bound = every_day - len(_OLDER)
+    for request, statements, read_rows, _, cpu_ms in logged:
+        assert statements == 1, (request, statements)
+        assert read_rows <= bound, (request, read_rows, bound)
+        # A statement with no processor time logged would pass the budget unmeasured.
+        assert 0 < cpu_ms < budget, (request, cpu_ms)
+
+
+# ---------------------------------------------------------------- the weekly reminder
+
+
+async def test_the_weekly_task_carries_the_critical_count(
+    api: _Api,  # noqa: F811
+    ch_client: Any,
+    own_passes: Pass,  # noqa: F811
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a critical audit finding and a validation error of the newest stored
+    row do not post the week's task or are missing from it, when a second pass posts
+    again, when a token of another organization reads the task, or when a row older than
+    two cadences is sent as today's counts instead of as counts that stopped."""
+    monkeypatch.setattr(curator_gates, "enabled_worker_names", lambda: {"curator"})
+    org, team = api.org, "findings-team"
+    inbox = await _reminded(api, team)
+    await api.post(
+        "namespace.register",
+        namespace=team,
+        owner_email=OWNER,
+        reminder_inbox=inbox,
+        curator_mode="findings",
+    )
+    now = naive_utc_now()
+    row = _counted(
+        {"audit.exact_key_store": 9000, _A: 4, _V: 3, "validate.aged": 7, "worklist.proposal": 50},
+        severity={
+            "audit.exact_key_store": "critical",
+            _A: "warning",
+            _V: "error",
+            "validate.aged": "warning",
+        },
+    )
+    _store_days(ch_client, org, team, now.date(), {0: row})
+    # The row is fresh at `now`, whatever the hour: its pass started at this moment.
+    started = int(now.replace(tzinfo=UTC).timestamp())
+    fresh = counts_store.row(org, team, started, now.replace(tzinfo=UTC), row)
+    columns = list(counts_store.COLUMNS)
+    ch_client.insert(
+        "loom.namespace_finding_counts", [[fresh[c] for c in columns]], column_names=columns
+    )
+
+    quiet = {"namespaces": 1, "posted": 0, "cancelled": 0, "skipped": 0, "busy": 0, "failed": 0}
+    assert await own_passes(now) == {**quiet, "posted": 1}
+    listed = await api.post("task.list", namespace=team, inbox=inbox, kinds=[REMINDER_KIND])
+    (task,) = listed["tasks"]
+    counts = {"audit_critical": 1, "validate_errors": 3, "findings_not_stored": 0}
+    assert task["brief"]["waiting"] == {**NOTHING_ELSE, **counts}
+    assert task["brief"]["objective"] == (
+        f"Waiting in {team}: 1 critical audit finding, 3 validation errors."
+    )
+    read = await api.post("task.get", namespace=team, task_id=task["task_id"])
+    assert read["task"]["brief"]["waiting"] == task["brief"]["waiting"]
+    assert await own_passes(now) == quiet
+
+    far = mint_test_token(org=unique_org("findings-far"), namespaces=["*"], roles=["admin"])
+    for op, body in (
+        ("task.get", {"namespace": team, "task_id": task["task_id"]}),
+        ("task.list", {"namespace": team, "inbox": inbox, "kinds": [REMINDER_KIND]}),
+    ):
+        refused = await api.send(op, far, **body)
+        assert refused.status_code in (403, 404), refused.text
+        assert "critical" not in refused.text and task["task_id"] not in refused.text
+
+    # The next week the newest row is three cadences old: its counts are not today's.
+    later = now + timedelta(days=7)
+    cadence = timedelta(seconds=settings.curator_cadence_seconds)
+    stale_at = (later - 3 * cadence).replace(tzinfo=UTC)
+    stale = counts_store.row(org, team, int(stale_at.timestamp()), stale_at, row)
+    ch_client.insert(
+        "loom.namespace_finding_counts", [[stale[c] for c in columns]], column_names=columns
+    )
+    assert await own_passes(later) == {**quiet, "posted": 1, "cancelled": 1}
+    listed = await api.post("task.list", namespace=team, inbox=inbox, kinds=[REMINDER_KIND])
+    week = reminder_rules.week_key(later)
+    (stopped,) = [t for t in listed["tasks"] if t["brief"]["week"] == week]
+    assert stopped["brief"]["waiting"] == {**NOTHING_ELSE, "findings_not_stored": 1}
+    assert stopped["brief"]["objective"] == (
+        f"Waiting in {team}: daily findings are no longer stored."
+    )

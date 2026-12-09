@@ -17,15 +17,20 @@ elsewhere, so:
   namespace (`revision_matches`).
 - Any other unknown name gets "no namespace 'X'" and the nearest namespaces
   the caller can read, never the claim text.
-- The claim text stays for a real refusal on a namespace that exists.
+- The claim text stays for a real refusal on a namespace that exists, except a
+  restricted one the listings keep from the caller (`kept_from`): it is answered as a
+  name that does not exist, and no near name resolves to it.
 
-Pure except `resolve`, which reads the process's configured repositories and
-tracker namespaces (no ClickHouse read).
+The resolvers read the process's configured repositories and tracker namespaces (no
+ClickHouse read); `kept_from` reads a refused restricted namespace's directory row and
+the caller's live rows there (grants and pending requests) under each of their
+spellings.
 """
 
 from __future__ import annotations
 
 import difflib
+import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
@@ -35,6 +40,8 @@ if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
     from server.code.domain.index.repos import RepoConfig
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
+
+log = logging.getLogger(__name__)
 
 # the {from, to} of this request's resolution, attached to its result
 RESOLVED: ContextVar[dict[str, str] | None] = ContextVar("loom_namespace_resolved", default=None)
@@ -113,7 +120,10 @@ _REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
 
 
 async def resolve_branch(
-    org: str, name: str, may_read: Callable[[str], Awaitable[tuple[bool, bool]]]
+    org: str,
+    name: str,
+    may_read: Callable[[str], Awaitable[tuple[bool, bool]]],
+    hidden: Callable[[str], Awaitable[tuple[bool, bool]]],
 ) -> str | None:
     """The namespace `<repository or namespace>@<branch>` names, for a code call on
     any transport. None when `name` is not that form, names no configured repository,
@@ -130,7 +140,14 @@ async def resolve_branch(
     the branch unknown, so it is never answered as one that is not there: the gate's
     PermissionError, marked `unverified`, and the request is the server's failure
     (`server.auth.fail_closed`). The gate still authorizes the namespace this
-    returns."""
+    returns.
+
+    `hidden(namespace)` is `kept_from` for the caller, `(hidden, unverified)`: a
+    repository the caller reads no branch of and is kept from on every entry takes no
+    part, and the name is matched again without it, as if it were not configured.
+    `hidden` is read only where another repository would take the name; with none, the
+    answer is None either way. Only on reads that all ran: where one failed, the name is
+    refused as unverified, never resolved to another repository."""
     from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
     from server.core.errors import UnknownBranchError
 
@@ -142,17 +159,32 @@ async def resolve_branch(
         known = known_namespaces(org)
         if name in known:  # an operator entry is not checked against the name rule
             return None
-        via = match(repository, known, default_branch=default_branches(org))
-        cfg = repo_for_namespace(org, via) if via else None
-        if cfg is None:
-            return None
-        members = _members(org, cfg.repo)
+        branches = default_branches(org)
+        while True:
+            via = match(repository, known, default_branch=branches)
+            cfg = repo_for_namespace(org, via) if via else None
+            if cfg is None:
+                return None
+            members = _members(org, cfg.repo)
+            checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
+            readable = [m for m, (allowed, _) in checks if allowed]
+            unverified = any(u for _, (_, u) in checks)
+            if readable or unverified:
+                break
+            drop = {via, *(m.namespace for m in members)}  # `via`: the loop ends whatever
+            rest = {k: v for k, v in known.items() if k not in drop}
+            after = match(repository, rest, default_branch=branches)
+            if not (after and repo_for_namespace(org, after)):
+                return None  # kept from it or told of it, the answer is this: nothing to read
+            kept = await _kept_from_every(members, hidden)
+            if not kept:
+                unverified = kept is None
+                break
+            known = rest
     except RegistryUnread:
         return None
-    checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
-    readable = [m for m, (allowed, _) in checks if allowed]
     hit = next((m for m in readable if m.git_branch == branch), None)
-    if hit is None and any(unverified for _, (_, unverified) in checks):
+    if hit is None and unverified:
         from server.auth.fail_closed import note_answered_unverified
 
         note_answered_unverified()
@@ -172,6 +204,20 @@ async def resolve_branch(
         )
     RESOLVED.set({"from": name, "to": hit.namespace})
     return hit.namespace
+
+
+async def _kept_from_every(
+    members: list[RepoConfig], hidden: Callable[[str], Awaitable[tuple[bool, bool]]]
+) -> bool | None:
+    """Whether the caller is kept from every entry of a repository, read up to the first
+    it is not; None when a read that decides it failed."""
+    for m in members:
+        kept, unverified = await hidden(m.namespace)
+        if unverified:
+            return None
+        if not kept:
+            return False
+    return True
 
 
 def revision_matches(name: str, known: Iterable[str]) -> list[str]:
@@ -203,21 +249,20 @@ def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
     return out[:limit]
 
 
-def suggestable(org: str, can_access: Any) -> list[str]:
-    """The namespaces a refusal may name to this caller: the checkout's own
-    code scope first, then every namespace the token names, then the
-    standard (not restricted) code and tracker namespaces. A restricted
-    namespace is never named to a caller outside it."""
+def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
+    """The namespaces a refusal may name to this caller: the configured code and tracker
+    namespaces, a restricted one only where `names(org, namespace)` says the token's claim
+    names it literally (`authz.names_namespace`: a `*` claim names none, as the restricted
+    gate reads it), and the checkout's own code scope first when it is one of them. The
+    scope is the client's header, so it counts only as any other name does."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
     from server.identity.app.namespace_classification import is_restricted_cached
     from server.tracker.domain.namespaces import configured_namespaces
 
     out: list[str] = []
-    scope = current_code_scope()
-    if scope and (not org or scope[0] == org):
-        out.append(scope[1])
-    with derived_once():  # each entry is asked for its classification
+    # Each classification asks every code entry for its own, so they derive once here.
+    with derived_once():
         for r in _listed():
             if org and r.org != org:
                 continue
@@ -225,14 +270,64 @@ def suggestable(org: str, can_access: Any) -> list[str]:
             restricted = r.classification == "restricted" or is_restricted_cached(
                 r.org, r.namespace
             )
-            if can_access(org, r.namespace) or not restricted:
+            if names(org, r.namespace) or not restricted:
                 out.append(r.namespace)
-    for ns, t in configured_namespaces().items():
-        if org and t.org != org:
-            continue
-        if can_access(org, ns) or not t.restricted:
-            out.append(ns)
+        for ns, t in configured_namespaces().items():
+            if org and t.org != org:
+                continue
+            # `restricted` is the source's credential flag; the row's classification
+            # outlives it.
+            if names(org, ns) or not (t.restricted or is_restricted_cached(t.org, ns)):
+                out.append(ns)
+    scope = current_code_scope()
+    if scope and (not org or scope[0] == org) and scope[1] in out:
+        out.insert(0, scope[1])
     return list(dict.fromkeys(out))
+
+
+async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
+    """Whether a configured `namespace` of `org` that the gate refused to the caller is
+    answered as a name that does not exist, as `code.repos` and the join answer it: a
+    restricted one is when it has no active directory row, or, unless it is a repository
+    whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
+    (a delegated token, its creator) holds no grant or request there
+    (`namespace_membership.holds_live_row`); any other is not. Beside it, whether a read it
+    needed failed, which keeps the name from the caller too. A namespace the cached
+    classification and the repository entries call standard reads nothing."""
+    from server.auth.authz import may_be_restricted
+    from server.core.logging_config import log_value
+    from server.identity.app.namespace_classification import RESTRICTED, is_restricted_cached
+    from server.identity.app.namespace_membership import holds_live_row
+    from server.identity.app.registration import namespace_row
+    from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
+
+    if not await may_be_restricted(org, namespace):
+        return False, False
+    try:
+        row = await namespace_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread rule keeps the name, as the listing does
+        log.warning(
+            "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
+    # `may_be_restricted` is True while the classification cannot be read: the repository
+    # entry, the last snapshot and the row just read decide then.
+    if not (
+        is_restricted_cached(org, namespace) or (row or {}).get("classification") == RESTRICTED
+    ):
+        return False, False
+    if not (row and row.get("active")):
+        return True, False  # the join takes nothing there, and `code.repos` lists nothing
+    if listed_when_restricted(str(row.get("kind") or "memory"), effective_join_policy(row)):
+        return False, False
+    subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
+    try:
+        return not await holds_live_row(org, namespace, subject), False
+    except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
+        log.warning(
+            "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
 
 
 def default_branches(org: str) -> set[str]:

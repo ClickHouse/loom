@@ -90,7 +90,8 @@ change in any release.
 The `/v1/admin/*` routes sit outside the op registry. Each runs its gate first,
 the role the table names: `platform_admin` for the deployment-wide routes
 (`require_admin`, `server/insights/app/admin_routes.py`), `org_admin` for the ones that
-act inside the one org their body names (a platform admin passes for any org). With
+act inside the one org their body names (a token that wields `platform_admin` passes for
+any org: [who wields platform_admin](../architecture/security.md#who-wields-platform_admin)). With
 auth off, every gate passes, but `settings.set` and the model routes still refuse a
 non-loopback Host and a cross-site Origin, so a web page cannot reach them through DNS
 rebinding. A bot registered with `--platform-admin` holds that role in every token it gets

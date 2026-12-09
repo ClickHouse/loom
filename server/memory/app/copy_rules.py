@@ -20,7 +20,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_in_scope, row_reach, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.core import leases
@@ -36,6 +36,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     LoomServerError,
     NotFoundError,
     OverloadedError,
@@ -49,7 +50,9 @@ from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.reviewers import person
 from server.memory.api.models_copy_rules import (
     CopyRule,
+    CopyRuleLastRun,
     CopyRuleRow,
+    CopyRuleSchedule,
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleDeleteOutput,
     MemoryCopyRuleListInput,
@@ -61,6 +64,7 @@ from server.memory.api.models_copy_rules import (
 )
 from server.memory.app.apply import _REFUSED_STATUS
 from server.memory.app.copy_ops import copy_one
+from server.memory.app.copy_rule_standing import standing
 from server.memory.app.search import pg_validation
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.copy_rules import (
@@ -70,20 +74,28 @@ from server.memory.domain.copy_rules import (
     STOPPED_LISTED,
     CopyRuleConditions,
     canonical,
+    counted_run,
     matches,
+    next_due,
+    schedule_live,
     stored_conditions,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
+from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 # The migration that made loom.memory_copy_rules: a build below it has no erasure step
 # for a rule, so none is stored while such a build can run an erasure.
 COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the file
+# The migration that made loom.memory_copy_rule_runs: a build below it has no erasure
+# step for a run row, so a writer of the table checks `fleet_at` with it first.
+COPY_RULE_RUNS_MIGRATION = 161  # tests/unit/test_copy_rule_ops.py ties it to the file
 
 
 def _claim(org: str, namespace: str) -> str:
@@ -104,7 +116,8 @@ def _run_claim(org: str, namespace: str, rule_id: str) -> str:
 
 
 async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
-    """Store the rule, or replace the caller's own. A refusal stores nothing."""
+    """Store the rule, or replace the caller's own, with the schedule the save leaves
+    (`_schedule_left`). A refusal stores nothing."""
     if input.from_namespace == input.namespace:
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
     for name in (input.namespace, input.from_namespace):
@@ -119,12 +132,17 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         )
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
-        raise AuthInsufficientError(
-            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it"
+        raise await scope_refusal(
+            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; "
+            "cannot copy from it",
+            Role.VIEWER,
+            input.org,
+            input.from_namespace,
         )
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
-    # the namespace's live rules; the TTL is margin for a slow insert.
+    # the namespace's live rules; a consent adds the reads of the owner's standing. The
+    # TTL is margin for a slow insert.
     async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(_BUSY)
@@ -136,17 +154,23 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             if stored["from_namespace"] != input.from_namespace:
                 raise PreconditionFailedError("a rule keeps its source: delete it and save another")
             revised = stored["conditions"] != conditions
-            if not revised and bool(stored["enabled"]) == input.enabled:
-                return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
             revision, created_at = int(stored["revision"]) + int(revised), stored["created_at"]
+            kept = _Schedule() if revised else _stored_schedule(stored)
+            schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
+            if not revised and bool(stored["enabled"]) == input.enabled and schedule == kept:
+                return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
         else:
             if await repo.live_count(input.org, input.namespace) >= MAX_RULES:
                 raise PreconditionFailedError(
                     f"a namespace holds at most {MAX_RULES} copy rules: delete one first"
                 )
             # Above a deleted rule's revision: a number names one body for the id's life.
-            revised = True
+            revised, kept = True, _Schedule()
             revision, created_at = (int(stored["revision"]) if stored else 0) + 1, now
+            schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
+        if schedule.hours and schedule != kept:
+            # A new consent time: a pause, a resume or the same consent again stores none.
+            await _refuse_without_standing(input, owner.subject, now)
         await repo.insert(
             repo.rule_row(
                 org=input.org,
@@ -161,6 +185,9 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
                 updated_at=now,
                 tombstoned_at=None,
                 version=await repo.next_rule_version(input.org, input.namespace, input.rule_id),
+                schedule_hours=schedule.hours,
+                schedule_revision=schedule.revision,
+                schedule_consented_at=schedule.consented_at,
             )
         )
         saved = await repo.find(input.org, input.namespace, input.rule_id)
@@ -169,14 +196,152 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     return MemoryCopyRuleSetOutput(rule=_view(saved), revised=revised)
 
 
+async def _refuse_without_standing(
+    input: MemoryCopyRuleSetInput, owner: str, now: datetime
+) -> None:
+    """Refuse a consent stored at `now` unless `owner` may leave the rule to run with
+    nobody present (`standing`). Each refusal names its cause as `reason`."""
+    org, source, destination = input.org, input.from_namespace, input.namespace
+    if not settings.auth_actually_required():
+        # `standing` answers `unverified` here too, but no retry changes this one.
+        raise PreconditionFailedError(
+            "a schedule needs a deployment that requires sign-in: nothing vouches for its "
+            "owner here",
+            reason="unverified",
+        )
+    reason = await standing(org, owner, source, destination, now)
+    if reason == "ok":
+        return
+    if reason == "restricted":
+        raise ValidationError("a scheduled run never reads a restricted namespace", reason=reason)
+    if reason == "owner_lost_access":
+        raise AuthInsufficientError(
+            f"a scheduled run reads with its owner's grants: {owner} needs a viewer grant on "
+            f"{org}/{source} and a writer grant on {org}/{destination}; access from a token's "
+            "claims or a role is not enough",
+            reason=reason,
+        )
+    if reason == "owner_revoked":
+        raise AuthInsufficientError(
+            "the owner's sign-in is revoked or deactivated: a schedule cannot be consented to",
+            reason=reason,
+        )
+    unchecked = BackendUnavailableError(
+        "the owner's access could not be checked: nothing was stored"
+    )
+    unchecked.extra["reason"] = reason
+    raise unchecked
+
+
+class _Schedule(NamedTuple):
+    """The three schedule columns of a rule row; the defaults are no schedule."""
+
+    hours: int = 0
+    revision: int = 0
+    consented_at: datetime | None = None
+
+
+def _stored_schedule(row: dict[str, Any]) -> _Schedule:
+    return _Schedule(
+        int(row["schedule_hours"]), int(row["schedule_revision"]), row["schedule_consented_at"]
+    )
+
+
+def _schedule_left(
+    input: MemoryCopyRuleSetInput, kept: _Schedule, *, revised: bool, revision: int, now: datetime
+) -> _Schedule:
+    """The schedule a save leaves on a rule that it leaves at `revision`. `kept` is the
+    stored schedule of a live rule whose conditions the save does not change, and none
+    otherwise. A consent is stored only for a revision that existed before the call: a
+    save that stores a new revision carries none, so the owner saves the revision,
+    previews it, then consents to it."""
+    if input.schedule_hours is None:
+        return kept
+    if input.schedule_hours == 0:
+        return _Schedule()
+    if revised:
+        # The refusal stores nothing, so the revision it names does not exist yet.
+        raise PreconditionFailedError(
+            f"revision {revision} is not stored: save the rule without a schedule, "
+            f"preview revision {revision}, then consent to it"
+        )
+    if input.schedule_revision != revision:
+        raise PreconditionFailedError(
+            f"the rule is at revision {revision}: preview that revision and consent to it"
+        )
+    # The same consent sent again keeps the time it was given.
+    same = (kept.hours, kept.revision) == (input.schedule_hours, revision)
+    return (
+        kept
+        if same and kept.consented_at is not None
+        else _Schedule(input.schedule_hours, revision, now)
+    )
+
+
 async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRuleListOutput:
-    """The namespace's live rules by id, or the one named."""
+    """The namespace's live rules by id, or the one named, each with its last
+    unattended run and when it is next due. One read of the run rows serves the call,
+    by the ids listed, and a namespace with no rule makes none. A run read that fails
+    fails the call: a rule whose run state could not be read is never answered as one
+    that never ran."""
     if input.rule_id is None:
         rows = await repo.list_live(input.org, input.namespace, MAX_RULES)
     else:
         row = await repo.find(input.org, input.namespace, input.rule_id)
         rows = [row] if row is not None and row["tombstoned_at"] is None else []
-    return MemoryCopyRuleListOutput(rules=[_view(row) for row in rows])
+    if not rows:
+        return MemoryCopyRuleListOutput()
+    ids = [str(row["rule_id"]) for row in rows]
+    stored = {
+        str(run["rule_id"]): run
+        for run in await run_repo.for_namespace(input.org, input.namespace, ids)
+    }
+    runs = [counted_run(stored.get(str(row["rule_id"])), row["created_at"]) for row in rows]
+    reads = await _reason_readers(input.org, rows, runs)
+    return MemoryCopyRuleListOutput(
+        rules=[
+            _listed(row, run, reason_served=served)
+            for row, run, served in zip(rows, runs, reads, strict=True)
+        ]
+    )
+
+
+_REACH_UNCHECKED = (
+    "memory.copy_rule.list: the caller's reach of a copy rule's source could not be "
+    "checked (%s); the reason of its last run is withheld"
+)
+
+
+async def _reason_readers(
+    org: str, rows: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any] | None]
+) -> list[bool]:
+    """For each rule of `rows`, whether the caller is served the reason of its last run
+    in `runs`. A reason can say that the rule's source is restricted or what its owner
+    can no longer reach, so it is the owner's and the source's to read: served to the
+    rule's owner, to a caller who reads the rule's source, and with sign-in off. Each
+    distinct source of another person's rule that ran takes one scope check, and a check
+    that cannot be made, or whose grant could not be read, withholds and is logged."""
+    caller = current_auth()
+    if caller is None:
+        return [True] * len(rows)
+    own = [row["owner"] == caller.subject for row in rows]
+    asked = {
+        str(row["from_namespace"])
+        for row, run, mine in zip(rows, runs, own, strict=True)
+        if run is not None and not mine
+    }
+    readable: set[str] = set()
+    for source in sorted(asked):
+        try:
+            reach = await row_reach(org, source, Role.VIEWER)
+        except LoomServerError as e:
+            log.warning(_REACH_UNCHECKED, type(e).__name__)
+            continue
+        if reach is None:
+            log.warning(_REACH_UNCHECKED, "its grant was not read")
+        elif reach:
+            readable.add(source)
+    return [mine or row["from_namespace"] in readable for row, mine in zip(rows, own, strict=True)]
 
 
 async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
@@ -193,8 +358,11 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
         caller = current_auth()
         owns = caller is not None and caller.subject == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
-            raise AuthInsufficientError(
-                "a copy rule is deleted by its owner or an administrator of the namespace"
+            raise await scope_refusal(
+                "a copy rule is deleted by its owner or an administrator of the namespace",
+                Role.ADMIN,
+                input.org,
+                input.namespace,
             )
         version = await repo.next_rule_version(input.org, input.namespace, input.rule_id)
         await repo.insert(repo.tombstoned(stored, at=naive_utc_now(), version=version))
@@ -224,9 +392,12 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # On every call: the grant that let the owner save the rule may be gone, and the
     # caller need not be the owner.
     if not await row_in_scope(input.org, source, Role.VIEWER):
-        raise AuthInsufficientError(
+        raise await scope_refusal(
             f"the caller cannot read {input.org}/{source}, the source of copy rule "
-            f"{input.rule_id!r}"
+            f"{input.rule_id!r}",
+            Role.VIEWER,
+            input.org,
+            source,
         )
     await note_restricted_access(
         current_auth(), op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
@@ -512,6 +683,18 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
 
 def _view(row: dict[str, Any]) -> CopyRule:
     conditions, readable = stored_conditions(str(row["conditions"]))
+    stored = _stored_schedule(row)
+    # Hours without a consent time are no schedule.
+    schedule = (
+        CopyRuleSchedule(
+            every_hours=stored.hours,
+            revision=stored.revision,
+            consented_at=stored.consented_at,
+            live=schedule_live(row),
+        )
+        if stored.hours > 0 and stored.consented_at is not None
+        else None
+    )
     return CopyRule(
         rule_id=str(row["rule_id"]),
         from_namespace=str(row["from_namespace"]),
@@ -522,4 +705,35 @@ def _view(row: dict[str, Any]) -> CopyRule:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         readable=readable,
+        schedule=schedule,
+        executed_as=copy_rule_trace(str(row["rule_id"]), int(row["revision"])),
     )
+
+
+def _listed(row: dict[str, Any], run: Mapping[str, Any] | None, *, reason_served: bool) -> CopyRule:
+    """`row` as the list answers it: with `run`, its last unattended run, and when it
+    is next due. Every viewer of the destination reads the run's outcome, times and
+    counts, which are the destination's; the reason only when `reason_served`."""
+    last = (
+        None
+        if run is None
+        else CopyRuleLastRun(
+            revision=int(run["revision"]),
+            trigger=str(run["trigger"]),
+            started_at=run["started_at"],
+            finished_at=run["finished_at"],
+            outcome=str(run["outcome"]),
+            reason=str(run["reason"]) if reason_served else None,
+            applied=int(run["applied"]),
+            failed=int(run["failed"]),
+            pending=int(run["pending"]),
+        )
+    )
+    due = next_due(
+        live=schedule_live(row),
+        every_hours=int(row["schedule_hours"]),
+        consented_at=row["schedule_consented_at"],
+        last_started_at=run["started_at"] if run is not None else None,
+        last_outcome=str(run["outcome"]) if run is not None else "",
+    )
+    return _view(row).model_copy(update={"last_run": last, "next_due": due})

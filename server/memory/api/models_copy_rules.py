@@ -6,9 +6,46 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.memory.domain.copy_rules import RULE_ID_PATTERN, CopyRuleConditions
+
+
+class CopyRuleSchedule(BaseModel):
+    # The rule may run unattended every this many hours, 1 to 720.
+    every_hours: int
+    # The rule's revision its owner previewed and consented to.
+    revision: int
+    # When the owner's consent to this interval and revision was stored (UTC).
+    consented_at: datetime
+    # True while the rule is enabled and at `revision`; a paused rule keeps its
+    # schedule, not live, and a rule at a later revision has none.
+    live: bool
+
+
+class CopyRuleLastRun(BaseModel):
+    # The rule's revision the run evaluated.
+    revision: int
+    # What started the run: `schedule`, or `request` for one run asked for.
+    trigger: str
+    # When the run started and ended (UTC).
+    started_at: datetime
+    finished_at: datetime
+    # `ran`: the run evaluated the rule and proposed what its bound allowed; `waiting`:
+    # the rule held its bound of undecided proposals and nothing was proposed; `refused`:
+    # the run was not allowed; `failed`: the run failed and is tried again an hour after
+    # its start.
+    outcome: str
+    # Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, and a
+    # code for `refused` or `failed`. Null for a caller who neither owns the rule nor
+    # reads its source.
+    reason: str | None = None
+    # Proposals the run wrote.
+    applied: int
+    # Memories whose write failed.
+    failed: int
+    # The rule's undecided proposals the destination held when the run read it.
+    pending: int
 
 
 class CopyRule(BaseModel):
@@ -31,10 +68,23 @@ class CopyRule(BaseModel):
     # False when the stored conditions hold one this build does not know: the rule
     # is listed as stored and selects nothing here.
     readable: bool = True
+    # The schedule the owner consented to; null when the rule has none.
+    schedule: CopyRuleSchedule | None = None
+    # The `source_trace` every proposal of the rule at this revision carries:
+    # `copy_rule:<rule_id>@<revision>`.
+    executed_as: str = ""
+    # The rule's newest unattended run; null when it never ran. `memory.copy_rule.list`
+    # answers it, and the answer of `memory.copy_rule.set` leaves it null.
+    last_run: CopyRuleLastRun | None = None
+    # When the rule is next due to run unattended (UTC), a time in the past meaning it
+    # is due; null when its schedule is not live. `memory.copy_rule.list` answers it,
+    # and the answer of `memory.copy_rule.set` leaves it null.
+    next_due: datetime | None = None
 
 
 class MemoryCopyRuleSetInput(BaseModel):
-    """Save a copy rule in the namespace it writes into; a field left out stores its default."""
+    """Save a copy rule in the namespace it writes into, or consent to its schedule; a
+    field left out stores its default, except `schedule_hours`, which keeps the schedule."""
 
     org: str
     # The destination: the namespace that keeps the rule.
@@ -51,6 +101,25 @@ class MemoryCopyRuleSetInput(BaseModel):
     conditions: CopyRuleConditions
     # A rule is saved paused unless this is true.
     enabled: bool = False
+    # Hours between unattended runs, 1 to 720, sent with `schedule_revision`; 0 turns the
+    # schedule off, and left out keeps the stored one unless the save changes the conditions.
+    schedule_hours: int | None = Field(default=None, ge=0, le=720)
+    # The rule's revision the caller previewed and consents to run unattended; required
+    # with `schedule_hours` of 1 to 720 and refused without it. A revision the rule is
+    # not at, or one this save creates, answers 409.
+    schedule_revision: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _consents(self) -> MemoryCopyRuleSetInput:
+        sets = bool(self.schedule_hours)
+        if sets and self.schedule_revision is None:
+            raise ValueError(
+                "a schedule names the revision it consents to: preview the rule and "
+                "send `schedule_revision`"
+            )
+        if self.schedule_revision is not None and not sets:
+            raise ValueError("`schedule_revision` is sent with `schedule_hours` of 1 to 720")
+        return self
 
 
 class MemoryCopyRuleSetOutput(BaseModel):

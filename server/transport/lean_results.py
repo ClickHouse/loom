@@ -375,6 +375,17 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
+# What a memory hit of a search at another time keeps beside the rest: the version
+# served, when it was recorded, what happened to the key since, which leg matched it
+# and why a hit has no text. An absent value is kept: it is part of the answer.
+PAST_TIME_HIT_KEEP: tuple[str, ...] = (
+    "version",
+    "recorded_at",
+    "since",
+    "superseded_at",
+    "matched_on",
+    "withheld",
+)
 
 
 def _explained_search(payload: dict[str, Any], why: Callable[[dict[str, Any]], str]) -> Any:
@@ -460,7 +471,8 @@ def lean_search_result(
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given."""
+    when `why` is given. An answer that has `coverage` keeps the block whole and
+    `PAST_TIME_HIT_KEEP` on each memory hit."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -471,14 +483,22 @@ def lean_search_result(
     bodies = (arguments or {}).get("bodies")
     lean_knowledge_hits(out.get("knowledge"), bodies, home_ns)
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
+    # An answer for another time carries its coverage block whole.
+    coverage = payload.get("coverage") if isinstance(payload, dict) else None
+    if coverage is not None:
+        out["coverage"] = coverage
     mem = out.get("memory")
     if not isinstance(mem, dict):
         return out
-    for h in mem.get("results") or []:
+    full_hits = (payload.get("memory") or {}).get("results") or [] if coverage is not None else []
+    for i, h in enumerate(mem.get("results") or []):
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
             h.pop(k, None)
+        if i < len(full_hits):
+            for k in PAST_TIME_HIT_KEEP:
+                h[k] = full_hits[i].get(k)
         if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
         if h.get("user_id") == SENTINEL:

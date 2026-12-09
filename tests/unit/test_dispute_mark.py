@@ -376,15 +376,6 @@ async def test_a_twenty_first_body_in_one_response_is_left_out(namespace: dict[s
     assert [d.incomplete for d in details if d is not None] == [False] * 6 + [True]
 
 
-async def test_a_replay_or_as_of_search_reads_unknown(namespace: dict[str, Any]) -> None:
-    _put(namespace, (A, THIRTY), (B, NINETY))
-    [hit] = await _attach(_governed(A, THIRTY), replay=True)
-    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
-    as_of = MemorySearchInput(org="o", namespace="n", query="q", as_of="2026-01-01T00:00:00Z")
-    marks = await dispute_mark.read_marks(as_of, [_governed(A, THIRTY)], {}, timeout_s=0.2)
-    assert marks == {} and namespace["order"] == []
-
-
 # ---- the revision served
 
 

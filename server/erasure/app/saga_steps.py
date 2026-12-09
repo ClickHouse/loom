@@ -34,7 +34,12 @@ from server.erasure.store.mutations import current_saga, namespaces_of, purge_sc
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app import vector_index_state
 from server.knowledge.app.sources import retire_sources_of
-from server.knowledge.domain.vector_index import DROP_DONE, DROP_PENDING, RESET_ERASURE
+from server.knowledge.domain.vector_index import (
+    DROP_DONE,
+    DROP_PENDING,
+    RESET_ERASURE,
+    SEARCH_HOLD_SECONDS,
+)
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -362,9 +367,13 @@ async def _step_drop_chunk_vectors_by_user(
     hold the user's vectors it waits out every fill statement of the org: one that
     read the user's chunks before `chunks.supersede` ended has then committed, so the
     namespace it filled is among them, and one that started later copies no chunk of
-    the user. That is the step's one wait, a fill time limit at most: a statement
-    that commits after the drop holds no vector of the user, and the build the second
-    request starts drops what it wrote."""
+    the user. That is the step's one wait for a fill, a fill time limit at most: a
+    statement that commits after the drop holds no vector of the user, and the build
+    the second request starts drops what it wrote. Between the first request and the
+    drop the step waits `SEARCH_HOLD_SECONDS`: a search that read the state before
+    that request may still read the index, and a dropped partition would answer it
+    with none of the other users' chunks. The user's own chunks are superseded by
+    then, so no search returns one meanwhile."""
     await _wait_out_fill(org, None, sleep)
     namespaces = sorted(
         {
@@ -377,6 +386,7 @@ async def _step_drop_chunk_vectors_by_user(
     await vector_index_state.request_reset(
         org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
+    await sleep(SEARCH_HOLD_SECONDS)
     dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
     await vector_index_state.request_reset(
         org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
@@ -397,9 +407,11 @@ async def _step_drop_chunk_vectors_by_ns(
 
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
-    rows in after the step above, or under a method that was turned off since. No
-    search reads them and no build fills them, so there is no wait, and no reset
-    unless the caller finds the method turned on once the drop is done."""
+    rows in after the step above, or under a method that was turned off and whose
+    index the build has dropped since. No search reads them and no build fills them,
+    so there is no wait, and no reset unless the caller finds the method turned on
+    once the drop is done. The caller leaves an index the build has still to drop to
+    the build (`vector_index.drop_to_come`): a search may still read that one."""
     return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
 
 

@@ -44,6 +44,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "corrections": ("builder", "test_repository_column_sets_match_schema.py"),
     "query_history_sources": ("builder", "test_repository_column_sets_match_schema.py"),
     "memory_copy_rules": ("builder", "test_repository_column_sets_match_schema.py"),
+    "memory_copy_rule_runs": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_mirrors": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_source_listings": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),

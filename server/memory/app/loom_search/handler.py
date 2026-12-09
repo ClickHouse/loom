@@ -10,6 +10,7 @@ from typing import Any
 
 from server.code.app.repo_scope import repo_namespace_in_scope
 from server.core.diagnostics import private_work
+from server.core.past_time import Instants, Kind
 from server.core.request_work import mirror_marked
 from server.knowledge.app import live_search
 from server.memory.api.models_loom_search import (
@@ -18,11 +19,51 @@ from server.memory.api.models_loom_search import (
     SearchInput,
     SearchOutput,
 )
+from server.memory.api.models_search import MemorySearchInput
+from server.memory.app import past_time
 from server.memory.app.loom_search.fanout import SERVED_MEMORY_HITS, search_sections
 from server.memory.app.loom_search.tracker_leg import prepare_tracker_search
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+# The kinds the search returns with no time field and not with one.
+_NOT_READ_AT_A_PAST_TIME: tuple[Kind, ...] = ("shared", "documents", "conversations", "tracker")
+
+
+async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
+    """The search at another time: the memory section alone, over the addressed
+    namespace and every agent, as `memory.search` answers there with the same time
+    fields. No other section is run; each comes back empty, and `coverage` names the
+    kinds left out."""
+    from server.memory.app.search.past_time import search_at
+
+    with degradations.unit():
+        found = await search_at(
+            MemorySearchInput(
+                org=input.org,
+                namespace=input.namespace,
+                agent="*",
+                query=input.query,
+                top_k=input.top_k,
+                tags=[t for t in input.tags if t],
+                bodies=input.bodies,
+            ),
+            instants,
+            searched=_NOT_READ_AT_A_PAST_TIME,
+        )
+    memory = found.model_dump(mode="json")
+    memory.pop("coverage", None)
+    empty: dict[str, Any] = {"results": []}
+    out = SearchOutput(
+        coverage=found.coverage,
+        memory=memory,  # type: ignore[arg-type]
+        knowledge=dict(empty),  # type: ignore[arg-type]
+        profile=dict(empty),
+        conversations=dict(empty),
+    )
+    out._memory_hits = list(found.results)
+    return out
 
 
 async def handle_search(input: SearchInput) -> SearchOutput:
@@ -35,7 +76,22 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     from server.auth.fanout import namespaces_to_search
     from server.observability.capture_consent import narrow_to
 
-    namespace_scope = input.namespace_scope
+    # A time field reads the version history of the addressed namespace by its own
+    # short path: nothing below serves a request that carries one.
+    instants = past_time.instants_of(
+        "search.query",
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        todays={
+            "namespace_scope": input.namespace_scope == "all_mine",
+            "live": input.live,
+            "page": input.page.strip(),
+            "bodies": input.bodies == "unit",
+        },
+    )
+    if instants is not None:
+        return await _search_at(input, instants)
+    namespace_scope = input.namespace_scope or "all_mine"
     try:
         read, _ = await namespaces_to_search(input.org, input.namespace, namespace_scope)
     except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens

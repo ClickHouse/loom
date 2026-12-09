@@ -267,14 +267,18 @@ export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promi
 // ===== namespace.worklist (server/identity/api/models_worklist.py) =====
 
 export interface WorklistKind {
-  /** `conflict`, `proposal`, `stale_verification`, or a kind added later. */
+  /** `conflict`, `stale_verification`, `review`, `proposal`, or a kind added later. */
   kind: string;
-  /** Every waiting row of the kind, listed or not. */
+  /** Everything of the kind that waits, listed or not. */
   total: number;
   truncated: boolean;
   reason: string;
   settle_op: string;
   settle_role: string;
+  /** The lowest role that may list the kind. */
+  listing_role?: string;
+  /** True when the kind's read stopped at a scan cap: `total` is a floor. */
+  capped?: boolean;
 }
 
 /** One waiting row under one kind; a key with several live copies lists each copy. */
@@ -302,14 +306,51 @@ export interface WorklistItem {
   verified_at: string | null;
 }
 
+/** One waiting thing that is not a memory row. It carries no count and no value or text of
+ *  the thing it names. */
+export interface WorklistEntry {
+  kind: string;
+  /** What waits: `memory`, `document`, or a target added later. */
+  target_kind: string;
+  target_key: string;
+  /** `-` when the target has no agent. */
+  agent: string;
+  /** The id the settling operation takes; empty when the target's key is the address. */
+  ref: string;
+  revision: number | null;
+  /** The kind's own state word. */
+  state: string;
+  /** The short name a list shows. */
+  label: string;
+  waiting_since: string;
+}
+
+/** A kind that was not read for the caller. It has no total: nothing here says whether
+ *  anything of the kind waits. */
+export interface WorklistNotListed {
+  kind: string;
+  /** `role`: the kind's listing role is above the caller's. `unavailable`: its read failed. */
+  cause: string;
+  listing_role: string;
+  /** The error code of the failed read; empty when the cause is the role. */
+  code: string;
+}
+
 export interface NamespaceWorklist {
   org: string;
   namespace: string;
   computed_at: string;
   window_days: number;
-  /** One per kind, in a fixed order, with a total of 0 when nothing waits. */
+  /** One per kind read for the caller, in a fixed order, with a total of 0 when nothing
+   *  waits. */
   kinds: WorklistKind[];
   items: WorklistItem[];
+  /** The listed things that are not memory rows, kinds in the order of `kinds`. A server a
+   *  release behind sends none of the next three. */
+  entries?: WorklistEntry[];
+  /** The kinds that were not read for the caller, in the fixed order. */
+  not_listed?: WorklistNotListed[];
+  unknown_kinds?: string[];
   /** False when the namespace recorded no served read in the window: every count is 0 and
    *  the order is by last write. */
   served_recorded: boolean;

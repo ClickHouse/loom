@@ -193,6 +193,8 @@ _FILL_INERT = frozenset(
         "_namespace_inventory",
         # window_days and limit are bound parameters.
         "_namespace_worklist",
+        # days sets two bound parameters, the first day and the row limit.
+        "_namespace_findings_history",
     }
 )
 
@@ -224,6 +226,7 @@ HANDLER_MODULES = (
     ("namespace_validate", "server.identity.app.namespace_validate"),
     ("_namespace_inventory", "server.identity.app.namespace_inventory"),
     ("_namespace_worklist", "server.identity.app.namespace_worklist"),
+    ("_namespace_findings_history", "server.identity.app.namespace_findings_history"),
     ("namespace_ontology", "server.identity.app.namespace_ontology"),
     ("memory_records", "server.memory.app.records"),
     ("_memory_curation", "server.memory.app.curation"),
@@ -453,6 +456,24 @@ _HANDLER_ROWS = rows_by_substring(
                 "served_agents": 0,
                 "last_served_at": None,
                 "total": 1,
+            }
+        ],
+        # namespace.findings_history: one stored day, so the answer builds a code and a
+        # day from the row.
+        "FROM loom.namespace_finding_counts FINAL": [
+            {
+                "day": _DT.date(),
+                "computed_at": _DT,
+                "complete": 1,
+                "counts": {"audit.hash_keys": 2},
+                "ran": ["audit.hash_keys"],
+                "severity": {"audit.hash_keys": "warning"},
+                "rule_versions": {"audit.hash_keys": 1},
+                "rules_skipped": [],
+                "rose": ["audit.hash_keys"],
+                "rule_changed": [],
+                "not_run": [],
+                "not_shown": [],
             }
         ],
         "count()": [{"n": 1}],
@@ -750,6 +771,40 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.orphans(ch=ch)
     await instances.read_below(ch, 155)
     await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)
+
+
+# The candidate statement finds one index row, so the keyed read renders.
+_INDEX_READ_ROWS = rows_by_substring(
+    {
+        "FROM loom.chunk_vectors": [
+            {
+                "namespace": NS,
+                "source_uri": "doc://a",
+                "chunk_idx": 0,
+                "doc_version": 1,
+                "distance": 0.1,
+                "retired": 0,
+            }
+        ]
+    }
+)
+
+
+async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A document search through a namespace's vector index: the state it reads, the
+    candidate statement and the keyed read of `loom.chunks`."""
+    from server.knowledge.app import vector_index_read
+    from server.knowledge.app.search import HybridSearchQuery
+    from server.knowledge.store import vector_index as V
+
+    await V.org_build_states(ORG, ch=ch)
+    query = HybridSearchQuery(
+        org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
+    )
+    try:
+        assert await vector_index_read.page(query, (NS,), ch) is not None
+    finally:
+        vector_index_read.reset_skips()
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1520,6 +1575,15 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
 
+async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `server.memory.store.copy_rule_runs`: one rule's last unattended run,
+    and the runs of the rule ids one list answers."""
+    from server.memory.store import copy_rule_runs as store
+
+    await store.find(ORG, NS, "runbooks", ch=ch)
+    await store.for_namespace(ORG, NS, ["runbooks", "notes"], ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
@@ -1898,6 +1962,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
+    out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(
             "namespace_tune",
@@ -2020,6 +2085,13 @@ def cases() -> list[Case]:
             _vector_index_build,
             {},
             _INDEX_BUILD_ROWS,
+        ),
+        Case(
+            "vector_index_read",
+            "server.knowledge.app.vector_index_read",
+            _vector_index_read,
+            {},
+            _INDEX_READ_ROWS,
         ),
         Case(
             "knowledge_revision_heads",
