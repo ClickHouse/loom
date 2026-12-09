@@ -122,7 +122,7 @@ List active grants on a namespace — who has access, at which role.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100` | Rows per page, one per person, newest grant first; 1 to 500. |
-| `cursor` | `str \| None` | `None` | Resume the previous page on the same namespace; unset for the first page. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page on the same namespace; unset for the first page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 
 | Output field | Type | Meaning |
@@ -141,11 +141,14 @@ List a namespace's open invitations.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+| `limit` | `int` | `200` | Links per page, newest first; 1 to 200. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page on the same namespace; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_InviteEntry]` | The namespace's open links (not accepted, cancelled or expired), newest first, from the newest 200 read. |
-| `truncated` | `bool` | True when more than 200 links are open: the older ones were not read. |
+| `rows` | `list[_InviteEntry]` | The namespace's open links (not accepted, cancelled or expired), newest first. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more open links follow this page (`next_cursor` is set). |
 
 ## `grants.pending_for_me`
 

@@ -6551,6 +6551,7 @@ class AdminUsersInput(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersBody(TypedDict, total=False):
@@ -6558,11 +6559,14 @@ class AdminUsersBody(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersOutput(TypedDict, total=False):
     users: Required[list["UserSummary"]]
     total: Required[int]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
     total_active_last_7d: NotRequired[int]
     platform_admins_configured: Required[list[str]]
@@ -11527,16 +11531,20 @@ class ErasureListInput(TypedDict, total=False):
     org: Required[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListBody(TypedDict, total=False):
     org: NotRequired[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -12055,6 +12063,8 @@ class GrantsListInvitesInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesBody(TypedDict, total=False):
@@ -12062,10 +12072,13 @@ class GrantsListInvitesBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesOutput(TypedDict, total=False):
     rows: Required[list["InviteEntry"]]
+    next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
 
 
@@ -22224,6 +22237,7 @@ class NamespaceListInput(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListBody(TypedDict, total=False):
@@ -22231,10 +22245,13 @@ class NamespaceListBody(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListOutput(TypedDict, total=False):
     rows: Required[list["NamespaceEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class NamespaceEntry(TypedDict, total=False):

@@ -8,6 +8,7 @@ export interface AdminUsersInput {
   namespace?: string | null;
   include_service_accounts?: boolean;
   limit?: number;
+  cursor?: string | null;
 }
 
 export interface UserSummary {
@@ -30,6 +31,8 @@ export interface UserNamespaceGrant {
 export interface AdminUsersOutput {
   users: UserSummary[];
   total: number;
+  next_cursor?: string | null;
+  truncated?: boolean;
   total_pending_elevations?: number;
   total_active_last_7d?: number;
   platform_admins_configured: string[];
@@ -3313,6 +3316,7 @@ export interface ErasureListInput {
   org: string;
   limit?: number;
   status?: "in_progress" | "completed" | "failed" | null;
+  cursor?: string | null;
 }
 
 export interface ErasureListRow {
@@ -3332,6 +3336,8 @@ export interface ErasureListRow {
 
 export interface ErasureListOutput {
   rows: ErasureListRow[];
+  next_cursor?: string | null;
+  truncated?: boolean;
 }
 
 export interface ErasureRequestInput {
@@ -3669,6 +3675,8 @@ export interface GrantsListOutput {
 export interface GrantsListInvitesInput {
   org: string;
   namespace: string;
+  limit?: number;
+  cursor?: string | null;
 }
 
 export interface InviteEntry {
@@ -3683,6 +3691,7 @@ export interface InviteEntry {
 
 export interface GrantsListInvitesOutput {
   rows: InviteEntry[];
+  next_cursor?: string | null;
   truncated?: boolean;
 }
 
@@ -10959,6 +10968,7 @@ export interface NamespaceListInput {
   active_only?: boolean;
   tags?: string[];
   limit?: number;
+  cursor?: string | null;
 }
 
 export interface NamespaceEntry {
@@ -10984,6 +10994,8 @@ export interface NamespaceEntry {
 
 export interface NamespaceListOutput {
   rows: NamespaceEntry[];
+  next_cursor?: string | null;
+  truncated?: boolean;
 }
 
 export interface NamespaceListCategoriesInput {
