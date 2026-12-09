@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import paths
-from tests.unit.test_release_job_paths import expression_value
+from tests.unit.workflow_expressions import expression_value
 
 LITE = paths.REPO_ROOT / "lite"
 

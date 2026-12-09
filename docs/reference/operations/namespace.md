@@ -326,11 +326,14 @@ Enumerate every namespace the caller can see (own + granted + public).
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `active_only` | `bool` | `True` | True lists active namespaces only; false includes soft-deleted ones. |
 | `tags` | `list[str]` | *(computed)* | ANY-match filter |
-| `limit` | `int` | `200` | At most this many rows, in namespace-name order; 1 to 2,000. |
+| `limit` | `int` | `200` | Rows per page, in namespace-name order; 1 to 2,000. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page with the same filters; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
 ## `namespace.list_categories`
 

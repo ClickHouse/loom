@@ -153,6 +153,7 @@ async def test_a_migration_rereads_the_column_lists_in_the_background(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     assert len(await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])) == 1
     ch.live = _live("new_col")
@@ -173,6 +174,7 @@ async def test_an_alter_rereads_the_column_lists_before_its_ledger_row_lands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     await asyncio.sleep(0.05)
@@ -182,6 +184,47 @@ async def test_an_alter_rereads_the_column_lists_before_its_ledger_row_lands(
     assert _column_reads(ch) == 3
     (carried,) = await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     assert carried[0]["new_col"] == "from-N"
+
+
+async def test_an_idle_watcher_reads_the_schema_once_per_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every process runs the watcher: idle, a round is one schema stamp and one
+    acknowledgement renewal, not a stamp every tick."""
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.05)
+
+    class _Counting(_FakeCH):
+        renewals = 0
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+            self.renewals += 1
+            await super().insert(table, rows, **kw)
+
+    ch = _Counting(_live(), [])
+    await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
+    ch.renewals = 0  # the write's own publishes are not the watcher's
+    ch.sql.clear()
+    await asyncio.sleep(0.4)
+    stamps = sum("loom._migrations" in sql for sql in ch.sql)
+    assert stamps >= 2
+    assert stamps == ch.renewals
+
+
+async def test_a_held_write_is_settled_between_acknowledgements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut-off write is settled at the watcher's short pace, not at the
+    acknowledgement's: it is released soon after it can no longer land."""
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 5.0)
+    monkeypatch.setattr(rmt_carry, "_RELEASE_MARGIN_S", 0.0)
+    ch = _FakeCH(_live(), [])
+    await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
+    await _cut_off_write(deadline=time.time() + 0.1, max_s=0.0)
+    assert rmt_carry.unsettled() == 1
+    await asyncio.sleep(0.6)
+    assert rmt_carry.unsettled() == 0
 
 
 def test_ch_insert_writes_each_batch_the_carry_returns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +304,7 @@ async def test_a_write_in_flight_holds_back_the_newer_lists_acknowledgement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     await asyncio.sleep(0.03)  # the watcher has its first stamp
@@ -312,6 +356,7 @@ async def test_an_alter_between_the_first_read_and_the_watchers_start_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     ch.live = _live("new_col")  # before the watcher's first stamp, which then never moves

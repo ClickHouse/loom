@@ -41,7 +41,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    brings it back there. A move N makes builds the row with every column; its chunks and
    table rows are copied with `SELECT *` and keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
-     every 2 s in the background and then re-reads the column lists.
+     in the background each time it renews its acknowledgement (every 7.5 s, below),
+     and then re-reads the column lists.
    - A write that took the lists before the `ALTER` would still drop the column. So
      each process acknowledges the lists it carries by in `loom.carry_acks` (a
      fingerprint per carried table), once no write that took older lists is in flight,
@@ -1408,23 +1409,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     needs no rule. No gate holds the rollout, and a rollback leaves nothing behind.
     `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
     mixed-version gate does not check this rule.
-
-87. **Captured-memory provenance** (migration `165_captured_conflict_provenance.sql`): a
-    captured service-account token is issued only when every live replica advertises the
-    resolver capability and its namespace uses `manual_review` as the general conflict
-    policy. Captured writes check the live capability again, so a mixed rollout pauses them.
-    The credential carries a signed format marker that N-1 rejects during JWT validation.
-    N verifies the marker with the capture origin and grants only the token's ordinary roles.
-    A delegated token keeps the format restriction without receiving capture provenance.
-    Once a captured credential has been issued, N refuses a namespace policy change away
-    from `manual_review`; its name and service-account record remain reserved. Revocation
-    and expiry do not lift this fence. A replica can keep accepting a token until it refreshes
-    its revocation snapshot, and N-1 does not read `capture_origin` or the captured policy.
-    N-1 honors `manual_review` while that policy stays configured. Its namespace
-    registration path can still change the policy after rollback, so credential rejection
-    alone does not protect captured rows already in storage. N serves captured updates
-    through the separate captured policy. `tests/unit/test_provenance.py` covers credential
-    validation and the live resolver gate.
 
 86. **Regression suites** (`loom.knowledge_suites`, migration
     `130_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
@@ -2932,6 +2916,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      existing. A rollback needs no step: N-1 ignores the ids N stored.
      `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
      followed, and the mixed-version gate does not check this rule.
+
+157. **Captured-memory provenance** (migration `166_captured_conflict_provenance.sql`): a
+     captured service-account token is issued only when every live replica advertises the
+     resolver capability and its namespace uses `manual_review` as the general conflict
+     policy. Captured writes check the live capability again, so a mixed rollout pauses them.
+     The credential carries a signed format marker that N-1 rejects during JWT validation.
+     N verifies the marker with the capture origin and grants only the token's ordinary roles.
+     A descendant retains the format marker. Its signed descendant claim prevents it from
+     asserting capture provenance. Once a captured credential has been issued, N requires
+     `manual_review`, and its name and service-account record remain reserved after revocation
+     or expiry. A replica can keep accepting a token until it refreshes its revocation snapshot.
+     N-1 honors `manual_review` while that policy stays configured. Its namespace registration
+     path can still change the policy after rollback. N serves captured updates through the
+     separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
+     the live resolver gate.
 
 ## What checks them
 

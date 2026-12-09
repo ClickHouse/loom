@@ -522,6 +522,10 @@ export interface AdminUsersResult {
   total_pending_elevations: number;
   total_active_last_7d: number;
   platform_admins_configured: string[];
+  /** Pass as `cursor` for the next page; null on the last. */
+  next_cursor?: string | null;
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 /** Org-wide user list (platform admin only; the op refuses non-admin
@@ -532,6 +536,7 @@ export async function adminListUsers(
     namespace?: string;
     include_service_accounts?: boolean;
     limit?: number;
+    cursor?: string;
   },
   opts: RequestOpts = {},
 ): Promise<AdminUsersResult> {
@@ -542,6 +547,7 @@ export async function adminListUsers(
       namespace: id.namespace,
       include_service_accounts: id.include_service_accounts ?? false,
       limit: id.limit ?? 200,
+      cursor: id.cursor,
     },
     opts.signal,
   );
