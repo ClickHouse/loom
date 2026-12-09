@@ -49,7 +49,10 @@ edges of the entities its writer declared, never its text.
    markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
-   subject or object instead.
+   subject or object instead. Within a namespace, two names that differ only by separators, a leading slash, a diff's
+   `a/` or `b/` side or a typo in a long word resolve to one node through `loom.entity_canonical_map`. Names whose
+   numbers differ (`report 2025`, `report 2026`) and two different paths (`app/decision.py`, `app/decisions.py`) stay
+   two nodes.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

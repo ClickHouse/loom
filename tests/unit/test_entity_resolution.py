@@ -136,6 +136,108 @@ def test_short_name_guard_allows_long_token_typos() -> None:
 
 
 # ----------------------------------------------------------------------
+# Identifier guard: numbers and paths
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mention", "candidate"),
+    [
+        ("server/memory/app/decision.py", "server/memory/app/decisions.py"),
+        ("entity_resolution.py", "entity_resolutions.py"),
+        ("reports/2026-q3-revenue-summary.md", "reports/2025-q3-revenue-summary.md"),
+        ("runs/train-0412/checkpoint-1000.pt", "runs/train-0412/checkpoint-2000.pt"),
+        ("northwind quarterly report 2", "northwind quarterly report"),
+    ],
+    ids=["path-segment", "file-name", "year", "step", "number-added"],
+)
+def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candidate) -> None:
+    """The character ratio of two long names stays above the fuzzy gate when
+    they differ in one path segment or one number; they are still two entities."""
+    decision = choose_canonical_candidate(mention, [candidate])
+
+    assert decision.canonical_text == mention
+    assert decision.strategy == "self"
+
+
+@pytest.mark.parametrize(
+    ("mention", "candidate"),
+    [
+        ("a/server/memory/app/decision.py", "server/memory/app/decision.py"),
+        ("b/server/memory/app/decision.py", "a/server/memory/app/decision.py"),
+        ("/server/memory/app/decision.py", "server/memory/app/decision.py"),
+        ("slot-26", "slot 26"),
+        ("type-check", "typecheck"),
+    ],
+    ids=["diff-side", "both-diff-sides", "leading-slash", "number-separator", "separator"],
+)
+def test_identifier_guard_allows_spelling_variants(mention, candidate) -> None:
+    decision = choose_canonical_candidate(mention, [candidate])
+
+    assert decision.canonical_text == candidate
+    assert decision.strategy == "fuzzy"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("self_evidence", [1, 5], ids=["would-flip", "would-reuse"])
+async def test_stored_mapping_the_identifier_guard_refuses_is_decided_again(
+    monkeypatch, self_evidence
+) -> None:
+    """A stored merge of two files is neither reused nor flipped onto the
+    other file: the mention is decided again and its own row becomes self."""
+    from datetime import datetime
+
+    from server.memory.app import entity_resolution as owner
+
+    created, now = datetime(2024, 1, 2), datetime(2025, 1, 2)
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "mention_text": "server/memory/app/decisions.py",
+                "canonical_text": "server/memory/app/decisions.py",
+                "confidence": 1.0,
+                "evidence_count": self_evidence,
+                "created_at": created,
+            },
+            {
+                "mention_text": "server/memory/app/decision.py",
+                "canonical_text": "server/memory/app/decisions.py",
+                "confidence": 0.98,
+                "evidence_count": 1,
+                "created_at": created,
+            },
+        ]
+    )
+    monkeypatch.setattr(owner, "naive_utc_now", lambda: now)
+
+    resolved = await owner.resolve_entities_for_write(
+        ch,
+        org="clickhouse",
+        namespace="private-agent",
+        entity_texts=["server/memory/app/decision.py"],
+    )
+
+    assert resolved == {"server/memory/app/decision.py": "server/memory/app/decision.py"}
+    [(table, rows, _settings)] = ch.insert_calls
+    assert table == "loom.entity_canonical_map"
+    assert rows == [
+        {
+            "org": "clickhouse",
+            "namespace": "private-agent",
+            "mention_text": "server/memory/app/decision.py",
+            "canonical_text": "server/memory/app/decision.py",
+            "confidence": 1.0,
+            "strategy": "self",
+            "evidence_count": 2,
+            "created_at": created,
+            "updated_at": now,
+            "tombstoned_at": None,
+        }
+    ]
+
+
+# ----------------------------------------------------------------------
 # Evidence-weighted canonical direction
 # ----------------------------------------------------------------------
 
@@ -543,6 +645,7 @@ def _frozen_raw_entity_decision(
         and best_score - second >= min_gap
         and entropy <= max_entropy
         and not owner._short_name_mismatch(mention, best)
+        and not owner._identifier_mismatch(mention, best)
     ):
         return owner.EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return owner.EntityResolutionDecision(mention, mention, 1.0, "self")
@@ -769,7 +872,8 @@ def test_one_high_candidate_still_resolves_fuzzy():
     from server.memory.app import entity_resolution as owner
 
     prefix = "gate-95e31a07d4c84b62a90f65de28c713bf-2-"
-    mention, candidate = prefix + "893", prefix + "89"
+    # Letters, not digits: names whose numbers differ never merge.
+    mention, candidate = prefix + "xyz", prefix + "xy"
     expected = _frozen_raw_entity_decision(mention, [candidate])
     assert expected == owner.EntityResolutionDecision(mention, candidate, 84 / 85, "fuzzy")
     assert owner.choose_canonical_candidate(mention, [candidate]) == expected

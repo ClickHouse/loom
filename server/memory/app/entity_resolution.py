@@ -8,6 +8,7 @@ memory product must treat cross-namespace over-merge as a privacy bug.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -98,6 +99,30 @@ def _short_name_mismatch(a: str, b: str) -> bool:
             if ta != tb and min(len(ta), len(tb)) <= 4:
                 return True
     return False
+
+
+_DIGIT_RUN_RE = re.compile(r"\d+")
+# A diff names one file `a/<path>` on one side and `b/<path>` on the other.
+_DIFF_SIDE_RE = re.compile(r"^/*[ab]/")
+
+
+def _identifier_mismatch(a: str, b: str) -> bool:
+    """Whether two canonical names are different identifiers that the character
+    ratio cannot tell apart: names whose numbers differ (`report 2025`, `report
+    2026`) or two different paths (`app/decision.py`, `app/decisions.py`).
+    Separators, leading slashes and a diff's `a/` or `b/` side only spell one
+    name another way."""
+
+    if _compact_canonical(_DIFF_SIDE_RE.sub("", a)) == _compact_canonical(_DIFF_SIDE_RE.sub("", b)):
+        return False
+    if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
+        return True
+    return _path_shaped(a) and _path_shaped(b)
+
+
+def _path_shaped(canon: str) -> bool:
+    """One word holding a `/` or a `.`: a path, a file name or a dotted symbol."""
+    return " " not in canon and ("/" in canon or "." in canon)
 
 
 def normalized_entropy(scores: list[float]) -> float:
@@ -362,6 +387,7 @@ def choose_canonical_candidate(
         and (best_score - second) >= min_gap
         and entropy <= max_entropy
         and not _short_name_mismatch(mention, best)
+        and not _identifier_mismatch(mention, best)
     ):
         return EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return EntityResolutionDecision(mention, mention, 1.0, "self")
@@ -426,10 +452,14 @@ async def resolve_entities_for_write(
     redirects: dict[str, str] = {}  # flipped canonical -> new canonical
     for mention in mentions:
         existing = by_mention.get(mention)
-        if existing is not None:
-            mapped = (
-                canonical_entity_text(str(existing.get("canonical_text") or mention)) or mention
-            )
+        mapped = (
+            canonical_entity_text(str(existing.get("canonical_text") or mention)) or mention
+            if existing is not None
+            else mention
+        )
+        # A stored merge the identifier guard refuses is decided again below, so it
+        # heals at the mention's next write instead of being reused or flipped.
+        if existing is not None and not _identifier_mismatch(mention, mapped):
             mention_evidence = int(existing.get("evidence_count") or 0) + 1
             if mapped != mention and mention_evidence > self_evidence.get(mapped, 0):
                 # This observation tips the mention's direct attestation
