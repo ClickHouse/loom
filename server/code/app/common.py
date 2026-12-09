@@ -183,11 +183,13 @@ def freshness_status(lag: int, stale: bool) -> str:
     return "fresh" if lag == 0 else "behind"
 
 
-# (org, ns) -> (as_of block, the failed lag read's text or ""). The block is one point
-# read of code_index_state plus a cached rev-list, and a code.search fan-out asks for it
-# once per namespace per call. 30 s per namespace per worker; code.refresh and the
-# ingest pass invalidate it when git_head moves.
-_AS_OF_CACHE: TtlCache[tuple[str, str], tuple[dict[str, Any], str]] = TtlCache(30.0, maxsize=2000)
+# (org, ns) -> (as_of block, the failed lag read's text or "", whether another Loom
+# instance indexes the entry). The block is one point read of code_index_state plus a
+# cached rev-list, and a code.search fan-out asks for it once per namespace per call.
+# 30 s per namespace per worker; code.refresh and the ingest pass invalidate it when
+# git_head moves.
+_AsOf = tuple[dict[str, Any], str, bool]
+_AS_OF_CACHE: TtlCache[tuple[str, str], _AsOf] = TtlCache(30.0, maxsize=2000)
 
 
 def invalidate_index_as_of(org: str, ns: str) -> None:
@@ -252,62 +254,88 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     Cached answers are hash-verified against THIS state on every hit, so
     'current as of git_head' is truthful for them too. Served from a 30 s
     per-namespace cache. Fail-open: provenance must never sink a served
-    answer."""
-    hit = _AS_OF_CACHE.get((org, ns))
-    if hit is not None:
-        block = dict(hit[0])
-        if hit[1]:  # each answer served from a failed lag read names it
-            degradations.partial("git_mirror", "lag_unknown", hit[1])
-        if block:
-            set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])
-        return block
-    try:
-        state = await repo.all_state(org, ns)
-        head = state.get("git_head") or {}
-        commit = str(head.get("value") or "")
-        if not commit:
-            return {}
-        from server.code.app.index.mirrors import present_dir
-        from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    answer.
 
-        cfg = repo_for_namespace(org, ns)
-        updated = head.get("updated_at")
-        lag_failure = ""
-        if cfg is None:
-            lag = -1
-        elif await present_dir(cfg):
-            lag, lag_failure = await _lag_commits_cached(cfg, commit)
-            if lag_failure:
-                degradations.partial("git_mirror", "lag_unknown", lag_failure)
-        else:
-            lag = _published_lag(state, cfg, commit)
-        fetched = (state.get("clone_head") or {}).get("updated_at")
-        unfetched = mirror_fetch_overdue(
-            fetched, indexed_at=updated, external=externally_indexed(cfg)
-        )
-        stale = lag > settings.code_stale_after_commits or unfetched
+    An entry another Loom instance indexes is stale, with `stale_reason:
+    shipment_unfinished`, while its state names a shipment whose apply began and has
+    not reached its end: rounds of that shipment are live under `commit`, which is
+    another commit. That one row is read on every call, cached block or not, so a
+    replica whose cache is warm says so as soon as the apply begins."""
+    try:
+        hit = _AS_OF_CACHE.get((org, ns))
+        if hit is None:
+            hit = await _read_as_of(repo, org, ns)
+            if hit[0]:
+                _AS_OF_CACHE.put((org, ns), hit)
+        block, lag_failure, shipped = dict(hit[0]), hit[1], hit[2]
+        if lag_failure:  # each answer served from a failed lag read names it
+            degradations.partial("git_mirror", "lag_unknown", lag_failure)
+        if not block:
+            return block
+        if shipped and await _shipment_unfinished(repo, org, ns):
+            block["stale"], block["stale_reason"] = True, "shipment_unfinished"
+            block["status"] = freshness_status(block["lag_commits"], True)
         # Freshness on the span wherever as_of is emitted (search, ask, grep):
         # "was the index stale when it served this" joins latency and quality.
-        set_code_span_attributes(lag_commits=lag, stale=stale)
-        block = {
-            "branch": cfg.git_branch if cfg else "",
-            "commit": commit,
-            "indexed_at": updated.isoformat() if updated is not None else "",
-            "lag_commits": lag,
-            "stale": stale,
-            "status": freshness_status(lag, stale),
-        }
-        if unfetched:  # the lag above is against a stale mirror
-            block["stale_reason"] = "mirror_not_fetched"
-            block["fetched_at"] = fetched.isoformat() if isinstance(fetched, datetime) else ""
-        if failing := failing_tiers(state, cfg, ingest_lag=lag):
-            # A failing tier stops moving: what it answers may trail the head, and why.
-            block["failing_tiers"] = failing
-        _AS_OF_CACHE.put((org, ns), (block, lag_failure))
-        return dict(block)
+        set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])
+        return block
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
         degradations.partial("code_index", "as_of_unread", err)
         return {}
+
+
+async def _shipment_unfinished(repo: CodeRepo, org: str, ns: str) -> bool:
+    """Whether the entry's state names a shipment whose apply began and has not reached
+    its end (`SHIPMENT_UNFINISHED_KEY`). One point read, sequentially consistent: the
+    apply writes the row right before its first write to the index, on another process."""
+    from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return bool(await repo.get_state(org, ns, SHIPMENT_UNFINISHED_KEY))
+
+
+async def _read_as_of(repo: CodeRepo, org: str, ns: str) -> _AsOf:
+    """What `index_as_of` caches, from the entry's state: (the block, the failed lag
+    read's text or "", whether another Loom instance indexes the entry). The block is
+    empty before the entry has a head, and says nothing of an unfinished shipment:
+    `index_as_of` reads that row on every call."""
+    from server.code.app.index.mirrors import present_dir
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+
+    state = await repo.all_state(org, ns)
+    head = state.get("git_head") or {}
+    commit = str(head.get("value") or "")
+    cfg = repo_for_namespace(org, ns)
+    shipped = externally_indexed(cfg)
+    if not commit:
+        return {}, "", shipped
+    updated = head.get("updated_at")
+    lag_failure = ""
+    if cfg is None:
+        lag = -1
+    elif await present_dir(cfg):
+        lag, lag_failure = await _lag_commits_cached(cfg, commit)
+    else:
+        lag = _published_lag(state, cfg, commit)
+    fetched = (state.get("clone_head") or {}).get("updated_at")
+    unfetched = mirror_fetch_overdue(fetched, indexed_at=updated, external=shipped)
+    stale = lag > settings.code_stale_after_commits or unfetched
+    block = {
+        "branch": cfg.git_branch if cfg else "",
+        "commit": commit,
+        "indexed_at": updated.isoformat() if updated is not None else "",
+        "lag_commits": lag,
+        "stale": stale,
+        "status": freshness_status(lag, stale),
+    }
+    if unfetched:  # the lag above is against a stale mirror
+        block["stale_reason"] = "mirror_not_fetched"
+        block["fetched_at"] = fetched.isoformat() if isinstance(fetched, datetime) else ""
+    if failing := failing_tiers(state, cfg, ingest_lag=lag):
+        # A failing tier stops moving: what it answers may trail the head, and why.
+        block["failing_tiers"] = failing
+    return block, lag_failure, shipped
 
 
 def failing_tiers(

@@ -741,7 +741,10 @@ Whatever else ends an apply leaves the row naming the batch: a failure, an entry
 is removed or turned local, a batch row or parts that expire. The rounds that batch
 applied stay under a head it did not move, so while the row names a batch every other
 delta is refused, and the batch it names goes on. A complete snapshot takes the row
-over as it begins, and at its end empties it whatever batch it names.
+over as it begins, and at its end empties it whatever batch it names. While the row
+names a batch, the `as_of` block of the entry's answers says `stale`, with
+`stale_reason: shipment_unfinished`: `index_as_of` reads the row on every call, beside
+the block it caches.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is

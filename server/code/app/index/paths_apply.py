@@ -522,6 +522,7 @@ async def _begin(run: _Run) -> None:
     if named != batch_id:
         commit = sha_text(run.batch["commit_sha"])
         await run.repo.set_state(run.org, run.ns, SHIPMENT_UNFINISHED_KEY, batch_id, detail=commit)
+    invalidate_index_as_of(run.org, run.ns)  # an answer says "stale" from here (`index_as_of`)
     run.batch = await run.repo.write_paths_batch(run.batch, cursor=_START)
 
 

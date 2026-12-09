@@ -41,6 +41,7 @@ from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
 from server.core.errors import BackendUnavailableError
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
@@ -1344,6 +1345,88 @@ async def test_a_snapshot_with_no_record_begins_before_it_retires_its_first_path
     assert names[2:] == [(_id(9), C), ("", C)] and env.store.batch(whole)["cursor"] == ""
     delta = _ship(env, 5, [_file("src/c.py", "k", commit=A)], commit_sha=A, base_sha=C)
     assert await _apply(env, delta) == "applied"
+
+
+async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applied(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`index_as_of` is what a code answer says of the index it read. While rounds of a
+    shipment at another commit are live under the head, it says stale, with the reason:
+    from a block cached before the apply began, as another replica holds it, and from a
+    cold read. Applied to its end, the shipment's commit is the head and the block is
+    fresh. When the row cannot be read the block is empty, and the answer says why."""
+    from server.code.app import common
+
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    common.invalidate_index_as_of(ORG, NS)
+    at_a = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A, ahead=0)
+    assert await _apply(env, at_a) == "applied"
+    block = await common.index_as_of(env.store, ORG, NS)  # cached from here on
+    assert (block["commit"], block["stale"], block["status"]) == (A, False, "fresh")
+    assert "stale_reason" not in block
+
+    files = [_file(f"src/f{i}.py", f"f{i}", commit=B) for i in range(2)]
+    delta = _ship(env, 2, files, commit_sha=B, base_sha=A, remote_head=B, ahead=0)
+    states, all_state = [], env.store.all_state
+
+    async def read_whole(org: str, ns: str) -> Any:
+        states.append(ns)
+        return await all_state(org, ns)
+
+    monkeypatch.setattr(env.store, "all_state", read_whole)
+    env.clock.allow(1)
+    with monkeypatch.context() as elsewhere:  # the apply runs in another process
+        elsewhere.setattr(apply, "invalidate_index_as_of", lambda org, ns: None)
+        assert await _apply(env, delta) == "partial"
+    states.clear()
+    stale = {"commit": A, "stale": True, "stale_reason": "shipment_unfinished", "status": "stale"}
+    warm = await common.index_as_of(env.store, ORG, NS)
+    assert {k: warm[k] for k in stale} == stale and states == []  # the cached block, and the row
+    common.invalidate_index_as_of(ORG, NS)
+    cold = await common.index_as_of(env.store, ORG, NS)
+    assert cold == warm and states == [NS]
+
+    # the row cannot be read: no block, and the answer names the failed read
+    async def down(org: str, ns: str, key: str) -> str:
+        raise ConnectionError("the state did not answer")
+
+    with monkeypatch.context() as unread:
+        unread.setattr(env.store, "get_state", down)
+        degradations.begin()
+        assert await common.index_as_of(env.store, ORG, NS) == {}
+        assert degradations.current() == ["code_index: as_of_unread (ConnectionError)"]
+
+    env.clock.allow(float("inf"))
+    assert await _apply(env, delta) == "applied"  # this process drops its cached block
+    block = await common.index_as_of(env.store, ORG, NS)
+    assert (block["commit"], block["stale"], block["status"]) == (B, False, "fresh")
+    assert "stale_reason" not in block
+    common.invalidate_index_as_of(ORG, NS)
+
+
+async def test_a_row_left_on_an_entry_this_deployment_indexes_is_not_asked(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry that was another instance's and is indexed here now can hold the row of a
+    shipment that never reached its end. Nothing reads it: the built-in passes keep
+    that index, and its block is theirs."""
+    from server.code.app import common
+
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    await env.store.set_state(ORG, here, "index_shipment_unfinished", _id(1), detail=B)
+    asked: list[str] = []
+
+    async def get_state(org: str, ns: str, key: str) -> str:
+        asked.append(key)
+        return _id(1)
+
+    monkeypatch.setattr(env.store, "get_state", get_state)
+    common.invalidate_index_as_of(ORG, here)
+    block = await common.index_as_of(env.store, ORG, here)
+    assert (block["commit"], block["stale"]) == (A, False) and "stale_reason" not in block
+    assert asked == []
+    common.invalidate_index_as_of(ORG, here)
 
 
 async def test_a_batch_the_state_names_begins_again_and_empties_the_row_at_its_end(

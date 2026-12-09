@@ -17,9 +17,9 @@ revision instead.
 | `branch`        | the branch the namespace tracks                                                                                                                      |
 | `indexed_at`    | when that commit landed                                                                                                                              |
 | `lag_commits`   | first-parent commits between `commit` and the mirror's fetched tip; `-1` unknown                                                                     |
-| `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), or the mirror fetch is overdue                                                          |
+| `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), the mirror fetch is overdue, or a shipped index is half applied                         |
 | `status`        | `fresh` (at the tip), `behind` (under the stale threshold), `stale`, `unknown` (lag `-1`)                                                            |
-| `stale_reason`  | `mirror_not_fetched` when the lag is counted against a mirror that stopped fetching                                                                  |
+| `stale_reason`  | `mirror_not_fetched` when the lag is counted against a mirror that stopped fetching; `shipment_unfinished` while a shipped index is half applied     |
 | `fetched_at`    | with `stale_reason`: when the mirror last fetched                                                                                                    |
 | `failing_tiers` | present while a tier is failing on the entry: `tier`, `kind`, `failing_since`, `failed_passes`, `fix`, and for a tier with a watermark `lag_commits` |
 
@@ -49,8 +49,12 @@ An entry another Loom instance indexes has no mirror here, and no host counts co
 for it. Its `lag_commits` (`fast_tier_lag` in the status ops) is how far the remote tip
 was ahead of the indexed commit when its last shipment was built, `clone_head` is that
 tip, and `clone_fetched_at` is when the shipment was applied. It is never stale by age:
-`fetch_overdue` is always false, and `stale` turns true only with that lag
-([repositories.md](repositories.md#operator-configured-repositories)).
+`fetch_overdue` is always false, and `stale` turns true with that lag
+([repositories.md](repositories.md#operator-configured-repositories)). It is stale,
+too, with `stale_reason: shipment_unfinished`, from a shipment's first write to the
+index until that shipment is applied to its end, or for as long as one that failed part
+way is not replaced by a complete snapshot: rows of that shipment's commit are then live
+under `commit`. The block reads that state on every call, cached or not.
 
 - `code.index_status` (one namespace) and `code.repos` (every readable entry) return
   `clone_head`, `clone_fetched_at` and `fetch_overdue` (older than
