@@ -40,9 +40,9 @@ pair ratios, their medians, the noise spreads and each verdict (`pass`, `fail`,
 `inconclusive`), and the image tags: ClickHouse's and, when that authority ran,
 Postgres's. A round with a call answered by an error is discarded and ends the run
 with exit 1: the file then holds the authorities that finished and, under `failed`,
-the one that did not. The run stops every server and removes the containers, their
-volumes and the folders it started, each by its exact name; without docker it exits
-2 before any round.
+the one that did not; with none finished no file is written. The run stops every
+server and removes the containers, their volumes and the folders it started, each by
+its exact name; without docker it exits 2 before any round.
 
     PYTHONPATH=$PWD .venv/bin/python bench/write_parity.py --out bench/out/write_parity.json \\
         [--base REV] [--authority clickhouse|postgres] [--schema-pair] \\
