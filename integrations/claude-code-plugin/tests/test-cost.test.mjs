@@ -2157,7 +2157,7 @@ test("the pointer hook alone reads no row and prints no line, and the row hook a
   assert.equal(server.sent("code.search").length, 1);
 });
 
-test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall", {
+test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall, which leaves those rows out", {
   skip: WINDOWS,
 }, async (t) => {
   // What the memory recall answers the prompt with: one record.
