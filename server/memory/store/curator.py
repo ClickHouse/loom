@@ -24,9 +24,10 @@ from server.memory.domain.curator import MODE_OFF
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
 
+# `age` counts the days that have passed whole; `dateDiff` counts the midnights between.
 _PENDING_SQL = """
     SELECT count() AS pending,
-           if(count() = 0, 0, dateDiff('day', min(created_at), now())) AS oldest_days
+           if(count() = 0, 0, age('day', min(created_at), now())) AS oldest_days
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -147,8 +148,8 @@ _USED_SQL = """
 async def proposal_queue(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """The namespace's pending proposals: how many (`pending`) and the days the oldest
-    has waited (`oldest_days`, 0 when none)."""
+    """The namespace's pending proposals: how many (`pending`) and the whole days the
+    oldest has waited (`oldest_days`, 0 when none)."""
     row = await (ch or _default_client()).query_one(
         _PENDING_SQL, params={"org": org, "ns": namespace}
     )

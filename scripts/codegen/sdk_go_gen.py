@@ -7,6 +7,7 @@ python scripts/codegen/sdk_go_gen.py --check
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile  # noqa: E402
+from scripts.codegen.common import GeneratedFile, past_time_ops  # noqa: E402
 from server.operations.read_projection import ProjectedRow  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_go_gen.py"
@@ -412,6 +413,16 @@ def build_sources() -> tuple[str, str]:
     client += (
         "\n// Read-only operations bypass the server replay cache.\n"
         "var operationPolicies = map[string]operationPolicy{\n" + policies + "\n}\n"
+    )
+    asked = "\n".join(
+        f'"{name}": {{fields: []string{{{", ".join(json.dumps(f) for f in fields)}}}, '
+        f"block: {json.dumps(block)}}},"
+        for name, (fields, block) in past_time_ops().items()
+    )
+    client += (
+        "\n// Operations whose answer carries the coverage block: the request fields that ask\n"
+        "// for another time, and the answer field that holds the block.\n"
+        "var pastTimeOperations = map[string]pastTimeOperation{\n" + asked + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 

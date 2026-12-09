@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import object_store, pg
+from server.core import authority_copy, object_store, pg
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CORRECTION_PERSON,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -36,6 +37,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    REMINDER_ACCOUNTS,
     REPORT_PERSON,
     STEWARD_OR_ACTOR,
     UID,
@@ -57,7 +59,7 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import pg_census, pg_residue
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
     WORKER_HISTORY,
@@ -379,6 +381,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "knowledge_reports.delete",
         sequential=True,
     ),
+    # A correction holds references with revisions and hashes and the values its change
+    # plan proposes, and names the people it rests on; the user scope also counts the
+    # corrections the user decided, until the step clears their name from them.
+    Substrate(
+        "loom.corrections",
+        "1",
+        CORRECTION_PERSON,
+        "corrections.delete",
+        "corrections.delete",
+        sequential=True,
+    ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
         "loom.knowledge_source_listings", "1", None, "knowledge_source_listings.delete", None
@@ -396,6 +409,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "idempotency.delete",
         "idempotency.delete",
         ns_pred="1",
+    ),
+    # A stored bundle of an instance transfer holds the org's rows of every scope, and an
+    # import's map and plan name its subjects, so both scopes count the rows naming the
+    # org's transfers, org-wide, and the step drops each such transfer whole.
+    Substrate(
+        "loom.instance_transfer_orgs",
+        "1",
+        "1",
+        "instance_transfers.drop",
+        "instance_transfers.drop",
+        ns_pred="1",
+        sequential=True,  # a transfer indexed after the step's read must fail the census
     ),
     Substrate(
         "loom.code_search_trace",
@@ -454,6 +479,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "stewardship.delete",
         "stewardship.scrub",
     ),
+    # A namespace's schema checks: the tables and columns its maintainers declared,
+    # content hashes and principals, no memory or document text. A namespace erasure
+    # deletes the namespace's rows; a user's replaces the user as the principal that
+    # wrote a row, and the row stays.
+    Substrate(
+        "loom.knowledge_schema_checks",
+        "1",
+        LABEL_ACTOR,
+        "schema_checks.delete",
+        "schema_checks.scrub",
+        sequential=True,
+    ),
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", "1", None, "skills.delete", None),
@@ -468,8 +505,11 @@ _CENSUS: tuple[Substrate, ...] = (
     # user's erasure does not reach a draft.
     Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
-    # and issue text; keyed on the inbox's owner namespace, no user axis.
-    Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),
+    # and issue text; keyed on the inbox's owner namespace. Its user axis is the
+    # reminder task, whose brief names the accounts that should act.
+    Substrate(
+        "loom.tasks", "is_deleted = 0", REMINDER_ACCOUNTS, "tasks.delete", "tasks.reminder_delete"
+    ),
     Substrate("loom.task_events", "1", UID, "tasks.delete", "tasks.delete", final=False),
     Substrate("loom.agent_runs", "1", UID, "agent_runs.delete", "agent_runs.delete"),
     Substrate("loom.operator_edges", LIVE, None, "curation.tombstone", None),
@@ -503,7 +543,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # they wrote (`user_id`); an original shared with another writer's document
     # stays, so originals are counted by namespace only.
     Substrate(
-        "loom.chunks", LIVE_CHUNK_SQL, UID, "chunks.supersede", "chunks.supersede", final=False
+        "loom.chunks", LIVE_CHUNK_SQL_ALL, UID, "chunks.supersede", "chunks.supersede", final=False
     ),
     Substrate(
         "loom.documents",
@@ -543,6 +583,12 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.datasets", "1", UID, "documents.tombstone", "documents.tombstone"),
     Substrate(
         "loom.dataset_rows", "1", UID, "documents.tombstone", "documents.tombstone", final=False
+    ),
+    # The index table for document vectors: a copy of each indexed chunk's vector under
+    # the chunk's identity. Its step drops whole partitions, so every row of a namespace
+    # in scope leaves, and any row counts.
+    Substrate(
+        "loom.chunk_vectors", "1", UID, "chunk_vectors.drop", "chunk_vectors.drop", final=False
     ),
 )
 
@@ -607,6 +653,10 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
 )
 
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
+    # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
+    # exists, by `authority_copy.residue` with the Postgres substrates, not by this
+    # registry of ClickHouse tables.
+    "authority_copy.forget": (),
     # Captures retained hash-only consent policy; this auxiliary step erases no table.
     "memory.refusals": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
@@ -635,9 +685,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
-    # subject, no memory value; deleted for the destination and for the source alike,
-    # not counted.
-    "copy_rules.delete": ("loom.memory_copy_rules",),
+    # subject; and each rule's last unattended run: times, counts and codes. No memory
+    # value in either; deleted for the destination and for the source alike, not counted.
+    "copy_rules.delete": ("loom.memory_copy_rules", "loom.memory_copy_rule_runs"),
     # Which `acl-` namespaces hold a namespace's mirrored documents: names only, no
     # content. Every step also purges the mirrors; this one writes them `deleted`.
     "knowledge_mirrors.forget": ("loom.knowledge_mirrors",),
@@ -646,6 +696,15 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
     "idempotency.delete": ("loom.embedding_cache",),
+    # A stored bundle's bytes, deleted, and the ledger rows of the transfers naming the
+    # org, left `deleted` with no map, plan or result: found through the counted rows that
+    # name its orgs, before those are deleted.
+    "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
+    # The state of a namespace's document vector index: names, a method word, counters
+    # and a cursor that is a copy of a `loom.chunks` key; no chunk text and no vector.
+    # A namespace erasure deletes its rows after the drop, a user erasure writes its
+    # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
+    "chunk_vectors.drop": ("loom.chunk_vector_state",),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds
@@ -808,6 +867,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
+    "loom.namespace_finding_counts": (
+        "counts of findings per (org, namespace, day): rule codes and kind names the "
+        "server defines, counts, severities and rule versions; no key, value, user, "
+        "agent or sample."
+    ),
     "loom.agent_turn_usage": "token counts and cost per turn; no text.",
     "loom.namespace_write_marks": "last-write marks per plane (AggregatingMergeTree).",
     "loom.namespace_write_keys": "each namespace's last-write time as a Keeper key.",
@@ -819,6 +883,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.keyring_readers": "each process's host, pid and keyring refresh interval; 1-day TTL.",
     "loom.carry_acks": "each process's host, pid and column-list fingerprints; 1-day TTL.",
     "loom.storage_authority": "the deployment's memory authority, epoch and id; no tenant data.",
+    "loom.authority_copy": (
+        "whether a `loom authority migrate` pre-copy exists, its deployment id and copy id; "
+        "no tenant data."
+    ),
     "loom.instances": "one heartbeat row per Loom process: build, fingerprints, host; no content.",
     "loom.cell_heartbeats": (
         "per Loom process, its LOOM_CELL, tenancy mode and configuration fingerprint; no content."
@@ -1024,7 +1092,10 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     if not hot:
         return set()
     reopen = {_OBJECT_OWNER} if OBJECT_RESIDUE in hot else set()
-    hot |= {"loom." + t for t in hot if not t.startswith(("loom.", "pg:"))}
+    # A pre-copy's rows, counted only while it exists (`authority_copy.residue`).
+    if hot & set(authority_copy.residue_tables()):
+        reopen.add("authority_copy.forget")
+    hot |= {"loom." + t for t in hot if not t.startswith(("loom.", "pg:", "copy:"))}
     return reopen | {
         step for step, tables in step_owners(scope_type).items() if any(t in hot for t in tables)
     }
@@ -1038,13 +1109,15 @@ async def residue_census(
     ch: _CHClient | None = None,
     spellings: Sequence[str] | None = None,
 ) -> dict[str, int]:
-    """Live rows still in scope, per substrate: ClickHouse's tables (`table_residue`)
-    and the Postgres authority's. A user scope's `spellings` are the user's spellings,
+    """Live rows still in scope, per substrate: ClickHouse's tables (`table_residue`),
+    the Postgres authority's and, while a `loom authority migrate` pre-copy exists, its
+    rows (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
     Bucket objects are not counted here: see `object_residue`, which a namespace scope's
     verify and `evidence_census` add."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     out.update(await pg_residue(org, scope_type, scope_value))
+    out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
 
@@ -1134,6 +1207,7 @@ async def evidence_census(
     errors: dict[str, Exception] = {}
     try:
         out.update(await pg_residue(org, scope_type, scope_value))
+        out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed
     except Exception as e:  # noqa: BLE001 — the counts above stand; the caller reports the error

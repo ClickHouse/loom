@@ -127,6 +127,9 @@ class StewardshipCounts(BaseModel):
     by_state: dict[str, int] = Field(default_factory=dict)
     # Items per problem; a problem with no item is left out.
     by_problem: dict[str, int] = Field(default_factory=dict)
+    # Items that have a state and name nobody who can act: no steward that can, and no
+    # fallback steward that can.
+    nobody_to_act: int = 0
 
 
 class StewardshipListOutput(BaseModel):

@@ -477,7 +477,8 @@ ops are drawn by the transport, as for any op that names a namespace.
 ### Removing an assigned source
 
 `knowledge.source.remove` of an assigned source is accepted from the subject that
-assigned it and from a platform administrator on its own token. Any other caller, the
+assigned it and from a token that wields `platform_admin`
+([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
 copies always go: `delete_documents` is implied.
 
@@ -527,6 +528,22 @@ turn its worker subject ended without an error, or from the source's creation wh
 turn ever ended so or the source has no state. Past the bound the
 `knowledge_source_retire` worker queues a retirement entry with `reason` `expired`, and
 the queue retires the copies as it does for a removal.
+
+A second, shorter bound withholds the copies and deletes nothing:
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 129,600 s (36 hours) at its default
+and never under 3,600 s, counted from the same time. The smaller of the two bounds
+applies. Past it `knowledge.search`, every answer ranked from its chunks and
+`knowledge.list` leave the source's copies out, as documents that do not exist. The rows
+are not changed, so the copies are served again once a turn ends without an error: by the
+next request on the process that took the worker's commit, and within 30 s on every
+other. The address decides: a document a member stored under the source's address prefix
+(`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
+stays stored. A process reads a namespace's assigned sources and their `verified_at` at
+most once in 30 s and compares them with the bound on every request, so a changed bound
+applies to the next request. A request that cannot read them, or whose namespaces not
+yet kept hold more than 10,000 assigned sources, leaves out every address under
+`source-doc:` in the namespaces it reads, and its `degraded` notes say
+`knowledge: copy_stamps_unread`.
 
 This is the one exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
@@ -614,12 +631,49 @@ settings are live and neither is checked against the other: a full interval rais
 the bound or past it needs the bound raised first.
 
 Lowering the setting expires, on the next sweep, every source not verified within the
-new value. The worker's pass is private, so its status row carries no counts;
-the pass writes one log line with three of them and no name: `expired_silent` (sources
-expired while `ok`, `importing` or `failed`: their worker stopped), `expired_waiting`
-(expired while `needs_reconnect`, `blocked` or paused: a person must act) and
-`silent_over_day` (sources still inside the bound, `ok` or `importing`, not verified for
-more than a day).
+new value.
+
+Each pass counts three things, which name no org, namespace or source:
+
+| Count             | Sources                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `expired_silent`  | Expired by this pass while `ok`, `importing` or `failed`: their worker stopped.                        |
+| `expired_waiting` | Expired by this pass while `needs_reconnect`, `blocked`, `revoked` or paused: a person must act.       |
+| `silent_over_day` | Silent: still inside the bound, not paused, `ok` or `importing`, and not verified for more than a day. |
+
+"Silent" has one definition, `silent` in
+`server/knowledge/domain/source_worker_schedule.py`, which the pass and the source list
+both call. Each count is what one pass saw: one page of the scan, 1,000 sources or 15
+seconds, so on a deployment with more assigned sources than a page a single pass is not
+a total.
+
+The worker's pass is private, so its `loom.worker_status` row holds a code and no
+duration, outcome or error text. The three counts are the exception: the pass declares
+them (`pass_context.public_counts`), and the supervisor writes the keys
+`PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
+one and a pass that counted nothing included. A count of 0 therefore says that a pass
+ran. The pass also writes them to one log line when any is above zero.
+
+They are read from the stored rows, so every replica answers the same and a restart
+loses nothing:
+
+- `GET /v1/admin/workers.status` (a platform administrator) carries, on the
+  `knowledge_source_retire` entry, `counts` (the newest stored pass) and `counts_28d`:
+  `silent_over_day_max`, the largest `silent_over_day` of one pass in 28 days;
+  `expired_silent` and `expired_waiting`, summed over them; `passes`, how many passes
+  carry counts; `days`, the window; and `first_pass_at`, the start of the oldest of
+  them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
+  and `passes` say how much of the window the reading covers. Either key is absent
+  while no stored pass carries a count.
+- `loom workers status --worker knowledge_source_retire` prints both.
+- The dashboard's Health page shows both on the worker's row.
+
+The counts span every org, so no operation, health answer or in-process status a tenant
+reads carries them. A namespace's readers get their own namespace's numbers from
+`knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
+`sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
+`sync.copies_expired_at` is within the last seven days), counted over the sources the
+list shows.
 
 ### Many sources in one org
 
@@ -1487,7 +1541,8 @@ the flag, or whose session's state records it.
 The refusal: from the first time `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until
 it is off again and the mirror-erase command has run, every session-content op refuses a
 client that does not declare the flag, in every org, whatever mix of clients and tokens
-a session runs; the declaration is the client's promise, carried by the transport and
+a session runs (a process with the switch off sees the row written or deleted within 5
+seconds, below); the declaration is the client's promise, carried by the transport and
 never by an op argument a model fills in. The exact transport declaration is one
 `X-Loom-Session-Protection: v1` header; missing, repeated or unknown values declare
 nothing. An assistant answer token carries its caller's declaration in the Boolean
@@ -1501,9 +1556,9 @@ reads the switch on and finds it absent, so neither a lost write nor a restore o
 without it lifts the refusal. Only the mirror-erase command deletes the row, last, once
 no namespace of the `acl-` form holds rows in any store, and it refuses while any live
 process reports the switch on. The check fails closed: a process that cannot read the
-row refuses, and the first mirrored `add` waits until every live process reports the
-switch on, as the schema check does. Since the refusal lifts only then, it says nothing
-of when another org's mirrors went.
+row refuses within 5 seconds of its last read of it (below), and the first mirrored `add`
+waits until every live process reports the switch on, as the schema check does. Since the
+refusal lifts only then, it says nothing of when another org's mirrors went.
 
 A process with the switch on confirms durable protection before startup can admit
 clients or start workers. Its existing instance heartbeat reasserts that state, so a
@@ -1520,24 +1575,124 @@ need an operator (Keeper unreachable or its session expired, a read-only table, 
 insert of unknown status).
 
 A proof that ran past its 5-second deadline, or one of whose statements the store was
-too busy to run (every pooled connection of the process in use, ClickHouse short of the
-memory its queries share, or ClickHouse at its limit of simultaneous queries), ended
-without a decision about the latch, whichever statement of the proof met it. The gate
+too busy to run (ClickHouse short of the memory its queries share or at its limit of
+simultaneous queries, or, for the latch write a process sends between its two sessions,
+every pooled connection of the process in use), ended
+without a decision about the latch, whichever statement of the proof met it. So did a
+request that waited 5 seconds from its arrival without an answer. The gate
 refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
 code and class. The answers differ because their remedies do: a 409 resent unchanged
 cannot pass, while a busy store clears and the same request can then be admitted. The
-hint is the proof's own deadline, because a resend runs a whole new proof. Neither
-answer admits the request or caches an absence. Worker setup and a live source read,
+hint is the proof's own deadline, because a resend waits for a whole new proof. Neither
+answer admits the request or is kept for a later one. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
-condition.
+condition. A proof's stages are timed, whatever it decides: the wait for a proof slot, the
+channel open and the statements are the `stage` of `loom.knowledge.session_proof.duration`
+([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
+the decision, and a refusal's log line names the stage it ended in.
+
+Requests that wait at the same time share one proof. A request joins the group whose
+proof has not started, or starts one. A group's proof starts when it takes one of the
+process's four proof slots, and from then no request joins it: every statement of the
+proof that answers a request was sent after that request arrived, so a latch set and
+acknowledged before the request arrived is always read by that proof. Outside the window
+below, a request that arrives after a proof started waits for the next one, and with no
+request waiting no proof runs. Each request keeps 5 seconds of its own from its arrival,
+which cover the wait for a slot and the proof; the proof has 5 seconds from its start. A
+latch read as set answers every request of the group with the 409 and is final. After a
+proof that reached no decision, or distrusted what it read, a request with time left
+waits for one more proof, which also starts after it arrived, and takes that proof's
+answer.
+
+For each kind of proof, `enabled` or `ensure`, a process keeps the last answer a proof
+decided, absent or set, the heartbeat's `ensure` included, with the arrival of the latest
+request that proof was started for. A proof can decide after one that began later, so
+which answer stays follows three cases:
+
+- a `set` always replaces an absence, kept from the set's own arrival;
+- an absence replaces a `set` only once the set's window has closed at the absence's
+  arrival;
+- otherwise the later arrival wins.
+
+A `set` inside its window wins in either order, so the process fails closed. A request
+that arrives within 5 seconds of the kept arrival takes the kept answer at once; any
+other request waits for a proof as above, so a stalled proof delays only the requests it
+was started for. An `ensure` proof answers only `set`, so `ensure` never takes an
+absence. A refused proof is not kept.
+
+Requests start a proof only when no kept answer covers them: after each expiry at most
+one per proof slot and one waiting for a slot, more after a refusal, and for `ensure` one
+more each time its latch write frees a slot. `loom.knowledge.session_proof.kept` counts
+the requests that took the kept answer
+([telemetry](../features/observability/telemetry.md#session-protection)). A process with
+the switch on writes the latch for its requests only through those `ensure` proofs, and on
+every heartbeat whatever it read. A proof that reads the latch absent sends five
+statements with two KeeperMap writes; the window bounds them per process.
+
+A latch another process sets is read by every request that arrives 5 seconds or more
+after the write was acknowledged, and a latch the mirror-erase command deletes refuses
+for up to 5 seconds more. The window lets no mirrored content reach a client that does
+not declare protection. The first mirrored `add` waits until every live process reports
+the switch on, so a process with the switch off that is live beside mirrored content
+started after that `add`, and its proofs read the row the processes with the switch on
+wrote. Only a lost row, or a restore of a copy without it, lets such a process read an
+absence beside mirrored content. A process with the switch on repairs the row at its
+startup and heartbeat, and for its requests at most once in 5 seconds, so a repair by
+requests can come up to 5 seconds after the first request that follows the loss. A process
+with the switch off keeps an absence it read for up to 5 seconds after any repair. The
+window thus adds up to 10 seconds to a repair by requests, and at most 5 seconds to a
+repair at startup or heartbeat.
+
+The proof runs in a task of its own that carries no request's context: no request's
+traffic class, quota key or cancellation reaches it. A request that disconnects leaves
+the proof to the others; a group whose requests have all left before its proof started
+runs none, and a proof that has started finishes, answering nobody. A request under an
+analyst identity, or inside a coordination session, is refused with the 409 before it
+joins a group. A proof task that ends without a decision, as when the process disconnects
+from ClickHouse, answers its requests the 503. Each coordination session of a proof needs
+one of the four slots, so a process holds at most four proof sessions at a time at any
+request rate: at most four `enabled` proofs, and more `ensure` proofs only while some send
+their latch write, which holds no slot. `loom.knowledge.session_proof.members` records the
+requests each proof was started for that still waited when it decided ([why it drops while
+traffic does not](../features/observability/telemetry.md#session-protection)).
+
+A proof holds a slot from the entry of each coordination session to its exit. A group
+waits for a slot outside its proof's deadline and inside each of its requests' own, so a
+request that gets no proof in time is refused with the 503 above. No other work holds
+those slots: streamed reads, which keep theirs for as long as their clients read, the
+request pool and the heartbeat each have a gate of their own
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+Each statement of the session goes out on the session's own connection, with no
+request-pool slot and no traffic-class settings, so a proof waits neither for a pool
+full of slow reads nor behind reads of a higher traffic class. One read is the
+exception: the first statement of the process to find the pending-migration set a
+minute old, which may be a proof's, first reads the migration ledger through the
+request pool. When that statement is a proof's, the read runs under no traffic class.
+It waits up to `LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, and goes
+on without the read when it gets none. A connection a proof returns is kept for the
+next, up to four, and a process that never runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
-erasure never removes it. A fresh negative check uses a checked HTTP session under the
-service principal. It validates the local latch and lease engines, primes the latch,
-and brackets an acknowledged nonempty strict write to a unique expiring lease key and
-the latch read with the same live Keeper client identity. Every proof SELECT returns
+erasure never removes it. A fresh negative check sends five statements in one checked
+HTTP session under the service principal:
+
+1. A read of the engines of the latch and lease tables, the Keeper client identity and
+   the latch. It is the session's first statement, so it creates the session and names
+   the server the proof runs on; every later statement requires that session. A latch it
+   reads as set answers here, with this one statement.
+2. An acknowledged nonempty strict write of a unique expiring lease key.
+3. A read of the latch, ordered after that write, and of the key with its holder, its
+   liveness and the server that wrote it.
+4. The release of the key.
+5. A read that finds the key gone and compares the Keeper client identity with the first
+   statement's: the same live client wrote the key and read the latch.
+
+Each read is one SELECT over one-row aggregates, and each KeeperMap read in it gets its
+row by key. Setting the latch sends three: the first read, the latch write, and the first
+read again in a second session, where the latch must read as set. Every proof SELECT
+returns
 its execution's server UUID, including an empty latch, and the barrier INSERT computes
 the writer's UUID into its own lease row. The final exact holder and write UUID must
 match. This matters because a retried initial HTTP session creation can leave the same
@@ -1548,7 +1703,9 @@ lease is disposable; a cleanup fault leaves an expiring row and never admits a r
 A positive repair computes its fixed row key in the INSERT from a check of the writing
 server's UUID against the validated backend. A differently routed write refuses; an
 acknowledged strict insert or duplicate is followed by a fresh validated positive read.
-No negative result is cached. The named-session transport alone is not a Keeper proof.
+A request takes the answer of a proof that started after it arrived, or of one that
+started after a request that arrived less than 5 seconds before it ([the session
+rule](#the-session-rule)). The named-session transport alone is not a Keeper proof.
 
 Mirrored sources are off for a deployment until an operator turns them on, after every
 Loom client and hook that sends session content honours the flag. Each pull request that

@@ -334,6 +334,9 @@ pub enum Error {
     /// The call exceeded its time limit.
     #[display("call exceeded its time limit")]
     Timeout,
+    /// An accepted Assistant generation failed; partial text is not an answer.
+    #[display("assistant stream failed: {_0}")]
+    Stream(crate::AssistantStreamError),
     #[display("file I/O failed: {_0}")]
     FileIo(std::io::Error),
     #[display("file background task failed: {_0}")]
@@ -352,6 +355,16 @@ pub enum Error {
     },
     #[display("{_0}")]
     Api(Box<ApiError>),
+    /// The request asked the operation for another time (`known_as_of`, `as_of` or
+    /// `version`) and the answer carries no coverage block: the server that answered
+    /// did not read the time field, as an older build during a rolling upgrade does
+    /// not, and served today's state. The answer is not one for the time asked; send
+    /// the request again. `fields` names the time fields the request sent.
+    #[display(
+        "{op} was sent {fields} and its answer carries no coverage block: the server that answered did not read the time field and served today's state"
+    )]
+    #[non_exhaustive]
+    PastTimeNotAnswered { op: String, fields: String },
 }
 
 impl Error {
@@ -379,8 +392,11 @@ impl Error {
             }
             Self::Api(error) => error.category(),
             Self::Ingest { source, .. } => source.category(),
-            Self::Transport(_) | Self::Timeout | Self::FileIo(_) => ErrorCategory::Dependency,
-            Self::Protocol { .. } | Self::FileTask(_) => ErrorCategory::Internal,
+            Self::Transport(_)
+            | Self::Timeout
+            | Self::FileIo(_)
+            | Self::PastTimeNotAnswered { .. } => ErrorCategory::Dependency,
+            Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
     }
@@ -398,6 +414,7 @@ impl Error {
             Self::Api(error) => error.retryable(),
             Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
+            Self::PastTimeNotAnswered { .. } => true,
             _ => false,
         }
     }
@@ -407,6 +424,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(source) => Some(source),
+            Self::Stream(source) => Some(source),
             Self::Protocol { source, .. } => Some(source),
             Self::Api(error) => Some(error.as_ref()),
             Self::FileIo(source) => Some(source),

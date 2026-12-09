@@ -49,7 +49,7 @@ architecture section describes the design.
 | `memory_keys`         | Exact memory keys the suite covers, at most 200.                                                   |
 | `memory_key_prefixes` | Prefixes of memory keys the suite covers, at most 50. A key that starts with a prefix is covered.  |
 | `cases`               | At most 200 cases. A suite that covers a key holds at least one.                                   |
-| `required`            | Whether an accept of a covered key needs satisfied checks ([below](#require-passing-results)).     |
+| `required`            | Whether new text under a covered key needs satisfied checks ([below](#require-passing-results)).   |
 | `revision`            | Counts from 1. Each publish that changes the suite writes the next revision; a revision is frozen. |
 
 A memory key is covered by at most one suite of its namespace. A publish whose keys or
@@ -253,10 +253,11 @@ changes to it, names the cases that were changed on both sides, and publishes on
 [Maintain a suite from a file](#maintain-a-suite-from-a-file) is shown in the server's
 words and the changes are kept.
 
-The switch **Require passing results to accept a proposal** on the suite's page sets
-[the requirement](#require-passing-results). It is one more unpublished change and goes
-out with **Publish**, whose confirmation adds that proposals on the suite's keys wait
-for new results. Under the switch the page says what the requirement holds and what it
+The switch **Require passing results for new text under these keys** on the suite's
+page sets [the requirement](#require-passing-results). It is one more unpublished change
+and goes out with **Publish**, whose confirmation adds that every write of new text
+under the suite's keys is refused until results are recorded for the revision being
+published. Under the switch the page says what the requirement holds and what it
 does not check. After the publish the page compares the answer's `required` with what
 it sent and says so when a server a release behind did not take it. The list of suites
 says **Required** beside the name of a suite that is.
@@ -278,9 +279,9 @@ A runner is the evaluation job: a program outside Loom that runs a suite's cases
 [proposed fact](memory/writing.md#proposals) and records how each case went. One call of
 `knowledge.suites.submit_results` stores one result set: every case of the suite's
 current revision, for one memory key the suite covers and one exact content of it. Loom
-runs no case and calls no model. A result holds an acceptance only where the suite is
-required ([Require passing results](#require-passing-results)); elsewhere an acceptance
-records the state it read and is not held by it.
+runs no case and calls no model. A result holds a write or an acceptance only where the
+suite is required ([Require passing results](#require-passing-results)); elsewhere an
+acceptance records the state it read and is not held by it.
 
 1. Read the pending keys with `memory.proposals`, each proposal's full value and its
    `content_sha256` with `memory.get_by_id`, and the cases with `knowledge.suites.get`.
@@ -406,7 +407,7 @@ through when those results are satisfied. `knowledge.suites.results` with the ha
 the full read answers the state the acceptance reads.
 
 In the dashboard the **Proposals** tab of the
-[Review queue](dashboard.md#the-admin-drawer) shows it in a **Suite checks** column,
+[Review queue](dashboard.md#the-review-queue) shows it in a **Suite checks** column,
 beside **Graded runs**. The column is drawn when a listed proposal has checks:
 
 | `checks`                        | The cell says        | Drawn as                             |
@@ -510,12 +511,61 @@ Turning the requirement on, turning it off, and removing a key, a prefix or a ca
 a required suite each write an audit row, `knowledge.suites.requirement`, before the
 revision. A publish whose row cannot be written answers 503 and publishes nothing.
 
+Every other write of new text under a covered key meets the same condition: `memory.set`
+without `proposed`, `memory.pin` with a new value, `memory.update`,
+`memory.update_by_id`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`,
+`memory.move`, a draft approved in the review queue, and any other operation that stores
+a memory row. A promotion to shared memory (`memory.promote`, and a promotion made from
+the review queue) meets it for the key the shared row is served under, which may be
+another key than the source's. A write whose text has no satisfied checks at the suite's
+current revision answers 409 `CHECKS_REQUIRED` and stores nothing:
+
+```json
+{
+  "detail": {
+    "code": "CHECKS_REQUIRED",
+    "message": "'metric/net_revenue/definition' is held by required regression suite 'finance' (revision 3, missing): an administrator of the namespace records passing results for content hash 390a6187… with knowledge.suites.submit_results, then send the same write again.",
+    "held": [
+      {
+        "memory_key": "metric/net_revenue/definition",
+        "suite": "finance",
+        "revision": 3,
+        "state": "missing",
+        "passed": 0,
+        "failed": 0,
+        "unavailable": 0,
+        "content_sha256": "390a6187…"
+      }
+    ],
+    "held_total": 1
+  }
+}
+```
+
+`held` lists at most 50 keys and `held_total` counts them all. `content_sha256` is the
+hash to send to `knowledge.suites.submit_results`; a client never computes it. A token
+narrowed to one user or session reads `state` as `""` and no counts. For a row graded
+`high` whose value the request did not carry (a restore, a copy, a move) the hash is
+`""`. After a copy or a move, read the row the request named with `memory.get_by_id` for
+it. After a restore the key holds no live row: read `memory.history` of the key and take
+the `content_sha256` of its newest version. A write that stores no new text is never
+held: a delete, a pin of the same value, a tag, a lock, an expiry. `namespace.rollback`
+and `namespace.restore` check everything they would write before their first write: one
+held key answers the 409 for the whole call and nothing is written, and a rollback's dry
+run lists the held keys
+([rolling a namespace back](memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback)).
+When the suites cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`
+and a write that stores none still goes through.
+
+A refused promotion names the key the shared row would be served under and the hash of
+the source's text, and leaves no shared row and no shared vector. Record passing results
+under that hash and send the same promotion again; a definition draft refused in the
+review queue stays pending and is approved again the same way. A promotion of the text
+the shared row already holds is not held, and neither is a demotion.
+
 What a required suite does not hold:
 
-- A write that is not a proposal. `memory.set` without `proposed`, `memory.update` and
-  `memory.update_by_id` by a writer of the namespace are not checked.
-- A definition draft approved in the review queue, and a promotion.
-- A proposal under a key outside the suite's selection. Select by a prefix that puts the
+- A write under a key outside the suite's selection. Select by a prefix that puts the
   topic first in the key, such as `metric/net_revenue/`, so a new key for the topic is
   covered.
 - A key the suite stops covering. Retiring the suite, or removing the key or its prefix,
@@ -525,7 +575,11 @@ What a required suite does not hold:
 ([rule 102](../architecture/rolling-upgrades.md#the-rules)). There is nothing to turn off
 before a rollback: a build a release behind accepts without the check, keeps the stored
 requirement through the revisions it publishes, and the check applies again once the
-newer build serves.
+newer build serves. A server on a release that checks only the acceptance writes a
+covered key unchecked; a suite required on it holds direct writes once the server is
+upgraded, with no act by its administrator
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), the rule on every
+memory write under a required regression suite).
 
 ## What others can see
 

@@ -128,6 +128,10 @@ edge the second time, except a concept with `sources:`, which is written on ever
 because the reads the import makes do not return its source, and a concept the target
 merges into another key, which is sent again on every run and reinforces that row (counted
 as merged). The last line counts the target rows written, unchanged, merged and failed.
+A concept the target refuses because a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers
+its key prints its path, the suite and the content hash to record results under; it is
+counted as failed, and the last line adds how many were "refused by a required suite".
 
 `source_trace` is `okf:<path inside the bundle>`, so where the bundle sits on disk does
 not change it: each run can export to a fresh directory.

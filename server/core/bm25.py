@@ -37,8 +37,12 @@ _SEPARATORS = frozenset(string.whitespace + string.punctuation.replace("~", ""))
 
 
 def idf(df: int, n: int) -> float:
-    """+0.5-smoothed IDF; positive for every term, an unseen one included."""
-    return math.log(1.0 + (max(n, 0) - df + 0.5) / (df + 0.5))
+    """+0.5-smoothed IDF; positive for every term, an unseen one included. A frequency
+    above `n` counts as `n`: a plane reads the two at different moments, or from a
+    roll-up that still counts rows no longer live, and a match never counts against a row."""
+    n = max(n, 0)
+    df = min(df, n)
+    return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
 
 def term(

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -8,6 +8,7 @@ import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { ModalFooter } from "../components/ui/Modal";
+import { PathSteps } from "../components/ui/PathSteps";
 import { Unavailable } from "../components/ui/Unavailable";
 import {
   BATCH_OPEN,
@@ -141,12 +142,16 @@ const PREVIEW_LINES = 10;
 
 /** One folder's line in the preview: its path by collection names, its files, and whether
  *  its collection is there already. */
-function previewLine(p: FolderPlan, label: (path: string) => string): string {
+function previewLine(p: FolderPlan, label: (path: string) => string): ReactNode {
   const parts = p.path.split("/");
-  const path = parts.map((_, i) => label(parts.slice(0, i + 1).join("/"))).join(" › ");
   const files = p.files ? ` · ${p.files} file${p.files === 1 ? "" : "s"}` : "";
   const there = p.existing ? (p.files ? " · exists — files added to it" : " · exists") : "";
-  return `${path}${files}${there}`;
+  return (
+    <>
+      <PathSteps steps={parts.map((_, i) => label(parts.slice(0, i + 1).join("/")))} />
+      {`${files}${there}`}
+    </>
+  );
 }
 
 /** What a folder upload will make: each folder, nested, with its files, and whether its

@@ -258,7 +258,7 @@ async def list_chunk_count(
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {uri:String} "
         "AND JSONExtractUInt(chunk_metadata, 'revision') = {revision:UInt64} "
-        "AND " + live_chunk_sql() + version_filter + " LIMIT 1",
+        "AND " + live_chunk_sql(namespace="ns") + version_filter + " LIMIT 1",
         params=params,
     )
     if row is None:
@@ -338,7 +338,9 @@ async def chunk_candidates(
         "JSONExtractUInt(chunk_metadata, 'revision') AS revision "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {uri:String} AND embedding_model = {model:String} "
-        "AND " + live_chunk_sql() + " ORDER BY chunk_idx, doc_version DESC FORMAT JSONEachRow"
+        "AND "
+        + live_chunk_sql(namespace="ns", model="model")
+        + " ORDER BY chunk_idx, doc_version DESC FORMAT JSONEachRow"
     )
     async with candidates(
         sql, {"org": org, "ns": namespace, "uri": source_uri, "model": model}

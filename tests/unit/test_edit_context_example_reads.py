@@ -1,4 +1,5 @@
-"""Edit-batch source reads retain each verified test site."""
+"""Edit-batch source reads retain each verified test site, and a batch cancelled while they
+stop raises the cancel."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pytest
 
 from server.code.app.enrich import _example_context, share_edit_example_reads
 from server.code.store.index import CodeRepo
+from server.core.errors import BackendUnavailableError
 from server.settings import settings
 
 _DIRECT = {"path": "tests/test_routes.py", "caller": "tests::test_route", "line": 20}
@@ -239,3 +241,44 @@ async def test_edit_batch_owns_a_read_when_its_last_waiter_leaves(
             await waiter
         assert not retired.is_set()
     assert retired.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_example_reads_wind_down_reaches_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch cancelled while its shared example read winds down after another target's
+    read failed raises the cancel, not the read's error."""
+    from server.code.app.symbol import symbol
+
+    repo = CodeRepo()
+    winding = asyncio.Event()
+
+    async def chunks(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            winding.set()
+            for _ in range(5):  # a store read that takes a few loop turns to stop
+                await asyncio.sleep(0)
+            raise
+        return []
+
+    async def read(_input: Any, target: str, **_: Any) -> None:
+        if target == "waits":  # cancelled when the other fails; the shield keeps its read
+            await _read(repo)
+        await asyncio.sleep(0)
+        raise BackendUnavailableError("the index did not answer")
+
+    monkeypatch.setattr(repo, "source_chunks_for_span", chunks)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 60.0)  # only the batch's close ends it
+    monkeypatch.setattr(symbol, "_edit_context_for_target", read)
+    monkeypatch.setattr(symbol, "_shared_read_key", lambda target: target)
+    names = ["waits", "fails"]
+    batch = asyncio.create_task(
+        symbol._read_edit_targets(None, names, {name: name for name in names})
+    )
+    await asyncio.wait_for(winding.wait(), 5)
+    batch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await batch

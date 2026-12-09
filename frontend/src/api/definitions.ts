@@ -100,17 +100,20 @@ export interface DefinitionDisputes {
   capped: boolean;
   /** Names two or more definitions hold whose text was not read. */
   unread_names: string[];
+  /** The request fields the server did not apply: `term` from one that filters by no name. */
+  ignored_args?: string[];
 }
 
 /** POST /v1/memory.definitions.disputes (viewer): the names whose current definitions in the
- *  namespace differ, each with the definitions that disagree. */
+ *  namespace differ, each with the definitions that disagree. `term` keeps the one dispute
+ *  that holds that name; the field is sent only when set. */
 export async function listDefinitionDisputes(
   id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { term?: string | null } = {},
 ): Promise<DefinitionDisputes> {
   return post<DefinitionDisputes>(
     "/v1/memory.definitions.disputes",
-    { org: id.org, namespace: id.namespace },
+    { org: id.org, namespace: id.namespace, ...(opts.term ? { term: opts.term } : {}) },
     opts.signal,
   );
 }
@@ -145,9 +148,6 @@ export async function allowBoth(
 /** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
 export class NotADefinition extends Error {}
 
-/** The mark of a copy rule's run on a row's `source_trace`: the run wrote the row's text. */
-const COPY_RULE_TRACE = "copy_rule:";
-
 /**
  * Declares what a definition applies to: reads its stored value, replaces `applies_to` in it
  * (removes it when both names are empty) and writes the value back under the claim's hash,
@@ -168,15 +168,12 @@ export async function declareAppliesTo(
   const declared = Object.fromEntries(Object.entries(scope).filter(([, name]) => name));
   if (Object.keys(declared).length > 0) next.applies_to = declared;
   else delete next.applies_to;
-  const fields = rowFields(stored);
-  // An edited value is no longer the text the rule's run wrote, and memory.set refuses the
-  // mark from a caller.
-  if (stored.source_trace?.startsWith(COPY_RULE_TRACE)) delete fields.source_trace;
   await post("/v1/memory.set", {
     ...row,
     memory_key: claim.memory_key,
     value: next,
-    ...fields,
+    // Less a copy rule's mark: `rowFields` leaves out a trace memory.set refuses.
+    ...rowFields(stored),
     if_match_sha256: claim.content_sha256,
   });
 }

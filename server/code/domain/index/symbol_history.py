@@ -4,10 +4,10 @@ from loom's merged-PR record (files, linked issues, reverts, inline review comme
 (whether the diff names the symbol, test presence, CI result, first release, what the PR
 caused) and the open issues that name the symbol today.
 
-The loom record is file-level: a PR that touched the file is a PR that
-MAY have touched the function. The QA diff text settles it per PR
-(`touches_symbol` true / false); without QA it stays `unknown`. Every
-count is a floor, and the summary says so.
+The loom record is file-level: a PR that touched the file is a PR that MAY have touched the
+function. The QA diff text settles it per PR (`touches_symbol` true / false), whatever
+review comments say; a PR the tracker holds no record of stays `unknown`, or `named` when a
+review comment falls inside the span. Every count is a floor, and the summary says so.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ class PrRow:
     is_backport: bool = False
     linked_issues: list[dict[str, Any]] = field(default_factory=list)
     comments_on_symbol: int = 0
-    # true (QA diff names it) | named (loom: title or body names it) |
+    # true (QA diff names it) | named (no QA record; a review comment inside its span) |
     # false (QA diff does not) | unknown
     touches_symbol: str = "unknown"
     tracker: dict[str, Any] = field(default_factory=dict)
@@ -105,7 +105,6 @@ def build_rows(
     tracker_facts: dict[int, dict[str, Any]],
     tracker_edges: list[dict[str, Any]],
     frames: list[str],
-    qa_ok: bool,
 ) -> list[PrRow]:
     """The timeline rows, newest first, from the loom PR rows and whatever
     QA supplied. A PR whose QA diff names none of `frames` is kept but
@@ -158,10 +157,10 @@ def build_rows(
             comments_on_symbol=by_pr_comments.get(n, 0),
             files=[str(f) for f in r.get("files") or []],
         )
-        # loom's own function-level hint: the PR's title or description
-        # names the function (a review comment inside the span counts too)
-        text = f"{title}\n{r.get('body_excerpt') or ''}"
-        if row.comments_on_symbol or any(f and f in text for f in frames):
+        # loom's own function-level hint: a review comment inside the span. A title or
+        # description that names the function is not one: any text about its class, a member
+        # of another class with its name or a quoted error message names it too.
+        if row.comments_on_symbol:
             row.touches_symbol = "named"
         fact = tracker_facts.get(n)
         if fact is not None:
@@ -222,7 +221,8 @@ def summarize(
         )
     if named:
         parts.append(
-            f"{len(named)} name{'' if len(named) != 1 else 's'} the function outright"
+            f"{len(named)} {'have' if len(named) != 1 else 'has'}"
+            f" {'a diff naming it or ' if qa_ok else ''}a review comment inside the function"
             f" ({len(named_fixes)} fix{'es' if len(named_fixes) != 1 else ''})"
         )
     if fixes:

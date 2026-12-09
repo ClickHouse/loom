@@ -243,23 +243,64 @@ password server with sign-up off infers it too, and there a grant by email would
 nobody.
 
 The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
-only to an address an account of the inviter's org signs in with, whatever its domain.
+only to an address an account of the namespace's org signs in with, whatever its domain.
 An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
 notice that links to the page that shows the namespace: the Library for a collection,
 Repositories for a code namespace, the bug board for a tracker namespace, Memories for
 any other. Any other address gets no email: Loom knows no one there, and the inviter
-passes the link on. A password account's address is whatever its sign-up typed,
-unchecked: where sign-up is open, anyone can make an outside address count by signing up
-under it, and the limits below, not membership, then bound the mail that address gets.
+passes the link on.
 
-The server's mail is no relay for a namespace admin, whom any sign-up can make: it sends
-at most 100 emails an hour per org, which more sign-ups do not multiply, 20 an hour
-per inviter and 3 a day per mailbox (an address with its `+tag` and the dots of its local
-part dropped and its domain in IDNA's ASCII form, since a provider may ignore them; two
-people whose addresses differ only so share one limit), counted in `loom.auth_attempts`
-across the deployment (`server.auth.attempts`). Past any limit the invitation is still
-made, and its link is the inviter's to pass on; a grant is made without its notice.
+A namespace's admins whose accounts have an email are told of a new `namespace.join`
+request there, or a member's request for a higher role, with a link to the page that
+shows the namespace. The email is sent once the grant's claim is released.
+`namespaces.login_emails` finds the account an admin's grant names, by handle or by a
+verified email, and each mailbox, as the limits below fold an address, gets one email.
+The same request again, or one made with no token, tells no one. At most four mailboxes
+are asked, the first in address order (one past its limit is not replaced by the next),
+one per mail thread, so no send queues behind another of the request and one request
+spends a bounded share of the org's hourly mail; any other admin sees the request in the
+dashboard. A request that reads the mail limits answers once its emails are sent or past
+`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+
+A namespace with no live admin grant (registered by a first write, which writes no grant,
+or left by an erased account's revoked grants) has no admin to decide a request. Its
+requests wait on the org's admins, the principals who can already adopt it
+(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
+the requests in the namespaces the caller administers, one pass over the org's grants that
+counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
+too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+directory restricts, those whose directory row is inactive or missing and, for a claim
+that names namespaces, those it does not name, except where a platform admin's own
+authority reaches past the claim (a `write_namespaces` claim still holds it); the
+handler then keeps a request only where the gate admits the caller at admin, the same
+check `grants.approve` makes, once per namespace. So every row listed is one its reader
+can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
+reading further windows of at least 500 rows, at most four a poll; behind a longer run of
+refused rows, older requests on namespaces with no admin are not listed until that run
+shrinks, while one more read past the cap lists the older requests in the caller's own
+namespaces. The gate keeps out another org's admins and every restricted namespace, which
+no org authority reaches, so the list never names one to an org admin who may not know of
+it. With no one able to decide it, `namespace.join` refuses a request on a restricted
+namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
+already knows the name there: they hold a grant or request on it, or it is a listed
+repository, whose listing already says it has no maintainer. No one is emailed about a
+request on a namespace with no admin: `org_admin` is a token role with no account behind
+it, and a platform admin runs the deployment for every org.
+
+A password account's address is whatever its sign-up typed, unchecked: where sign-up is
+open, anyone can make an outside address count by signing up under it, and the limits
+below, not membership, then bound the mail that address gets.
+
+The server's mail is no relay for a namespace admin or a requester, whom any sign-up can
+make: it sends at most 100 emails an hour per org, which more sign-ups do not multiply,
+20 an hour per sender (the inviter, or the person behind a join request; a delegated
+token counts as its creator) and 3 a day per mailbox (an address with its `+tag` and the
+dots of its local part dropped and its domain in IDNA's ASCII form, since a provider may
+ignore them; two people whose addresses differ only so share one limit), counted in
+`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past any limit the
+invitation is still made, and its link is the inviter's to pass on; a grant is made
+without its notice, and a join request waits in the dashboard untold.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
@@ -515,6 +556,14 @@ One text serves agents and people, so there is no second copy to drift.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
+- **Letting the directory row's owner decide a request on a namespace with no admin.** The
+  owner of a row registered by a first write is whoever wrote first, often a harness or a
+  bot, and holds no admin grant, so it could not approve the request it was shown.
+- **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
+  nobody, and the deployment's operators would become the inbox of every org's requests.
+- **Filing a request on a restricted namespace with no admin.** Nobody could see or decide
+  it while the namespace has no admin, and the requester would read it as waiting; the
+  refusal says so at once, and they ask again once it has one.
 
 ## Related
 

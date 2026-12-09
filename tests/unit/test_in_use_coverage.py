@@ -28,13 +28,19 @@ EXEMPT: dict[str, str] = {
     "loom.namespaces": "the registry row, which every path reads before the check",
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
+    "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     # derived
     "loom.chunk_supersessions": _DERIVED,
+    "loom.chunk_vector_state": (
+        "the method, reset requests and build state of the name's document vector index; "
+        "no content, and an index is built only from the name's own chunks"
+    ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
     "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
+    "loom.namespace_finding_counts": _DERIVED,
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,
@@ -83,9 +89,13 @@ EXEMPT: dict[str, str] = {
     "loom.memory_schema_fields": _CONFIG,
     "loom.profile_schemas": _CONFIG,
     "loom.memory_copy_rules": (
-        "a rule a later owner of the name finds is inert: only its owner runs it, with the "
-        "roles a copy by hand needs, it writes proposals the namespace's administrators "
-        "decide, and any administrator deletes it"
+        "a rule a later owner of the name finds is inert: it runs only on its owner's "
+        "authority, with the roles a copy by hand needs, it writes proposals the "
+        "namespace's administrators decide, and any administrator deletes it"
+    ),
+    "loom.memory_copy_rule_runs": (
+        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index
     **{
@@ -105,11 +115,13 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
+    "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
 }
 
 

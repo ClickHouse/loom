@@ -10,6 +10,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core.errors import (
     AuthInsufficientError,
+    ChecksRequiredError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -161,9 +162,10 @@ def require_stored(answer: MemorySetOutput) -> None:
 def outcome_known(refusal: Exception) -> bool:
     """Whether a refused promotion left no insert on its way. `memory.set` raises its
     refusal codes before its insert and checks a text against the namespace's deletions
-    before each insert it sends, and `require_stored` raises after the write's answer.
+    before each insert it sends, a required regression suite refuses at the commit
+    before any insert, and `require_stored` raises after the write's answer.
     Any other failure leaves the write's outcome unknown."""
-    if isinstance(refusal, PreconditionFailedError):
+    if isinstance(refusal, PreconditionFailedError | ChecksRequiredError):
         return True
     if isinstance(refusal, ValidationError):
         return refusal.extra.get("reason") == "forgotten"

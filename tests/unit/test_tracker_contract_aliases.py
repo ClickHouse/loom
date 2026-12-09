@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import server.identity.app.namespace_classification as ncls
 import server.tracker.app.contract as ct
 import server.tracker.store.source as src
 from server.tracker.domain import contract as rc
@@ -49,6 +50,7 @@ def _live_described() -> rc.Described:
     )  # ALIAS upstream
     incidents = _full_schema()["core_incidents"]
     del incidents["severity_level"]
+    del incidents["has_test"]
     incidents["metadata"] = "JSON"
     return {
         **_full_schema(),
@@ -92,6 +94,7 @@ def test_the_live_rename_meets_the_contract_through_aliases() -> None:
     # the optional incidents table is present again, with its default
     assert "core_incidents" in rep.optional_present
     assert rep.defaulted["core_incidents"] == {"severity_level": "''"}
+    assert rep.aliased["core_incidents"] == {"has_test": "toUInt8(metadata.has_test.:Bool)"}
     # a table outside the contract that a statement reads gets its aliases too
     assert rep.aliased["qa_bugs"] == {
         "severity_level": "severity",
@@ -115,6 +118,13 @@ def test_an_alias_is_verified_like_a_column_and_falls_back_in_order() -> None:
     rep = rc.diff("qa", DB, described)
     assert rep.ok and rep.aliased["github_prs"] == {"has_test": "toUInt8(tests_added > 0)"}
     assert rep.defaulted["github_prs"]["upstream_pr_number"] == "0"
+    # an incidents table without the JSON column reads `has_test` as unknown
+    del described["core_incidents"]["metadata"]
+    rep = rc.diff("qa", DB, described)
+    assert rep.ok and rep.defaulted["core_incidents"] == {
+        "severity_level": "''",
+        "has_test": "CAST(NULL AS Nullable(UInt8))",
+    }
     # the alias's own column with the wrong family is no alias
     described["github_prs"]["tests_added"] = "String"
     rep = rc.diff("qa", DB, described)
@@ -329,10 +339,16 @@ def test_a_tracker_without_the_bisect_columns_serves_them_empty() -> None:
     assert "defaulted github_prs.{diff, affected_file_paths}" in rep.summary()
 
 
-def _source_on_clickhouse(monkeypatch, described: rc.Described, rows: list[str]):
-    """A tracker source whose `github_issues` and `github_prs` are tables on clickhouse-local
-    with the columns `described` names, holding `rows`; every read goes through the
-    contract check and `_rows`' rewrite."""
+def _source_on_clickhouse(
+    monkeypatch,
+    described: rc.Described,
+    rows: list[str],
+    tables: tuple[str, ...] = ("github_issues", "github_prs"),
+    ns: str | None = None,
+):
+    """A tracker source whose `tables` are tables on clickhouse-local with the columns
+    `described` names, holding `rows`; every read goes through the contract check and
+    `_rows`' rewrite. `ns` is the tracker namespace, the public one by default."""
     from tests.unit.test_tracker_sources import ORG, PUB, _with_sources
 
     _with_sources(monkeypatch)
@@ -340,7 +356,7 @@ def _source_on_clickhouse(monkeypatch, described: rc.Described, rows: list[str])
         "server.tracker.store.source.base.settings.tracker_live_serve", True, raising=False
     )
     setup = [f"CREATE DATABASE {DB}"]
-    for table in ("github_issues", "github_prs"):
+    for table in tables:
         cols = ", ".join(f"`{c}` {t}" for c, t in described[table].items())
         setup.append(
             f"CREATE TABLE {DB}.{table} ({cols}) ENGINE = ReplacingMergeTree ORDER BY source_id"
@@ -361,7 +377,7 @@ def _source_on_clickhouse(monkeypatch, described: rc.Described, rows: list[str])
 
     monkeypatch.setattr("server.tracker.store.source.qa_intel.query_rows", query_rows)
     monkeypatch.setattr("server.tracker.domain.sources.credential_configured", lambda c: True)
-    return src.TrackerSource(ORG, PUB)
+    return src.TrackerSource(ORG, ns or PUB)
 
 
 def _live_prs(described: rc.Described) -> rc.Described:
@@ -474,3 +490,48 @@ async def test_the_vector_read_skips_a_tracker_without_embeddings(monkeypatch) -
         [f"{insert} ('{REPO}#7', 7, 'a crash', 0, now64(3)), ('{REPO}#8', 8, 'b', 0, now64(3))"],
     )
     assert await s.similar_vector(ORG, PUB, number=7, before=None) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_incidents_read_runs_on_a_tracker_without_has_test(monkeypatch) -> None:
+    """The incidents-in-area read names `has_test`: run on ClickHouse against a
+    `core_incidents` that keeps it only under `metadata`, it reads it from there, and an
+    incident whose metadata lacks it reads as unknown."""
+    from tests.unit.test_tracker_sources import ORG, PRIV
+
+    described = _full_schema()
+    incidents = described["core_incidents"]
+    del incidents["has_test"]
+    # read beside the contract's columns, as the live table holds them
+    incidents.update(
+        {
+            "url": "String",
+            "error_type": "String",
+            "error_name": "String",
+            "signal": "String",
+            "top_function": "String",
+            "closed_at": "Nullable(DateTime64(3))",
+            "time_to_fix_days": "Nullable(Float64)",
+            "metadata": "JSON",
+        }
+    )
+    s = _source_on_clickhouse(
+        monkeypatch,
+        described,
+        [
+            f"INSERT INTO {DB}.core_incidents (source_id, title, primary_component, metadata,"
+            " created_at) VALUES ('i#1', 'a crash', 'MergeTree', '{\"has_test\": true}',"
+            " now64(3)), ('i#2', 'another crash', 'MergeTree', '{}', now64(3))"
+        ],
+        tables=("github_issues", "github_prs", "core_incidents"),
+        ns=PRIV,
+    )
+
+    async def restricted(org: str, ns: str) -> bool:
+        return ns == PRIV
+
+    monkeypatch.setattr(ncls, "is_restricted", restricted)
+    rows = await s.incidents_in_area(ORG, PRIV, component="MergeTree")
+    has_test = {r["source_id"]: r["has_test"] for r in rows}
+    assert has_test["i#1"] is True and has_test["i#2"] is None and len(has_test) == 2

@@ -183,13 +183,32 @@ class _Recorder:
         return []
 
 
+class _TiedLexicalLeg(_Recorder):
+    """Answers the ranking of the lexical leg with a full window of one score, so the
+    leg sends its three statements: the ranking, the one that orders the tie group and
+    the row read."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        await super().query_all(sql, params)
+        key = {"namespace": "ns", "source_uri": "kb://a", "doc_version": 1}
+        if "lexical_bits" in sql:
+            return [
+                {**key, "chunk_idx": i, "lexical": 1.0, "lexical_bits": 7}
+                for i in range((params or {})["window"])
+            ]
+        if "{bits:UInt64}" in sql:
+            return [{**key, "chunk_idx": 0, "distance": 0.5}]
+        return []
+
+
 async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The vector, lexical and exact-key statements of the ordinary pass, and the three
-    the pass over a mirrored source's copies opens, each carry the two date terms and
-    the every-tag term: fails when one statement lacks a term, so that leg would rank
-    documents outside the filter."""
+    """The vector and exact-key statements of the ordinary pass, the three of its
+    lexical leg (the ranking, the statement that orders a tie group and the row read),
+    and the three the pass over a mirrored source's copies opens, each carry the two
+    date terms and the every-tag term: fails when one statement lacks a term, so that
+    leg would rank or return documents outside the filter."""
     q = _q(
         tags=["billing", "open"],
         tags_every=True,
@@ -199,9 +218,12 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         avgdl=4.0,
         keys=["deploys"],
     )
-    ch = _Recorder()
+    ch = _TiedLexicalLeg()
     for search in (hybrid_search, lexical_search, keys_search):
         await search(q, ch=ch)
+    lexical_leg = [sql for sql, _bound in ch.statements[1:4]]
+    assert "lexical_bits" in lexical_leg[0] and "{bits:UInt64}" in lexical_leg[1]
+    assert "{keys:Array(Tuple(" in lexical_leg[2]
 
     opened: list[tuple[str, dict[str, Any]]] = []
 
@@ -234,7 +256,7 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
     assert all(bound["nss"] == [MIRROR] for _sql, bound in opened)
 
     statements = [*ch.statements, *opened]
-    assert len(statements) == 6
+    assert len(statements) == 8
     for sql, bound in statements:
         assert "dated_at >= {dated_since:DateTime}" in sql
         assert "dated_at <= {dated_until:DateTime}" in sql

@@ -10,7 +10,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.rows import (
     OrphanGraphRow,
 )
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 
 # The ClickStack leg matches OTel rows by a Map value; without a
 # `mapValues(Attributes)` bloom filter every count over a metrics table is a
@@ -77,7 +77,7 @@ LEFT ANTI JOIN (
     UNION ALL
     SELECT org, namespace FROM loom.chunks
     WHERE """
-    + LIVE_CHUNK_SQL
+    + LIVE_CHUNK_SQL_ALL
     + """
     GROUP BY org, namespace
 ) AS m ON g.org = m.org AND g.namespace = m.namespace

@@ -123,7 +123,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             max_response_bytes=max_response_bytes,
             max_inflight=max_inflight,
             copy_slots=copy_slots,
-            tls=tls,
+            tls=tls or ssl.create_default_context(),
             _transport=transport,
         )
         self.addAsyncCleanup(channel.close)

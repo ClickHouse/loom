@@ -7,7 +7,9 @@ op answers alike over HTTP, the Python SDK and the CLI, and lists the same items
 states over MCP by name, where an answer leaves out its empty fields. A run id two
 namespaces share lists each namespace's own items, and a cut answer keeps the reported
 item and each item's highest versions. A run opened in an MCP session also lists the
-reads that session made while it was open.
+reads that session made while it was open. A call that names other namespaces lists
+what the run was served from each one its caller may read, inside the run's window, in
+one statement whatever their number.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from tests.integration._eventually import eventually, overrides_adopted  # noqa: E402
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
 from tests.integration.test_extraction_status_mine import _loom_op, _mint  # noqa: E402
 from tests.integration.test_mcp_session_run_scope import (  # noqa: E402
     FACT,
@@ -373,3 +375,549 @@ async def test_a_run_opened_over_mcp_lists_its_sessions_reads(
     assert all(item["revisions"] for item in answer["items"])
     listed = sorted({(ns, item["kind"], item["key"]) for item in answer["items"]})
     assert listed == sorted(set(_read_by_the_pages_statement(ch_client, org, ns, run_id)))
+
+
+# ------------------------------------------------------------------ other namespaces
+
+_RECEIPT_COLUMNS = [
+    "ts",
+    "org",
+    "namespace",
+    "kind",
+    "item_key",
+    "version",
+    "content_sha256",
+    "operation",
+    "run_id",
+    "user_id",
+]
+
+
+def _receipt(
+    org: str, ns: str, key: str, run: str, at: datetime, *, version: int = 1, user: str = "-"
+) -> list[Any]:
+    """A receipt of memory `key` in `ns`, read under `run` at `at`."""
+    return [at, org, ns, "memory", key, version, "", "memory.get", run, user]
+
+
+def _store(ch: Any, rows: list[list[Any]]) -> None:
+    ch.insert("loom.read_receipts", rows, column_names=_RECEIPT_COLUMNS)
+
+
+def _this_second() -> datetime:
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+async def _post(base: str, token: str, op: str, **body: Any) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"}
+    run = body.pop("_run", "")
+    if run:
+        headers["X-Loom-Run-Id"] = run
+    async with httpx.AsyncClient(base_url=base, timeout=60) as c:
+        return await past_rate_limit(lambda: c.post(f"/v1/{op}", json=body, headers=headers))
+
+
+async def _ok(base: str, token: str, op: str, **body: Any) -> dict[str, Any]:
+    r = await _post(base, token, op, **body)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    return dict(r.json())
+
+
+class _Member:
+    """A member whose token names a home namespace alone, a registered team namespace
+    the member holds a `viewer` grant on, and the team's administrator."""
+
+    def __init__(self, base: str, mint: Any, label: str) -> None:
+        self.base, tag = base, uuid.uuid4().hex[:6]
+        self.org = unique_org(label)
+        self.home, self.team = f"alice-home-{tag}", f"team-kb-{tag}"
+        self.subject, self.owner_subject = f"alice-{tag}", f"kb-admin-{tag}"
+        self.alice = mint(
+            org=self.org, namespaces=[self.home], roles=["writer"], subject=self.subject
+        )
+        self.owner = mint(
+            org=self.org,
+            namespaces=[self.team],
+            roles=["admin", "writer"],
+            subject=self.owner_subject,
+        )
+        self.scope = {"org": self.org, "namespace": self.team}
+
+    async def share(self) -> None:
+        """Register the team namespace and grant the member `viewer` on it."""
+        await _ok(
+            self.base,
+            self.owner,
+            "namespace.register",
+            **self.scope,
+            owner_email=self.owner_subject,
+        )
+        grant = {"subject": self.subject, "role": "viewer"}
+        await _ok(self.base, self.owner, "grants.create", **self.scope, **grant)
+
+        async def reads() -> bool:
+            r = await _post(self.base, self.alice, "memory.list", **self.scope, agent="*")
+            return r.status_code == 200
+
+        await eventually(reads, description="the member's grant binds")
+
+    async def begin(self) -> str:
+        home = {"org": self.org, "namespace": self.home}
+        begun = await _ok(self.base, self.alice, "run.begin", **home, agent="a", goal="answer")
+        return str(begun["run_id"])
+
+    async def reliance(self, run: str, *names: str, token: str = "") -> httpx.Response:
+        body: dict[str, Any] = {"org": self.org, "namespace": self.home, "run_id": run}
+        if names:
+            body["namespaces"] = list(names)
+        return await _post(self.base, token or self.alice, "run.reliance", **body)
+
+    async def items(self, run: str, *names: str) -> list[dict[str, Any]]:
+        r = await self.reliance(run, *names)
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["items"])
+
+
+async def test_a_run_lists_what_it_read_from_a_named_team_namespace(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A member's run is stored in a personal namespace and its pack serves a team's
+    pinned fact. The receipt is filed under the team's namespace: the run's report lists
+    the fact when the call names that namespace, as `returned` and under its namespace,
+    and not when the call names none."""
+    m = _Member(control_plane_url, mint_test_token, "rel-team")
+    await m.share()
+    pin = {"agent": "setup", "memory_key": "rules/lint", "value": "Run make lint before a push."}
+    await _ok(m.base, m.owner, "memory.pin", **m.scope, **pin)
+    await _ok(m.base, m.alice, "namespace.mark_seen", **m.scope)
+    run = await m.begin()
+    home = {"org": m.org, "namespace": m.home, "agent": "a", "mode": "startup"}
+
+    async def served() -> bool:
+        pack = await _ok(m.base, m.alice, "context.pack", **home, _run=run)
+        return "rules/lint" in pack["sections"].get("other_namespaces", "")
+
+    await eventually(served, description="the pack serves the team's pin")
+    await _landed(ch_client, m.team, org=m.org, run_id=run)
+
+    alone = await m.reliance(run)
+    named = await m.reliance(run, m.team)
+
+    assert alone.status_code == named.status_code == 200, (alone.text, named.text)
+    assert m.team not in alone.text
+    [item] = [i for i in named.json()["items"] if i["namespace"] == m.team]
+    assert (item["kind"], item["key"], item["state"]) == ("memory", "rules/lint", "returned")
+    assert item["revisions"] and item["last_served_at"]
+    assert all(i["namespace"] == m.home for i in alone.json()["items"])
+    # The SDK names the namespaces too.
+    from loom import Agent
+
+    async with Agent(
+        org=m.org, namespace=m.home, agent="a", base_url=control_plane_url, api_key=m.alice
+    ) as a:
+        assert (await a.run.reliance(run, namespaces=[m.team]))["items"] == named.json()["items"]
+
+
+async def test_a_named_namespace_the_caller_cannot_read_refuses_the_call(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The refusal is the one a document search gives for the same name, for a run that
+    exists and for one that does not, and a name is never skipped: a readable name
+    beside it lists nothing."""
+    m = _Member(control_plane_url, mint_test_token, "rel-refused")
+    await m.share()
+    secret = f"secret-{uuid.uuid4().hex[:6]}"
+    run = await m.begin()
+    _store(ch_client, [_receipt(m.org, m.team, "handbook", run, _this_second())])
+
+    async def listed() -> bool:
+        return bool(await m.items(run, m.team))
+
+    await eventually(listed, description="the readable namespace's item is listed")
+    search = {"org": m.org, "namespace": m.home, "query": "handbook", "namespaces": [secret]}
+    searched = await _post(m.base, m.alice, "knowledge.search", **search)
+    assert searched.status_code == 403, searched.text[:300]
+
+    for named in ((secret,), (m.team, secret)):
+        for run_id in (run, "no-such-run"):
+            refused = await m.reliance(run_id, *named)
+            assert refused.status_code == 403, (named, run_id, refused.text[:300])
+            assert refused.json()["detail"] == searched.json()["detail"]
+            assert "handbook" not in refused.text
+
+
+async def test_without_namespaces_the_answer_is_the_runs_namespace(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    m = _Member(control_plane_url, mint_test_token, "rel-alone")
+    await m.share()
+    run = await m.begin()
+    at = _this_second()
+    _store(
+        ch_client,
+        [_receipt(m.org, m.home, "own", run, at), _receipt(m.org, m.team, "theirs", run, at)],
+    )
+
+    async def both() -> bool:
+        return len(await m.items(run, m.team)) == 2
+
+    await eventually(both, description="both receipts are listed")
+    alone = (await m.reliance(run)).json()
+    own_named = (await m.reliance(run, m.home)).json()
+
+    assert alone == own_named
+    assert [(i["namespace"], i["key"], i["state"]) for i in alone["items"]] == [
+        (m.home, "own", "returned")
+    ]
+    assert (alone["found"], alone["truncated"]) == (True, False)
+
+
+async def test_the_run_row_must_be_in_the_addressed_namespace(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A run stored in a named namespace is not the addressed namespace's run: naming
+    where it lives does not find it."""
+    m = _Member(control_plane_url, mint_test_token, "rel-row")
+    await m.share()
+    begun = await _ok(m.base, m.owner, "run.begin", **m.scope, agent="a", goal="a team run")
+    run = str(begun["run_id"])
+    _store(ch_client, [_receipt(m.org, m.team, "theirs", run, _this_second())])
+
+    async def listed_in_its_own() -> bool:
+        r = await _post(m.base, m.owner, "run.reliance", **m.scope, run_id=run)
+        return bool(r.json()["items"])
+
+    await eventually(listed_in_its_own, description="the team's run lists its read")
+    answer = await m.reliance(run, m.team)
+
+    assert answer.status_code == 200, answer.text[:300]
+    assert answer.json() == {"found": False, "items": [], "truncated": False}
+
+
+async def test_another_namespaces_item_with_a_reported_key_takes_no_reported_place_at_the_bound(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """606 items: the run's own six reported ones, read longest ago, and the same six
+    keys in each of a hundred named namespaces, read last. The cut keeps every reported
+    item of the run, then the items served most recently. A sort that gave the other
+    namespaces' items of those keys a reported place would fill the bound with them and
+    cut the run's own, which would then read as not recorded."""
+    org, tag = unique_org("rel-bound"), uuid.uuid4().hex[:6]
+    home, teams = f"home-{tag}", [f"team-{n:03d}-{tag}" for n in range(100)]
+    token = mint_test_token(org=org, namespaces=[home, *teams], roles=["writer"])
+    mine = {"org": org, "namespace": home}
+    reported = [f"reported-{i}" for i in range(6)]
+    for i, key in enumerate(reported):
+        # Its own content: a write that repeats another key's content stores no row.
+        fact = {"agent": "a", "memory_key": key, "value": f"{FIRST}, copy {i}"}
+        await _ok(control_plane_url, token, "memory.set", **mine, **fact)
+    begun = await _ok(control_plane_url, token, "run.begin", **mine, agent="a", goal="answer")
+    run = str(begun["run_id"])
+    now = _this_second()
+    rows = [_receipt(org, home, key, run, now - timedelta(hours=2), version=7) for key in reported]
+    rows += [_receipt(org, team, key, run, now, version=9) for team in teams for key in reported]
+    _store(ch_client, rows)
+
+    async def closed() -> bool:
+        # A report keeps the keys that resolve to a live row: all six, once each reads back.
+        body = {"run_id": run, "status": "completed", "memories_used": reported}
+        return (await _ok(control_plane_url, token, "run.complete", **mine, **body))[
+            "used_applied"
+        ] == len(reported)
+
+    await eventually(closed, description="the report names the six keys")
+    body = {"run_id": run, "namespaces": teams}
+    answer = await _ok(control_plane_url, token, "run.reliance", **mine, **body)
+
+    items = answer["items"]
+    assert answer["truncated"] is True and len(items) == 500
+    own, theirs = items[:6], items[6:]
+    assert [(i["namespace"], i["key"], i["state"]) for i in own] == [
+        (home, key, "reported") for key in reported
+    ]
+    assert all(i["revisions"] == [{"versions": ["7"]}] for i in own)
+    # The bound counts every namespace's items together: 494 of the other 600.
+    assert {i["state"] for i in theirs} == {"returned"}
+    assert {i["namespace"] for i in theirs} <= set(teams) and len(theirs) == 494
+    assert all(i["revisions"] == [{"versions": ["9"]}] for i in theirs)
+
+
+async def test_receipts_of_a_named_namespace_outside_the_runs_window_are_not_listed(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A label is a client's value, so in a namespace that does not hold the run's row it
+    takes only what was read while the run was open. In the run's own namespace the
+    label has no time bound."""
+    m = _Member(control_plane_url, mint_test_token, "rel-window")
+    await m.share()
+    run = await m.begin()
+    now = _this_second()
+    before, after = now - timedelta(hours=1), now + timedelta(hours=1)
+    _store(
+        ch_client,
+        [
+            _receipt(m.org, m.team, "before_the_begin", run, before),
+            _receipt(m.org, m.team, "while_open", run, now),
+            _receipt(m.org, m.team, "after_the_close", run, after),
+            _receipt(m.org, m.home, "own_before_the_begin", run, before),
+            _receipt(m.org, m.home, "own_after_the_close", run, after),
+        ],
+    )
+    home = {"org": m.org, "namespace": m.home}
+    await _ok(m.base, m.alice, "run.complete", **home, run_id=run, status="completed")
+
+    listed = {(i["namespace"], i["key"]) for i in await m.items(run, m.team)}
+
+    assert listed == {
+        (m.team, "while_open"),
+        (m.home, "own_before_the_begin"),
+        (m.home, "own_after_the_close"),
+    }
+
+
+async def test_the_session_runs_receipts_in_a_named_namespace_are_listed(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A run opened in an MCP session names the session's run. The session's reads of a
+    named namespace made while the run was open are the run's; its reads there before
+    the run opened, and another session's, are not."""
+    from server.tasks.domain.session_runs import session_run_id
+
+    org, tag, session = unique_org("rel-named-session"), uuid.uuid4().hex[:6], uuid.uuid4().hex
+    home, team, subject = f"home-{tag}", f"team-{tag}", f"sa:reader-{tag}"
+    token = mint_test_token(org=org, namespaces=[home, team], roles=["writer"], subject=subject)
+    label = session_run_id(org, subject, session)
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        begun = await _op(c, token, session, "run.begin", namespace=home, goal="answer")
+        run = begun["run_id"]
+        now = _this_second()
+        _store(
+            ch_client,
+            [
+                _receipt(org, team, "by_the_session", label, now),
+                _receipt(org, team, "by_the_session_before", label, now - timedelta(hours=1)),
+                _receipt(org, team, "by_another_session", "mcp-" + "0" * 40, now),
+                _receipt(org, team, "by_the_run", run, now),
+            ],
+        )
+
+        async def listed() -> list[dict[str, Any]]:
+            body = {"org": org, "namespace": home, "run_id": run, "namespaces": [team]}
+            answer = await _http(c, token, "run.reliance", **body)
+            return list(answer["items"])
+
+        items = await eventually(listed, description="the session's reads are listed")
+        alone = await _http(c, token, "run.reliance", org=org, namespace=home, run_id=run)
+
+    assert {(i["namespace"], i["key"], i["state"]) for i in items} == {
+        (team, "by_the_session", "returned"),
+        (team, "by_the_run", "returned"),
+    }
+    assert alone["items"] == []
+
+
+@pytest.mark.slow
+async def test_an_erased_readers_receipts_in_a_named_namespace_leave_the_answer(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The answer is read from the receipts at call time: once a user is erased, the
+    reads that user made in a named namespace are no longer listed."""
+    from loom import Agent
+
+    org, tag = unique_org("rel-erased"), uuid.uuid4().hex[:6]
+    home, team = f"home-{tag}", f"team-{tag}"
+    erased, kept = f"alice-{tag}", f"bob-{tag}"
+    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    async with Agent(
+        org=org,
+        namespace=home,
+        agent="platform-admin",
+        base_url=control_plane_url,
+        api_key=token,
+    ) as admin:
+        run = await _begin(admin)
+        now = _this_second()
+        _store(
+            ch_client,
+            [
+                _receipt(org, team, "read_by_the_erased", run, now, user=erased),
+                _receipt(org, team, "read_by_both", run, now, user=erased),
+                _receipt(org, team, "read_by_both", run, now, version=2, user=kept),
+            ],
+        )
+
+        async def keys() -> list[str]:
+            answer = await admin.run.reliance(run, namespaces=[team])
+            return sorted(item["key"] for item in answer["items"])
+
+        async def both() -> bool:
+            return await keys() == ["read_by_both", "read_by_the_erased"]
+
+        await eventually(both, description="both users' reads are listed")
+        result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
+        assert result["status"] == "completed", result
+        answer = await admin.run.reliance(run, namespaces=[team])
+
+    assert [(i["namespace"], i["key"]) for i in answer["items"]] == [(team, "read_by_both")]
+    # The kept user's read alone: the erased user's version of the item is gone too.
+    assert answer["items"][0]["revisions"] == [{"versions": ["2"]}]
+
+
+async def test_a_grant_lowered_after_the_token_was_minted_refuses_the_named_namespace(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The check is made on every call against the live grants: the token that listed the
+    team's items is refused once its grant is revoked, and lists nothing of the team."""
+    m = _Member(control_plane_url, mint_test_token, "rel-revoked")
+    await m.share()
+    run = await m.begin()
+    _store(ch_client, [_receipt(m.org, m.team, "handbook", run, _this_second())])
+
+    async def listed() -> bool:
+        return [i["key"] for i in await m.items(run, m.team)] == ["handbook"]
+
+    await eventually(listed, description="the team's item is listed under the grant")
+    revoked = await _ok(m.base, m.owner, "grants.revoke", **m.scope, subject=m.subject)
+    assert revoked["revoked"]
+
+    async def refused() -> httpx.Response | None:
+        r = await m.reliance(run, m.team)
+        return r if r.status_code != 200 else None
+
+    answer = await eventually(refused, description="the revoked grant refuses the call")
+
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (403, "AUTH_INSUFFICIENT")
+    assert "handbook" not in answer.text
+    # The run's own namespace still answers.
+    assert (await m.reliance(run)).json()["found"] is True
+
+
+# ------------------------------------------------------------------ the read's cost
+
+_NAMED, _UNNAMED = 100, 100
+_ROWS_READ_MAX = 165_000  # three times the run's 50,000 rows, plus 10%
+
+
+@pytest.fixture
+async def ch() -> Any:
+    from server.core.ch import CHClient
+
+    c = CHClient()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+async def _seed_half_a_million(ch: Any, org: str, run: str, at: datetime) -> None:
+    """500,000 receipts of one organization. 100 namespaces `kb-000`..`kb-099` hold 1,000
+    each: 500 of `run` over five items, 500 of other labels. 100 namespaces
+    `zz-000`..`zz-099` hold 4,000 each, half of them under `run`."""
+    params = {"org": org, "run": run, "at": at}
+    await ch.execute(
+        f"""
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, version, operation, run_id)
+        SELECT {{at:DateTime}}, {{org:String}},
+               concat('kb-', leftPad(toString(intDiv(number, 1000)), 3, '0')), 'memory',
+               if(number % 1000 < 500, concat('item-', toString(number % 5)),
+                  concat('other-', toString(number % 50))),
+               1, 'memory.get',
+               if(number % 1000 < 500, {{run:String}}, concat('other-run-', toString(number % 7)))
+        FROM numbers({_NAMED * 1000})
+        """,
+        params,
+    )
+    await ch.execute(
+        f"""
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, version, operation, run_id)
+        SELECT {{at:DateTime}}, {{org:String}},
+               concat('zz-', leftPad(toString(intDiv(number, 4000)), 3, '0')), 'memory',
+               concat('item-', toString(number % 20)), 1, 'memory.get',
+               if(number % 2 = 0, {{run:String}}, concat('other-run-', toString(number % 7)))
+        FROM numbers({_UNNAMED * 4000})
+        """,
+        params,
+    )
+
+
+async def _logged(ch: Any, tag: str) -> list[dict[str, Any]]:
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    return list(
+        await ch.query_all(
+            """
+            SELECT query, read_rows
+            FROM system.query_log
+            WHERE type = 'QueryFinish' AND has(tables, 'loom.read_receipts')
+              AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
+            ORDER BY event_time_microseconds
+            """,
+            params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow the tag
+        )
+    )
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(ch: Any) -> None:
+    """One statement, whatever was named, over one range of the key for each named
+    namespace. A statement that reads by label across the organization reads the 400,000
+    rows of the namespaces that were not named; one statement for each namespace is a
+    hundred."""
+    from server.core.ch import set_query_tag
+    from server.tasks.store import runs as runs_store
+
+    org, run = unique_org("rel-hundred"), f"run-{uuid.uuid4().hex[:8]}"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    await _seed_half_a_million(ch, org, run, now - timedelta(minutes=30))
+    named = [f"kb-{n:03d}" for n in range(_NAMED)]
+    tag = f"it.reliance_cost.{uuid.uuid4().hex[:8]}"
+
+    set_query_tag(tag)
+    try:
+        served, cut = await runs_store.receipted_items(
+            ch, org, "aa-home", run, [], window=(now - timedelta(hours=1), now), others=named
+        )
+    finally:
+        set_query_tag("")
+
+    assert cut is False and len(served) == _NAMED * 5
+    assert {item.namespace for item in served} == set(named)
+    assert {item.key for item in served} == {f"item-{n}" for n in range(5)}
+    statements = await _logged(ch, tag)
+    assert len(statements) == 1, [s["query"][:80] for s in statements]
+    assert int(statements[0]["read_rows"]) <= _ROWS_READ_MAX, statements[0]["read_rows"]
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_reliance_over_the_ceiling_says_what_narrows_it(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read over a caller-shaped ceiling is refused, never cut, and its message says
+    what makes it smaller when other namespaces were named."""
+    from server.core.errors import ValidationError
+    from server.settings import settings
+    from server.tasks.store import runs as runs_store
+
+    org, run = unique_org("rel-ceiling"), f"run-{uuid.uuid4().hex[:8]}"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    await ch.execute(
+        """
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, version, operation, run_id)
+        SELECT {at:DateTime}, {org:String}, concat('kb-', toString(number % 2)), 'memory',
+               concat('item-', toString(number)), 1, 'memory.get', {run:String}
+        FROM numbers(40000)
+        """,
+        {"org": org, "run": run, "at": now - timedelta(minutes=30)},
+    )
+    window = (now - timedelta(hours=1), now)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 1000)
+
+    with pytest.raises(ValidationError) as refused:
+        await runs_store.receipted_items(
+            ch, org, "aa-home", run, [], window=window, others=["kb-0", "kb-1"]
+        )
+
+    assert refused.value.status_code == 422
+    assert "fewer namespaces" in str(refused.value)

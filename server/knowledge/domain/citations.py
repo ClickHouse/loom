@@ -156,3 +156,69 @@ def holds(canonical: str, token: str) -> bool:
 def token_length(token: str) -> int:
     """How many characters of canonical text the token names."""
     return int(token.split(":")[1])
+
+
+# The compared text a passage shows on each side of the quote.
+PASSAGE_AROUND = 240  # not a setting: a reviewer's context, a few lines either side
+
+
+def passage(canonical: str, token: str) -> tuple[str, list[list[int]]]:
+    """The passage of `canonical` around the quote `token` names, and the quote's
+    `[start, end]` in code points of the passage. The passage runs from up to
+    `PASSAGE_AROUND` characters before the quote to as many after it, cut back at each
+    end to a word boundary, so it starts and ends on whole words. `canonical` holds the
+    token (`holds`)."""
+    start = int(token.split(":")[0])
+    end = start + token_length(token)
+    low = max(0, start - PASSAGE_AROUND)
+    high = min(len(canonical), end + PASSAGE_AROUND)
+    while low < start and _INSIDE_A_WORD.match(canonical, low):
+        low += 1
+    while high > end and _INSIDE_A_WORD.match(canonical, high):
+        high -= 1
+    # A cut that fell beside a space leaves the space out.
+    low += low < start and canonical[low] == " "
+    high -= high > end and canonical[high - 1] == " "
+    return canonical[low:high], [[start - low, end - low]]
+
+
+# What stands between two excerpts of one text that do not touch. No compared text holds
+# a line break: its whitespace is single spaces.
+EXCERPT_BREAK = "\n\n"
+
+
+def joined_passages(
+    found: Iterable[tuple[str, str, list[list[int]]]],
+) -> tuple[str, list[list[int]]]:
+    """One passage for several quotes of one compared text, and each quote's
+    `[start, end]` in code points of it, in order and apart from each other. `found`
+    holds, per quote, its token and what `passage` answered for it. The excerpts are
+    put in the text's order; two that overlap or touch are one excerpt, two that do not
+    are set apart by `EXCERPT_BREAK`; quotes that overlap are one span."""
+    # Each excerpt by where it starts in the text: the token's start less the quote's
+    # start in the excerpt.
+    placed = sorted(
+        (int(token.split(":")[0]) - spans[0][0], text, spans[0])
+        for token, text, spans in found
+        if spans
+    )
+    joined = ""
+    # Where the excerpt being written starts in the text and in `joined`, and its end.
+    low = at = high = 0
+    marks: list[list[int]] = []
+    for start, text, (first, last) in placed:
+        if not joined or start > high:
+            joined += EXCERPT_BREAK * bool(joined)
+            low, at = start, len(joined)
+            joined += text
+        else:
+            joined += text[max(0, high - start) :]
+        high = max(high, start + len(text))
+        marks.append([at + start - low + first, at + start - low + last])
+    spans: list[list[int]] = []
+    for first, last in sorted(marks):
+        if spans and first <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], last)
+        else:
+            spans.append([first, last])
+    return joined, spans

@@ -432,6 +432,24 @@ async def test_a_refused_write_releases_the_writer_fence(
     assert out.new_status == "rejected" and not review["fence"].holders
 
 
+async def test_a_suite_refusal_is_a_known_outcome(review: dict[str, Any]) -> None:
+    """Fails when a required suite's refusal of a draft's write, raised at the commit
+    before any insert, decides the draft or leaves the org's writer fence to expire."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory.domain.suite_gate import Held
+
+    refusal = ChecksRequiredError(
+        [Held(KEY, "glossary", 2, "missing", 0, 0, 0, "c" * 64, False, (ORG, NAMESPACE, KEY))]
+    )
+    assert curator_draft_review.outcome_known(refusal)
+    review["refusal"] = refusal
+    with pytest.raises(ChecksRequiredError) as refused:
+        await decide(ALICE, approved_sha256=SHA)
+    assert refused.value is refusal
+    assert len(review["writes"]) == 1 and not review["decisions"]
+    assert not review["fence"].holders
+
+
 @pytest.mark.parametrize(
     "failure",
     [

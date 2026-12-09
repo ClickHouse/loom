@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_procedure import (
     ProcedureEvolveInput,
@@ -64,7 +64,7 @@ def _apply_gate(
         live_steps,
     )
 
-    pend = _pending_revision(value)
+    pend = pending_revision(value)
     if pend is None:
         return "none"
     if by_revision is None:
@@ -157,7 +157,7 @@ def _apply_gate(
     return verdict
 
 
-def _pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
+def pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
     """The revision under test the row holds, or None. A record without the accepted
     revision it is judged against (empty, or written by hand) counts as none."""
     pend = value.get("pending_revision")
@@ -195,6 +195,25 @@ def _restore_accepted(
     value.pop("pending_revision", None)
 
 
+def _at_digest(
+    mutate: Callable[[dict[str, Any]], dict[str, Any]], digest: str
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """`mutate`, refused when the procedure it is handed serves a graph of another
+    digest than `digest`; '' admits any. The check runs on the read the write is
+    conditioned on, so no revision lands between the two."""
+    from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
+
+    def checked(value: dict[str, Any]) -> dict[str, Any]:
+        if graph_digest(ProcedureGraph.model_validate(value.get("graph") or {})) != digest:
+            raise PreconditionFailedError(
+                "the procedure serves another graph than the one this revision was written against",
+                reason="target_changed",
+            )
+        return mutate(value)
+
+    return checked if digest else mutate
+
+
 async def _rmw_procedure(
     org: str,
     namespace: str,
@@ -204,6 +223,7 @@ async def _rmw_procedure(
     memory_key: str,
     mutate: Callable[[dict[str, Any]], dict[str, Any]],
     attempts: int = 6,
+    trace: str = "",
 ) -> tuple[int, dict[str, Any]]:
     """Read-modify-write a procedure row under optimistic concurrency.
 
@@ -212,6 +232,7 @@ async def _rmw_procedure(
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
     re-read and retry with backoff until it converges. Returns (version, value).
+    `trace` is the server's own `source_trace` of the version written, '' for none.
     """
     import asyncio
 
@@ -230,21 +251,21 @@ async def _rmw_procedure(
             memory_key,
         )
         new_value = mutate(value)
+        write = MemorySetInput(
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=memory_key,
+            value=new_value,
+            memory_type="procedural",
+            tags=["procedure", *list(new_value.get("tags", []))],
+            if_match_sha256=sha,
+        )
+        write._trace = trace
         try:
-            result = await handle_memory_set(
-                MemorySetInput(
-                    org=org,
-                    namespace=namespace,
-                    agent=agent,
-                    user_id=user_id,
-                    session_id=session_id,
-                    memory_key=memory_key,
-                    value=new_value,
-                    memory_type="procedural",
-                    tags=["procedure", *list(new_value.get("tags", []))],
-                    if_match_sha256=sha,
-                )
-            )
+            result = await handle_memory_set(write)
             return int(result.version), new_value
         except HTTPException as e:
             code = ""
@@ -341,7 +362,7 @@ async def _evolve_ledger(
         memory_key=input.memory_key,
         since=str(probe.get("ledger_folded_through") or ""),
     )
-    pend = _pending_revision(probe)
+    pend = pending_revision(probe)
     if pend is not None:
         by_revision = await procedure_ledger.stats_by_revision(
             org=input.org,
@@ -586,7 +607,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     out: dict[str, Any] = {}
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
-        pend = _pending_revision(value)
+        pend = pending_revision(value)
         # Proposing the accepted graph again withdraws the revision under test. That graph
         # may carry a rejected digest (a forced retry that was accepted), so it is never
         # refused as a rejected retry.
@@ -664,7 +685,8 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         input.user_id,
         input.session_id,
         input.memory_key,
-        mutate,
+        _at_digest(mutate, input._if_digest),
+        trace=input._trace,
     )
     return ProcedureReviseOutput(
         memory_key=input.memory_key,
@@ -721,9 +743,8 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     canonical check (a scoped token's per-namespace role is its ceiling; an
     unscoped token needs the namespace in its claim plus a role, else a grant,
     with the service-account creator fallback). Returns the caller subject."""
-    from server.auth.authz import row_in_scope
+    from server.auth.authz import row_in_scope, scope_refusal
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
 
     auth = current_auth()
@@ -732,8 +753,11 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
         )
     if not await row_in_scope(org, namespace, Role.VIEWER):
-        raise AuthInsufficientError(
-            f"{auth.subject!r} cannot read {org}/{namespace}; cannot fork from it"
+        raise await scope_refusal(
+            f"{auth.subject!r} cannot read {org}/{namespace}; cannot fork from it",
+            Role.VIEWER,
+            org,
+            namespace,
         )
     return auth.subject
 

@@ -14,7 +14,7 @@ from server.core import llm_free, request_work
 from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
-from server.transport.lean_results import mcp_op_result
+from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
 from server.transport.mcp_tools import _emit_mcp_event
@@ -162,12 +162,13 @@ async def _success_response(
     if op.name == "search.query":
         return request_work.flag_response(_ok(req_id, _search_answer(call, result)))
 
-    # content[0].text is raw JSON (no prose prefix) — some clients parse it
-    # for display and a prefix breaks the parse. structuredContent mirrors it
-    # for clients that prefer typed access. Both carry the
+    # content[0].text is raw JSON — some clients parse it for display — except that
+    # an answer about another time starts with its coverage sentence (`tool_text`).
+    # structuredContent mirrors the JSON for clients that prefer typed access. Both carry the
     # lean shape (hits and content, not ranking) unless the call said
     # explain=true; the ledger and idempotency store above keep the full one.
     lean_dict = mcp_op_result(op.name, result_dict, arguments, mentor_hint, toolset=toolset)
+    lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     from server.transport.namespace_resolve import RESOLVED
 
     resolved = RESOLVED.get()
@@ -180,7 +181,7 @@ async def _success_response(
             req_id,
             request_work.flag_response(
                 {
-                    "content": [{"type": "text", "text": json.dumps(lean_dict)}],
+                    "content": [{"type": "text", "text": tool_text(op.output_model, lean_dict)}],
                     "isError": False,
                     "structuredContent": lean_dict,
                 }

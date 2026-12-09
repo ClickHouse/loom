@@ -13,17 +13,17 @@ changed in the checkout when the session ended, each with the time it was last w
 whatever wrote them; a client that reports none is read by its edit tool's calls, without
 the ones on a file it created once its last test run was over (`_edits`). A test
 run is a command that names a runner, or one that does more than show text and whose
-output closes with a runner's summary. The extractor is then asked for one fact that
-states the cause and names the changed definitions beside their files, which is what the
-code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
-keys it by its session and the definitions it names and ends it with the commands that
-passed (nothing checks that those tests exercise the changed definitions). A record it
-leaves out stays as its cause, a fact tagged as true of the code before the session's
-change (`_cause_fact`). A run whose result the observation does
-not show (its summary lies in the part of the output that was not stored, or the
-command ran the tests more than once and only the end of its output was stored) counts as
-no pass: a record that claims a pass nobody saw costs the next session more than a
-missing one.
+output closes with a runner's summary; one made with the change stashed is none
+(`_stashed`). The extractor is then asked for one fact that states the cause and names
+the changed definitions beside their files, which is what the code link pass links a
+memory by; `settle` keeps at most one, checks it against the edits, keys it by its
+session and the definitions it names and ends it with the commands that passed (nothing
+checks that those tests exercise the changed definitions). A record it leaves out stays
+as its cause, a fact tagged as true of the code before the session's change
+(`_cause_fact`). A run whose result the observation does not show (its summary lies in
+the part of the output that was not stored, or the command ran the tests more than once
+and only the end of its output was stored) counts as no pass: a record that claims a pass
+nobody saw costs the next session more than a missing one.
 
 On a deployment that turned the model calls of a session capture off, no extractor is
 asked. A client that reads the checkout names the definitions the change is in, beside
@@ -101,23 +101,51 @@ _SUMMARY = re.compile(
 # may hold a summary (the log of an earlier run, a test file, a diff) of a run that was
 # not made by it, nor after the session's last change. A quoted word is no part of its
 # own (`grep -E "passed|failed" t.log`), and the braces of a group are no command (`{ cat
-# t.log; } 2>&1 | tail -5`).
+# t.log; } 2>&1 | tail -5`). Nor are the words of a loop or a test that waits for a
+# background run to end, or a time limit on it (`until grep -q passed t.log; do sleep 5;
+# done`, `while kill -0 $PID; do sleep 5; done`, `for i in 1 2; do [ -f ok ] && break;
+# sleep 9; done`, `timeout 60 bash -c '...'`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _PART = re.compile(r"&&|\|\||[;|\n]")
+# The words a command may stand under: those of a loop's body or a condition, and a time
+# limit.
+_UNDER = r"do|if|then|else|elif|!|timeout\s+\S+"
 _SHOWS = re.compile(
-    r"\s*(?:\{\s+)?(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\})"
-    r"(?:\s|$)"
+    rf"\s*(?:\{{\s+)?(?:(?:until|while|{_UNDER})\s+)*"
+    r"(?:(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\}"
+    r"|pgrep|ps|kill\s+-0|test|\[|true|:|break|done|fi|for\s+\w+\s+in)(?:\s|$)"
+    r"|(?:do|then|else|\{)\s*$)"
 )
+# A `git stash` command with the word after it on its line, where it has one. Options of
+# `git` may stand before `stash`, `-C` and `-c` with their value (`git -C repo stash`),
+# eight at most, which keeps the read linear on a run of `-git` words. An option is read
+# whole, so the value of `-c` is never the command (`git -c stash.showStat=false log`).
+_STASH = re.compile(r"\bgit[ \t]+(?:(?>-[Cc][ \t]+\S+|-\S+)[ \t]+){0,8}stash\b(?:[ \t]+([a-z]+))?")
+# The stash commands that bring a change back, and the ones that leave the tree as it is.
+# Any other (`git stash`, `push`, `save`, `-u`) is read as putting the session's change
+# away, one that stashes a part of it (`--keep-index`, a path) too.
+_STASH_BACK = frozenset({"pop", "apply", "branch"})
+_STASH_IDLE = frozenset({"list", "show", "drop", "clear", "create", "store", "export", "import"})
 # Where a pipeline ends. Its stages, which `|` joins, run once, together.
 _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
 # A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
 _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
-# parts of the command.
-_HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
-# A part that opens a loop, whose body runs once for each of its items, with the group
-# it may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`).
-_LOOP = re.compile(r"\s*(?:[{(]\s*)*(?:for|while|until)\s")
+# parts of the command. The shell may be named by its path, one that starts at the home
+# folder or a variable too (`/bin/sh -c '...'`, `~/bin/sh`, `$HOME/bin/sh`,
+# `${HOME}/bin/sh`): the path goes with the call, so nothing of it hides the script's first
+# word. Quoted text whose closing quote does not end its word is not the whole script
+# (`bash -c 'cd '\''my repo'\'' && ./run'`, where the shell joins what follows), and such
+# a call stays a part of its own.
+_HANDED = re.compile(
+    r"(?<![\w./~${}-])(?:[\w./~${}-]*/)?(?:ba|z|da)?sh\s+-l?c\s+"
+    r"(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")(?=[\s;&|()<>`]|$)"
+)
+_ESCAPED = re.compile(r"\\(.)")  # an escaped character of a double-quoted script
+# A part that opens a loop, whose body runs once for each of its items, with the group it
+# may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`) and the words it
+# may stand under (`if [ -d tests ]; then for t in a b; do pytest $t; done; fi`).
+_LOOP = re.compile(rf"\s*(?:[{{(]\s*|(?:{_UNDER})\s+)*(?:for|while|until)\s")
 # The summary a runner closes a clean run with. A line it prints for one test, file or
 # package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
 # may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.
@@ -136,6 +164,17 @@ _PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
 # summary is read only after the last cut, since one before it may be an earlier
 # command's (`pytest a && pytest b`). Of a long command a client keeps both ends.
 _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
+# A comment line of a command: it runs nothing, names no runner and is not listed. One
+# after a line that a backslash continues is the end of that line, as the shell reads it,
+# and stays. Of one that holds the cut mark the text before the mark is taken out, since
+# a runner or a stash it names is none, and the mark stays with what follows it, which
+# may be the kept end of the command.
+_COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?:.*?(?={_CUT.pattern})|.*\n?)", re.M)
+# A comment after a command on its line (`cd repo  # git stash was dropped`), with the
+# quoted text it is not in, which is kept: a `#` in quoted text opens no comment. To the
+# stash reader its words are no stash command and no runner. Like a comment line, it
+# ends at a cut mark, which stays with the kept end of the command.
+_TRAILING = re.compile(rf"({_QUOTED.pattern})|(?<=\s)#(?:.*?(?={_CUT.pattern})|.*)")
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
     r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
@@ -220,19 +259,23 @@ def _command(payload: str) -> str:
     return ""
 
 
-def _script(command: str) -> list[str]:
+def _script(command: str, unended: bool = False) -> list[str]:
     """The lines of `command` that the shell runs: without the text of a here-document,
-    and a line a backslash continues as one."""
+    and a line a backslash continues as one. With `unended`, the lines passed over
+    after a here-document sign that no later line ends are among them."""
     lines: list[str] = []
-    until = ""  # the word that ends the here-document being passed over
+    skipped: list[str] = []  # the lines of the here-document being passed over
+    until = ""  # the word that ends it
     for line in command.replace("\\\n", " ").splitlines():
         if until:
-            until = "" if line.strip() == until else until
+            skipped.append(line)
+            if line.strip() == until:
+                until, skipped = "", []
             continue
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
         lines.append(line)
-    return lines
+    return lines + skipped if unended else lines
 
 
 def _listed(command: str, named: bool = True) -> str:
@@ -263,11 +306,76 @@ def _printed(narrative: str, failed: bool) -> str:
     return _COLOUR.sub("", "\n".join(text for text in streams if text) or payload)
 
 
+def _run_script(command: str, unended: bool = False) -> str:
+    """The script `command` runs: its lines (`_script`), with each script a shell is
+    handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
+    A handed script loses the space it opens with, so its first command follows the
+    words before the call (`timeout 60 bash -c '...'`). A script that a handed script
+    hands to a shell in turn is read the same way (`bash -lc "docker exec app sh -c
+    \\"...\\""`), three deep, which bounds the read. `unended` is `_script`'s."""
+
+    def unwrapped(call: re.Match[str]) -> str:
+        return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
+
+    script = "\n".join(_script(command, unended))
+    for _ in range(3):
+        script = _HANDED.sub(unwrapped, script)
+    return script
+
+
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
-    /tmp/t.log`, `cd repo && git diff`)."""
-    parts = _PART.split(_QUOTED.sub("''", command))
+    /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
+    them. Its lines are the ones the shell runs (`_run_script`): the text of a
+    here-document is no part, unless no line ends it: the lines after such a `<<` may
+    hold a run (`grep -c "<<EOF" run.sh` above `./run_tests.sh`)."""
+    parts = _PART.split(_QUOTED.sub("''", _run_script(command, unended=True)))
     return all(_SHOWS.match(part) for part in parts if part.strip())
+
+
+def _stashed(command: str) -> bool | None:
+    """Whether `command` runs its tests with the session's change put away (`git stash -q;
+    pytest -q; git stash pop`): True when each runner it names follows a stash that
+    nothing in between brought back, None when only some do or a part after the stash is
+    brought back does more than show text, False when none does. The last stash command
+    before a runner decides (`_STASH_BACK`, `_STASH_IDLE`), in a script a shell is handed
+    too. A command that names no runner outside quoted text is read with its quoted text,
+    where its run may be (`echo "$(git stash; pytest -q; git stash pop)"`); one that names
+    none there either may have run its tests before or after any of its stash commands, so
+    it is None where one of them puts the change away. So is a command that holds a cut
+    (`_CUT`) and a stash that puts the change away. The words of a comment after a
+    command on its line (`_TRAILING`) are neither a stash nor a runner. A run with the
+    change put away says how the tree was without it."""
+    handed = _run_script(command)
+    if "stash" not in handed:  # no stash command: the quoted text is not read at all
+        return False
+    # Quoted text and comments go in one pass, so a quote in a comment pairs with none.
+    script = _TRAILING.sub(lambda m: "''" if m[1] else "", handed)
+    script = script if _TEST_RUNNER.search(script) else _TRAILING.sub(r"\1", handed)
+    moves = [
+        (m.start(), m[1] not in _STASH_BACK)
+        for m in _STASH.finditer(script)
+        if m[1] not in _STASH_IDLE
+    ]
+    runs = [m.start() for m in _TEST_RUNNER.finditer(script)]
+    # In a command that was cut, a stash that is kept may be the words of a comment whose
+    # start was cut, or be brought back in the part cut away.
+    if not runs or _CUT.search(command):
+        return None if any(put for _, put in moves) else False
+    # Both lists are in the order of the script, so one walk reads each stash once.
+    away: list[bool] = []
+    gone, seen = False, 0
+    for run in runs:
+        while seen < len(moves) and moves[seen][0] < run:
+            gone, seen = moves[seen][1], seen + 1
+        away.append(gone)
+    if not any(away):
+        return False
+    # After the stash is brought back, a part that does more than show text may be a run
+    # on the change that names no runner (`...; git stash pop; bin/test core`).
+    back = next((at for at, put in moves if at > runs[-1] and not put), len(script))
+    after = any(part.strip() and not _SHOWS.match(part) for part in _PART.split(script[back:]))
+    return True if all(away) and not after else None
 
 
 def _runs_again(command: str, named: bool) -> bool:
@@ -279,9 +387,8 @@ def _runs_again(command: str, named: bool) -> bool:
     command that names no runner outside quoted text (one known by its summary alone,
     `python -c "import pytest; ..."`), a run is every pipeline with a stage that does
     more than show text, since any of them may be the run. Quoted text is no part of the
-    command, but for the script a shell is handed (`_HANDED`)."""
-    script = _HANDED.sub(lambda m: m[1] or m[2] or "", "\n".join(_script(command)))
-    script = _READS_ON.sub(" ", _QUOTED.sub("''", script))
+    command, but for the script a shell is handed (`_run_script`)."""
+    script = _READS_ON.sub(" ", _QUOTED.sub("''", _run_script(command)))
     named = named and bool(_TEST_RUNNER.search(script))
     joints = _PIPELINE_END.findall(script)
     stages = [_PART.split(pipeline) for pipeline in _PIPELINE_END.split(script)]
@@ -305,7 +412,8 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     A command is a test run when it names a runner, or when what it printed closes with
     a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
     tool input that is JSON and names no command ran none: a poll of a background
-    command's output."""
+    command's output. A command whose every run was made with the change stashed is no
+    test run either, and one whose runs `_stashed` cannot place has no verdict."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
@@ -313,7 +421,7 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
         return None
     # A client sends the tool's input as JSON or as the command line itself.
     stated = _command(asked[1])
-    command = stated or asked[1]
+    command = _COMMENT.sub("", stated or asked[1])
     polled = not stated and command.startswith(('{"', "{}"))
     named = bool(_TEST_RUNNER.search(" ".join(command.split())))
     failed = kind == "error" or bool(step.get("error"))
@@ -322,7 +430,12 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     closing = output[cuts[-1].end() :] if cuts else output
     if not named and (polled or _shows_only(command) or not _SUMMARY.search(closing)):
         return None
+    away = _stashed(command)
+    if away:
+        return None
     listed = _listed(command, named)
+    if away is None:
+        return listed, None
     if failed or _FAILED.search(output):
         return listed, False
     if cuts and _runs_again(command, named):

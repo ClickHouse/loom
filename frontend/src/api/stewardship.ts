@@ -2,6 +2,7 @@
 // the Review queue's Stewardship tab and the item dialog call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { submitReport } from "./reports";
 
 /** What an assignment addresses: a shared memory by its key and agent, a document of the
  *  namespace by its address, or the namespace, whose steward is the fallback for items with
@@ -54,6 +55,8 @@ export interface StewardshipCounts {
   total?: number;
   by_state?: Record<string, number>;
   by_problem?: Record<string, number>;
+  /** Items that have a state and name nobody who can act. */
+  nobody_to_act?: number;
 }
 
 export interface StewardshipList {
@@ -143,20 +146,24 @@ export type ReviewedWrite =
   | { kind: "memory"; version?: string; sha256: string }
   | { kind: "document"; docId: string; revision: number };
 
-/** POST /v1/knowledge.reports.submit (writer): report the content a reviewer read as
- *  incorrect, in their words. A memory is the shared row a review reads. A target that
- *  holds another write now answers 409 and files nothing; the same words from the same
- *  reporter about the same target answer with the report already filed, in the `state` it
- *  is in now: `resolved` or `dismissed` for one that is closed. */
+/** Report the content a reviewer read as incorrect, in their words, through `submitReport`
+ *  (writer). A memory is the shared row a review reads. A target that holds another write
+ *  now answers 409 and files nothing; the same words from the same reporter about the same
+ *  target answer with the report already filed, in the `state` it is in now: `resolved` or
+ *  `dismissed` for one that is closed. */
 export async function reportCorrection(
   id: Scope,
   target: ItemTarget,
   read: ReviewedWrite,
   problem: string,
 ): Promise<{ report_id: string; state: string }> {
+  const item =
+    target.kind === "document"
+      ? { target_kind: target.kind, target_key: target.uri }
+      : { target_kind: target.kind, target_key: target.key, agent: target.agent };
   const named =
     read.kind === "document"
       ? { target_doc_id: read.docId, target_version: read.revision }
       : { user_id: "-", session_id: "-", target_version: read.version, target_sha256: read.sha256 };
-  return post("/v1/knowledge.reports.submit", { ...address(id, target), kind: "incorrect", ...named, problem });
+  return submitReport(id, { ...item, kind: "incorrect", ...named, problem });
 }

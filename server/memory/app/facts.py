@@ -217,7 +217,8 @@ async def _source_statuses_for(
         return {}
     st_rows = await ch.query_all(
         """
-        SELECT memory_key, groupUniqArray(status) AS statuses
+        SELECT memory_key,
+               groupUniqArray(if(tombstoned_at IS NOT NULL, 'deleted', status)) AS statuses
         FROM loom.memory_embeddings FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}

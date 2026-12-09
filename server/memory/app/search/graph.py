@@ -66,11 +66,7 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
         return
     from server.memory.app.retrieval import fetch_graph_neighbors
 
-    graph_query_date = (
-        input.as_of.isoformat()
-        if input.as_of is not None
-        else (ctx.query_anchor_iso or ctx.obs_date or None)
-    )
+    graph_query_date = ctx.query_anchor_iso or ctx.obs_date or None
 
     async def _neighbors_for(ns: str) -> list[str]:
         return await fetch_graph_neighbors(
@@ -86,8 +82,8 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
             # namespaces this search reads (`ctx.namespaces`: the addressed
             # one, plus the all_mine fan-out under its cap), so always on.
             accessible_namespaces=ctx.namespaces,
-            # Edge-level temporal validity: replay `as_of` wins, else the
-            # resolved query/observation date. NULL bounds always-valid.
+            # Edge-level temporal validity at the resolved query/observation
+            # date. NULL bounds always-valid.
             query_date=graph_query_date,
         )
 
@@ -164,7 +160,6 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
             query_triples=ctx.query_triples,
             max_keys=50,
             expand_synonyms=True,
-            as_of=input.as_of,
             on_llm_call=ctx.search_budget.note_llm_call,
         )
         ctx.triple_matched_by_ns[ns] = matched

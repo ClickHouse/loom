@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, authentication is off, or its provider, model price or credentials are missing.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end
@@ -235,6 +235,11 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
+    # `CHECKS_REQUIRED`: HTTP 409. 409 — a write holds new served text under a memory key a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision.
+    class ChecksRequired < Error
+      CODE = "CHECKS_REQUIRED"
+    end
+
     # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
     class ClaimLost < Error
       CODE = "CLAIM_LOST"
@@ -318,6 +323,31 @@ module ClickHouse
     # `CROSS_SITE_REQUEST`: Server code
     class CrossSiteRequest < Error
       CODE = "CROSS_SITE_REQUEST"
+    end
+
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued for another query or other filters: send the ones it was made with, or start again without it.
+    class CursorFiltersChanged < Error
+      CODE = "CURSOR_FILTERS_CHANGED"
+    end
+
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued: start again without a cursor.
+    class CursorInvalid < Error
+      CODE = "CURSOR_INVALID"
+    end
+
+    # `CURSOR_NEEDS_ORDER_RECENT`: HTTP 422. 422 — a `knowledge.search` sends a `cursor` without `order: "recent"`: only a search ordered by date is paged.
+    class CursorNeedsOrderRecent < Error
+      CODE = "CURSOR_NEEDS_ORDER_RECENT"
+    end
+
+    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order.
+    class CursorOrderChanged < Error
+      CODE = "CURSOR_ORDER_CHANGED"
+    end
+
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor.
+    class CursorVersionUnknown < Error
+      CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
@@ -415,7 +445,7 @@ module ClickHouse
       CODE = "GATEWAY_REQUIRED"
     end
 
-    # `GRANT_BUSY`: HTTP 503. 503 — another change to the same grant held it past the wait.
+    # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again.
     class GrantBusy < Error
       CODE = "GRANT_BUSY"
     end
@@ -655,6 +685,21 @@ module ClickHouse
       CODE = "OP_NOT_ON_MCP"
     end
 
+    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match: add one, or read documents by date with `knowledge.list`.
+    class OrderRecentNeedsAWord < Error
+      CODE = "ORDER_RECENT_NEEDS_A_WORD"
+    end
+
+    # `ORDER_RECENT_NEEDS_LEXICAL`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector leg: set `search_mode` to `"lexical"`.
+    class OrderRecentNeedsLexical < Error
+      CODE = "ORDER_RECENT_NEEDS_LEXICAL"
+    end
+
+    # `ORDER_RECENT_NO_RERANK`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with `narrow_spans`: leave both out, or send `order: "relevance"`.
+    class OrderRecentNoRerank < Error
+      CODE = "ORDER_RECENT_NO_RERANK"
+    end
+
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
@@ -678,6 +723,11 @@ module ClickHouse
     # `PASSWORD_LOGIN_SSO`: Server code
     class PasswordLoginSso < Error
       CODE = "PASSWORD_LOGIN_SSO"
+    end
+
+    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
+    class PastTimeUnsupported < Error
+      CODE = "PAST_TIME_UNSUPPORTED"
     end
 
     # `PERSONAL_NAMESPACE`: Server code
@@ -705,7 +755,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or its schedule's revision.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end
@@ -1055,7 +1105,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (210 codes); a code not
+    # The Error subclass for each server code (220 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1104,6 +1154,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
+      "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
@@ -1121,6 +1172,11 @@ module ClickHouse
       "CREDENTIAL_READONLY_MODE" => CredentialReadonlyMode,
       "CREDENTIAL_REFUSED" => CredentialRefused,
       "CROSS_SITE_REQUEST" => CrossSiteRequest,
+      "CURSOR_FILTERS_CHANGED" => CursorFiltersChanged,
+      "CURSOR_INVALID" => CursorInvalid,
+      "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
+      "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
+      "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
@@ -1188,11 +1244,15 @@ module ClickHouse
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
+      "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
+      "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
+      "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,
       "PASSWORD_LOGIN_SSO" => PasswordLoginSso,
+      "PAST_TIME_UNSUPPORTED" => PastTimeUnsupported,
       "PERSONAL_NAMESPACE" => PersonalNamespace,
       "PINNED_CONFLICT" => PinnedConflict,
       "POLICY_FORBIDDEN" => PolicyForbidden,

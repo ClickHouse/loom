@@ -254,6 +254,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.memory_evidence",
         "loom.conversation_embeddings",
         "loom.embedding_cache",
+        "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
+        "loom.instance_transfers",  # a deleted transfer's older versions
     }
 )
 

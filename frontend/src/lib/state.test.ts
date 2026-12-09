@@ -1,11 +1,12 @@
 import { renderHook } from "../test/rtl";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
   navigationHref,
   pathnameView,
   pathToView,
+  savePick,
   setViewParam,
   useIdentity,
   useStore,
@@ -54,6 +55,53 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
   it("the Review queue keeps its tab and its key across a navigation to it", () => {
     setLocation("/admin/review_queue?tab=proposals&key=deploy_window&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals&key=deploy_window");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload of an open report lands on the list (boot rebuilds the address from
+  // the view's own keys), or the report rides into another page's address.
+  it("keeps the report key on the review queue's address", () => {
+    setLocation("/admin/review_queue?tab=reports&report=rep-1&key=refund-window&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=reports&key=refund-window&report=rep-1");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload of an open correction lands on the list, the link another view
+  // makes to a correction drops it, or the correction rides into another page's address.
+  it("keeps the correction key on the review queue's address", () => {
+    setLocation("/admin/review_queue?tab=corrections&correction=cor-1&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=corrections&correction=cor-1");
+    expect(navigationHref("admin:review_queue", { tab: "corrections", correction: "cor-2" })).toBe(
+      "/admin/review_queue?tab=corrections&correction=cor-2",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload of a link to one item under stewardship loses the item (boot
+  // rebuilds the address from the view's own keys), or the item rides into another page.
+  it("keeps the stewardship item's keys on the review queue's address", () => {
+    setLocation(
+      "/admin/review_queue?tab=stewardship&target_kind=memory&target_key=refund-window&target_agent=billing&seed=alpha",
+    );
+    const kept = new URLSearchParams(navigationHref("admin:review_queue").split("?")[1]);
+    expect(Object.fromEntries(kept)).toEqual({
+      tab: "stewardship",
+      target_kind: "memory",
+      target_key: "refund-window",
+      target_agent: "billing",
+    });
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload of a link to one disputed name loses the name (boot rebuilds the
+  // address from the view's own keys), the link another view makes to it drops it, or the
+  // name rides into another page's address.
+  it("the review queue keeps term in its address", () => {
+    setLocation("/admin/review_queue?tab=definitions&term=active+user&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=definitions&term=active+user");
+    expect(navigationHref("admin:review_queue", { tab: "definitions", term: "churn" })).toBe(
+      "/admin/review_queue?tab=definitions&term=churn",
+    );
     expect(navigationHref("memories")).toBe("/memories");
   });
 
@@ -512,6 +560,52 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(window.location.search).toBe("?namespace=other");
   });
 
+  // Fails when another namespace's page keeps the report of the namespace left: an id that
+  // is not this namespace's would read as a report that does not exist.
+  it("a switch takes a report out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=reports&report=rep-1");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(new URLSearchParams(window.location.search).get("report")).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("namespace")).toBe("other");
+  });
+
+  // Fails when another namespace's page keeps the item of the namespace left: the tab
+  // would say of the other namespace's item that it is not under stewardship any more.
+  it("a switch takes a stewardship item out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(
+      null,
+      "",
+      "/admin/review_queue?tab=stewardship&target_kind=memory&target_key=refund-window&target_agent=billing",
+    );
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    for (const key of ["target_kind", "target_key", "target_agent"]) expect(left.get(key)).toBeNull();
+    expect(left.get("namespace")).toBe("other");
+  });
+
+  // Fails when another namespace's Definitions tab stays filtered to a name of the
+  // namespace left: it would say of the other namespace that no definitions of it differ.
+  it("a switch takes a disputed name out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=definitions&term=active+user");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect(left.get("term")).toBeNull();
+    expect(left.get("tab")).toBe("definitions");
+    expect(left.get("namespace")).toBe("other");
+  });
+
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {
     useStore.setState({ view: "runs", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     history.replaceState(null, "", "/runs?run=run-7");
@@ -548,5 +642,115 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().bootIdentity({ org: "dev", namespace: "joined", agent: "loom-ui" });
     useStore.getState().bootView("memories");
     expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: "k", inspectedAgent: "bot" });
+  });
+});
+
+describe("savePick: a pick only platform reach opens stays in the browser", () => {
+  const row = (namespace: string, status = "active", role = "writer") => ({ namespace, role, status, kind: "memory" });
+  const as = (roles: string[]) => ({
+    authenticated: true,
+    subject: "ada",
+    org: "dev",
+    namespaces: ["own", "outlived"],
+    roles,
+  });
+  // list_mine answers `listed` (or fails); each me/set-default-namespace body is recorded.
+  const serve = (listed: unknown[] | "failing") => {
+    const posted: string[] = [];
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) {
+          reads++;
+          if (listed === "failing") return new Response("{}", { status: 500 });
+        }
+        if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
+        return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    return { posted, reads: () => reads };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const here = { org: "dev", namespace: "own", agent: "loom-ui" };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    useStore.setState({ whoami: null, identity: null, myNamespaces: null });
+  });
+
+  it("saves an account's pick server-side at once when it holds no platform admin role", async () => {
+    const seen = serve([]);
+    useStore.setState({ whoami: as(["ADMIN"]) as never, identity: here });
+    savePick("unlisted");
+    await settle();
+    expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([
+      "unlisted",
+      ["unlisted"],
+      0,
+    ]);
+  });
+
+  it("saves a platform admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
+    // "own" is a live claim (a token row); "outlived" a claim whose grant went, so list_mine omits it.
+    const seen = serve([row("own", "active", "jwt"), row("joined"), row("waiting", "pending")]);
+    useStore.setState({
+      whoami: as(["PLATFORM_ADMIN"]) as never,
+      identity: here,
+      // Read at boot: the grant on "left" has since been left or revoked.
+      myNamespaces: [row("left")] as never,
+    });
+    for (const ns of ["own", "joined", "waiting", "unlisted", "left", "outlived"]) {
+      savePick(ns);
+      await settle();
+      expect(localStorage.getItem("loom_namespace_v1")).toBe(ns);
+    }
+    expect(seen.posted).toEqual(["own", "joined"]);
+    // A later pick before list_mine answers: the earlier one is not posted.
+    savePick("joined");
+    savePick("unlisted");
+    await settle();
+    expect(seen.posted).toEqual(["own", "joined"]);
+  });
+
+  it("keeps the pick in this browser alone and asks nothing in auth-off mode, whose whoami holds the role", async () => {
+    const seen = serve([row("own", "active", "jwt")]);
+    window.__LOOM_AUTH_DISABLED = true;
+    vi.resetModules(); // api.ts reads the flag as it loads
+    try {
+      const fresh = await import("./state");
+      fresh.useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+      fresh.savePick("own");
+      await settle();
+      expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 0]);
+    } finally {
+      delete window.__LOOM_AUTH_DISABLED;
+      vi.resetModules();
+    }
+  });
+
+  it("keeps a platform admin's pick in the browser when list_mine fails", async () => {
+    const seen = serve("failing");
+    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+    savePick("own");
+    await settle();
+    expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 1]);
+  });
+});
+
+describe("losing the platform admin role", () => {
+  it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
+    const own = { namespace: "own", role: "admin", status: "active" } as never;
+    const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
+    const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
+    const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
+    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
+    useStore.getState().addReachedNamespace(reached);
+    // A grant arrived since: list_mine now names group-b, so its own row stands.
+    useStore.getState().setMyNamespaces([own, grant]);
+    useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
+    expect(useStore.getState()).toMatchObject({ myNamespaces: [own, grant], reachedNamespaces: [] });
+    useStore.setState({ whoami: null, myNamespaces: null });
   });
 });

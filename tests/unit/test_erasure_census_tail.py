@@ -630,6 +630,8 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.code_summaries",
         "loom.conversation_embeddings",
         "loom.embedding_cache",  # deleted org-wide, uncounted: traffic refills it
+        "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
+        "loom.instance_transfers",
     }:
         assert t in erasure_census.census_tables("namespace"), t
 
@@ -1395,14 +1397,14 @@ def test_bench_census_coverage_names_the_census_tables_the_scan_misses() -> None
 def test_the_probe_and_the_cli_read_the_same_orphan_residue() -> None:
     # The probe folds both orphan counts into its one-pass census; an
     # integration test holds it equal to these CLI statements on real rows.
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
     from server.observability import otel_probes
 
     sql = otel_probes._invariants_sql()
     assert "FROM loom.entity_vectors FINAL" in sql and "FROM loom.entity_edges" in sql
     # knowledge-only namespaces are not orphans, in either statement
     assert (
-        LIVE_CHUNK_SQL in sql
+        LIVE_CHUNK_SQL_ALL in sql
         and "doc_superseded_at IS NULL" in erasure_health.ORPHAN_GRAPH_NAMESPACES_SQL
     )
     assert (

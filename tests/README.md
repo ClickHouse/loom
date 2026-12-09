@@ -1,13 +1,14 @@
 # Loom test suite
 
-| Directory                                                                 | Layer                                                                                        | Needs                                                | CI job                |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------- |
-| `tests/unit/`                                                             | unit and contract tests: pure logic, handlers against fakes, registry and snapshot contracts | nothing: no network, no ClickHouse, no credential    | `unit` (random order) |
-| `tests/unit/snapshots/`, `tests/unit/sdk_typing/`, `tests/unit/fixtures/` | pinned surfaces, type-contract cases, recorded inputs                                        |                                                      | `unit`                |
-| `tests/integration/`                                                      | real serialization, auth, ClickHouse semantics, transports, workers                          | a control plane (`LOOM_BASE_URL`) and its ClickHouse | `integration`         |
-| `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                | `integration`         |
-| `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                              | `unit`                |
-| `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                  | `unit`                |
+| Directory                                                                 | Layer                                                                                        | Needs                                                                                        | CI job                |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------- |
+| `tests/unit/`                                                             | unit and contract tests: pure logic, handlers against fakes, registry and snapshot contracts | nothing: no network, no ClickHouse, no credential                                            | `unit` (random order) |
+| `tests/unit/snapshots/`, `tests/unit/sdk_typing/`, `tests/unit/fixtures/` | pinned surfaces, type-contract cases, recorded inputs                                        |                                                                                              | `unit`                |
+| `tests/integration/`                                                      | real serialization, auth, ClickHouse semantics, transports, workers                          | a control plane (`LOOM_BASE_URL`) and its ClickHouse                                         | `integration`         |
+| `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                                                        | `integration`         |
+| `tests/snapshots/`                                                        | the ClickHouse statements of each write and present-time read, a file an op and authority    | a control plane (`LOOM_BASE_URL`) and its ClickHouse; `make write-shapes` rewrites the files | `integration`         |
+| `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                                                                      | `unit`                |
+| `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                                                          | `unit`                |
 
 ## Tiers and markers
 
@@ -41,7 +42,7 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
   They also empty the module caches (search key axis, corpus stats, error codes, deferred ledgers) before and after every test.
 
 - **Async tests.** The event loop is session-scoped (`asyncio_mode = "auto"`), so `@pytest.mark.asyncio` is optional. Use `await asyncio.sleep(...)`, never `time.sleep`. To wait for a condition, poll with a bounded `time.monotonic()` deadline rather than a fixed sleep.
-- **Deterministic time and randomness.** Inject a clock (a `_utcnow`-style seam) instead of comparing with the wall clock, and pass seeds explicitly. A dated fixture compared against today's date will eventually fail.
+- **Deterministic time and randomness.** Inject a clock (a `_utcnow`-style seam) instead of comparing with the wall clock, and pass seeds explicitly. A dated fixture compared against today's date will eventually fail. A new test that waits on a sub-second cleanup deadline read by `pg`, `pg_migrate`, `cell_control` or `provider_barrier`, or by the test's own loop (a native-command drain), takes the `pg_clock` fixture from `tests/unit/conftest.py` and runs on a function loop, so a paused process cannot spend the deadline. A module with its own clock is added to the fixture before its first such test. A test whose close child can cancel itself stays on the wall clock with bounds far above a pause. If a close (`Owner.close`, `pg.close_owned`) looped on a cancelled close child, it would always be ready to run, a manual clock would never reach its deadline, and the test would hang (the suite has no per-test timeout) instead of failing.
 - **Unit tests never read the developer's environment.** The unit conftest removes `LOOM_*` and provider keys before `server.settings` loads, and it shadows the integration suite's `.env` loader and token minting.
 
 ## Shared unit helpers
@@ -62,6 +63,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/git_repo.py`             | `git(repo, ...)`: git in a repository the test made, no signing, no hooks                                                                          |
 | `tests/unit/markdown_links.py`       | the links and GitHub heading anchors of a Markdown page                                                                                            |
 | `tests/unit/code_edit_fakes.py`      | `EditRepo` and `run_edit_context(...)`: `code.edit_context` over made-up index rows                                                                |
+| `tests/unit/join_fake.py`            | `wire_join(...)` and `directory_row(...)`: `namespace.join` over a fake directory row, admin list and grant lookup, with the rows it writes        |
 | `tests/knowledge_factory_example.py` | `comparable(...)`: an example result without the values that differ between runs                                                                   |
 
 A new shared helper earns its place when several independent files need the same stable boundary. Don't create a catch-all utils module.

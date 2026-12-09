@@ -15,6 +15,14 @@ export function revisionLine(revision: number, author: string, savedAt: string |
   return `Revision ${revision}${by}${when ? `, saved ${when}` : ""}`;
 }
 
+/** The address of a skill's page on Changes at one revision: where a draft is read and
+ *  decided. */
+export const reviewQuery = (namespace: string, name: string, revision: number) => ({
+  skill: `${namespace}/${name}`,
+  revision: String(revision),
+  tab: "changes",
+});
+
 /** A line with its first letter in lower case, for the middle of a sentence. */
 export const lowerFirst = (line: string) => line.charAt(0).toLowerCase() + line.slice(1);
 

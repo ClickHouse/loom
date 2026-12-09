@@ -126,6 +126,7 @@ Fetch one thread by id: thread metadata + optional messages.
 | `thread_id` | `str` | Echo of the input `thread_id`. |
 | `retention_cutoff` | `datetime \| None` | Turns older than this (UTC) are past the namespace's conversation retention: `conversation.import` refuses them and the TTL deletes them. |
 | `imported_extraction` | `bool` | Whether `memory.set_from_messages` keeps a declared `source_class` downgrade (the `memory_extract_declared_source_class` setting); an import extracts only when true. |
+| `deleted_msg_ids` | `list[str]` | With `include_messages` and one `agent`: the ids of that agent's turns in the thread that were deleted, newest first (up to `limit`); `conversation.import` refuses them. |
 | `title` | `str` | Title from `conversation.create` or `update`; empty when none was set. |
 | `metadata` | `dict[str, Any]` | Thread metadata JSON; `{}` when none was set, apart from the titler's `title_refused` mark. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |

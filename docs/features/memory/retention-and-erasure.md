@@ -46,6 +46,13 @@ days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace`
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
 [schema reference](../../reference/schema.md) lists every table's TTL.
 
+`loom.namespace_finding_counts` keeps 400 days of the
+[finding counts](../../architecture/curator.md#the-finding-counts) a curator pass stores:
+how many findings each rule counted in a namespace on a day. A row holds rule codes,
+kind names, counts, severities and rule versions, and no key, value, user, agent or
+sample, so no erasure removes it: the rows of a deleted or erased namespace stay until
+they are 400 days old.
+
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
 query a code read op was sent, the ids and paths it returned and the `user_id` the request
 named (`-` when it named none), under the repository's code namespace. A coding-agent
@@ -53,6 +60,13 @@ plugin with its prompt pointers on sends a prompt's text as that query. A restri
 namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
 namespace's rows and a `user_id` erasure the rows that carry the user id;
 `LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
+
+The server stores no chat with the assistant and caches no answer: a question carries its
+earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
+chats in that person's browser for 30 days from last use. An answer saved there is what
+that person was already shown, and may quote content erased since, until the chat expires
+or the person deletes it. Sent back as history, such text is never evidence for a later
+answer ([support](../../architecture/assistant.md#support)).
 
 One worker removes data on a timer: `namespace_gc` purges namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
@@ -93,6 +107,46 @@ worker then applies the writer's `on_expire` as a new version:
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
 keeps a live expiry.
+
+`memory.apply` expires every row a filter selects, up to `limit`. Its dry run marks each
+row that is pinned, verified or carries file rules and totals them in `protected`, and
+`pinned: false` with `verified: false` in the filter leaves pinned and verified rows out
+of the change:
+
+```bash
+loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
+  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+```
+
+The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
+without the two flags), then a line a row, and writes nothing until it is given `--apply`.
+It sends this `memory.apply` body with the session's org, and `dry_run: false` under `--apply`:
+
+```json
+{
+  "namespace": "team",
+  "agent": "bot",
+  "target": {
+    "filter": { "tags_all": ["old"], "pinned": false, "verified": false }
+  },
+  "action": "expire",
+  "expire": { "ttl_seconds": 86400 },
+  "reason": "old notes",
+  "limit": 100,
+  "dry_run": true
+}
+```
+
+The enforcing call selects again: a row pinned or verified after the preview is left
+out, and a row that matches since is taken in. A pin does not refuse a delete or an
+expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
+
+On the dashboard, **Expire by filter** on the Memories page sends the same request for one
+agent's memories that are filed under no user and no session. A tag, a type, a key prefix
+or a creation date (before the start of that day in UTC) selects; **Preview** shows the
+totals and each row with its marks, and pinned and verified rows are left out unless their
+boxes are unticked. The write is offered only for the request that was previewed, and not
+when more than 1,000 rows match.
 
 ### Configured retention
 
@@ -349,11 +403,12 @@ store: a run in progress, a census that could not run or left a store uncounted,
 written by a build that keeps no census. The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
-  names, `pg:<table>` for the Postgres authority, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a provider
-  rebuild's copies, 0 when none exists (counted deployment-wide when a copy has no org
-  column). A count is the rows the census counts as residue in this scope: live rows, or
-  every row when the saga purges or the table keeps no tombstone ([the census
+  names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
+  `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
+  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
+  no org column). A count is the rows the census counts as residue in this scope: live
+  rows, or every row when the saga purges or the table keeps no tombstone ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
 - `purge`: the scope's delete-or-tombstone mode (a single namespace's is tombstone
@@ -538,7 +593,8 @@ the worker `server/erasure/workers/recovery.py`.
 - **Not a compliance guarantee.** The saga, census and audit hashes are engineering
   primitives; whether they meet an obligation is your call.
 - **An erasure is slow.** Each step waits for a mutation; budget minutes on a large scope.
-  The SDK waits up to 120 seconds for the first answer; poll `erasure.status` after that.
+  The TypeScript and Python SDKs wait up to 300 seconds for the first answer unless the
+  caller set a timeout; poll `erasure.status` after that.
 - **Writes the erasure may reach wait for it.** Until it completes or is abandoned, a
   memory write to an erased namespace answers a retryable 503; during a user erasure, so
   does every memory write in the org ([memory consent](../../architecture/memory-consent.md)).

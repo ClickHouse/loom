@@ -155,7 +155,8 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
-  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`) as
+  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
+  `run.revision_runs`) as
   `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
   (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
@@ -307,7 +308,7 @@ back.
 | `LOOM_IDENTITY_PROVIDER` | empty (inferred)                       | Always, in a deployment: `trust-network` or `gateway`. `single-user` turns auth off whatever `LOOM_AUTH_REQUIRED` says. |
 | `LOOM_SELF_SIGNUP`       | `off`                                  | `open` enables browser sign-up in the dashboard; a non-loopback bind needs `LOOM_IDENTITY_PROVIDER=trust-network` too.  |
 | `LOOM_SELF_SIGNUP_ORG`   | `dev`                                  | You want signed-up accounts in your own org.                                                                            |
-| `LOOM_DEFAULT_NAMESPACE` | `local`                                | Renaming the one namespace `single-user` mode serves. Ignored when auth is required.                                    |
+| `LOOM_DEFAULT_NAMESPACE` | `local`                                | Choosing where a `single-user` call naming no namespace lands and the dashboard opens. Ignored when auth is required.   |
 | `LOOM_JWT_SECRET`        | the checked-in development secret      | Always, when auth is on.                                                                                                |
 | `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. With SSO, `LOOM_OIDC_PLATFORM_ADMIN_GROUP` also confers `platform_admin`.                         |
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
@@ -612,6 +613,39 @@ directory. When `next` starts `not swapped`, drop the twin with
 inspect both tables by hand.
 
 Start Loom again after cleanup; each process reads the codec settings when it starts.
+
+### Document vector index
+
+A namespace whose document vector search method is `hnsw`
+([document vector search](../features/document-vector-search.md)) keeps an HNSW index
+in `loom.chunk_vectors`. No namespace has one until its administrator sets the method,
+so a deployment that never does needs none of this. ClickHouse loads an index's whole
+graph to search it, and builds graphs on its own thread pool. Both are server settings
+of ClickHouse (`config.xml`), not of Loom:
+
+| ClickHouse server setting                            | Default | What to give it                                                                                                                                                              |
+| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. Loom fills at most 80% of it, refuses `hnsw` for a namespace whose graph would not fit, and stops serving an index that no longer fits. |
+| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                           |
+
+`knowledge.vector_search_status` answers the bytes one namespace's graph takes
+(`memory_bytes`, and `estimate.memory_bytes` before it is built). The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
+
+```sql
+SELECT name, value FROM system.server_settings
+WHERE name IN ('vector_similarity_index_cache_size',
+               'max_build_vector_similarity_index_thread_pool_size')
+```
+
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4) caps the indexed namespaces of
+one org, and `0` turns the index off for the deployment: no server writes or reads an
+index and the index build drops every index's storage.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
+its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
+and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
+oldest release Loom runs on.
 
 ### Log retention
 

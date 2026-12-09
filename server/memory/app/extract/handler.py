@@ -824,9 +824,6 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
     return {
         "coverage_sweep": getattr(input, "coverage_sweep", None),
         "llm_cache": getattr(input, "llm_cache", None),
-        # The keys the session's tools served ride into the workflow state so the echo filter
-        # can judge against them.
-        "recalled_keys": list(getattr(input, "recalled_keys", None) or []),
         # What the session's Loom calls carried, clipped.
         "session_values": [
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v

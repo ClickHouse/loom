@@ -101,7 +101,9 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    `approval`) for a standard one and `approval` for a restricted one.
 
 5. **Readers join.** `namespace.join` with `role: "viewer"` on an open tracker namespace
-   admits at once, service accounts included. A restricted one waits for its admin, and the
+   admits at once, service accounts included. A restricted one takes no join from a reader
+   with no grant or request there, and answers as for an absent name: its admin adds the
+   reader (`grants.invite` for a person, `grants.create` for a service account), and the
    reader's token must name the namespace
    ([identities and namespaces](../../concepts/identities-and-namespaces.md)).
 
@@ -257,19 +259,19 @@ An absent table makes the ops that need it answer `not_provided`; a present tabl
 one of its minimum columns (`OPTIONAL` in `contract.py`) is reported `incomplete` and
 treated as absent.
 
-| Table                                        | Minimum columns                                                                                                                                               |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core_incidents`                             | `id`, `source_id`, `title`, `body`, `primary_component`, `severity_level`, `stack_functions Array(String)` (stack-frame matching), `error_code`, `created_at` |
-| `support_cases`                              | `id`, `source_id`, `title`                                                                                                                                    |
-| `slack_threads`                              | `source_id`, `title`, `body`                                                                                                                                  |
-| `component_risk_snapshot`                    | `computed_at`, `component`                                                                                                                                    |
-| `release_items`                              | `release_version`, `issue_number`                                                                                                                             |
-| `release_health_snapshot`                    | `computed_at`, `release_version`                                                                                                                              |
-| `version_history`, `version_history_private` | `commit_sha`, `version`                                                                                                                                       |
-| `checks`                                     | `check_name`, `test_name`                                                                                                                                     |
-| `cloud_instances`                            | `instance_id`                                                                                                                                                 |
-| `rel_instance_mentions`                      | `from_id`, `instance_id`                                                                                                                                      |
-| `slack_incidents`                            | `incident_id`                                                                                                                                                 |
+| Table                                        | Minimum columns                                                                                                                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `core_incidents`                             | `id`, `source_id`, `title`, `body`, `primary_component`, `severity_level`, `stack_functions Array(String)` (stack-frame matching), `error_code`, `created_at`, `has_test` (the incidents-in-area read) |
+| `support_cases`                              | `id`, `source_id`, `title`                                                                                                                                                                             |
+| `slack_threads`                              | `source_id`, `title`, `body`                                                                                                                                                                           |
+| `component_risk_snapshot`                    | `computed_at`, `component`                                                                                                                                                                             |
+| `release_items`                              | `release_version`, `issue_number`                                                                                                                                                                      |
+| `release_health_snapshot`                    | `computed_at`, `release_version`                                                                                                                                                                       |
+| `version_history`, `version_history_private` | `commit_sha`, `version`                                                                                                                                                                                |
+| `checks`                                     | `check_name`, `test_name`                                                                                                                                                                              |
+| `cloud_instances`                            | `instance_id`                                                                                                                                                                                          |
+| `rel_instance_mentions`                      | `from_id`, `instance_id`                                                                                                                                                                               |
+| `slack_incidents`                            | `incident_id`                                                                                                                                                                                          |
 
 `core_incidents`, `support_cases` and `slack_threads` are read only through a restricted
 namespace.
@@ -321,7 +323,7 @@ alias with no columns of its own is a **default** (`defaulted`): every row reads
 | Table                                            | Column                                                                                       | Accepted forms, in order                                                   |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `github_issues`                                  | `severity_level`                                                                             | `severity`                                                                 |
-| `github_issues`                                  | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)` (a JSON `metadata` column), else `NULL` |
+| `github_issues`, `core_incidents`                | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)` (a JSON `metadata` column), else `NULL` |
 | `github_issues`                                  | `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | `''`                                                                       |
 | `github_issues`                                  | `triage_reproduces_on`, `triage_clean_on`                                                    | `[]`                                                                       |
 | `github_prs`                                     | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `toUInt8(tests_added > 0)`        |

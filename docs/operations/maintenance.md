@@ -106,8 +106,8 @@ docker exec loom-server loom drops --namespace NS [--org ORG] [--hours 24]
 prints the counts by `stage` and `reason` for the window, with the last time each pair
 was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts DESC`
 shows the items (`item` holds a key or field name, never used as a metric label).
-Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `write`,
-`entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
+Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
+`write`, `entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
 `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
@@ -522,6 +522,97 @@ SELECT name, formatReadableSize(free_space) FROM system.disks;
 Let merges collapse versions after large erasures, compact the code vector tables, or
 opt into per-table retention. The symptom-first version of this is in
 [troubleshooting](./troubleshooting.md#the-host-or-clickhouse-runs-out-of-disk).
+
+## Counting proposals edited while pending
+
+What is known about a pending [proposal](../features/memory/writing.md#proposals) was
+learned from the text it held at that moment: a graded run relied on that text, and a
+model's opinion was asked for it. A writer who proposes other text under the same key
+before a reviewer decides leaves that evidence about text nobody is reviewing. The
+statements below count how often that happens in one namespace. They read keys, statuses
+and stored hashes, never a value, and write nothing. They are an operator's read on the
+database, outside Loom's API and its tenant check: bind `org` and `ns` every time.
+
+A key is one identity's row: `(org, namespace, agent, user_id, session_id, memory_key)`.
+The version history keeps every version of a row with its `status` and the hash of its
+text (`content_sha256`), and a version written as a proposal has `status = 'proposed'`.
+Each statement answers two numbers:
+
+- `proposed_keys`: the keys that held a proposed version;
+- `edited_while_pending`: of those, the keys whose proposed versions hold more than one
+  hash.
+
+A pin, a tag or a lock of a pending proposal writes a version with the same hash and
+counts nothing.
+
+Under the ClickHouse memory authority, read `loom.memory_versions`. A version that two
+parts still hold is one hash, so the statement needs no `FINAL`:
+
+```sql
+SELECT count() AS proposed_keys,
+       countIf(texts > 1) AS edited_while_pending
+FROM
+(
+    SELECT agent, user_id, session_id, memory_key,
+           uniqExact(content_sha256) AS texts
+    FROM loom.memory_versions
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND status = 'proposed'
+      AND match(content_sha256, '^[0-9a-f]{64}$')
+    GROUP BY agent, user_id, session_id, memory_key
+)
+```
+
+`match(content_sha256, '^[0-9a-f]{64}$')` keeps the versions that store a hash and leaves
+out one whose hash column is at its default. Save the statement to a file and bind the two
+parameters on the command line:
+
+```bash
+clickhouse-client --param_org='<org>' --param_ns='<namespace>' --queries-file pending-edits.sql
+```
+
+Under the [Postgres memory authority](./postgres.md), read the revision journal,
+`loom.memory_revisions`. A revision keeps its key and status in typed columns, and one
+written before those columns existed has them NULL with its payload in place, so the
+statement takes each from the column or, when it is NULL, from `row`
+([revision metadata](../architecture/storage-authority.md#revision-metadata)):
+
+```sql
+SELECT count(*) AS proposed_keys,
+       count(*) FILTER (WHERE texts > 1) AS edited_while_pending
+FROM (
+    SELECT coalesce(agent, row->>'agent') AS agent,
+           user_id,
+           coalesce(session_id, row->>'session_id') AS session_id,
+           coalesce(memory_key, row->>'memory_key') AS memory_key,
+           count(DISTINCT content_sha256) AS texts
+    FROM loom.memory_revisions
+    WHERE org = :'org' AND namespace = :'ns'
+      AND coalesce(status, row->>'status', 'active') = 'proposed'
+      AND content_sha256 ~ '^[0-9a-f]{64}$'
+    GROUP BY 1, 2, 3, 4
+) AS keys;
+```
+
+```bash
+psql "$LOOM_PG_DSN" -v org='<org>' -v ns='<namespace>' -f pending-edits-journal.sql
+```
+
+Under that authority the ClickHouse statement answers the same for every revision already
+delivered; the journal is the one to trust, since ClickHouse's history follows it.
+
+What the figure says and does not say:
+
+- The share `edited_while_pending / proposed_keys` says how often evidence gathered for a
+  proposal's earlier text would stand beside other text in this queue.
+- It counts keys, not edits: a proposal edited five times counts once.
+- It overstates when a key is proposed again. A key that was proposed, then decided or
+  deleted, and proposed again with other text has two hashes among its proposed versions
+  and counts as edited, though no text changed while it was pending. A rejected key that
+  its writer proposes again is the common form. The figure is an upper bound.
+- It counts what the history still holds. Versions an [erasure](#erasure) removed are not
+  counted.
+- A namespace with no proposal answers `0, 0`.
 
 ## Related
 

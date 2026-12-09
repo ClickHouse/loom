@@ -81,6 +81,12 @@ def _group(
     }
 
 
+def _previews(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fetch's answer for every pair it names, with no text: a pair it does not
+    answer is a row the listing reports as not read."""
+    return [{"mid": mid, "version": version, "preview": ""} for mid, version in params["pairs"]]
+
+
 def _ch(
     rows: list[dict[str, Any]],
     *,
@@ -101,7 +107,7 @@ def _ch(
         .on(_SUITES, suites if callable(suites) else list(suites))
         .on("count()", [{"n": len(rows)}])
         .on("FROM loom.memory FINAL", rows)
-        .on(_PAIRS, [])
+        .on(_PAIRS, _previews)
     )
 
 
@@ -360,6 +366,43 @@ async def test_a_read_past_the_group_bound_is_refused_not_cut(
     # At the bound the groups are answered whole.
     ch = RecordingCH().on(_RESULTS, groups[:2])
     assert await store.newest_counts("o", "n", ["k"], ch=ch) == groups[:2]
+
+
+async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when keys whose groups together pass one statement's bound are refused
+    although each key's groups fit: a batch write of many covered keys would be refused
+    on every retry. A key whose own groups pass the bound is still refused, by name."""
+    monkeypatch.setattr(store, "_MAX_GROUPS", 2)
+    keys = ["k1", "k2", "k3", "k4", "k5"]
+
+    def _answer(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_group(key, (3, 0, 0)) for key in params["keys"]][: params["lim"]]
+
+    ch = RecordingCH().on(_RESULTS, _answer)
+    rows = await store.newest_counts("o", "n", keys, ch=ch)
+    assert [row["memory_key"] for row in rows] == keys
+    assert [read.params["keys"] for read in ch.statements(_RESULTS)] == [
+        keys,
+        ["k1", "k2"],
+        ["k3", "k4", "k5"],
+        ["k3"],
+        ["k4", "k5"],
+    ]
+
+    def _crowded(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        groups = [
+            _group(key, (3, 0, 0), revision=revision)
+            for key in params["keys"]
+            for revision in ((1, 2, 3) if key == "k2" else (1,))
+        ]
+        return groups[: params["lim"]]
+
+    ch = RecordingCH().on(_RESULTS, _crowded)
+    with pytest.raises(store.GroupBoundError, match="more than 2 groups"):
+        await store.newest_counts("o", "n", ["k1", "k2"], ch=ch)
+    assert ch.statements(_RESULTS)[-1].params["keys"] == ["k2"]
 
 
 # --- the statement, on clickhouse-local ------------------------------------------------

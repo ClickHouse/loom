@@ -487,3 +487,169 @@ async def test_a_view_reading_a_database_outside_the_allowlist_yields_no_group(
     for group in groups:
         for name in [*group["read_tables"], *group["read_columns"]]:
             assert name.split(".")[0] in allowed, name
+
+
+@pytest.fixture
+def two_accounts(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """A database and two read-only accounts on it: `checker` holds no grant on the
+    query log, `drafter` reads it. `registration` is the body of an add for one of them."""
+    from server.settings import settings
+
+    suffix = uuid.uuid4().hex[:8]
+    database, checker, drafter = f"chk_{suffix}", f"chk_reader_{suffix}", f"chk_log_{suffix}"
+    password = uuid.uuid4().hex
+    target = ch_target()
+
+    def registration(name: str, user: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "name": name,
+            "host": target["host"],
+            "port": target["port"],
+            "secure": target.get("secure", False),
+            "user": user,
+            "password": password,
+            "databases": [database],
+            **fields,
+        }
+
+    monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
+    try:
+        ch_client.command(f"CREATE DATABASE {database}")
+        ch_client.command(f"CREATE TABLE {database}.orders (id UInt64) ENGINE = Memory")
+        for user in (checker, drafter):
+            ch_client.command(
+                f"CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS readonly = 2"
+            )
+            ch_client.command(f"GRANT SELECT ON {database}.* TO {user}")
+        ch_client.command(f"GRANT SELECT ON system.query_log TO {drafter}")
+        yield SimpleNamespace(checker=checker, drafter=drafter, registration=registration)
+    finally:
+        for user in (checker, drafter):
+            ch_client.command(f"DROP USER IF EXISTS {user}")
+        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+
+
+async def _worker_turns(org: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """One pass of the drafting worker, run in this process: its selection statement
+    runs as the worker runs it, and a source of another org is dropped before its turn.
+    Returns the names of the sources that got a turn."""
+    from server.knowledge.workers import query_history as worker
+    from server.workers import pass_context
+
+    selection, turn = worker.repo.active_after, worker._source
+    turned: list[str] = []
+
+    async def own_org(after: str, limit: int) -> list[dict[str, Any]]:
+        return [row for row in await selection(after, 1000) if row["org"] == org]
+
+    async def recorded(source: dict[str, Any], deadline: float) -> int:
+        turned.append(str(source["name"]))
+        return await turn(source, deadline)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.repo, "active_after", own_org)
+        patch.setattr(worker, "_source", recorded)
+        pass_context.begin("query_history")
+        try:
+            await worker.run_pass()
+        finally:
+            pass_context.clear()
+    return turned
+
+
+@pytest.mark.asyncio
+async def test_a_check_only_source_needs_no_query_log_grant_and_is_never_drafted(
+    ch_client: Any, history_store: Any, two_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account with no grant on the query log registers for schema checks on a
+    deployment that leaves drafting off. A worker pass before and after drafting is
+    switched on gives the source no turn, while a drafting source of the same namespace
+    gets one; the account never reads the query log and no model is called."""
+    from server.core.errors import ValidationError
+    from server.knowledge.api.models_query_history import QueryHistoryAddInput
+    from server.knowledge.app.query_history_sources import handle_add
+    from server.knowledge.store import query_history as sources
+    from server.llm import client as llm_client
+    from server.llm.fake import FakeLLMClient
+    from server.settings import settings
+
+    org, namespace = unique_org("query-history-checks"), "metrics"
+    calls: list[str] = []
+
+    class Counting(FakeLLMClient):
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            calls.append(user)
+            return await super().complete(system, user, **kw)
+
+    monkeypatch.setattr(llm_client, "get_llm_client", Counting)
+    monkeypatch.setattr(settings, "knowledge_query_history_enabled", False)
+    checks = two_accounts.registration("checks", two_accounts.checker, query_log=False)
+    with pytest.raises(ValidationError, match="query history is disabled"):
+        await handle_add(
+            QueryHistoryAddInput(org=org, namespace=namespace, **{**checks, "query_log": True})
+        )
+    added = await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **checks))
+    assert added.query_log is False and "password" not in added.model_dump()
+    stored = await sources.find(org, namespace, "checks")
+    assert stored is not None and stored["query_log"] == 0 and stored["tombstoned_at"] is None
+    assert await _worker_turns(org, monkeypatch) == []
+
+    monkeypatch.setattr(settings, "knowledge_query_history_enabled", True)
+    await handle_add(
+        QueryHistoryAddInput(
+            org=org,
+            namespace=namespace,
+            **two_accounts.registration("drafts", two_accounts.drafter),
+        )
+    )
+    assert await _worker_turns(org, monkeypatch) == ["drafts"]
+    assert calls == []
+
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    grant_reads, log_reads = ch_client.query(
+        "SELECT countIf(query LIKE 'SHOW GRANTS%'), countIf(has(tables, 'system.query_log')) "
+        "FROM system.query_log WHERE user = {user:String} AND type != 'QueryStart'",
+        parameters={"user": two_accounts.checker},
+    ).first_row
+    # The account ran the grant review and no statement on the query log.
+    assert (grant_reads, log_reads) == (2, 0)
+
+
+@pytest.mark.asyncio
+async def test_ten_adds_of_both_forms_under_one_name_leave_one_registration(
+    history_store: Any, two_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten adds of one name sent together, five of each form: one is stored, every
+    other answers the live-name refusal or a retry, and the worker gives the source a
+    turn exactly when the stored form is the drafting one."""
+    import asyncio
+
+    from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+    from server.knowledge.api.models_query_history import QueryHistoryAddInput
+    from server.knowledge.app.query_history_sources import handle_add
+    from server.knowledge.store import query_history as sources
+    from server.settings import settings
+
+    org, namespace = unique_org("query-history-forms"), "metrics"
+    monkeypatch.setattr(settings, "knowledge_query_history_enabled", True)
+
+    async def add(query_log: bool) -> Any:
+        body = two_accounts.registration("shared", two_accounts.drafter, query_log=query_log)
+        try:
+            return await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **body))
+        except (ValidationError, OverloadedError, BackendUnavailableError) as refused:
+            return refused
+
+    answers = await asyncio.gather(*(add(i % 2 == 0) for i in range(10)))
+    stored = [a for a in answers if not isinstance(a, Exception)]
+    assert len(stored) == 1, answers
+    for refused in (a for a in answers if isinstance(a, Exception)):
+        assert isinstance(refused, OverloadedError | BackendUnavailableError) or (
+            refused.message == "that source is registered; remove it before registering it again"
+        ), refused
+    row = await sources.find(org, namespace, "shared")
+    assert row is not None and str(row["source_id"]) == stored[0].source_id
+    assert bool(row["query_log"]) is stored[0].query_log
+    listed = await sources.list_sources(org, namespace, 10)
+    assert [str(r["source_id"]) for r in listed] == [stored[0].source_id]
+    assert await _worker_turns(org, monkeypatch) == (["shared"] if stored[0].query_log else [])

@@ -17,6 +17,7 @@ from collections.abc import Iterable
 
 from server.core.principals import USER
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
@@ -204,13 +205,31 @@ REPORT_FILED = (
 )
 # A knowledge report the user maintained: took it, wrote a version (`written_by`, the person
 # its token stood for, folded as the reporter is: a service account's `actor` names the
-# account, not its creator) or gave its reason or the resolution of a report with no target
-# (`reason_by`). The report stays its reporter's.
+# account, not its creator) or gave its reason or the worded resolution of a report with
+# no target (`reason_by`); a reference is an address, no one's words. The report stays its
+# reporter's.
 REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
 REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
 REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"
 REPORT_MAINTAINED = f"({REPORT_TAKEN} OR {REPORT_REASON_BY} OR {REPORT_WRITER})"
 REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_MAINTAINED})"
+# A correction that rests on the user: one of the persons in `people` (the opener's person
+# and a report's filer, folded; the user of a memory row among its inputs, as stored) or
+# the row's own user, under any of the user's spellings, compared as MISS_ASKER compares
+# them.
+CORRECTION_PEOPLE = (
+    "(arrayExists(p -> has({spellings:Array(String)}, lowerUTF8(p)), people)"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# The corrections a step read and deletes whole, each by its namespace and id. A stage
+# adds people to the version that stores it, so the names on one version do not say
+# whether the correction rests on a user, and a mutation takes no subquery.
+CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, String))}"
+# A correction the user decided: cancelled, accepted or rejected. `decided_by` holds that
+# person folded, as `people` holds the opener's, never an `actor`, which names a service
+# account and not the person behind it. The correction stays its opener's.
+CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
+CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # A receipt of a read the user made: as the end user the read ran as, or as the token's
 # subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
 # columns keep the case the token gave them, so both are lower-cased here.
@@ -237,6 +256,14 @@ LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
 # lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
 # (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
 STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
+# A reminder task whose brief names the user: `brief.accounts` lists the accounts that
+# should act, stored lower-cased, as `spellings` are bound. The kind is reserved and its
+# brief is never edited, so every row version of a reminder holds the one brief it was
+# posted with.
+REMINDER_ACCOUNTS = (
+    f"(kind = '{REMINDER_KIND}' AND hasAny(JSONExtract(brief, 'accounts', 'Array(String)'), "
+    "{spellings:Array(String)}))"
+)
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

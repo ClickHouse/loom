@@ -101,7 +101,11 @@ class _Ch:
         if "FROM loom.qa_sources" in sql:
             return self._sources()
         if "classification = 'restricted'" in sql:  # the directory's restricted set
-            return [r for r in self.namespace_rows if r.get("classification") == "restricted"]
+            return [
+                {**r, "restricted": True, "closed": False}
+                for r in self.namespace_rows
+                if r.get("classification") == "restricted"
+            ]
         if "FROM loom.namespaces" in sql:
             return [r for r in self.namespace_rows if r["namespace"] in p.get("names", [])]
         if "FROM loom.namespace_grants" in sql:
@@ -1007,6 +1011,23 @@ async def test_a_delegated_token_needs_its_own_grant_and_its_creators(
     ch.grant_admin("sa:bot", _PRIVATE)  # its own grant alone, the creator's gone
     with pytest.raises(AuthInsufficientError):
         await _rotate_as(child)
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_tokens_inherited_write_claim_does_not_stand_for_its_namespaces(
+    _cfg, _active_creator
+) -> None:
+    """A child's write claim, inherited whole from its parent, names the restricted
+    namespace and its own namespaces leave it out: refused, though it and its creator
+    hold admin there; with the namespace in its own namespaces it is admitted."""
+    ch = _cfg
+    await handle_tracker_source_add(_restricted_only())  # alice holds admin there
+    ch.grant_admin("sa:bot", _PRIVATE)
+    with pytest.raises(AuthInsufficientError):
+        await _rotate_as(
+            _token(creator="alice", namespaces=("team-a",), write_namespaces=(_PRIVATE,))
+        )
+    await _rotate_as(_token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
 
 
 @pytest.mark.asyncio

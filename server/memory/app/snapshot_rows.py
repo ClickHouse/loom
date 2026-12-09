@@ -18,8 +18,10 @@ from uuid import UUID
 import server.memory.store as store
 from server.core import pg, pg_lease
 from server.core.datetimes import fits_datetime_column
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
+from server.identity.app.request_scope import request_narrowed
+from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
@@ -181,6 +183,18 @@ async def without_erased(
     return kept, len(memories) - len(kept)
 
 
+async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+    """Refuse a restore whose rows a required regression suite holds, with the 409
+    `CHECKS_REQUIRED` of a direct write, before the restore changes anything: its
+    batches would otherwise stop at the held row with the earlier ones written. The
+    payload carried every value, so the hash of a row graded `high` is served. Only the
+    heads of the rows the suites would hold are read: a row that restates what its key
+    serves is not held, and a namespace with no required suite costs one statement."""
+    held = await suite_holds.held_now(rows, ch=ch)
+    if held:
+        raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_value_carried()
+
+
 async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -191,8 +205,8 @@ async def insert_version_rows(
     pending, the rest are only committed, and the delivery worker publishes them.
     ClickHouse batches keep Keeper admission within a holder's work budget. A restore
     writes no vector: each batch that reached ClickHouse is queued for the embedding
-    worker, and its orphan scan queues a row published later whose key holds no live
-    embedding row."""
+    worker, and the delivery worker queues a batch it publishes
+    (`pg_delivery._rows_to_queue`)."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 

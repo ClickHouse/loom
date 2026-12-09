@@ -751,6 +751,21 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
 
 
+def start_transfer_scratch_sweep() -> asyncio.Task[None]:
+    """Every process clears the instance transfer scratch a dead run left in its work dir,
+    now and hourly: a bundle copy holds password hashes and high memories, and only the
+    workers leader runs the passes that clear it too (`instance_jobs.clear_scratch`)."""
+
+    async def _loop() -> None:
+        from server.cli import instance_jobs
+
+        while True:
+            await instance_jobs.clear_scratch()
+            await asyncio.sleep(3600)  # not a setting: a dead run's copy goes within the hour
+
+    return asyncio.create_task(_loop(), name="loom-transfer-scratch")
+
+
 def start_runtime_overrides() -> asyncio.Task[None]:
     """Every process adopts the deployment's runtime overrides
     (loom.runtime_overrides) now and on a timer."""

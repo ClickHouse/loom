@@ -667,14 +667,32 @@ class _Spent(Exception):
 _exchanging: set[str] = set()
 
 
+async def _with_userinfo_at_sign_in(claims: dict[str, Any], access_token: str) -> dict[str, Any]:
+    """`claims` completed from UserInfo for a sign-in. An ID token with its own
+    `email_verified` reads UserInfo only for the group, so UserInfo being away costs only
+    the group: the person signs in on the ID token's own claims, without the
+    platform-admin role. Away while `email_verified` is missing raises, and the sign-in
+    starts again."""
+    from server.auth import oidc
+
+    try:
+        return await oidc.with_userinfo(claims, access_token)
+    except oidc.PROVIDER_AWAY as e:
+        if "email_verified" not in claims:
+            raise
+        log.warning("oidc callback: UserInfo is away (%s); signing in without the group", e)
+        return claims
+
+
 async def _exchange_at_idp(
     request: Request, code: str, pending: dict[str, Any], address: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The IdP's tokens and verified id_token claims for `code`. A code it
-    refuses raises _StartAgain and counts against `address`; a fault on its
-    side (its outage, a rejected client secret) answers 502 and counts not.
-    Its discovery or keys away once the code is spent raise _Spent: a reload
-    cannot finish."""
+    """The IdP's tokens and verified id_token claims for `code`, completed from
+    its UserInfo endpoint (`_with_userinfo_at_sign_in`). A code it refuses raises
+    _StartAgain and counts against `address`; a fault on its side (its outage,
+    a rejected client secret) answers 502 and counts not. Its discovery or keys
+    away once the code is spent, or its UserInfo away for an ID token without
+    `email_verified`, raise _Spent: a reload cannot finish."""
     from server.auth import oidc
 
     try:
@@ -704,13 +722,16 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
+        id_claims = await _with_userinfo_at_sign_in(id_claims, str(tokens["access_token"]))
     except oidc.PROVIDER_AWAY as e:
-        log.warning("oidc callback: the identity provider's discovery or keys are away: %s", e)
+        log.warning(
+            "oidc callback: the identity provider's discovery, keys or UserInfo are away: %s", e
+        )
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
-    except Exception as e:  # any other verify failure refuses the login (re-raised)
+    except Exception as e:  # any other ID token or UserInfo failure refuses the login (re-raised)
         await _failed_callbacks_by_address.record(address)
-        log.warning("oidc callback: id_token refused: %s", type(e).__name__)
+        log.warning("oidc callback: the ID token or its UserInfo was refused: %s", type(e).__name__)
         raise OAuthError("oidc_error") from e
     return tokens, id_claims
 
@@ -754,8 +775,9 @@ async def _finish_oidc_login(request: Request) -> Response:
         return _sign_in_unavailable(_restart_url(pending))
     finally:
         _exchanging.discard(state)
-    # Set here, from the verified ID token, whatever the sealed round trip carried: an account
-    # link finishes from the stored sign-in, without the token.
+    # Set here, from the verified claims (the ID token's, completed from UserInfo),
+    # whatever the sealed round trip carried: an account link finishes from the stored
+    # sign-in, without the token.
     matched = oidc.in_platform_admin_group(id_claims)
     pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
     upstream = str(tokens.get("refresh_token") or "")
@@ -1437,7 +1459,8 @@ async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
 async def _ask_identity_provider(grant: Grant, refresh_token: str) -> oidc.Refreshed:
     """Spend the session's IdP refresh token; the IdP refusing means the user
     is gone there (deactivated, signed out everywhere), so the session ends.
-    Returns the IdP refresh token to keep and the ID token issued with it."""
+    Returns the IdP refresh token to keep and the ID and access tokens issued
+    with it."""
     from server.auth import oidc
 
     if not grant["upstream_refresh"]:
@@ -1536,9 +1559,11 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
-    id_token = ""
+    id_token = access_token = ""
     if settings.oauth_login_provider == "oidc":
-        grant["upstream_refresh"], id_token = await _ask_identity_provider(grant, refresh_token)
+        grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
+            grant, refresh_token
+        )
     elif grant["upstream_refresh"]:
         # Signed in through SSO, now off: nothing vouches for the user any more.
         raise _invalid_grant("single sign-on is off here; sign in again")
@@ -1551,7 +1576,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant()
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
     if roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
-        if await _still_in_admin_group(grant, id_token):
+        if await _still_in_admin_group(grant, id_token, access_token):
             roles = ["platform_admin"]
         else:
             log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
@@ -1563,12 +1588,14 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     )
 
 
-async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
-    """Whether the ID token the IdP issued with this refresh still puts the session's person
-    in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held platform_admin
-    (`_refresh_session`), so it never promotes. A missing token, one that fails verification
-    or one for another verified email answers no: the role ends. Discovery or the provider's
-    keys away raise `oidc.PROVIDER_AWAY`, and the refresh is retried."""
+async def _still_in_admin_group(grant: Grant, id_token: str, access_token: str) -> bool:
+    """Whether the ID token the IdP issued with this refresh, completed from its UserInfo
+    endpoint with the access token issued beside it (`oidc.with_userinfo`), still puts the
+    session's person in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held
+    platform_admin (`_refresh_session`), so it never promotes. A missing token, one that
+    fails verification or one for another verified email answers no: the role ends.
+    Discovery, the provider's keys or its UserInfo endpoint away raise `oidc.PROVIDER_AWAY`,
+    and the refresh is retried."""
     from server.auth import oidc
 
     if not settings.oidc_platform_admin_group:
@@ -1578,10 +1605,14 @@ async def _still_in_admin_group(grant: Grant, id_token: str) -> bool:
         return False
     try:
         id_claims = await oidc.verify_id_token_without_nonce(id_token)
+        id_claims = await oidc.with_userinfo(id_claims, access_token)
     except oidc.PROVIDER_AWAY:
         raise  # the refresh is retried with its token put back
-    except Exception as e:  # noqa: BLE001 — an ID token that cannot be verified confers no role
-        log.warning("oauth refresh: the refreshed id_token was refused: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — an ID token or UserInfo that fails confers no role
+        log.warning(
+            "oauth refresh: the refreshed ID token or its UserInfo was refused: %s",
+            type(e).__name__,
+        )
         return False
     same = scim.normalized(oidc.verified_email(id_claims)) == email
     return same and oidc.in_platform_admin_group(id_claims)
@@ -1636,7 +1667,9 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
             own = await agents.ensure_namespace(m, agent)
     except machines.Refused as e:
         raise _refused(e) from None
-    except (GrantBusyError, BackendUnavailableError):  # its first exchange, made elsewhere now
+    except (GrantBusyError, BackendUnavailableError):
+        # Its first exchange running elsewhere now, or its trust moved to another org or
+        # changed since it was read: the retry is judged by the trust as it is then.
         raise _unavailable() from None
     # The token never outlives the proof, nor its lifetime from `since`: its
     # issue time, which revocation is judged by.

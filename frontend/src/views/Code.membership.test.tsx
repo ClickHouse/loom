@@ -3,8 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
+import { pendingKey } from "../lib/waitingRequests";
 import { codeRepoFixture, stubCodeFetch } from "../test/codeRepos";
 import { CodeView } from "./Code";
+
+vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 
 // A bulk join, leave or withdraw changes the caller's memberships, which other components read
 // through the shared list_mine read for 30 s: the apply drops it.
@@ -40,4 +43,80 @@ it("Join all drops the shared list_mine read", async () => {
     await sharedMine("dev");
     expect(listMineCalls()).toBe(2);
   });
+});
+
+it("Request access to all records each request that waits", async () => {
+  localStorage.clear();
+  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev" } });
+  const restricted = BRANCHES.map((b) => ({ ...b, join_policy: "approval" as const }));
+  stubCodeFetch(() => restricted, {
+    "/v1/namespace.join": { joined: false, role: "viewer", status: "pending", requested_role: "viewer" },
+  });
+  const user = userEvent.setup();
+  render(<CodeView />);
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  const menu = within(await screen.findByRole("menu"));
+  await user.click(menu.getByRole("menuitem", { name: "Request access to all 2 branches" }));
+  // The next visit says how each was decided.
+  await waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", "dev")) || "null")).toEqual([
+      "code-app-main::viewer",
+      "code-app-dev::viewer",
+    ]),
+  );
+  useStore.setState({ whoami: null });
+});
+
+it("Choose branches keeps a branch read through an inheriting account's creator ticked; Apply leaves only the branch held", async () => {
+  // code.repos names the creator's role (`my_role`) where the account holds no grant of its own.
+  const rows = [
+    { ...BRANCHES[0], my_status: "member" as const, my_role: "viewer" as const },
+    { ...BRANCHES[1], my_role: "admin" as const },
+  ];
+  stubCodeFetch(() => rows, { "/v1/namespace.leave": { left: true } });
+  const leaves = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/v1/namespace.leave"))
+      .map(([, init]) => JSON.parse(String(init?.body)).namespace);
+  const user = userEvent.setup();
+  render(<CodeView />);
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Choose branches…" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("1 of 1 selected")).toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "None" }));
+  const kept = dialog.getByRole("checkbox", { name: "dev: reading" });
+  expect(kept).toBeDisabled();
+  expect(kept).toBeChecked();
+  expect(dialog.getByText("0 of 1 selected")).toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "Apply 1 change" }));
+  await waitFor(() => expect(leaves()).toEqual(["code-app-main"]));
+});
+
+it("Leave all leaves the branches held and not one read through an inheriting account's creator", async () => {
+  const rows = [
+    { ...BRANCHES[0], my_status: "member" as const, my_role: "viewer" as const },
+    { ...BRANCHES[1], my_status: "member" as const, my_role: "viewer" as const },
+    { ...BRANCHES[1], branch: "next", namespace: "code-app-next", my_role: "admin" as const },
+  ];
+  stubCodeFetch(() => rows, { "/v1/namespace.leave": { left: true } });
+  const leaves = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/v1/namespace.leave"))
+      .map(([, init]) => JSON.parse(String(init?.body)).namespace);
+  const user = userEvent.setup();
+  render(<CodeView />);
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave all 2 branches" }));
+  await waitFor(() => expect(leaves().sort()).toEqual(["code-app-dev", "code-app-main"]));
+});
+
+it("a request beside a role read through an inheriting account's creator is not listed as waiting: the branch is read already", async () => {
+  const rows = [{ ...BRANCHES[0], my_status: "pending" as const, my_role: "viewer" as const }, BRANCHES[1]];
+  stubCodeFetch(() => rows);
+  render(<CodeView />);
+  await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 });
+  expect(screen.queryByText("Waiting for a maintainer.")).toBeNull();
 });

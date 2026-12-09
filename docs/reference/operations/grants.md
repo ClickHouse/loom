@@ -149,7 +149,7 @@ List a namespace's open invitations.
 
 ## `grants.pending_for_me`
 
-Every pending request in the namespaces the caller administers, in one statement.
+The pending requests the caller can decide, newest first.
 
 `POST /v1/grants.pending_for_me` · MCP `loom_grants_pending_for_me` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -160,7 +160,7 @@ Every pending request in the namespaces the caller administers, in one statement
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_PendingForMeEntry]` | Pending join or elevation requests in namespaces the caller administers, newest first; empty for an anonymous caller. |
+| `rows` | `list[_PendingForMeEntry]` | Pending join or elevation requests the caller can decide, newest first; empty for an anonymous caller. |
 
 ## `grants.revoke`
 

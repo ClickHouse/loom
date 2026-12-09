@@ -97,7 +97,7 @@ export const RUNS_FIELDS = [
  * toggle.
  *
  * Each row's goal is a `<button>` that opens the replay — reachable by
- * Tab, activated by Enter or Space, with an accent focus ring. Clicking anywhere else on
+ * Tab, activated by Enter or Space, with the focus ring. Clicking anywhere else on
  * the row still opens it, as a mouse convenience; the row itself is not a control. Under
  * 769 px the runs are list rows (one tab stop, arrow keys between them) instead of Click
  * UI's stacked table cards. On a phone the sort, the grouping and the hidden runs fold into

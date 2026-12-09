@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { MyNamespaceEntry } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
+  claimStanding,
   canReadNamespace,
   deepLinkNamespace,
   isMemoryNamespace,
@@ -13,6 +14,7 @@ import {
   reachableNamespaces,
   referenceNamespaces,
   WILDCARD_NAMESPACE,
+  withReached,
 } from "./namespace";
 
 // The landing rule: saved pick if reachable → the user's own namespace → the first real
@@ -297,6 +299,16 @@ describe("isMemoryNamespace: what a memory view may read from", () => {
   });
 });
 
+describe("withReached: the membership rows plus the namespaces platform reach opened", () => {
+  it("appends the reached rows the membership rows do not name, and returns the rows themselves when none", () => {
+    const rows = [admin("team"), entry("asked", { status: "pending", pending_role: null })];
+    const reached = entry("other", { role: "jwt" });
+    // A pending request's row keeps its place: its kind is the server's.
+    expect(withReached(rows, [reached, entry("asked", { role: "jwt" })])).toEqual([...rows, reached]);
+    expect(withReached(rows, [])).toBe(rows);
+  });
+});
+
 describe("canReadNamespace: whether a link's namespace may open", () => {
   it("is true for a claim and for an active grant, whatever its role or kind", () => {
     const mine = [entry("joined", { status: "active" }), CODE("code-clickhouse"), entry("legacy")];
@@ -378,6 +390,43 @@ describe("a collection is never a namespace the header holds", () => {
     expect(landingTarget(null, [], [COLLECTION("col-a", { role: "viewer" })])).toEqual({
       view: "setup",
       namespace: null,
+    });
+  });
+});
+
+describe("claimStanding: whether a grant row caps what the token reaches", () => {
+  const who = (namespaces: string[], extra: Partial<WhoAmI> = {}): WhoAmI => ({
+    authenticated: true,
+    subject: "alice",
+    org: "dev",
+    namespaces,
+    ...extra,
+  });
+
+  it("a person's token that names the namespace is capped by a row there; one that does not is not", () => {
+    expect(claimStanding(who(["team"]), "team")).toEqual({ claimed: true, uncapped: false });
+    expect(claimStanding(who(["other"]), "team")).toEqual({ claimed: false, uncapped: false });
+    expect(claimStanding(null, "team")).toEqual({ claimed: false, uncapped: false });
+  });
+
+  it("a `*` claim reaches what it does not name uncapped, and is capped where it names it", () => {
+    expect(claimStanding(who(["*"]), "team")).toEqual({ claimed: false, uncapped: true });
+    expect(claimStanding(who(["*", "team"]), "team")).toEqual({ claimed: true, uncapped: false });
+  });
+
+  it.each([
+    ["platform authority", { roles: ["platform_admin"] }],
+    // A delegated token always, and an inheriting account's where its own row grants nothing live.
+    ["a service account, which may read through its creator's grant", { subject: "sa:bot", is_service_account: true }],
+  ])("%s is uncapped and never claimed", (_, extra) => {
+    expect(claimStanding(who(["team"], extra), "team")).toEqual({ claimed: false, uncapped: true });
+  });
+
+  it("a person's token is capped whatever its `sa` claim says, as `loom mint-token` sets it", () => {
+    // The server reads a creator only for an `sa:` subject (`service_accounts.read_sa_creator`).
+    expect(claimStanding(who(["team"], { is_service_account: true }), "team")).toEqual({
+      claimed: true,
+      uncapped: false,
     });
   });
 });

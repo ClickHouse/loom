@@ -22,7 +22,26 @@ from tests.unit.schema_ddl import column_names, columns
 CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
     ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
+    (
+        "server.identity.store.instance_transfers",
+        "COLUMNS",
+        "loom.instance_transfers",
+        frozenset(),
+    ),
+    ("server.knowledge.store.corrections", "COLUMNS", "loom.corrections", frozenset()),
     ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
+    (
+        "server.memory.store.copy_rule_runs",
+        "_COLUMNS",
+        "loom.memory_copy_rule_runs",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.finding_counts",
+        "COLUMNS",
+        "loom.namespace_finding_counts",
+        frozenset(),
+    ),
     (
         "server.tracker.store.daily",
         "TRACKER_TEST_DAILY_COLS",

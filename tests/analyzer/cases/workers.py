@@ -48,7 +48,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
-        budget_violations_sql("AND org = {org:String}" if scoped else ""),
+        budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
         cl.KEYS_SQL,
         *(
             build(
@@ -129,13 +129,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await ir.integrity_counts(ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
-    await admin_repo.budget_violations(3600, 50, org=org, ch=ch)
+    await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
     # supervisor make (latest row per key, the resume cursor).
     from server.workers import status_store
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # What one worker's passes of 28 days counted: its own range of the sort key.
+    await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -194,6 +196,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
             if p.default is not inspect.Parameter.empty:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
+                elif pname == "orgs" and org is not None:
+                    kwargs[pname] = [org]
                 continue
             value: Any
             if pname == "group_by":
@@ -407,6 +411,41 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
 
 
+async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The relink pass's reads: the namespaces holding key links, a page of key links
+    with the rows that lack a link (the first page, one after a key link and one inside
+    a key link), the rest of what a page's rows lack, the rows linking a fact at another
+    value (every row, and those written since a time), the rows retired behind another,
+    the links and values of a page's rows, and the write path's judgement of the pairs a
+    row holds by its key's link."""
+    from datetime import datetime
+
+    from server.memory.app import projections
+    from server.memory.store import graph_relink as store
+
+    scope = {"org": ORG, "namespace": NS}
+    row = "7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"
+    since = datetime(2031, 5, 1)
+    await store.namespaces_from(ch, org="", namespace="", limit=10)
+    for tables, key in (
+        (store.TRIPLES, ("alice", "know", "bob", "k1")),
+        (store.PAIRS, ("alice", "bob", "k1")),
+    ):
+        await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
+        await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
+        await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)
+        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
+        await store.rows_linking_another_value(
+            ch, tables, **scope, after=row, limit=10, since=since
+        )
+    await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
+    await store.retired_page(ch, **scope, after=(), limit=10, since=None)
+    await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
+    await store.triple_links_of(ch, **scope, rows=[row])
+    await store.values_of(ch, **scope, rows=[row])
+    await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
+
+
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The keyed reads of a key's live vectors before an unembedded row retires them: the
     whole rows a copy needs, or only the sort key a bare tombstone keeps."""
@@ -476,6 +515,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
     await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # The stamp read of the withhold bound: the active assigned sources of a request's
+    # namespaces.
+    await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
@@ -584,6 +626,7 @@ def cases() -> list[Case]:
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
+        Case("workers.graph_relink", "server.memory.store.graph_relink", _graph_relink, {}),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",

@@ -13,6 +13,7 @@ from typing import Any
 
 from server.core.background import TaskSet
 from server.core.ch import quota_key_var, set_query_tag, set_quota_key
+from server.core.naming import present
 from server.tasks.domain.session_runs import ledger_subject, session_run_id
 
 log = logging.getLogger(__name__)
@@ -37,6 +38,11 @@ _RUN_SCOPED_PREFIXES = ("working_memory.",)
 # The same, by op name: a conversation thread's `run_id` is its binding, so an
 # update that names none keeps it.
 _RUN_SCOPED_OPS = frozenset({"conversation.update"})
+# Ops whose handler reads the `run_id` it is given in the call's own namespace and refuses
+# one that namespace does not hold. The session's run is filed in the session's default
+# namespace, so such an op takes it only in a call addressed there (`addressed_home`),
+# and only once the run's row is written (`row_written`). They stay labelled on the ledger.
+_RUN_READ_OPS = frozenset({"knowledge.reports.submit"})
 # Reads the session run labels although their input carries no `run_id`: every op of
 # that kind that writes a read receipt. A receipt is filed under the label of its request
 # and cannot take one later, so one written without it joins no run. `knowledge.search`
@@ -144,17 +150,34 @@ def takes_run(op: Any) -> bool:
     return "run_id" in fields
 
 
-def stamps_run(op: Any) -> bool:
+def stamps_run(op: Any, *, at_home: bool = True) -> bool:
     """Whether a registry op's `run_id` argument takes the session run: an op
     that is not `read_only` (a read's `run_id` is a filter) among those
     `takes_run` admits — the rule the MCP `readOnlyHint` reads, so an
     audited or `writes` op a viewer may call is stamped like any write — except
     ops whose `run_id` scopes or binds the row (`_RUN_SCOPED_PREFIXES`,
-    `_RUN_SCOPED_OPS`)."""
+    `_RUN_SCOPED_OPS`), and except an op that reads its run (`_RUN_READ_OPS`) in a
+    call that is not `at_home`: addressed to the namespace that holds the session's run
+    (`addressed_home`)."""
     name = str(getattr(op, "name", ""))
     if not takes_run(op) or name.startswith(_RUN_SCOPED_PREFIXES) or name in _RUN_SCOPED_OPS:
         return False
+    if name in _RUN_READ_OPS and not at_home:
+        return False
     return not op.read_only
+
+
+def reads_run(op: Any) -> bool:
+    """Whether the op's handler reads the `run_id` it is given in the call's namespace
+    (`_RUN_READ_OPS`), so a run stamped into it must have its row there."""
+    return str(getattr(op, "name", "")) in _RUN_READ_OPS
+
+
+def addressed_home(arguments: dict[str, Any], defaults: dict[str, str]) -> bool:
+    """Whether a call acts in the org and namespace `defaults` name, where `ensure` files
+    the session's run. `arguments` is the call once the caller's defaults are filled in,
+    and each name is compared as the gates read it: a padded one is the name it pads."""
+    return all(present(arguments.get(k)) == present(defaults.get(k)) for k in ("org", "namespace"))
 
 
 def current(run_id: str) -> SessionRun | None:
@@ -296,6 +319,27 @@ async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
             _BEGIN_FAILED_AT[run.run_id] = now
 
 
+async def row_written(run_id: str, timeout_s: float) -> bool:
+    """Whether the ledger holds the row of the session run `run_id` that this process
+    registered (`ensure`). It waits at most `timeout_s` for the begin or the check in
+    flight, which goes on past the wait, and reads nothing: a first begin that ended
+    wrote the row or found it. False for a first begin that failed or has not ended by
+    then, and for a run this process does not hold."""
+    run = _RUNS.get(run_id)
+    if run is None:
+        return False
+    begin = run.begin_task
+    if begin is not None and not begin.done():
+        if timeout_s <= 0:
+            return False
+        # `wait`, not `wait_for`: a wait that ends first leaves the begin running.
+        await asyncio.wait({begin}, timeout=None if timeout_s == float("inf") else timeout_s)
+        if not begin.done():
+            return False
+    # A failed first begin forgets the run (`_begin`).
+    return _RUNS.get(run_id) is run
+
+
 async def drain_ledger_writes() -> None:
     """Await every in-flight begin and check (a test's sync point)."""
     if len(_PENDING):
@@ -342,11 +386,14 @@ __all__ = [
     "SESSION_RUN_CAP",
     "Caller",
     "SessionRun",
+    "addressed_home",
     "close_session",
     "current",
     "drain_ledger_writes",
     "ensure",
+    "reads_run",
     "reset",
+    "row_written",
     "run_id_for",
     "session_label",
     "stamps_run",

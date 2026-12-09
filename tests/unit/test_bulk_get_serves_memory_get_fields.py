@@ -241,6 +241,7 @@ async def test_history_audits_every_served_version_of_a_row_with_a_high_version(
 ) -> None:
     from server.memory.api.models_temporal import MemoryHistoryInput
     from server.memory.app import curation
+    from server.memory.app.past_time import HistoryGuard
     from server.memory.store.history import HistoryVersion
 
     def version(
@@ -272,8 +273,13 @@ async def test_history_audits_every_served_version_of_a_row_with_a_high_version(
     async def _emit_many(event: str, **kw: Any) -> None:
         audits.append([s["version"] for s in kw["subjects"]])
 
+    async def _guard(_org: str, _ns: str, key: str, *_a: Any) -> HistoryGuard:
+        # Nothing of the key is withheld: the audit is what this test reads.
+        return HistoryGuard(key, frozenset(), {}, frozenset())
+
     monkeypatch.setattr(memory_repo, "list_history", _history)
     monkeypatch.setattr(memory_repo, "high_memory_ids", _high_ids)
+    monkeypatch.setattr(curation, "history_guard", _guard)
     monkeypatch.setattr(audit, "emit_many", _emit_many)
     note_budget_shape("")
     out = await curation.handle_memory_history(

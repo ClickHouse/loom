@@ -161,7 +161,8 @@ name no one and skip the gateway's check. See the [CLI reference](../reference/c
 
 `embedding_worker` covers the rest. It embeds `embedding_dim = 0` stubs newest first; a
 stub labelled with an older model is embedded under the served one and the old stub
-tombstoned. A memory with no embedding row first gets a stub under the served model,
+tombstoned. A memory with no embedding row, once older than
+`orphan_vector_reconcile_grace_seconds`, first gets a stub under the served model,
 copying its `status`, `invalid_at` and attestation. The tracker pass re-embeds rows
 another model wrote.
 

@@ -5,6 +5,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NotFound,
+  PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
   ValidationError,
@@ -424,6 +425,48 @@ describe("Transport", () => {
     expect(t.rateState("memory.search")).toEqual({ limit: 10, remaining: 0, resetAtMs: 3000 });
     await t.post("memory.search", {});
     expect(s).toEqual([3000]);
+  });
+});
+
+describe("Transport answers for another time", () => {
+  const at = "2030-01-01T00:00:00Z";
+
+  it.each([
+    ["memory.get", "known_as_of", at],
+    ["memory.get", "as_of", at],
+    ["memory.get", "version", 7],
+    ["memory.get_by_id", "known_as_of", at],
+    ["memory.bulk_get", "as_of", at],
+  ])("raises when coverage is missing: %s with %s", async (op, field, value) => {
+    // An older build serves today's row and names the field in `ignored_args`.
+    const today = { found: true, value: "today's text", ignored_args: [field] };
+    const { t } = transport([{ status: 200, body: today, headers: { "X-Request-Id": "rid-1" } }]);
+    const err = await t.post(op, { memory_key: "k", [field]: value }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PastTimeNotAnswered);
+    const raised = err as PastTimeNotAnswered;
+    expect(raised.fields).toEqual([field]);
+    expect(raised.code).toBe("PAST_TIME_NOT_ANSWERED");
+    expect(raised.requestId).toBe("rid-1");
+    expect(raised.retryable).toBe(true);
+    expect(raised.message).toContain(field);
+  });
+
+  it("returns an answer that carries coverage", async () => {
+    const answer = { found: false, verdict: "no_recorded_assertion", coverage: { complete: true } };
+    const { t } = transport([{ status: 200, body: answer }]);
+    expect(await t.post("memory.get", { memory_key: "k", known_as_of: at })).toEqual(answer);
+  });
+
+  it.each([
+    // no time field: today's read carries no coverage
+    ["memory.get", { memory_key: "k" }],
+    ["memory.get", { memory_key: "k", known_as_of: null, version: undefined }],
+    // an op whose answer has no coverage block keeps its `as_of`
+    ["memory.list", { prefix: "k" }],
+    ["memory.search_trace", { query: "q", as_of: at }],
+  ])("an op without coverage does not raise: %s", async (op, body) => {
+    const { t } = transport([{ status: 200, body: { found: true } }]);
+    expect(await t.post(op, body)).toEqual({ found: true });
   });
 });
 

@@ -15,11 +15,14 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
@@ -176,10 +179,13 @@ class _SearchHit(BaseModel):
     section: str = ""
     # Raw BM25 over the query tokens (0 when the lexical leg did not fire)
     # and the ranking score: fused reciprocal rank in hybrid mode,
-    # similarity in semantic mode, BM25 in lexical mode.
+    # similarity in semantic mode, BM25 in lexical mode. A search ordered by date
+    # (`order: "recent"`) scores nothing: both are 0, `similarity` is 0 and `distance` 1.
     lexical_score: float = 0.0
     score: float = 0.0
-    # Plane marker (search-quality telemetry keys cosine metrics on it).
+    # Plane marker (search-quality telemetry keys cosine metrics on it): `knowledge`,
+    # or `knowledge_recent` on a hit of a search ordered by date, whose `distance` is
+    # no cosine.
     source: str = "knowledge"
     # narrow_spans=True: the sentence window of this chunk nearest the query,
     # its character offsets in `content`, and its own similarity.
@@ -226,6 +232,11 @@ class _SearchHit(BaseModel):
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
+    # The document's date a search ordered by date sorted this hit by; not served.
+    _dated_at: datetime | None = PrivateAttr(default=None)
+    # The document version of the chunk the hit serves: with the date and the address,
+    # the hit's row in a search ordered by date; not served.
+    _doc_version: int = PrivateAttr(default=0)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -264,6 +275,14 @@ class KnowledgeSearchInput(BaseModel):
     # semantic: vector only;
     # lexical: BM25 only.
     search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
+    # recent: the documents that hold a word of the query, newest first by the date
+    # `since` compares, one unscored hit per document; it needs `search_mode: "lexical"`
+    # and takes no `rerank` or `narrow_spans`. Default relevance: hits best first.
+    order: Literal["relevance", "recent"] = "relevance"
+    # The `next_cursor` of the page before, to read the next page of a search with
+    # `order: "recent"`; send it with the same query and filters (`top_k` may change).
+    # Unset reads the first page.
+    cursor: str | None = None
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -308,6 +327,26 @@ class KnowledgeSearchInput(BaseModel):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
+    # Rank this request by brute force even where a namespace's index is on: slower,
+    # highest recall. Default false.
+    brute_force: bool = False
+    live_sources: list[LiveSourceRef] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Live connected sources to search now, in this order (at most 3, each "
+            "`{namespace, name}`); the answer's `live` section reports one outcome for "
+            "each. Empty runs no live search."
+        ),
+    )
+
+    @field_validator("live_sources")
+    @classmethod
+    def _named_once(cls, v: list[LiveSourceRef]) -> list[LiveSourceRef]:
+        named = [(ref.namespace, ref.name) for ref in v]
+        if len(set(named)) != len(named):
+            raise ValueError("live_sources names a source more than once")
+        return v
 
     @field_validator("source_classes")
     @classmethod
@@ -334,11 +373,25 @@ class KnowledgeSearchInput(BaseModel):
         return out
 
 
+class VectorIndexSkip(BaseModel):
+    # A searched namespace whose document vector search method is `hnsw`.
+    namespace: str
+    # Why this search ranked it by brute force: `building` (the index is not ready),
+    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
+    # (the request carries a filter, or a source of the namespace is withheld),
+    # `page_size` (the request asks for too many rows),
+    # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
+    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
+    # short).
+    reason: str
+
+
 class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
     # (then similarity). With `knowledge_noise_filter` on, noise sections then move
-    # below the hits close to the query.
+    # below the hits close to the query. With `order: "recent"`: one hit per document,
+    # newest first by the document's date, then namespace and `source_uri` descending.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
@@ -352,6 +405,32 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
+    # namespace's vector index, approximate) or both; empty when no vector leg ran.
+    vector_methods: list[str] = Field(default_factory=list)
+    # Each searched namespace whose method is `hnsw` that this search ranked by brute
+    # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
+    # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
+    vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
+    # With `order: "recent"`: the `cursor` that reads the next page, or null when no
+    # document follows this page. A page can hold fewer than `top_k` hits and still
+    # have one. Absent in relevance order, which is not paged.
+    next_cursor: str | None = None
+    # What the request's `live_sources` returned and one outcome per source; absent
+    # when the request named none. It is not paged: a request that sends `cursor` and
+    # `live_sources` searches the live sources again.
+    live: KnowledgeLiveResults | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("live") is None:
+            data.pop("live", None)
+        # A search ordered by date sets `next_cursor`, null included; no other answer
+        # carries the key.
+        if "next_cursor" not in self.model_fields_set:
+            data.pop("next_cursor", None)
+        return data
 
 
 class _KnowledgeBulkEntry(BaseModel):
@@ -647,9 +726,14 @@ class KnowledgeListInput(BaseModel):
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
     # Also list soft-deleted and superseded documents (their `superseded` is True).
     include_superseded: bool = False
+    # Newest first by write time (`ingested`, the default) or by the date `since` compares
+    # (`recent`), so an import written in one hour lists by its sources' dates.
+    order: Literal["ingested", "recent"] = "ingested"
     # At most this many rows per page (1-500); `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)
-    cursor: str | None = None  # opaque keyset cursor
+    # The `next_cursor` of the page before, sent with the same `order` and namespaces;
+    # one made under the other order is refused (CURSOR_ORDER_CHANGED).
+    cursor: str | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
@@ -685,7 +769,8 @@ class _KnowledgeListEntry(ProjectedRow):
 
 
 class KnowledgeListOutput(BaseModel):
-    # Documents, newest `ingested_at` first.
+    # Documents, newest first by the request's `order`: by `ingested_at`, or with
+    # `order: "recent"` by the date `since` compares.
     rows: list[_KnowledgeListEntry]
     # Pass as `cursor` for the next page; None when this is the last page.
     next_cursor: str | None = None

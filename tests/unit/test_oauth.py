@@ -461,10 +461,10 @@ def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_
         return ["writer"]  # LOOM_PLATFORM_ADMINS does not name the person
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
-        return oidc.Refreshed("idp-next", "idp-id-token")
+        return oidc.Refreshed("idp-next", "idp-id-token", "idp-access-token")
 
-    async def still(grant: dict[str, Any], id_token: str) -> bool:
-        assert id_token == "idp-id-token"
+    async def still(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
+        assert (id_token, access_token) == ("idp-id-token", "idp-access-token")
         return in_group
 
     c = _client()
@@ -487,9 +487,9 @@ def test_a_refresh_never_promotes_a_member_the_group_lists(monkeypatch: pytest.M
         return ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
-        return oidc.Refreshed("idp-next", "idp-id-token")
+        return oidc.Refreshed("idp-next", "idp-id-token", "")
 
-    async def listed(grant: dict[str, Any], id_token: str) -> bool:
+    async def listed(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
         return True
 
     c = _client()
@@ -517,7 +517,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
         return ["platform_admin"] if listed else ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
-        return oidc.Refreshed("idp-next", "idp-id-token")
+        return oidc.Refreshed("idp-next", "idp-id-token", "")
 
     async def keys_away(token: str) -> dict[str, Any]:
         raise jwt.PyJWKClientConnectionError("keys")
@@ -551,9 +551,9 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
 
     async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
         sent.append(grant["upstream_refresh"])
-        return oidc.Refreshed(f"idp-{len(sent)}", "idp-id-token")
+        return oidc.Refreshed(f"idp-{len(sent)}", "idp-id-token", "")
 
-    async def still(grant: dict[str, Any], id_token: str) -> bool:
+    async def still(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
         if keys_away.pop():
             raise jwt.PyJWKClientConnectionError("keys")
         return True
@@ -610,7 +610,7 @@ async def test_still_in_admin_group_answers_yes_only_for_a_verified_same_email_l
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
-    assert await oauth._still_in_admin_group(grant, id_token) is want  # type: ignore[arg-type]
+    assert await oauth._still_in_admin_group(grant, id_token, "") is want  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -634,7 +634,7 @@ async def test_a_token_that_fails_verification_ends_the_role(
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
-    assert not await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
+    assert not await oauth._still_in_admin_group(_admin_grant(), "t", "")  # type: ignore[arg-type]
 
 
 async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
@@ -651,7 +651,7 @@ async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
 
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
-    assert not await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
+    assert not await oauth._still_in_admin_group(_admin_grant(), "t", "")  # type: ignore[arg-type]
     assert verified == []  # the ID token is not even read
 
 
@@ -676,7 +676,7 @@ async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
     with pytest.raises(type(away)):
-        await oauth._still_in_admin_group(_admin_grant(), "t")  # type: ignore[arg-type]
+        await oauth._still_in_admin_group(_admin_grant(), "t", "")  # type: ignore[arg-type]
 
 
 class _RowCH:

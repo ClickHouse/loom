@@ -186,6 +186,18 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
   (`docker rm -f loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
+- `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
+  only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
+  statement that the server answers with its offline provider, which calls no model.
+  Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true` and
+  `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch the test skips; with it, a server
+  that answers with another model fails the test. CI's isolation gates part runs it
+  against its auth-on server, which runs the assistant on its offline provider.
+- `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
+  exercise with a well-formed body. Among them are `namespace.inventory`,
+  `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a
+  positive control: the seeded namespace's administrator reads the canary through the body
+  the suite sends as another tenant.
 - CI sets `LOOM_LATENCY_BUDGET_MULTIPLIER=10`: shared runners are noisy enough that the
   default per-op budgets fire violations.
 - Tests that depend on self-signup skip in CI, which has no `LOOM_SELF_SIGNUP=open`; prefer
@@ -200,10 +212,19 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   part holds whole files, so a module fixture is built in one part only. Files are dealt
   by the seconds `tests/shard_weights.json` records for each, and a file it does not list
   by its count of test functions times the recorded seconds per test function, or one
-  second each when nothing is recorded, as for every integration file
-  (`tests/_shards.py`). CI splits the suite into four parts, each on its own stack, beside
-  the isolation gates part; a failure in part k reproduces with
-  `LOOM_TEST_SHARD=k/4 make test-integration`.
+  second each when nothing is recorded for the suite (`tests/_shards.py`). The committed
+  weights list unit files only, so the integration parts are dealt by test count. CI
+  splits the suite into six parts, each on its own stack, beside the isolation gates
+  part; a failure in part k reproduces with `LOOM_TEST_SHARD=k/6 make test-integration`.
+- **Weights.** Each unit part and each numbered integration part uploads its JUnit
+  report, also when a test failed. The `shard-weights` job merges the reports into
+  `tests/shard_weights.json` (`python -m tests._shards <junit xml>...`) and uploads the
+  file as the `shard-weights` artifact: the seconds of every file a report names, the
+  committed seconds of a file no report names (so a merge without a part's report keeps
+  that part's files' weights), and no entry for a file that no longer exists. The job
+  runs after a failed part and does not run in a cancelled run. To
+  refresh the weights, download the `shard-weights` artifact of a run on `main` in
+  which every part finished and commit it as `tests/shard_weights.json`.
 - **Failure diagnostics.** A failing test's report carries its last 25 Loom requests
   (method, URL, status, `X-Request-Id`, latency) with JWTs, bearer tokens and secrets
   redacted, so the matching server log line can be found by request id.
@@ -343,7 +364,7 @@ Each names what to run when it fails.
 | mypy ratchet                    | `scripts/gates/mypy_gate.py` (`make typecheck`)                                               | any file has more strict-mypy errors than `scripts/gates/mypy_baseline.json`                                                                                                                   |
 | Secrets                         | `scripts/gates/check_no_secrets.py` (lint), `tests/unit/test_no_secrets_guard.py`             | a tracked file carries a credential-shaped value                                                                                                                                               |
 | Dashboard accessibility         | `biome lint frontend/src` (`make lint`, CI job `format`)                                      | a dashboard `.tsx` adds an accessibility violation                                                                                                                                             |
-| Cross-principal leakage         | `tests/integration/test_cross_principal_leakage.py`                                           | any read op, driven as another tenant with canary nonces, returns a nonce or a 500; payloads are synthesised from each op's input model, so a new read op is probed the day it lands           |
+| Cross-principal leakage         | `tests/integration/test_cross_principal_leakage.py`                                           | a read op, driven as another tenant, returns a canary nonce or a 500, or a core read is not exercised; bodies come from each op's input model, so a new read op is probed the day it lands     |
 | Worker registry snapshot        | `tests/unit/test_worker_registry_snapshot.py`, `snapshots/worker_registry.json`               | the enabled worker set, order, cadence or deadline changes under the `defaults`, `all_on` or `production` profile                                                                              |
 | Worker registry parity          | `tests/unit/test_worker_registry_parity.py`                                                   | the workers `/v1/admin/workers.status` lists and the ones the supervisor runs differ                                                                                                           |
 | Migrations additive             | `tests/unit/test_migrations_additive.py`                                                      | a migration drops or renames a table or column, or exchanges tables outside a declared rebuild                                                                                                 |
@@ -384,7 +405,7 @@ repository access (`permissions: contents: read`).
 | `clickhouse`           | resolves the ClickHouse release `dev/clickhouse_release.sh` names, so `unit`, `schema-check` and `integration` test the same one                                                                                                                                                                                                                                                                                            |
 | `lint`                 | `ruff check`, `ruff format --check`, the `--check` of `sdk_py_gen.py`, `sdk_py_client_gen.py`, `sdk_py_admin_gen.py`, `agent_plugin_sync.py`, `standalone_skills.py`, `served_skills.py`, `settings_reference.py`, `settings_schema.py`, `docs_reference.py` and `op_reach_census.py`, `mypy --strict` on the SDK, the mypy ratchet, the function-length and secret gates                                                   |
 | `unit`                 | `pytest tests/unit` in six parts (`LOOM_TEST_SHARD`), each on its own runner, in random order on every core with coverage                                                                                                                                                                                                                                                                                                   |
-| `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`); its `shard-weights` artifact is the run's seconds per unit file, to commit as `tests/shard_weights.json` when the parts drift apart                                                                                                                            |
+| `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                 |
 | `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                          |
 | `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                 |
 | `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                              |
@@ -393,10 +414,11 @@ repository access (`permissions: contents: read`).
 | `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                      |
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                 |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                    |
-| `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates and `pytest tests/analyzer`                                                                                                                           |
+| `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider) and `pytest tests/analyzer`                                                             |
+| `shard-weights`        | after the `unit` and `integration` parts, also when one failed, and not in a cancelled run: merges their JUnit reports into `tests/shard_weights.json` and uploads it as the `shard-weights` artifact, the seconds per test file of both suites, to commit when the parts drift apart                                                                                                                                       |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability, followed by whole-database restore drills. Isolation covers the auth-on gates. Each profile uses its own stores and keeps the one-hour job limit ([Postgres](../operations/postgres.md)) |
 | `mixed-version`        | `scripts/gates/mixed_version.py`: builds N-1 and N side by side on one ClickHouse, N-1 being `HEAD~1`: on a pull request the first parent of its merge commit, the branch it targets as the merge was made, and on a push the previous commit                                                                                                                                                                               |
-| `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`                                                                                                                                                                                                                                                                                                               |
+| `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                         |
 | `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                              |
 | `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12, and on 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                |
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                |
@@ -434,11 +456,12 @@ those PR checks from starting. Inspect mergeability when no checks follow a push
 ## SDK transport properties
 
 The TypeScript SDK suite includes `sdk/typescript/src/transport.property.test.ts`, which
-uses `fast-check` to exercise the transport's origin binding, credential handling and
-request-ID header boundary through public requests. The suite runs a fixed number of trials
-per property (set in the test file), bounds generated strings and uses mocked fetch and
-token providers. A failure is shrunk to a minimal counterexample, and its seed and path
-replay it (below). It needs no server, live credential or network access. Run it with:
+uses `fast-check` to exercise the transport's origin binding, credential handling,
+request-ID header boundary and caller cancellation around a shared provider token through
+public requests. The suite runs a fixed number of trials per property (set in the test
+file), bounds generated strings and uses mocked fetch and token providers. A failure is
+shrunk to a minimal counterexample, and its seed and path replay it (below). It needs no
+server, live credential or network access. Run it with:
 
 ```bash
 npm --prefix sdk/typescript test -- src/transport.property.test.ts

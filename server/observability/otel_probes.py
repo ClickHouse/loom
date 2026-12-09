@@ -211,7 +211,12 @@ def _invariants_sql() -> str:
             sum(s.dim0_vec) AS dim0_with_vector,
             sum(s.drift) AS tombstone_status_drift,
             sum(s.past) AS active_past_valid_to,
-            sum(s.high_emb) AS high_with_embedding
+            sum(s.high_emb) AS high_with_embedding,
+            -- A level that drains: the facts the last relink pass found with no link at
+            -- their row's current value, which that pass linked. The pass after reads 0.
+            (SELECT argMax(items_planned, version) FROM loom.worker_status
+             WHERE worker = 'graph_relink' AND status IN ('ok', 'idle', 'partial'))
+                AS graph_facts_unlinked
         FROM (
             SELECT org, namespace,
                    sum(live5) AS live_rows, sum(pending5) AS pending, sum(div5) AS divergent,
@@ -315,6 +320,7 @@ def _probe_invariants() -> dict[str, Any]:
         tombstone_status_drift,
         active_past_valid_to,
         high_with_embedding,
+        graph_facts_unlinked,
     ) = row[0]
     return {
         "mutations_pending": int(mutations_pending or 0),
@@ -329,6 +335,7 @@ def _probe_invariants() -> dict[str, Any]:
         "tombstone_status_drift": int(tombstone_status_drift or 0),
         "active_past_valid_to": int(active_past_valid_to or 0),
         "high_with_embedding": int(high_with_embedding or 0),
+        "graph_facts_unlinked": int(graph_facts_unlinked or 0),
     }
 
 

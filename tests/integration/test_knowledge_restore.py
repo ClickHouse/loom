@@ -17,7 +17,7 @@ from server.erasure.app import ledger_reads
 from server.erasure.store import ledger
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
 from server.knowledge.app.restore import handle_knowledge_restore
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.documents import DOCUMENT_COLUMNS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +36,7 @@ _DOC_FIELDS = tuple(c for c in DOCUMENT_COLUMNS if c not in ("version", "superse
 def _live_chunks(ch_client, ns: str, uri: str) -> int:
     rows = ch_client.query(
         "SELECT count() FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri = {uri:String} AND " + LIVE_CHUNK_SQL,
+        " AND source_uri = {uri:String} AND " + live_chunk_sql(namespace="ns"),
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     return int(rows[0][0])
@@ -385,7 +385,7 @@ async def test_a_document_added_twice_comes_back_at_its_last_revision(
     rows = ch_client.query(
         "SELECT DISTINCT JSONExtractUInt(chunk_metadata, 'revision') FROM loom.chunks"
         " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
-        " AND " + LIVE_CHUNK_SQL,
+        " AND " + live_chunk_sql(namespace="ns"),
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     assert [r[0] for r in rows] == [rev]

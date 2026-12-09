@@ -32,6 +32,7 @@ from server.operations.toolsets import (
     ASSISTANT_NAMED_AGENT_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
+    capped_list_properties,
     curated_roster,
     hidden_from_mcp,
     is_assistant,
@@ -211,27 +212,24 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Optional retrieval profile. Empty uses Loom's default; "
-                            "fast is cheapest, quality widens hybrid recall, verbatim/code "
-                            "favor lexical matches, temporal and graph specialize retrieval."
+                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
                     "page": {
                         "type": "string",
                         "default": "",
                         "description": (
-                            "A `memory.next_page` handle from a previous loom_search "
-                            "response: serves the next slice of that same ranked list "
-                            "without searching again. Leave empty for a new question."
+                            "`memory.next_page` of a previous response: the next slice of "
+                            "that ranked list. Empty for a new question."
                         ),
                     },
                     "explain": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Append a `why:` note per memory hit naming the ranking "
-                            "terms that placed it (key match, date proximity, entity, "
-                            "plane gate, …) and the server's provenance note."
+                            "Append a `why:` note per memory hit: the ranking terms that "
+                            "placed it and its provenance note."
                         ),
                     },
                     "live": {
@@ -241,6 +239,14 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "Search the asker's connected sources without storing results; "
                             "disabled by default."
                         ),
+                    },
+                    "known_as_of": {
+                        "type": "string",
+                        "description": "ISO time: answer from what was recorded by then.",
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "ISO date: answer about what held on that date.",
                     },
                     "bodies": {
                         "type": "string",
@@ -717,9 +723,7 @@ async def _tools_descriptor(
             )
         input_schema = _strip_blob_fields_from_knowledge(
             op.name,
-            _strip_org_from_input_schema(
-                _shape_schema(model_schema(op.input_model)),
-            ),
+            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
         )
         if op.name == "code.read":
             for choice in input_schema["properties"]["ranges"]["anyOf"]:
@@ -738,6 +742,10 @@ async def _tools_descriptor(
             input_schema = _without(
                 input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
             )
+            if isinstance(input_schema.get("properties"), dict):
+                input_schema["properties"] = capped_list_properties(
+                    op.name, input_schema["properties"]
+                )
             input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
         elif op.name == "memory.get":
             # A search hit's `next` names the row's agent, user and session: one key holds a
@@ -976,6 +984,13 @@ def _memory_section_lines(
 _SKIPPED_NAMED = 5
 
 
+def _covered(payload: dict[str, Any]) -> list[str]:
+    """The first line of the text of an answer for another time: what it covers (the
+    time, the one namespace searched and what is today's). None with no time field."""
+    coverage = payload.get("coverage")
+    return [str(coverage["summary"])] if coverage else []
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
@@ -1066,7 +1081,7 @@ def search_answer(
             },
         }
     return {
-        "content": [{"type": "text", "text": "\n".join(lines)}],
+        "content": [{"type": "text", "text": "\n".join(_covered(payload) + lines)}],
         "isError": False,
         "structuredContent": structured,
     }

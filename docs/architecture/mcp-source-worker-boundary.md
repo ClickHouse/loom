@@ -39,20 +39,20 @@ the request. A selection holds at most 240 identities, so a proof's deadline, on
 seconds. The resulting setup grant is as old as its oldest check and expires when that
 check is 300 seconds old, the age setup accepts, which leaves at least 56 seconds to
 preview and confirm the largest selection. A worker that needs longer for one identity
-makes the proof answer `timeout`. The preview runs the proof inline: the TypeScript SDK
-waits up to 300 seconds for it, and a Python, Go, Ruby or Rust SDK caller or an MCP
-client needs a timeout above 242 seconds for a full selection. A proof reserves two
-request slots of its own on Loom's side of the worker for its whole run, so proofs on
-one worker run one at a time on each server process: a second is refused `overloaded`
-before it sends any check, and a proof never fails partway for Loom's own capacity; the
-worker's own limit can still refuse a check. Stored copies and their confirmations share
-`knowledge_source_worker_copy_concurrency` times `knowledge_source_worker_turn_concurrency`
-slots that proofs never take, and live reads keep `max_live_requests`, so none of the three
-refuses another in Loom. The bundled worker admits live reads and access checks through one
-read limit, so there they share its slots, and a proof needs its `concurrent` and
-`concurrent_per_org` to be at least 2 with room for the org's live reads: below that, every
-proof of two or more resources answers `overloaded` ([source
-worker](../../source_worker/README.md#running-the-companion)).
+makes the proof answer `timeout`. The preview runs the proof inline: the TypeScript and
+Python SDKs wait up to 300 seconds for it unless the caller set a timeout, and a Go,
+Java, .NET, Ruby or Rust SDK caller or an MCP client needs a timeout above 242 seconds
+for a full selection. A proof reserves two request slots of its own on Loom's side of
+the worker for its whole run, so proofs on one worker run one at a time on each server
+process: a second is refused `overloaded` before it sends any check, and a proof never
+fails partway for Loom's own capacity; the worker's own limit can still refuse a check.
+Stored copies and their confirmations share `knowledge_source_worker_copy_concurrency`
+times `knowledge_source_worker_turn_concurrency` slots that proofs never take, and live
+reads keep `max_live_requests`, so none of the three refuses another in Loom. The bundled
+worker admits live reads and access checks through one read limit, so there they share its
+slots, and a proof needs its `concurrent` and `concurrent_per_org` to be at least 2 with
+room for the org's live reads: below that, every proof of two or more resources answers
+`overloaded` ([source worker](../../source_worker/README.md#running-the-companion)).
 
 A stored-copy confirmation resolves the read with the `stored` purpose, which accepts
 only a snapshot or selected-refresh registration and looks up the collection approval by
@@ -439,6 +439,34 @@ does not approve the profile or the worker has no enrollment key, this list answ
 `ok`, with the profile left out or with `enrollment_configured` false. The cursor is the
 last entry shown, and a next page is returned exactly when another listed profile sorts
 after it.
+
+## A person's own authorization
+
+The bundled source worker can run an authorization-code grant with PKCE for a person,
+through a profile whose operator reviewed every address and value the grant uses
+([the worker's contract](mcp-source-worker.md#enrollment)). The flow keeps the
+credential on the worker's side of the boundary:
+
+- **What the worker does.** On a signed start grant it answers the address the person's
+  browser opens, built from the profile's reviewed authorization endpoint, client,
+  redirect address, scopes and audience, the issuer's `state` and a challenge. On a
+  signed finish grant that carries the code the browser brought back, it creates the
+  connection's binding record in its secret mount, redeems the code at the profile's
+  reviewed token endpoint and stores the token beside the binding.
+- **What the worker holds.** The state key, the profile's client secret and, in its
+  mount, the binding record and the token record. It holds no pending state between the
+  two calls: the code verifier is derived from the grant's nonce under the state key, so
+  a code without the worker's key cannot be redeemed.
+- **What Loom sees.** The address and the code, which pass through it, and the worker's
+  answers: an address with a key id, then a status with the connection's generation.
+  It never sees the token, the code verifier or the client secret, and it stores none
+  of them. The binding names the organization and the owner the issuer signed into the
+  grant; the worker takes neither from the authorization server.
+
+A connection the worker wrote is linked to a Loom account by an
+[enrollment](#account-enrollment), like one an operator provisioned, and a read of it
+needs a grant like any other. The worker serves the two routes only to a holder of the
+issuer's grant key; no Loom operation calls them.
 
 ## Source registration
 

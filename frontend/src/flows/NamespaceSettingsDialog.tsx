@@ -26,6 +26,7 @@ import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
 import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
+import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -400,6 +401,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     save={save}
                   />
                 )}
+
+                {/* Builds and removes the index with its own calls, never through `save`. */}
+                <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
               </>
             )}
 

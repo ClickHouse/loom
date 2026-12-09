@@ -57,7 +57,19 @@ async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]
     try:
         size = _wave_size()
         for start in range(0, len(names), size):
-            tasks = [asyncio.create_task(take(name)) for name in names[start : start + size]]
+            wave = names[start : start + size]
+            if len(wave) > 1:
+                # none held, the usual case: one read and one insert for the wave
+                try:
+                    together = await leases.take_free(wave, ttl_s=ttl, ch=ch)
+                except leases.LeaseBusy:
+                    raise FenceUnavailableError(
+                        "a previous leased write is still settling"
+                    ) from None
+                if together is not None:
+                    held.extend(together)
+                    continue
+            tasks = [asyncio.create_task(take(name)) for name in wave]
             try:
                 # Only this finally cancels acquisition tasks, once each. Repeated
                 # caller cancellation must not interrupt a take's own release.

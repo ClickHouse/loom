@@ -658,11 +658,11 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
     assert receipt["census"] and set(receipt["census"].values()) == {0}
     # No live document or chunk of the namespace is left, uploaded before the erasure or
     # while it started.
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     for table, live in (
         ("loom.documents FINAL", "superseded_at IS NULL"),
-        ("loom.chunks", LIVE_CHUNK_SQL),
+        ("loom.chunks", live_chunk_sql(namespace="ns")),
     ):
         left = ch_client.query(
             f"SELECT count() FROM {table} WHERE org = {{org:String}} "

@@ -309,6 +309,18 @@ async def registered(org: str, namespace: str) -> bool:
         return await CodeRepo().is_registered_repository(org, namespace)
 
 
+async def registered_namespaces(org: str) -> frozenset[str]:
+    """The namespaces of `org` that `registered` answers True for, in one read at the
+    call: for a check over many namespaces of one org. Empty with self-service off."""
+    if not settings.code_self_service_enabled:
+        return frozenset()
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return await CodeRepo().registered_repository_namespaces(org)
+
+
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     """`cfg`'s registry row read now, when active; None for an operator entry with no
     active row. NOT_A_REPO for a branch added from the page whose row is gone or

@@ -413,10 +413,14 @@ function Repairs({ scope, onDone }: { scope: Scope; onDone: () => void }) {
       async () => {
         const r = await consolidateMemories(scope, agent);
         if (r.clusters_found === 0) return `Read ${r.examined} of ${agent}'s memories: no near-duplicates.`;
-        const kept = r.clusters_failed;
+        const held = r.clusters_checks_required ?? 0;
+        // A summary a required suite refused is counted as failed and as held: every
+        // cluster is merged, held or left for another reason, so each is named once.
+        const kept = Math.max(0, r.clusters_found - r.consolidated.length - held);
         const why = r.clusters_refused_lossy ? ` (${r.clusters_refused_lossy} because the merge lost a detail)` : "";
         const failed = kept ? `; ${kept} left as ${kept === 1 ? "it was" : "they were"}${why}` : "";
-        return `Merged ${r.consolidated.length} of ${r.clusters_found} clusters${failed}.`;
+        const covered = held ? `; ${held} left alone because a required regression suite covers a key` : "";
+        return `Merged ${r.consolidated.length} of ${r.clusters_found} clusters${failed}${covered}.`;
       },
     );
 

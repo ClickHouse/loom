@@ -39,7 +39,7 @@ from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
-from server.memory.app import after_write
+from server.memory.app import after_write, recall_credit
 from server.memory.app.served_reads import reader
 from server.memory.domain.read_receipts import (
     DOCUMENT,
@@ -137,10 +137,13 @@ def note_memory(
 
 
 @_never_fails
-def note_row(row: Any) -> None:
+def note_row(row: Any, *, high: bool = False) -> None:
     """Note a `loom.memory` row a read holds, with its content hash as stored: the hash
     an attestation binds to (`row_content_sha256`), the same from every op and table.
-    `memory.get` serves a hash of the decoded value, which differs for some objects."""
+    `memory.get` serves a hash of the decoded value, which differs for some objects.
+    `high` says the row's key is `high` in another version: a read at another time
+    serves a version labelled lower that can hold the same text, and its hash is left
+    out as a `high` row's is."""
     if _open_notes() is None:
         return
     note_memory(
@@ -148,7 +151,7 @@ def note_row(row: Any) -> None:
         str(row.memory_key),
         version=int(row.version or 0),
         sha256=row_content_sha256(row),
-        high=str(getattr(row, "sensitivity", "") or "") == "high",
+        high=high or str(getattr(row, "sensitivity", "") or "") == "high",
         redacted=getattr(row, "redacted_at", None) is not None,
     )
 
@@ -344,9 +347,10 @@ def _reset_for_tests() -> None:
 
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as, the run and the op the caller invoked. The user
-    and session are the input's, else the token's read scope, else what the request named
-    to the transport (not every op's input has them: a document op's has neither)."""
+    as, the user and session it read as, the run, the op the caller invoked and the
+    consumer the request named. The user and session are the input's, else the token's
+    read scope, else what the request named to the transport (not every op's input has
+    them: a document op's has neither)."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.identity.app.request_scope import request_scope
@@ -386,6 +390,9 @@ def _request_reader(input: Any) -> store.Reader:
             or named(named_to_transport.get("session_id"))
             or ""
         ),
+        # The client's name, never the subject-class fallback, so "named none" is one
+        # value. A token's claim binds it; otherwise it is the request's own word.
+        consumer=as_valid_unicode(recall_credit.current_named_consumer()),
     )
 
 
@@ -422,8 +429,26 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
 
 
+def other_claims(guidance: Any, namespace: str) -> list[Item]:
+    """The other definitions the dispute mark in a hit's `guidance` carries, as rows of
+    the hit's `namespace`, each at the version the mark names: an answer that serves
+    the guidance serves their text."""
+    detail = _field(guidance)("definition_dispute") if guidance else None
+    if not detail:
+        return []
+    others = [_field(other) for other in _field(detail)("others") or []]
+    return [
+        Item(MEMORY, namespace, str(get("memory_key")), int(get("version") or 0)) for get in others
+    ]
+
+
 def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
-    return [item for hit in hits if (item := hit_item(hit, namespace)) is not None]
+    items: list[Item] = []
+    for hit in hits:
+        if (item := hit_item(hit, namespace)) is not None:
+            items.append(item)
+        items.extend(other_claims(_field(hit)("use_guidance"), hit_row(hit, namespace)[0]))
+    return items
 
 
 def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
@@ -451,8 +476,10 @@ def search_items(input: Any, out: Any) -> list[Item]:
 
 
 def brief_items(input: Any, out: Any) -> list[Item]:
-    """memory.brief: the hits its evidence was made from."""
-    return _hit_items(out._evidence_hits, input.namespace)
+    """memory.brief: the hits its evidence was made from. Its evidence carries no
+    dispute mark, so the other claims of one are no item of it."""
+    hits = out._evidence_hits
+    return [item for hit in hits if (item := hit_item(hit, input.namespace)) is not None]
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
@@ -466,7 +493,8 @@ def search_query_items(input: Any, out: Any) -> list[Item]:
 
 def pack_items(input: Any, out: Any) -> list[Item]:
     """context.pack: the rows its `rendered` answer prints (`_served_items`): one a search
-    hit was printed from at that hit's version, any other by its key."""
+    hit was printed from at that hit's version, any other by its key. With them, the
+    other definitions carried by the guidance the pack lists for those rows."""
     return list(out._served_items)
 
 

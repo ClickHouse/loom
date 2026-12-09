@@ -26,12 +26,14 @@ import { useRowSelection } from "../../lib/useRowSelection";
 import { actorKind, actorName } from "../../lib/tasks";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
+import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
 import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
+import { TipTarget } from "../../components/ui/TipTarget";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
@@ -795,10 +797,14 @@ interface BatchResult {
 // A plan's list scrolls inside the dialog, which stays within the window.
 const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-md border border-border";
 
+// How many digits of a hash a plan's row shows: its tip and its copy control hold them all.
+const HASH_SHOWN = 12;
+
 /** The plan of a batch and, once it is sent, its result. A rejection lists each row as the
  *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
  *  is bound to the hashes of those reads, and leaves out a text it could not read. A plan
- *  shows the key, the proposer and the text, and nothing else of the row. */
+ *  shows the decision, the key, the proposer, the hash the decision sends and the text, and
+ *  nothing else of the row. A row with no hash is left out of the call and says why. */
 function BatchDialog({
   batch,
   scope,
@@ -843,17 +849,24 @@ function BatchDialog({
     };
   }, [plan, org, namespace]);
 
-  const loading = accept && proposals.some((p) => !reads[p.memory_id]);
-  // What the button counts and the call sends: every row of a rejection, and of an
-  // acceptance every text but those that could not be read.
-  const sending = proposals.filter((p) => !(accept && reads[p.memory_id]?.error));
+  // The hash a row shows and its decision sends: of a rejection the one the list served, of
+  // an acceptance the one its full read served. "" while that read is out, when it failed,
+  // and for a row listed with no hash.
+  const hashOf = (p: MemoryProposal): string => {
+    if (!accept) return p.content_sha256;
+    const read = reads[p.memory_id];
+    return (!read?.error && read?.row?.content_sha256) || "";
+  };
+  const awaited = (p: MemoryProposal) => accept && !reads[p.memory_id];
+  const loading = proposals.some(awaited);
+  // What the button counts: the rows with a hash, and those still being read, which hold it
+  // unavailable. Once no read is out these are the rows the call sends.
+  const sending = proposals.filter((p) => awaited(p) || hashOf(p) !== "");
 
   const apply = async () => {
     if (!plan || busy || loading || sending.length === 0) return;
-    // A rejection is bound to each row as it was listed, an acceptance to each full read.
-    const hashes = Object.fromEntries(
-      sending.map((p) => [p.memory_key, (accept ? reads[p.memory_id]?.row?.content_sha256 : p.content_sha256) ?? ""]),
-    );
+    // The hashes the rows show: applying reads nothing, and no key goes out without one.
+    const hashes = Object.fromEntries(sending.map((p) => [p.memory_key, hashOf(p)]));
     setBusy(true);
     try {
       const answer = await decideProposals(
@@ -933,17 +946,41 @@ function BatchDialog({
           >
             {proposals.map((p) => {
               const read = reads[p.memory_id];
+              const hash = hashOf(p);
               return (
                 <li key={p.memory_id} className="px-3 py-2">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <span className="font-medium">{verb}</span>
                     <span className="font-mono break-all">{p.memory_key}</span>
                     {p.actor && <Proposer actor={p.actor} reader={accept ? reader : ""} />}
                     {accept && (p.conflict_with ?? []).length > 0 && (
                       <Badge text="Lands in Conflicts when accepted" state="neutral" size="sm" />
                     )}
                   </div>
+                  {hash && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                      <span>
+                        Hash{" "}
+                        <TipTarget tip={<span className="font-mono break-all">{hash}</span>} underline>
+                          <span className="font-mono">{hash.slice(0, HASH_SHOWN)}</span>
+                        </TipTarget>
+                      </span>
+                      <CopyButton
+                        text={hash}
+                        label="Copy"
+                        ariaLabel={`Copy the hash of ${p.memory_key}`}
+                        className="shrink-0"
+                      />
+                    </div>
+                  )}
                   {!accept ? (
-                    <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                    hash ? (
+                      <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                    ) : (
+                      <p className="m-0 mt-1 text-sm">
+                        Left out. The list served no hash for this proposal. Decide it from its review.
+                      </p>
+                    )
                   ) : !read ? (
                     <p className="m-0 mt-1 text-sm text-text-muted">Loading full proposal…</p>
                   ) : read.error ? (

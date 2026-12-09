@@ -3,6 +3,7 @@ export default {
     "namespaces-and-sharing",
     "unified-search",
     "knowledge",
+    "document-vector-search",
     "conversations-and-sessions",
     "entity-graph",
     "runs",

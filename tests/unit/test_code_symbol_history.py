@@ -16,6 +16,8 @@ import server.code.app.symbol as cs
 import server.code.app.symbol_history as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeSymbolHistoryInput
+from server.code.app.index import review_brief_build
+from server.code.app.index.review_brief import BriefInputs
 from server.code.domain.index import symbol_history as sh
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -137,7 +139,6 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
         tracker_facts=tracker_facts,
         tracker_edges=edges,
         frames=["loadDataParts"],
-        qa_ok=True,
     )
     by = {r.pr_number: r for r in rows}
     assert [r.pr_number for r in rows] == [900, 850, 800, 700]
@@ -159,11 +160,12 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
     assert summary["prs_total"] == 3 and summary["fix_prs"] == 1 and summary["reverts"] == 1
     assert (
         summary["named_prs"] == 2 and summary["named_fix_prs"] == 1
-    )  # 900 (QA + comment), 700 (QA + body)
+    )  # 900 (QA + comment), 700 (QA)
     assert summary["caused_issues"] == [100] and summary["authors"] == ["a", "b", "c"]
     assert summary["note"].startswith(
         "3 PRs touched this function in the 60-PR window (2026-06-01 → 2026-09-01); "
-        "2 name the function outright (1 fix); 1 were fixes; 1 revert"
+        "2 have a diff naming it or a review comment inside the function (1 fix); 1 were fixes;"
+        " 1 revert"
     )
     assert "2 open issues name it today" in summary["note"]
 
@@ -325,7 +327,6 @@ def test_build_rows_keep_the_files_a_pr_changed() -> None:
         tracker_facts={},
         tracker_edges=[],
         frames=[],
-        qa_ok=False,
     )
     assert rows[0].files == ["app/items.py", "tests/test_items.py"]
 
@@ -339,14 +340,12 @@ def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:
         tracker_facts={},
         tracker_edges=[],
         frames=["loadDataParts"],
-        qa_ok=False,
     )
     by = {r.pr_number: r for r in rows}
-    assert (
-        by[700].touches_symbol == "named" and by[900].touches_symbol == "unknown"
-    )  # body names it / nothing does
+    # 700's description names the function: text is no evidence the function changed
+    assert by[700].touches_symbol == "unknown" and by[900].touches_symbol == "unknown"
     summary = sh.summarize(rows, window_prs=60, open_issues=0, qa_ok=False)
-    assert summary["prs_total"] == 4 and summary["named_prs"] == 1
+    assert summary["prs_total"] == 4 and summary["named_prs"] == 0
     assert "its file" in summary["note"] and "tracker record unavailable" in summary["note"]
     assert sh.verdict_of([], resolved=False) == ("unknown", ["symbol_unresolved"])
     assert sh.verdict_of([], resolved=True) == ("no_history", [])
@@ -618,3 +617,61 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
     for run in ("./run {path", "./run {path.x}", "./run {path[x]}"):
         recipes = json.dumps([{"pattern": "^spec/", "run": run}])
         assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]
+
+
+@pytest.mark.asyncio
+async def test_without_a_tracker_record_only_a_review_comment_names_the_function() -> None:
+    """A fix whose title holds the function's name, inside a longer identifier, as
+    another scope's class, or bare, is no named fix: without the tracker's record of a
+    PR's diff only a review comment inside the span says the PR touched the function, so
+    title matches make no `regressions`. That holds with no tracker bound, and with one
+    bound for a PR it holds no record of."""
+    prs = [
+        {"pr_number": 21433, "title": "Fix ParsingException::displayText()"},
+        {"pr_number": 14050, "title": "Fix extra info for Poco::Exception"},
+        {"pr_number": 900, "title": "Fix crash in loadDataParts"},
+        {"pr_number": 950, "title": "Fix Exception message"},
+    ]
+    for qa_ok, notes in ((False, "a review comment"), (True, "a diff naming it or a review")):
+        rows = sh.build_rows(
+            prs,
+            issue_facts={},
+            comments=[{"pr_number": 900, "line": 1250}],
+            span=(1200, 1400),
+            # the tracker holds a record of 950 only, whose diff does not name the function
+            tracker_facts={950: {"matched_symbols": []}} if qa_ok else {},
+            tracker_edges=[],
+            frames=["Exception"],
+        )
+        by = {r.pr_number: r.touches_symbol for r in rows}
+        recorded = "false" if qa_ok else "unknown"
+        assert by == {21433: "unknown", 14050: "unknown", 900: "named", 950: recorded}
+        summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=qa_ok)
+        assert summary["named_fix_prs"] == 1
+        assert f"1 has {notes}" in summary["note"]
+        assert [e["pr_number"] for e in _evidence(rows)] == [900]
+
+    # fix titles alone are fixes of the file, which decide nothing in a review brief
+    titles_only = sh.build_rows(
+        prs[:2],
+        issue_facts={},
+        comments=[],
+        span=(1200, 1400),
+        tracker_facts={},
+        tracker_edges=[],
+        frames=["Exception"],
+    )
+    counts = sh.summarize(titles_only, window_prs=10, open_issues=0, qa_ok=False)
+
+    path = "src/Common/Exception.cpp"
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert op == "code.symbol_history"
+        return {"verdict": "history", "symbol": {"path": path}, "summary": counts}
+
+    inputs = BriefInputs(
+        org=ORG, ns=NS, pr_number=1, merge_sha="m", title="t", changed_paths=[], diff=""
+    )
+    defs = [("DB::Exception::Exception", path)]
+    hist = await review_brief_build._history_section(call, inputs, defs)
+    assert hist["verdict"] == "file_fixes"

@@ -534,7 +534,7 @@ def sso(monkeypatch):
         return f"https://idp.example/authorize?state={state}"
 
     async def exchange(**kw: Any) -> dict[str, Any]:
-        out: dict[str, Any] = {"id_token": "t"}
+        out: dict[str, Any] = {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
         if idp["refresh"]:
             out["refresh_token"] = idp["refresh"]
         return out
@@ -556,7 +556,7 @@ def sso(monkeypatch):
             raise oidc.UpstreamRefused
         if idp["upstream"] == "down":
             raise oidc.UpstreamUnavailable("ConnectError")
-        return oidc.Refreshed(token + "+", "")
+        return oidc.Refreshed(token + "+", "", "")
 
     async def by_email(email: str) -> Any:
         return _USER if email == "alice@example.com" else None

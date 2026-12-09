@@ -140,6 +140,7 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.memory.app import after_write
+    from server.memory.app.embed_queue import queue_written
 
     ch = get_client()
     deadline = min(c.deadline for c in claims)
@@ -161,6 +162,10 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
         retried=True,
         ch=ch,
     )
+    # A restore's rows are committed with no search document owed, and a request queues
+    # only a batch it published itself. Here, before anything below can fail: a retry
+    # no longer owes the memory row. Never raises.
+    await queue_written(_rows_to_queue(claims), ch=ch)
     owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
     held = await pg_publish.held_documents(
         claims[0].org, claims[0].namespace, [pg_publish.document_id(c.row) for c in owed], ch=ch
@@ -204,6 +209,39 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     if withheld:
         await pg_memory.release([c for c in owed if _key(c) in withheld])
     return len(claims) - len(withheld)
+
+
+def _rows_to_queue(claims: list[Claimed]) -> list[dict[str, Any]]:
+    """The memory rows of this publish to queue for the embedding worker
+    (`_stored_without_vector`), less those of a key whose newest revision here gets its
+    document from a claim of this publish (`_served`): a `memory.set` and a pin of it,
+    or a restored row and a `memory.set` over it. The queue reads the key's head, so
+    its stub would land at that document's version just before the document does."""
+    rows = [c.row for c in claims if _stored_without_vector(c)]
+    if not rows:
+        return rows
+    newest: dict[IdentityKey, dict[str, Any]] = {}
+    for c in claims:
+        key = identity_key(c.row)
+        if key not in newest or int(c.row["version"]) > int(newest[key]["version"]):
+            newest[key] = c.row
+    documented = {
+        identity_key(c.row)
+        for c in claims
+        if c.targets & pg_memory.SEARCH_DOC and _served(c, newest) is not None
+    }
+    return [row for row in rows if identity_key(row) not in documented]
+
+
+def _stored_without_vector(c: Claimed) -> bool:
+    """Whether this publish stores `c`'s memory row, live and embedded, with no search
+    document owed of its own: a restored row, which has no vector, or a copy of a
+    revision (a pin, a touch, a status), which that revision's document serves."""
+    return (
+        c.targets & pg_memory.SEARCHED == pg_memory.MEMORY_ROW
+        and c.row.get("tombstoned_at") is None
+        and pg_memory.embedded(c.row)
+    )
 
 
 async def _still_heads(claims: list[Claimed], deadline: float) -> list[Claimed]:

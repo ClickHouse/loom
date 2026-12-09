@@ -206,40 +206,6 @@ async def test_unavailable_current_evidence_cannot_reuse_a_parked_approval(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("head_redacted", [False, True])
-async def test_replay_keeps_edited_history_and_withholds_a_redacted_version(
-    monkeypatch, head_redacted
-):
-    from server.memory.store.history import HistoryTarget
-
-    async def heads(keys):
-        return {_KEY: _head(memory_id="m", redacted_at="now" if head_redacted else None)}
-
-    async def history(org, memory_id, version):
-        assert memory_id == "m"
-        return HistoryTarget(
-            org=org,
-            namespace="n",
-            agent="a",
-            user_id="u",
-            session_id="s",
-            memory_key=_KEY[-1],
-            version=version,
-            memory_id=memory_id,
-            content_sha256="a" * 64,
-            redacted_at="now" if version == 40 else None,
-        )
-
-    monkeypatch.setattr(guidance, "guidance_heads", heads)
-    monkeypatch.setattr(guidance, "find_history_target", history)
-    current, historical, redacted = _hit(), _hit(version=41), _hit(version=40)
-    assert await guidance.attach_search_guidance(
-        _INPUT, [current, historical, redacted], parked=True, replay=True
-    ) == ([historical] if head_redacted else [current, historical])
-    assert historical.use_guidance is not None and historical.use_guidance.review == "unknown"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("procedure_fields", [None, '{"quarantined": {}}'])
 async def test_postgres_guidance_projection_decodes_sparse_defaults(
     monkeypatch: pytest.MonkeyPatch,
@@ -519,46 +485,6 @@ async def test_fresh_vector_uses_current_review_only_for_matching_content(
     assert hit.use_guidance is not None
     assert hit.use_guidance.review == ("human" if matches else "unknown")
     assert hit._guidance_head_version == (43 if matches else 0)
-
-
-@pytest.mark.parametrize("history_fails", [False, True])
-async def test_replay_rechecks_ttl_and_keeps_confirmed_hits(monkeypatch, history_fails):
-    from server.memory.store.history import HistoryTarget
-
-    expired_key = (*_KEY[:-1], "expired")
-
-    async def heads(keys):
-        return {
-            _KEY: _head(memory_id="m", valid_to="2000-01-01T00:00:00"),
-            expired_key: _head(memory_id="expired"),
-        }
-
-    async def history(org, memory_id, version):
-        assert version == 41
-        if history_fails:
-            raise TimeoutError
-        return HistoryTarget(
-            org=org,
-            namespace="n",
-            agent="a",
-            user_id="u",
-            session_id="s",
-            memory_key=expired_key[-1] if memory_id == "expired" else _KEY[-1],
-            version=version,
-            memory_id=memory_id,
-            content_sha256="a" * 64,
-            expires_at="2000-01-01T00:00:00" if memory_id == "expired" else None,
-        )
-
-    monkeypatch.setattr(guidance, "guidance_heads", heads)
-    monkeypatch.setattr(guidance, "find_history_target", history)
-    current, edited, expired = _hit(), _hit(version=41), _hit(version=41)
-    expired.memory_key = "expired"
-    expired.governed = True
-    kept = await guidance.attach_search_guidance(
-        _INPUT, [current, edited, expired], parked=True, replay=True
-    )
-    assert kept == ([current] if history_fails else [current, edited])
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,9 @@ memory, every viewer reads who maintains what, a lost grant shows as a problem, 
 records a review of the content they read and an edit outdates it, an overdue item is
 served as before, both erasure scopes cover the table, eight assignments or eight
 reviews at once leave one steward and one newest review, and a list at the ceiling
-answers inside its budget."""
+answers inside its budget. `curator.status` serves the same counts with the reminder's
+inbox and the reminder the weekly pass posted, and stays inside its budget at the
+ceiling under eight callers."""
 
 from __future__ import annotations
 
@@ -16,9 +18,17 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.datetimes import naive_utc_now
+from server.memory.domain import reminders as reminder_rules
 from server.memory.domain.stewardship import MAX_ITEMS
+from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.domain.reminders import REMINDER_KIND
 from tests.integration._resources import unique_org
+from tests.integration.test_namespace_reminder import ERIN, Pass, _Api, _reminded
+from tests.integration.test_namespace_reminder import api as api  # an org's admin calls
+from tests.integration.test_namespace_reminder import own_passes as own_passes  # the pass
+from tests.integration.test_namespace_reminder import server_ch as server_ch  # its store
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 
 AGENT = "docs"
@@ -127,7 +137,7 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
     assert team.call("stewardship.list", viewer) == {
         "items": [],
         "truncated": False,
-        "counts": {"total": 0, "by_state": {}, "by_problem": {}},
+        "counts": {"total": 0, "by_state": {}, "by_problem": {}, "nobody_to_act": 0},
         "fallback_steward": "",
         "fallback_problem": None,
     }
@@ -186,7 +196,12 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
     )
 
     listed = team.call("stewardship.list", viewer)
-    assert listed["counts"] == {"total": 1, "by_state": {"never_reviewed": 1}, "by_problem": {}}
+    assert listed["counts"] == {
+        "total": 1,
+        "by_state": {"never_reviewed": 1},
+        "by_problem": {},
+        "nobody_to_act": 0,
+    }
     assert (listed["fallback_steward"], listed["fallback_problem"]) == ("ana@example.com", None)
     (row,) = listed["items"]
     assert datetime.fromisoformat(row.pop("assigned_at")) == assigned_at
@@ -390,16 +405,10 @@ def test_two_assignments_of_one_item_at_once_leave_one_steward(
     )
 
 
-@pytest.mark.slow
-def test_a_list_at_the_ceiling_stays_inside_its_budget(
-    control_plane_url: str, mint_test_token, ch_client
-) -> None:
-    """A namespace at MAX_ITEMS: the list derives every item and answers inside the
-    op's budget, and the next item is refused. The rows are seeded in two inserts; the
-    list, the refusal and the read back go through the server."""
-    team = _Team(control_plane_url, mint_test_token, "steward-ceiling")
+def _at_the_ceiling(team: _Team, ch_client: Any, keys: list[str]) -> None:
+    """A shared memory under each of `keys`, and the first MAX_ITEMS of them under one
+    steward who can act: the memories in calls of 100, the assignments in one insert."""
     team.grant("ana@example.com")
-    keys = [f"glossary/term-{n:03d}" for n in range(MAX_ITEMS + 1)]
     # Values of about 1 KiB, each its own text: the head read hashes every listed value.
     for start in range(0, len(keys), 100):
         team.call(
@@ -439,6 +448,18 @@ def test_a_list_at_the_ceiling_stays_inside_its_budget(
         ],
     )
 
+
+@pytest.mark.slow
+def test_a_list_at_the_ceiling_stays_inside_its_budget(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A namespace at MAX_ITEMS: the list derives every item and answers inside the
+    op's budget, and the next item is refused. The rows are seeded in two inserts; the
+    list, the refusal and the read back go through the server."""
+    team = _Team(control_plane_url, mint_test_token, "steward-ceiling")
+    keys = [f"glossary/term-{n:03d}" for n in range(MAX_ITEMS + 1)]
+    _at_the_ceiling(team, ch_client, keys)
+
     team.call("stewardship.list", limit=MAX_ITEMS)  # warm the grant and alias caches
     timings = []
     for _ in range(5):
@@ -450,6 +471,7 @@ def test_a_list_at_the_ceiling_stays_inside_its_budget(
         "total": MAX_ITEMS,
         "by_state": {"never_reviewed": MAX_ITEMS},
         "by_problem": {},
+        "nobody_to_act": 0,
     }
     budget = OP_BUDGETS_P99_MS["stewardship.list"]
     assert sorted(timings)[len(timings) // 2] < budget, (timings, budget)
@@ -464,6 +486,155 @@ def test_a_list_at_the_ceiling_stays_inside_its_budget(
     assert f"{team.ns} has {MAX_ITEMS} items under stewardship; end one first" in refused.text
     # An item already under stewardship still changes at the ceiling.
     assert team.assign(keys[0], review_every_days=120)["changed"] is True
+
+
+async def test_curator_status_serves_the_counts_and_the_last_reminder(
+    api: _Api, ch_client: Any, mint_test_token: Any, own_passes: Pass
+) -> None:
+    """Fails when the `stewardship` section of `curator.status` counts other items than
+    `stewardship.list`, names another inbox than the namespace's, shows another task
+    than the reminder the pass posted, is missing from a call that names no section, or
+    is served to a viewer or to a token of another organization."""
+    org, ns, key = api.org, "status-main", "glossary/sla"
+    inbox = await _reminded(api, ns)
+    value = f"The SLA for premium support is four hours, note {uuid.uuid4().hex}."
+    await api.post("memory.set", namespace=ns, agent="-", memory_key=key, value=value)
+    await api.post("grants.create", namespace=ns, subject=ERIN, role="writer")
+    await api.post(
+        "stewardship.assign",
+        namespace=ns,
+        target_kind="memory",
+        target_key=key,
+        agent="-",
+        steward=ERIN,
+        review_every_days=30,
+    )
+    read = await api.post("memory.get", namespace=ns, agent="-", memory_key=key)
+    now = naive_utc_now()
+    ch_client.insert(
+        "loom.stewardship_events",
+        [
+            [
+                org,
+                ns,
+                "memory",
+                key,
+                "-",
+                now - timedelta(days=40),
+                "review",
+                "confirmed",
+                read["content_sha256"],
+                f"human:{ERIN}",
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "target_kind",
+            "target_key",
+            "agent",
+            "at",
+            "event",
+            "result",
+            "sha256",
+            "actor",
+        ],
+    )
+    counts = (await api.post("stewardship.list", namespace=ns))["counts"]
+    assert (counts["by_state"], counts["nobody_to_act"]) == ({"overdue": 1}, 0)
+    computed = {
+        "by_state": counts["by_state"],
+        "nobody_to_act": counts["nobody_to_act"],
+        "reminder_inbox": inbox,
+        "inbox_ok": True,
+        "unavailable": "",
+    }
+    asked = await api.post("curator.status", namespace=ns, sections=["stewardship"])
+    assert asked["stewardship"] == {**computed, "last_reminder": None}
+    assert asked["proposals"] is None
+
+    assert (await own_passes(now))["posted"] == 1
+    listed = await api.post("task.list", namespace=ns, inbox=inbox, kinds=[REMINDER_KIND])
+    (task,) = listed["tasks"]
+    # A call that names no section computes this one with the others.
+    answer = await api.post("curator.status", namespace=ns)
+    assert answer["proposals"] is not None
+    last = answer["stewardship"].pop("last_reminder")
+    assert answer["stewardship"] == computed
+    assert (last["task_id"], last["week"], last["status"]) == (
+        task["task_id"],
+        reminder_rules.week_key(now),
+        "blocked",
+    )
+
+    def instant(text: str) -> datetime:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+    assert abs(instant(last["created_at"]) - instant(task["created_at"])) < timedelta(
+        milliseconds=1
+    )
+
+    # The op is a namespace admin's, as before: a viewer and another organization's
+    # admin are refused, and the refusal names neither the inbox nor the task.
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="reader")
+    far = mint_test_token(org=unique_org("status-far"), namespaces=["*"], roles=["admin"])
+    for token in (viewer, far):
+        refused = await api.send("curator.status", token, namespace=ns, sections=["stewardship"])
+        assert refused.status_code == 403, refused.text
+        assert inbox not in refused.text and task["task_id"] not in refused.text
+
+
+def _timed_status(team: _Team) -> float:
+    """The milliseconds one `curator.status` with no section named took. A call the
+    namespace's rate limit refuses waits the time the refusal names and is sent again;
+    only the answered call is timed. Every other answer is a 200 that holds the counts
+    and names no read it could not make: each server process computes two calls at
+    once, so a call waits its turn and, while no call fails, its statements are not
+    refused for a connection."""
+    for _ in range(20):
+        started = time.perf_counter()
+        response = team.refused("curator.status")
+        took = (time.perf_counter() - started) * 1000
+        if response.status_code != 429:
+            assert response.status_code == 200, response.text[:300]
+            answer = response.json()
+            section = answer["stewardship"]
+            assert section["by_state"] == {"never_reviewed": MAX_ITEMS}, section
+            assert not answer.get("degraded"), answer["degraded"]
+            return took
+        time.sleep(float(response.json()["detail"].get("retry_after_s") or 1))
+    raise AssertionError("curator.status was refused by the rate limit twenty times")
+
+
+@pytest.mark.slow
+def test_curator_status_with_500_items_stays_inside_its_budget(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A namespace at MAX_ITEMS, read with no section named. One caller at a time
+    answers inside the op's budget, as the list does at the ceiling. 200 calls, eight at
+    a time, stay inside the budget the deployment holds the op to, which is the op's
+    budget times the deployment's multiplier: eight callers share the server's
+    processes, each of which computes two calls at once, so their latency holds the
+    wait for a turn and follows the host's free cores, not the op alone.
+    Fails when the section makes a call at the ceiling cost more than the op may, or
+    when one of the eight is refused or answers without a section it could not read."""
+    team = _Team(control_plane_url, mint_test_token, "steward-status")
+    _at_the_ceiling(team, ch_client, [f"glossary/term-{n:03d}" for n in range(MAX_ITEMS)])
+    _timed_status(team)  # warm the grant and alias caches
+    alone = sorted(_timed_status(team) for _ in range(6))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        timings = sorted(pool.map(lambda _: _timed_status(team), range(200)))
+    median, p99 = alone[len(alone) // 2], timings[len(timings) * 99 // 100 - 1]
+    budget = OP_BUDGETS_P99_MS["curator.status"]
+    held = budget * settings.latency_budget_multiplier
+    print(
+        "\ncurator-status-load "
+        f"one caller p50={median:.0f}ms; eight callers "
+        f"p50={timings[len(timings) // 2]:.0f}ms p99={p99:.0f}ms max={timings[-1]:.0f}ms"
+    )
+    assert median < budget, (alone, budget)
+    assert p99 <= held, (p99, timings[-5:], held)
 
 
 def _review_rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:

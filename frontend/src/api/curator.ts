@@ -1,6 +1,6 @@
 // The `curator.status` client, imported from here rather than through the `api.ts` barrel:
-// only the Review queue's Curator and Proposals tabs and the namespace settings dialog call
-// it.
+// only the Review queue's Curator, Proposals and Learnings tabs and the namespace settings
+// dialog call it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -101,6 +101,74 @@ export interface CuratorOpinion {
   earlier_guide?: boolean;
 }
 
+/** The newest weekly reminder posted to the namespace's reminder inbox. */
+export interface CuratorLastReminder {
+  task_id: string;
+  /** The ISO week the reminder was posted for. */
+  week: string;
+  /** The task's status now: `blocked` while it waits, else what ended it. */
+  status: string;
+  created_at: string;
+}
+
+/** The namespace's items under stewardship in counts, and where its weekly reminder goes. */
+export interface CuratorStewardship {
+  /** Items per state; a state with no item is left out. */
+  by_state?: Record<string, number>;
+  nobody_to_act?: number;
+  /** The inbox the namespace named for its reminder, or "". */
+  reminder_inbox?: string;
+  /** Whether the named inbox is still one the namespace owns; false when none is named. */
+  inbox_ok?: boolean;
+  last_reminder?: CuratorLastReminder | null;
+  /** `too_large` when the counts were not computed and the reminder fields were;
+   *  `unreadable` when no field was filled; "" when the section was computed. */
+  unavailable?: string;
+}
+
+/** Whether the quotes a draft rests on stand in the document revision it cites, checked
+ *  under the caller's token when the report was read. */
+export interface CuratorDraftEvidence {
+  /** `found`, `not_in_cited_revision` or `unchecked`. */
+  verdict: string;
+  /** Why, for a verdict other than `found`, as the server's code; "" with `found`. */
+  reason?: string;
+  /** With `found`: the document's text around the quotes, as plain text. */
+  passage?: string;
+  /** With `found`: each quote's [start, end] in code points of `passage`, in order and apart. */
+  quote_spans?: number[][];
+}
+
+/** One drafted answer that waits for review, beside what a reviewer checks it against. */
+export interface CuratorDraft {
+  candidate_id: string;
+  memory_key: string;
+  /** The server's hash of the draft's text, the one `learnings.list` serves for it. */
+  content_sha256: string;
+  /** The question the draft answers; null once it is no longer kept. */
+  question?: string | null;
+  /** `current` or `expired`. */
+  question_state?: string;
+  source_uri?: string;
+  revision?: number;
+  /** Who wrote the cited revision, and when; "" and null unless its text was compared. */
+  source_actor?: string;
+  source_class?: string;
+  source_ingested_at?: string | null;
+  run_id?: string;
+  evidence: CuratorDraftEvidence;
+}
+
+/** The curator's drafted answers of the namespace that wait for review. */
+export interface CuratorDrafts {
+  open: number;
+  /** The most that may wait. */
+  cap: number;
+  items: CuratorDraft[];
+  /** Why the section lists nothing, or "". */
+  unavailable?: string;
+}
+
 /** Every section is optional: a server on an earlier build answers the ones it has. So is
  *  the state of the scheduled pass, which such a server does not send. */
 export interface CuratorStatus {
@@ -122,14 +190,17 @@ export interface CuratorStatus {
   unpin?: CuratorFindings | null;
   opinions?: { items: CuratorOpinion[]; unavailable?: string } | null;
   budget?: CuratorBudget | null;
+  stewardship?: CuratorStewardship | null;
+  drafts?: CuratorDrafts | null;
 }
 
 /** POST /v1/curator.status (admin): what in the namespace needs a person. Every section,
  *  or the ones `sections` names. `limit` is the most findings a section lists; the answer
- *  carries no total. `memoryIds` names the proposals whose opinions are asked for. */
+ *  carries no total. `memoryIds` names the proposals whose opinions are asked for, and
+ *  `candidateIds` the review candidates the `drafts` section lists. */
 export async function curatorStatus(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { limit: number; sections?: string[]; memoryIds?: string[] } & RequestOpts,
+  opts: { limit: number; sections?: string[]; memoryIds?: string[]; candidateIds?: string[] } & RequestOpts,
 ): Promise<CuratorStatus> {
   const body = {
     org: id.org,
@@ -137,6 +208,7 @@ export async function curatorStatus(
     limit: opts.limit,
     ...(opts.sections ? { sections: opts.sections } : {}),
     ...(opts.memoryIds ? { memory_ids: opts.memoryIds } : {}),
+    ...(opts.candidateIds ? { candidate_ids: opts.candidateIds } : {}),
   };
   return post<CuratorStatus>("/v1/curator.status", body, opts.signal);
 }

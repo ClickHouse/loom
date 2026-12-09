@@ -311,6 +311,22 @@ async def test_a_much_used_plain_tag_with_no_category_drafts_one(world: World) -
 
 
 @pytest.mark.asyncio
+async def test_a_category_draft_sends_the_absent_precondition(world: World) -> None:
+    """Fails when applying the draft could replace a category registered after the read:
+    the arguments carry no guard, or one the op's input refuses."""
+    out = await tune.handle_namespace_tune(_inp())
+    (p,) = _by_target(out, "namespace.category")
+    assert p.apply.args["if_match_sha256"] == "absent"
+    assert p.apply.guard == (
+        "The name must still be unregistered: a category of this name registered since "
+        "the draft was read refuses the write."
+    )
+    assert "if_match_sha256" in p.refs and _prose_names(p) == []
+    sent = OPERATIONS_BY_NAME[p.apply.op].input_model(**p.apply.args)
+    assert sent.if_match_sha256 == "absent" and p.apply.args_complete
+
+
+@pytest.mark.asyncio
 async def test_two_tags_that_differ_only_in_case_draft_one_category(world: World) -> None:
     world.tags = [("Billing", 12), ("billing", 9)]
     out = await tune.handle_namespace_tune(_inp())
@@ -417,6 +433,7 @@ async def test_stored_text_never_chooses_a_target_or_an_op(world: World) -> None
             "namespace",
             "name",
             "description",
+            "if_match_sha256",
             "content",
             "expected_revision",
             "note",

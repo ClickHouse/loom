@@ -23,6 +23,7 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import sha256_value
+from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
@@ -1179,6 +1180,22 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
         FROM rowed AS r
         INNER JOIN keyed_rows AS m ON r.memory_id = m.memory_id
     ),
+    -- The pairs a row with no edge link of its own holds by its key's link, with the row
+    -- and the value it holds them at.
+    held_by_key AS (
+        SELECT u.memory_id AS memory_id, u.content_sha256 AS content_sha256,
+               k.entity_a AS entity_a, k.entity_b AS entity_b
+        FROM keyed AS k
+        INNER JOIN unlinked AS u ON k.memory_key = u.memory_key
+        LEFT JOIN first_written AS f
+            ON f.memory_id = u.memory_id AND f.content_sha256 = u.content_sha256
+        WHERE f.at < (
+                SELECT min(applied_at) FROM loom._migrations
+                WHERE filename = {{edge_links:String}})
+           OR (k.seen_at >= f.at
+               AND (k.memory_key, k.entity_a, k.entity_b) NOT IN (
+                   SELECT memory_key, entity_a, entity_b FROM linked))
+    ),
     held AS (
         SELECT entity_a, entity_b FROM rowed
         WHERE (memory_id, content_sha256) IN (
@@ -1192,21 +1209,39 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
           AND (memory_id, toString(content_sha256))
               NOT IN {{dropped_versions:Array(Tuple(UUID, String))}}
         UNION ALL
-        SELECT k.entity_a AS entity_a, k.entity_b AS entity_b
-        FROM keyed AS k
-        INNER JOIN unlinked AS u ON k.memory_key = u.memory_key
-        LEFT JOIN first_written AS f
-            ON f.memory_id = u.memory_id AND f.content_sha256 = u.content_sha256
-        WHERE f.at < (
-                SELECT min(applied_at) FROM loom._migrations
-                WHERE filename = {{edge_links:String}})
-           OR (k.seen_at >= f.at
-               AND (k.memory_key, k.entity_a, k.entity_b) NOT IN (
-                   SELECT memory_key, entity_a, entity_b FROM linked))
+        SELECT entity_a, entity_b FROM held_by_key
     )"""
 
 
 _HELD_PAIRS_CTES = held_pairs_ctes()
+
+
+async def pairs_held_by_key(
+    ch: Any, *, org: str, namespace: str, pairs: list[tuple[str, str]], rows: list[str]
+) -> set[tuple[str, str, str]]:
+    """Of `pairs`, those a row of `rows` (ids) holds now by its key's link alone, having
+    no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b)."""
+    found = await query_all_sliced(
+        ch,
+        f"""
+        WITH {_HELD_PAIRS_CTES}
+        SELECT DISTINCT toString(memory_id) AS id, entity_a, entity_b
+        FROM held_by_key
+        WHERE memory_id IN {{rows:Array(UUID)}}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": sorted(set(pairs)),
+            "rows": rows,
+            "skip_versions": [],
+            "dropped_versions": [],
+            "edge_links": EDGE_ROW_LINKS_MIGRATION,
+        },
+        "pairs",
+    )
+    return {(str(r["id"]), str(r["entity_a"]), str(r["entity_b"])) for r in found}
 
 
 def as_bulk_write(

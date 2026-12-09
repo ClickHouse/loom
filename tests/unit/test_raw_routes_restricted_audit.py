@@ -95,7 +95,7 @@ class _Directory:
     _client = object()
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-        return [{"namespace": NS}]
+        return [{"namespace": NS, "restricted": True, "closed": False}]
 
 
 @pytest.fixture

@@ -10,7 +10,7 @@ import json
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from server.core.cursors import (
     decode_bound_cursor,
@@ -18,8 +18,8 @@ from server.core.cursors import (
     encode_bound_cursor,
     encode_cursor,
 )
-from server.core.datetimes import to_naive_utc_second
 from server.core.diagnostics import private_work
+from server.core.errors import CursorOrderChangedError, ValidationError
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import (
@@ -32,17 +32,17 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import pg_serving, source_publication
+from server.knowledge.app import copy_freshness, pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.app.source_listing import Position
-from server.knowledge.domain import source_fields
+from server.knowledge.domain import list_order, source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import json_object
 from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
@@ -120,7 +120,9 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     input = input.model_copy(deep=True)
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
-    cursor = _list_position(input.cursor, input.org, namespaces) if input.cursor else None
+    cursor = (
+        _list_position(input.cursor, input.org, namespaces, input.order) if input.cursor else None
+    )
     return ListRequest(input, tuple(namespaces), cursor)
 
 
@@ -142,11 +144,12 @@ class _ListRenderer:
             raw_rows.extend(
                 row for row in mirrored if (row["namespace"], row["source_uri"]) not in families
             )
+            # Two pages already in the list's order, merged by the position each was
+            # read in.
+            order = self.request.input.order
             raw_rows.sort(
-                key=lambda row: (
-                    to_naive_utc_second(row["ingested_at"]),
-                    row["namespace"],
-                    row["source_uri"],
+                key=lambda row: list_order.position(
+                    order, row, row["namespace"], row["source_uri"]
                 ),
                 reverse=True,
             )
@@ -219,6 +222,9 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
     input = request.input
     if input.org != plan.org:
         raise ValueError("document read scope changed")
+    # Whatever the mirror plan does: the copies of an assigned source nobody verified
+    # within the bound are left out of the namespaces' own documents.
+    withheld = await copy_freshness.withheld(input.org, request.namespaces)
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
             ordinary = await documents_repo.list_with_chunk_counts(
@@ -228,8 +234,10 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 tag_filter=list_tag_filter(input.tags, every=input.tags_every),
                 dated=date_range(input.since, input.until),
                 uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+                order=input.order,
                 cursor=request.cursor,
                 limit=input.limit + 1,
+                exclude=withheld.sql,
             )
         proofs = None
         mirrored = []
@@ -289,7 +297,9 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
         for r, (link, date) in zip(page, served, strict=True)
     ]
     next_cursor = (
-        _list_cursor(page[-1], input.org, list(request.namespaces)) if rows and has_more else None
+        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
+        if rows and has_more
+        else None
     )
     # The caller's field whitelist, resolved once.
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
@@ -299,29 +309,58 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
     return KnowledgeListOutput(rows=rows, next_cursor=next_cursor)
 
 
-def _list_cursor(last: DocumentListRow, org: str, namespaces: list[str]) -> str:
-    """Position after `last`: the plain `<ts>|<uri>` cursor for one namespace, else a bound one."""
-    if len(namespaces) == 1:
-        return encode_cursor(last["ingested_at"], last["source_uri"])
+def _list_cursor(
+    last: DocumentListRow, org: str, namespaces: list[str], order: str = "ingested"
+) -> str:
+    """Position after `last` in a list in `order`. By write time: the plain `<ts>|<uri>`
+    cursor for one namespace, else a bound one; a build without `order` issues and reads
+    both. By date: a bound one for any number of namespaces, whose scope names the
+    order."""
+    at: datetime = cast("dict[str, Any]", last)[list_order.keys(order)[0]]
+    if order == "ingested" and len(namespaces) == 1:
+        return encode_cursor(at, last["source_uri"])
     return encode_bound_cursor(
-        _cursor_scope(org, namespaces),
-        last["ingested_at"],
+        _cursor_scope(org, namespaces, order),
+        at,
         json.dumps([last["namespace"], last["source_uri"]]),
     )
 
 
-def _list_position(cursor: str, org: str, namespaces: list[str]) -> tuple[datetime, str, str]:
-    """`_list_cursor` read back, for the same namespaces."""
-    if len(namespaces) == 1:
+def _list_position(
+    cursor: str, org: str, namespaces: list[str], order: str = "ingested"
+) -> Position:
+    """`_list_cursor` read back, for the same namespaces and `order`. A cursor made under
+    the other order names a place in another list: it is refused as that, never read as
+    a place in this one. A cursor that names no order is one by write time."""
+    try:
+        return _read_cursor(cursor, org, namespaces, order)
+    except ValidationError:
+        other = "recent" if order == "ingested" else "ingested"
+        try:
+            _read_cursor(cursor, org, namespaces, other)
+        except ValidationError:
+            pass
+        else:
+            raise CursorOrderChangedError(
+                "Start again without a cursor to change the order."
+            ) from None
+        raise
+
+
+def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Position:
+    if order == "ingested" and len(namespaces) == 1:
         at, uri = decode_cursor(cursor)
         return at, namespaces[0], uri
-    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces))
+    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces, order))
     namespace, uri = json.loads(extra)
     return at, namespace, uri
 
 
-def _cursor_scope(org: str, namespaces: list[str]) -> list[str]:
-    return ["knowledge.list", org, *sorted(namespaces)]
+def _cursor_scope(org: str, namespaces: list[str], order: str) -> list[str]:
+    """What a bound cursor holds for: the op, in its order when that is not the default,
+    the org and the namespaces listed."""
+    op = "knowledge.list" if order == "ingested" else f"knowledge.list:{order}"
+    return [op, org, *sorted(namespaces)]
 
 
 async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOutlineOutput:

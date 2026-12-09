@@ -314,7 +314,7 @@ const GraphNode = memo(function GraphNode({
       {/* the hit target: never smaller than 12 px, whatever the node's size */}
       <circle r={Math.max(12, n.r + 4)} fill="transparent" />
       {pinned && (
-        <circle r={n.r + 4} fill="none" stroke="var(--color-accent)" strokeWidth={1.5} strokeDasharray="3 2" />
+        <circle r={n.r + 4} fill="none" stroke="var(--color-text-muted)" strokeWidth={1.5} strokeDasharray="3 2" />
       )}
       <circle
         className="graph-dot"
@@ -785,7 +785,7 @@ export function Canvas({
               <circle
                 r={placed.seed.r + 4}
                 fill="none"
-                stroke="var(--color-accent)"
+                stroke="var(--color-text-muted)"
                 strokeWidth={1.5}
                 strokeDasharray="3 2"
               />

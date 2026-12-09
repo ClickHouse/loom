@@ -22,7 +22,7 @@ from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import ingest_run
+from server.knowledge.app import chunk_writes, ingest_run
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -121,7 +121,7 @@ async def _write_back(
     restored_version = documents_repo.version_past(doc.version)
     try:
         if versions:
-            await restore_repo.unretire(org, ns, uri, versions, at)
+            await chunk_writes.unretire(org, ns, uri, versions, at)
         # Over the version read under the claim: a text write takes no claim, and one
         # committed since refuses this restore (under the Postgres authority).
         await documents_repo.insert_one(
@@ -136,6 +136,7 @@ async def _write_back(
     except BaseException as e:  # the claim's timeout cancels too: the undo must run
         await _undo_after_failure(doc, ingestions, restored_version, at, signed=signed)
         if isinstance(e, DocumentErased):  # an erasure removed it since: as any erasure
+            await chunk_writes.reset_after_erasure(org, ns)  # the index rows it filled
             return _answer(doc, restored=False, reason="not_restorable")
         if isinstance(e, PublicationPending):  # committed, then taken back: not committed
             raise BackendUnavailableError(
@@ -145,6 +146,8 @@ async def _write_back(
         raise
     if covering or caller_gone.is_set():
         await _undo(doc, ingestions, restored_version, at, purge=_purging(covering))
+        if covering:  # the erasure may have passed the index rows this restore filled
+            await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
     return _answer(doc, restored=True, chunks_restored=live, original=original)
 

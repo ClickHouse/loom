@@ -18,7 +18,10 @@ STEP_MODULES = (
     "server.erasure.store.steps_memory",
     "server.erasure.store.steps_graph",
     "server.erasure.store.steps_ledgers",
+    "server.erasure.store.steps_chunk_vectors",
 )
+# A partition drop is one statement, under a purge or not, inside a saga or not.
+ONE_FORM_MODULES = ("server.erasure.store.steps_chunk_vectors",)
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
 
@@ -28,6 +31,12 @@ _ID = "00000000-0000-0000-0000-0000000000a1"
 # poll finds its mutation done; a saga's pending-mutation lookup finds none.
 _ROWS = rows_by_substring(
     {
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so
+        # the drive carries on to the reads after the census.
+        "FROM loom.authority_copy": [{"m": []}],
+        # The index table's step finds one partition, so its drop renders. Before
+        # "count()", which its read also holds.
+        "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
         "is_done = 0": [],
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
@@ -44,6 +53,9 @@ _ROWS = rows_by_substring(
             {"namespace": "n", "memory_key": "k"}
         ],
         "AS sha FROM loom.document_blobs": [{"namespace": "n", "sha": "a" * 64}],
+        "SELECT DISTINCT namespace, correction_id FROM loom.corrections": [
+            {"namespace": "n", "correction_id": "cor-" + "a" * 20 + "-01"}
+        ],
         "SELECT DISTINCT candidate_id FROM loom.learnings_queue": [{"candidate_id": _ID}],
         "SELECT * FROM loom.learnings_queue FINAL": [
             {"candidate_id": _ID, "status": "pending", "proposed_value": "r", "version": 1}
@@ -70,7 +82,7 @@ def _steps(module: str, suffix: str) -> list[Any]:
         for name, f in inspect.getmembers(mod, inspect.isfunction)
         if f.__module__ == mod.__name__
         and name.endswith(suffix)
-        and name.split("_")[0] in ("tombstone", "delete", "supersede", "scrub", "retire")
+        and name.split("_")[0] in ("tombstone", "delete", "supersede", "scrub", "retire", "drop")
     ]
 
 
@@ -97,6 +109,10 @@ async def _by_namespace(module: str, ch: RecordingCH, c: dict[str, Any]) -> None
 
 async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     await _run_steps(ch, c, module, "_by_user", "alice")
+    # The index table's user scope is a read: the saga drops the namespaces it names.
+    names = getattr(importlib.import_module(module), "namespaces_of_user", None)
+    if names is not None:
+        await names(ORG, "alice", ch=ch)
 
 
 async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -194,6 +210,7 @@ def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
         leaf = module.rsplit(".", 1)[1]
+        forms = (False,) if module in ONE_FORM_MODULES else (False, True)
         steps += [
             Case(
                 f"erasure.{leaf}_by_namespace",
@@ -201,8 +218,8 @@ def cases() -> list[Case]:
                 functools.partial(_by_namespace, module),
                 {
                     "namespaces": ("one", "list"),
-                    "purge": (False, True),
-                    "saga": (False, True),
+                    "purge": forms,
+                    "saga": forms,
                 },
                 rows=_ROWS,
             ),
@@ -211,8 +228,8 @@ def cases() -> list[Case]:
                 module,
                 functools.partial(_by_user, module),
                 {
-                    "purge": (False, True),
-                    "saga": (False, True),
+                    "purge": forms,
+                    "saga": forms,
                 },
                 rows=_ROWS,
             ),

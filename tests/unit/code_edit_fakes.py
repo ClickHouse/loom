@@ -115,7 +115,8 @@ class EditRepo:
 def run_edit_context(
     repo: EditRepo, after: Callable[[], None] | None = None, **fields: Any
 ) -> CodeSymbolOutput:
-    """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers."""
+    """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers or
+    fails, before the loop's shutdown cancels what the call left running."""
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
 
@@ -131,12 +132,15 @@ def run_edit_context(
             patch.object(outline, "symbol_body", new=body),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
         ):
-            out = await h.handle_code_edit_context(
-                CodeEditContextInput(include_lessons=False, include_related_source=False, **fields)
-            )
-        if after is not None:
-            await asyncio.sleep(0)
-            after()
-        return out
+            try:
+                return await h.handle_code_edit_context(
+                    CodeEditContextInput(
+                        include_lessons=False, include_related_source=False, **fields
+                    )
+                )
+            finally:
+                if after is not None:
+                    await asyncio.sleep(0)
+                    after()
 
     return asyncio.run(go())

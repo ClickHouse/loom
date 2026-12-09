@@ -35,6 +35,18 @@ or their descendants cannot start an answer. A viewer token is delegated from th
 asker's own subject, for this namespace and answer lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call.
 
+With auth off, a request without a token asks as the server's single user, in the
+org it names (the chat route's is the sign-up org). The user has no token to delegate
+from, so the answer's token is minted for it with the same role, namespace and
+lifetime, and a tool call still cannot write. Admission gates that token, not the
+user: the user reaches every namespace without a token, but the answer's tool calls
+present one, which a restricted namespace or a collection admits only where the user
+holds a grant. An ask is admitted where its answer can read, and refused before any
+model spend elsewhere. A request that presents a token keeps the delegated path. In
+open mode MCP serves a request whose bearer fails verification as one with no token,
+but it refuses an answer token or one delegated from one: served with no token, a tool
+call would reach what the single user reaches.
+
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
@@ -63,6 +75,16 @@ source identifiers for verification. A verified citation proves that evidence wa
 returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts.
+
+History is never evidence. Text that only the caller's history holds is never a verified
+citation and never counted as support: the checks read this answer's own receipts, and
+its reads run under the answer's token against what the namespace holds now. This holds
+when the text was erased since it was first answered. An answer that repeats a citation
+from an earlier turn without reading its source is refused completion. Loom does not
+compare an answer's text with erased content, so a model can repeat words its caller
+sent it, and such an answer carries no verified citation for them
+(`tests/unit/test_native_assistant.py::test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support`,
+`tests/integration/test_assistant_history.py::test_an_erased_fact_sent_back_as_history_is_in_no_answer_or_step`).
 
 Prior-value questions read `memory.history` after locating the key. A historical
 memory citation binds the requested key to the exact version and value returned in
@@ -100,21 +122,29 @@ bounded initial context before the first model request. Questions about what wai
 for a decision read `namespace.worklist`, and that rule is checked before the count
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, proposals and stale verifications alone. Named code questions use a
-symbol lookup;
+counts conflicts, disputed definitions, stale verifications, reviews, proposals and
+skill drafts alone. Named code questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
 deduplication. The model need not select its initial context.
 
-Every assistant call of `namespace.worklist` lists five rows of each kind with the
-kind's total, so a full answer stays under the default bound on one tool result
-(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) and still says how many wait. The
-worklist tool is offered on every question, so one the rule misses can still read it.
-The op has no citation form: a row carries a key and a version and no value, so the
-instructions have the model name it by key and version in plain words, and a memory
-citation written from a row refuses completion. What an answer says from the op counts
-as uncited support, and an answer with no listed row is a miss. The worklist holds
+An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
+every kind's total, so the widest answer stays under the default bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) however many kinds the worklist holds,
+and still says how many wait. The tool's one input is `kinds`, an array of at most one
+name. A call that names no kind is sent with an empty list and answers the totals alone,
+which is what the host's first call of a "what waits" question reads; the model lists a
+kind with a second call that names it. A call that names two kinds is refused before the
+handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer, and
+in the built-in chat as an input outside the tool's schema. The worklist tool is offered
+on every question, so one the rule misses can still read it. The op has no citation form:
+a row carries a key and a version and no value, so the instructions have the model name
+it by key and version in plain words, and a memory citation written from a row refuses
+completion. What an answer says from the op counts as uncited support. A call found
+something when a kind it read has a total above 0, so an answer of totals alone is a find
+where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
+that was not read is no find. The worklist holds
 decisions that wait, not the curator's findings, so for an admin the instructions end the
 answer with one fixed sentence: "Facts reported as harmful or out of date are on the
 Review queue's Curator tab." The answer reads nothing for it.
@@ -295,8 +325,10 @@ stored key. Elsewhere an admin uses one of two commands:
   only when there is none and no analyst user exists; over a lost row with the user
   still there, it refuses: until the rotation of [analysis key rotation](#analysis-key-rotation-limits), the recovery is
   to drop the analyst user and run it again.
-- `loom ch-setup --apply-analyst-sql`, run with explicitly configured existing
-  access-management credentials, applies only the analyst entities under the same
+- `loom ch-setup --apply-analyst-sql`, run in a server's environment (it writes that
+  environment's `insights.query` caps and opens and seals the secrets with its
+  `LOOM_JWT_SECRET`) with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with
+  access management, applies only the analyst entities under the same
   lease and lost-key rules. It reads the native policy definitions for Loom's
   database before writing the policies and grants. The setup creates the analyst
   login on first use and keeps its existing password on later writes.
@@ -390,11 +422,11 @@ keeps:
     or cannot list every server's): the two causes look the same, so it names both.
 
 - **The caps apart.** The caps are deployment settings, kept in a second profile of
-  their own: a write holding the lease (a boot, `loom ch-setup`) writes them when the
-  stored ones differ from its settings, the printed SQL always writes them, and nothing
-  else does, so they never touch the version. They are read at boot, not live; with
-  [analysis key rotation](#analysis-key-rotation-limits), `loom doctor` reports a caps profile that differs from the
-  server's settings.
+  their own: every full write of the entities writes them (a boot's, a probe's repair,
+  `loom ch-setup`, `loom ch-setup --apply-analyst-sql`), and a boot whose user has
+  access management also writes them alone when the stored ones differ from its
+  settings and the stored version is not newer than its own; nothing else does. Their
+  own profile and digest keep them out of the version. They are read at boot, not live.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and
@@ -430,7 +462,11 @@ access management:
 
 A signed read of `loom.analysis_canary`, whose one row sits in a reserved scope (the
 empty org and namespace, which `insights.query` refuses as a request's scope) under a
-policy with the same key, must return that row: the policies accept the key.
+policy with the same key, must return that row: the policies accept the key. A refused
+login is named as one: the analyst user does not exist, or its password is not the one
+the replica holds. A write never changes an existing user's password, so dropping the
+user lets the next write create it. Any other error is named by its code, or its kind
+when it has none, never as a key the policies refuse.
 
 After that check, a stored entity version newer than this build's skips the remaining
 catalog and grant checks: the newer build checks its own entities. A current, older or
@@ -460,20 +496,29 @@ serves on a check that has not passed; past three probe intervals with no answer
 `/v1/health` answers without a token, so the problem it shows is Loom's own text: a
 ClickHouse error shows as its code and error name, with what it means for a cause Loom
 knows (a password the server's rules refuse, a missing privilege); the password gets its
-own fix, every other cause the default, and an error without a code shows its kind. The
-driver's text and the names of policies and databases go to the server log, and the 503
-a caller gets names no cause. Unless the stored version is newer than its own, a replica
+own fix, every other cause the default (except a finding a write repairs on a server that
+cannot write, below), and an error without a code shows its kind. The driver's text and
+the names of policies and databases go to the server log, and the 503 a caller gets
+names no cause. Unless the stored version is newer than its own, a replica
 that writes the entities itself writes them again under the lease after a check failed
 with a definite answer that a write repairs: a table without its policy, a canary under
 another key (with [analysis key rotation](#analysis-key-rotation-limits), checked again once three settle times have
 passed since the row's stored time, as `loom doctor` does, since a server still applying
-a rotation looks the same), a grant outside the allowlist. Elsewhere `loom doctor` names
-`loom ch-setup` as the fix. A policy Loom did not write, which a write cannot remove, is
-left to an admin: `loom doctor` reports it, and the server log names it where Loom's
-user can list policies, or the table that admits rows in the reserved scope where it
-cannot. The canary shows only that its own policy has the key; a single table's policy
-under another key, which only a hand edit leaves, shows as empty answers from that
-table.
+a rotation looks the same), a grant outside the allowlist. A policy Loom did not write,
+which a write cannot remove, is left to an admin: `loom doctor` reports it, and the
+server log names it where Loom's user can list policies, or the table that admits rows
+in the reserved scope where it cannot. The canary shows only that its own policy has the
+key; a single table's policy under another key, which only a hand edit leaves, shows as
+empty answers from that table.
+
+On a server whose `LOOM_CH_USER` cannot manage access entities, a finding a write
+repairs adds that the server never writes the analyst user, and its fix names an admin's
+two ways: give `LOOM_CH_USER` access management, so the next probe writes the analyst
+user and later builds keep it current, or run `loom ch-setup --apply-analyst-sql` in a
+server's environment, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with
+access management, now and again after each upgrade and each change to the
+`insights.query` caps. The probe flags neither an older stored version nor changed caps,
+so an upgrade or a caps change can need it with no finding.
 
 Between a policy dropped by hand and the next probe, ClickHouse by default lets the
 analyst read every row of that table. The ClickHouse that Loom configures itself (the
@@ -623,7 +668,8 @@ ceiling. A zero cost ceiling refuses calls.
 
 ## Who can use it
 
-Authentication and viewer access to the namespace are required. A model-call switch
+Viewer access to the namespace is required. With auth off, the single user asks, and
+its answer's token needs a grant in a restricted namespace or a collection. A model-call switch
 or an unreadable budget refuses further work. The analysis user remains a separate
 read-only database boundary; a model never receives database credentials.
 

@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getReport, listReports, submitReport } from "./reports";
+
+// The server serves a field it does not know and names it in `ignored_args`, so a misspelt
+// filter would read as an answer: each body is compared whole.
+
+const SCOPE = { org: "acme", namespace: "team" };
+
+/** The op and body of each call made while `calls` runs, in order, without the `consumer`
+ *  every dashboard call names. */
+async function sent(calls: () => Promise<unknown>): Promise<Array<[string, Record<string, unknown>]>> {
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+  vi.stubGlobal("fetch", fetchMock);
+  await calls();
+  return fetchMock.mock.calls.map(([url, init]) => {
+    const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+    return [url.split("/v1/")[1], body];
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the report clients", () => {
+  // Fails when `assigned_to_me` is sent as false, when an item filter is sent empty, or when
+  // the list names a person or a target kind: the server folds the token onto the person.
+  it("lists with the filters asked for and names no person", async () => {
+    expect(
+      await sent(async () => {
+        await listReports(SCOPE, { states: ["open", "taken"], kinds: [], limit: 200 });
+        await listReports(SCOPE, {
+          states: [],
+          kinds: ["missing"],
+          targetKey: "refund-window",
+          assignedToMe: true,
+          limit: 200,
+        });
+        await listReports(SCOPE, { states: [], kinds: [], targetKey: "", assignedToMe: false, limit: 50 });
+      }),
+    ).toEqual([
+      ["knowledge.reports.list", { ...SCOPE, states: ["open", "taken"], kinds: [], limit: 200 }],
+      [
+        "knowledge.reports.list",
+        {
+          ...SCOPE,
+          states: [],
+          kinds: ["missing"],
+          limit: 200,
+          target_key: "refund-window",
+          assigned_to_me: true,
+        },
+      ],
+      ["knowledge.reports.list", { ...SCOPE, states: [], kinds: [], limit: 50 }],
+    ]);
+  });
+
+  // Fails when the read is sent under another name than the report's id.
+  it("reads one report by its id", async () => {
+    expect(await sent(() => getReport(SCOPE, "rep-1"))).toEqual([
+      ["knowledge.reports.get", { ...SCOPE, report_id: "rep-1" }],
+    ]);
+  });
+
+  // Fails when a field of the report is dropped or renamed on its way to the server.
+  it("files a report with the fields it is given", async () => {
+    expect(
+      await sent(() =>
+        submitReport(SCOPE, {
+          kind: "outdated",
+          target_kind: "memory",
+          target_key: "refund-window",
+          agent: "support",
+          target_version: "1765000000000000123",
+          problem: "The window is 14 days.",
+        }),
+      ),
+    ).toEqual([
+      [
+        "knowledge.reports.submit",
+        {
+          ...SCOPE,
+          kind: "outdated",
+          target_kind: "memory",
+          target_key: "refund-window",
+          agent: "support",
+          target_version: "1765000000000000123",
+          problem: "The window is 14 days.",
+        },
+      ],
+    ]);
+  });
+});

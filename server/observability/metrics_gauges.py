@@ -416,13 +416,13 @@ def _register_process_gauges(meter: Any) -> None:
         unit="By",
     )
 
-    # The ClickHouse slot gate of this process — one
-    # semaphore the size of the connection pool. `waiters` above zero for
-    # more than a moment is the process running out of connections;
-    # `overloaded_total` counts the requests refused with 503 OVERLOADED
-    # after waiting `ch_pool_wait_ms`; `timeouts_total` the statements
-    # cut at their class deadline. Cumulative counters read as gauges so a
-    # panel can `delta()` them; no store is touched.
+    # The ClickHouse slot gate of this process — one semaphore the size of the connection
+    # pool. `waiters` above zero for more than a moment is the process running out of
+    # connections; `overloaded_total` counts the statements refused with 503 OVERLOADED
+    # before they were sent (no pool slot, or no share slot within the class deadline);
+    # `timeouts_total` the statements cut at their class deadline; `share_in_use` and
+    # `share_waiters` the pool's share (`bulk_share()`). Cumulative counters read as gauges
+    # so a panel can `delta()` them; no store is touched.
     def _pool_cb(key: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:
             from opentelemetry.metrics import Observation
@@ -441,6 +441,8 @@ def _register_process_gauges(meter: Any) -> None:
     for key, desc in (
         ("in_use", "Pooled ClickHouse connections in use by this process"),
         ("waiters", "Statements waiting for a ClickHouse pool slot in this process"),
+        ("share_in_use", "Slots of the pool's share in use by this process"),
+        ("share_waiters", "Statements waiting for a slot of the pool's share in this process"),
         ("overloaded_total", "Statements refused with 503 OVERLOADED (cumulative)"),
         ("timeouts_total", "Statements cut at their class deadline (cumulative)"),
     ):
@@ -589,6 +591,14 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         description="Live high-sensitivity memory rows that still have a live "
         "embedding row — a high value one similarity query away. "
         "Should be 0.",
+        unit="1",
+    )
+    # Read from the relink worker's last pass, which links what it finds.
+    meter.create_observable_gauge(
+        name="loom.integrity.graph_facts_unlinked",
+        callbacks=[_reading("graph_facts_unlinked")],
+        description="Graph facts the last relink pass found with no row link at their "
+        "memory's current value, and linked. Should be 0 from the pass after.",
         unit="1",
     )
 

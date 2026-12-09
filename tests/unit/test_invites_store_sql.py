@@ -117,6 +117,46 @@ async def test_a_login_email_is_held_by_an_active_password_account_of_the_org(
 
 
 @pytest.mark.asyncio
+async def test_an_account_email_is_read_for_each_owner_that_has_one(tmp_path: Path) -> None:
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("sso_links"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+        " active, created_at, updated_at) VALUES"
+        " ('acme', 'ann', 'Ann', 'ann@corp.example', 'h', 1, now(), now()),"
+        " ('acme', 'ann-notes', 'Ann', '', '', 1, now(), now()),"
+        " ('acme', 'bea', 'bea', 'bea@idp.example', '', 1, now(), now()),"
+        " ('acme', 'bea-2', 'bea-2', 'bea@idp.example', '', 1, now(), now()),"
+        " ('acme', 'old', 'old', 'old@corp.example', 'h', 0, now(), now()),"
+        " ('acme', 'scout', 'scout', '', 'claim', 1, now(), now()),"
+        " ('acme', 'u-dee', 'u-dee', 'dee@idp.example', '', 1, now(), now()),"
+        " ('acme', 'eve', 'eve', 'eve@corp.example', 'h', 1, now(), now()),"
+        " ('acme', 'fay', 'fay', 'fay@corp.example', 'h', 1, now(), now()),"
+        " ('beta', 'cid', 'cid', 'cid@corp.example', 'h', 1, now(), now())",
+        "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at, version)"
+        " VALUES ('fay@corp.example', 'acme', 'fay', 1, 'op', now(), 1)",
+    )
+    emails = namespaces_repo.login_emails
+    # One per account, in any case of the handle; a password account's or an SSO account's;
+    # and one for two accounts that share an address.
+    assert await emails("acme", ["ann", "BEA", "bea-2", "old", "scout", "cid"], ch=ch) == [  # type: ignore[arg-type]
+        "ann@corp.example",
+        "bea@idp.example",
+    ]
+    assert await emails("beta", ["ann"], ch=ch) == []  # type: ignore[arg-type]
+    # A grant written under an address before its person signed in names the account whose
+    # email is verified (an SSO account's, a linked password account's), and one account
+    # named twice is told once; a password account's own unverified address names nobody.
+    # One email per address, in address order.
+    named = ["Dee@idp.example", "fay@corp.example", "fay", "eve@corp.example"]
+    assert await emails("acme", named, ch=ch) == [  # type: ignore[arg-type]
+        "dee@idp.example",
+        "fay@corp.example",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_an_active_namespace_answers_its_kind_and_any_other_none(tmp_path: Path) -> None:
     ch = KeptCH(
         tmp_path,

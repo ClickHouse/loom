@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 from collections import Counter
 from collections.abc import Callable
@@ -17,7 +18,12 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.hashing import hash_text
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
@@ -31,7 +37,7 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
-from server.memory.app import after_write, blacklist_guard, pg_admission, webhooks
+from server.memory.app import after_write, blacklist_guard, pg_admission, suite_holds, webhooks
 from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
@@ -160,6 +166,38 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     state.existing_created = {k: r.created_at for k, r in rows.items() if r.created_at}
     state.existing_carried = {
         k: {c: getattr(r, c, None) for c in _BULK_CARRIED_COLS} for k, r in rows.items()
+    }
+
+
+async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """Phase 1b: the entries a required regression suite holds, read once before any
+    row, embedding or fence exists, into `state.checks_held` by key and content hash.
+    Each entry is judged as the row it would write (`_bulk_build_rows`: the call's
+    identity, active, the value's JSON) against the live rows the lookup read, so its
+    hash is the one the commit computes. A read that fails ends the call with 503.
+    memory.append_batch is all or nothing and makes no such read: its commit refuses
+    the whole call."""
+    if state.strict_append:
+        return
+    scope = {
+        "org": input.org,
+        "namespace": input.namespace,
+        "agent": input.agent,
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "status": "active",
+    }
+    rows = []
+    for entry in input.entries:
+        value = json.dumps(entry.value)
+        value_json = value if isinstance(entry.value, dict) else "{}"
+        rows.append(
+            {**scope, "memory_key": entry.memory_key, "value": value, "value_json": value_json}
+        )
+    # Every entry carries its value, so the hash of a `high` entry is served.
+    state.checks_held = {
+        (h.memory_key, h.content_sha256): suite_holds.held_entry(h, value_carried=True)
+        for h in await suite_holds.held_now(rows, state.existing_rows, ch=ch)
     }
 
 
@@ -340,6 +378,13 @@ def _bulk_log_skips(state: _BulkWriteState) -> None:
             "y" if len(state.skipped_locked) == 1 else "ies",
             state.skipped_locked,
         )
+    if state.skipped_checks_required:
+        log.warning(
+            "bulk_set: skipped %d entr%s a required regression suite holds, key(s): %s",
+            len(state.skipped_checks_required),
+            "y" if len(state.skipped_checks_required) == 1 else "ies",
+            [held.memory_key for held in state.skipped_checks_required],
+        )
 
 
 async def _bulk_verdicts(
@@ -356,8 +401,11 @@ async def _bulk_verdicts(
     # on the rows.
     # A definition's verdict reads no peer, so a batch of definitions waits for no search.
     if pg.enabled() and any(not is_definition(state.memory_rows[i]) for i, *_ in state.pending):
+        # Read now, not at capture: commits during the ClickHouse lookups since then
+        # widen the gap.
+        current = await pg_memory.generation(input.org, input.namespace)
         state.generations = await pg_admission.catch_up(
-            input.org, input.namespace, state.generations
+            input.org, input.namespace, state.generations, current
         )
     verdicts = await _bulk_conflict_verdicts(
         input,
@@ -1427,8 +1475,9 @@ async def _bulk_set_once(
     )
     if pg.enabled():
         # The verdicts below must see every commit through these generations (`catch_up`, below).
-        state.generations = await pg_memory.capture(input.org, input.namespace)
+        state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     await _bulk_existing_lookup(ch, input, state)
+    await _bulk_suite_holds(ch, input, state)
 
     identity_dupes = {} if strict_append else await _bulk_identity_dupes(ch, input)
 
@@ -1461,7 +1510,12 @@ async def _bulk_set_once(
         await _bulk_mark_same_key(ch, input, state)
         _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state)
 
-    await _bulk_insert(ch, state)
+    try:
+        await _bulk_insert(ch, state)
+    except ChecksRequiredError as e:
+        # The call carried every entry's value, so the hash of a `high` entry is its own.
+        e.mark_value_carried()
+        raise
     _bulk_clock.mark("insert")
     try:
         await _bulk_follow_ups(
@@ -1503,6 +1557,7 @@ def _bulk_output(
         unchecked=plan.unchecked,
         identity_duplicates=state.identity_duplicates,
         skipped_blacklisted=state.skipped_blacklisted,
+        skipped_checks_required=state.skipped_checks_required,
         stage_ms=dict(work.get("stage_ms", {})),
     )
 

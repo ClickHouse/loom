@@ -1,4 +1,5 @@
-"""grants.{invite,list_invites,cancel_invite,accept_invite} handlers.
+"""grants.{invite,list_invites,cancel_invite,accept_invite} handlers, and the email a
+namespace.join request sends its admins (`tell_admins`).
 
 `grants.invite` gives a person a role by what an admin knows of them. A handle that owns
 an active namespace of the org (an account's own, or one registered for that owner) or
@@ -24,6 +25,7 @@ claim makes cannot make one.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import UTC, datetime
@@ -68,7 +70,7 @@ from server.identity.api.models_grants import (
     GrantsListInvitesOutput,
     _InviteEntry,
 )
-from server.identity.app import invite_mail
+from server.identity.app import mail
 from server.identity.app.grants import enforce_principal_target, store_grant
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
@@ -76,6 +78,7 @@ from server.identity.domain.join_policy import CODE_KIND, code_role_ceiling_viol
 from server.identity.store import grants as grants_repo
 from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
 from server.settings import settings
 
@@ -83,13 +86,19 @@ log = logging.getLogger(__name__)
 
 # The open invitations a namespace lists.
 _LISTED = 200
-# Invitation and notice emails, so that the server's mail is no relay for a namespace admin
-# (whom any sign-up can make): per org, which more sign-ups do not multiply, per inviter,
-# and per mailbox. Past any of them the invitation is still made, and its link is the
-# inviter's to pass on; a grant is made without its notice.
+# Invitation, notice and join-request emails, so that the server's mail is no relay for a
+# namespace admin or a requester (whom any sign-up can make): per org, which more sign-ups
+# do not multiply, per sender, and per mailbox. Past any of them the invitation is still
+# made, and its link is the inviter's to pass on; a grant is made without its notice, and
+# a request waits in the dashboard.
 _mail_by_org = Attempts("invite.mail.org", 100, 3600)
-_mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
+# Each row stores its kind, so builds N-1 and N must name this one alike to count one
+# sender together.
+_mail_by_sender = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
+# The most mailboxes one join request asks: one send per mail thread, so none queues
+# behind another of the request, and a bounded share of the org's hourly mail.
+_MAILBOXES_ASKED = mail.THREADS
 _GONE = (
     "this invitation link admits nobody now: it is used, cancelled or expired, its "
     "namespace is deleted, or its maker no longer stands behind it; ask for a new one"
@@ -102,25 +111,28 @@ def _role(value: str) -> GrantRoleStr | None:
 
 
 def _maker() -> str:
-    """Whose admin an invitation stands on: a delegated token's creator, else the caller."""
+    """Whose admin an invitation stands on, and whom any email is counted against: a
+    delegated token's creator, else the caller."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     return str(auth.creator or auth.subject) if auth is not None else ""
 
 
-def _inviter(maker: str) -> str:
-    """The maker as the email names them: a person's handle, else "" for a service
-    account acting as itself or an end user's `user:<id>`, who name nobody the reader
-    knows. A delegated token's creator, or the subject an on-behalf request acts for, is
-    a person."""
+def _shown_name(subject: str) -> str:
+    """`subject` as an email names them: a person's handle, else "" for a service account
+    acting as itself or an end user's `user:<id>`, who name nobody the reader knows. An
+    invitation or notice passes `_maker()`, so a delegated token's creator, or the subject
+    an on-behalf request acts for, is named; a join request passes its requester, the
+    token's own subject, so a request through a service account's delegated token names
+    nobody."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     as_itself = (
         auth is not None and auth.is_service_account and not (auth.creator or auth.impersonated_by)
     )
-    return maker if has_aliases(maker) and not as_itself else ""
+    return subject if has_aliases(subject) and not as_itself else ""
 
 
 def _person(to: str) -> str:
@@ -202,23 +214,70 @@ async def _granted(
 
 
 async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
-    if not invite_mail.can_send():
+    if not mail.can_send():
         return False
     try:
         # Read before a mail limit counts this email, so a failed read spends none.
         kind = await namespaces_repo.active_kind(input.org, input.namespace)
         if not await _may_mail(input.org, maker, to):
             return False
-        return await invite_mail.send_notice(
+        return await mail.send_notice(
             to,
-            inviter=_inviter(maker),
+            inviter=_shown_name(maker),
             namespace=input.namespace,
             role=role_word(kind, input.role),
-            url=invite_mail.link_base() + _opens(input.namespace, kind),
+            url=mail.link_base() + _opens(input.namespace, kind),
         )
     except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
         log.warning("invite notice: not sent: %s", type(e).__name__)
         return False
+
+
+async def tell_admins(
+    org: str, namespace: str, *, kind: str, requester: str, role: str, admins: list[str]
+) -> None:
+    """Tell up to `_MAILBOXES_ASKED` mailboxes of `admins`, the first in address order,
+    that `requester` asks for `role` on `namespace`, as the server sends mail and the mail
+    limits allow. The limits count the person behind the request (`_maker`), so tokens
+    they delegate do not multiply theirs, and a request with no token has nobody to count
+    them against, so it emails nobody. The request is on file, so nothing here fails the
+    join."""
+    maker = _maker()
+    if not admins or not maker or not mail.can_send():
+        return
+    url = mail.link_base() + _opens(namespace, kind)
+    name, word = _shown_name(requester), role_word(kind, role)
+    try:
+        emails = await namespaces_repo.login_emails(org, admins)
+    except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
+        log.warning("join request mail: not sent: %s", type(e).__name__)
+        return
+    admitted: list[str] = []
+    seen: set[str] = set()
+    # One email per mailbox, as the limits spell it, and one address at a time, so the room
+    # left under a limit goes to the first addresses: attempts made side by side near a limit
+    # can all be refused at its recount, and still count.
+    for to in emails:
+        if len(seen) == _MAILBOXES_ASKED:
+            break
+        try:
+            box = _mailbox(to)  # raises on a domain IDNA refuses
+            if box in seen:
+                continue
+            seen.add(box)
+            note_budget_shape("mail")  # the limits' reads, and any send, are mail work
+            if await _may_mail(org, maker, to):
+                admitted.append(to)
+        except Exception as e:  # noqa: BLE001 — the request is on file; its email must not fail it
+            log.warning("join request mail: not sent: %s", type(e).__name__)
+    # Side by side, a thread each: the join waits for the slowest send, not for each in turn.
+    # A failed send is logged in `_deliver`.
+    await asyncio.gather(
+        *(
+            mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
+            for to in admitted
+        )
+    )
 
 
 def _opens(namespace: str, kind: str | None) -> str:
@@ -289,17 +348,17 @@ async def _invite(
     # read or a limit that fails fails the invitation, not a link left listed that nobody
     # was given.
     may_mail = (
-        invite_mail.can_send()
+        mail.can_send()
         and await namespaces_repo.holds_login_email(input.org, email)
         and await _may_mail(input.org, maker, email)
     )
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)
-    base = invite_mail.link_base()
+    base = mail.link_base()
     url = f"{base}{path}" if base else ""
-    emailed = may_mail and await invite_mail.send_invite(
+    emailed = may_mail and await mail.send_invite(
         email,
-        inviter=_inviter(invite.created_by),
+        inviter=_shown_name(invite.created_by),
         namespace=input.namespace,
         role=role_word(kind, input.role),
         url=url,
@@ -326,16 +385,16 @@ def _mailbox(email: str) -> str:
 
 
 async def _may_mail(org: str, maker: str, email: str) -> bool:
-    """Whether an invitation or notice may be emailed on a server that sends mail: neither
-    the org, the maker (keyed by subject, not by the name the mail shows) nor the mailbox
-    is past its limit."""
+    """Whether an invitation, notice or join request may be emailed on a server that sends
+    mail: neither the org, the sender (keyed by subject, not by the name the mail shows)
+    nor the mailbox is past its limit."""
     mailbox = _mailbox(email)
-    # A mailbox or org at its limit is refused before the inviter's attempt is counted,
+    # A mailbox or org at its limit is refused before the sender's attempt is counted,
     # and each limit before the next one's is.
     if await _mail_by_address.blocked(mailbox) or await _mail_by_org.blocked(org):
         return False
     return (
-        await _mail_by_inviter.allow(f"{org}/{maker}")
+        await _mail_by_sender.allow(f"{org}/{maker}")
         and await _mail_by_org.allow(org)
         and await _mail_by_address.allow(mailbox)
     )

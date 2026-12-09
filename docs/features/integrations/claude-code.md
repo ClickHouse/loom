@@ -97,13 +97,14 @@ end of this section are the exceptions. The plugin sends:
   minute or more starts; a session that has the test report reads that row with one
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([what a whole run costs](#what-a-whole-run-costs); `LOOM_TEST_REPORT=off` stops both,
-  `LOOM_SESSION_MEMORY=off` the write; Claude Code only);
+  `LOOM_SESSION_MEMORY=off` the write, and `LOOM_PROMPT_CONTEXT=off` the read and with it
+  the write; Claude Code only);
 - for a flag a session added to a command it had already run, the program's name, three
   counts of sessions and the flag's word or a hash of the program's name and the word,
   to `memory.set` at the session's end, as one memory row a repository; a session reads
-  that row with one `memory.get` at a bug report, unless it keeps the row it read in
-  that checkout ([command conventions](#command-conventions); the same switches;
-  Claude Code on a POSIX host only);
+  that row with one `memory.get` at a bug report, unless it keeps the row it read in that
+  checkout ([command conventions](#command-conventions); the same switches, and
+  `LOOM_PROMPT_CONTEXT=off` stops the count too; Claude Code on a POSIX host only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary
@@ -280,16 +281,16 @@ Install either this plugin or `loom-code-skill`, not both; the plugin already sh
 `loom-code` skill. Update with `claude plugin update loom@loom`: hooks ship with the
 plugin, not the server.
 
-| Option           | Default                                                                                                                          | Meaning                                                                                                                                                                                   |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server_url`     | `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, else `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` | Full MCP endpoint; include the proxy prefix and desired toolset. The default is used as written, so set `LOOM_BASE_URL` with no trailing slash                                            |
-| `token`          | empty                                                                                                                            | a writer JWT, stored as a sensitive value                                                                                                                                                 |
-| `local_first`    | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                    |
-| `prompt_pack`    | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))   |
-| `prompt_recall`  | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                     |
-| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt, code pointers and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                                 |
-| `stop_test_gate` | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                          |
-| `test_report`    | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note and command conventions (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report)) |
+| Option           | Default                                                                                                                          | Meaning                                                                                                                                                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server_url`     | `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, else `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` | Full MCP endpoint; include the proxy prefix and desired toolset. The default is used as written, so set `LOOM_BASE_URL` with no trailing slash                                                                                           |
+| `token`          | empty                                                                                                                            | a writer JWT, stored as a sensitive value                                                                                                                                                                                                |
+| `local_first`    | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                                                                   |
+| `prompt_pack`    | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))                                                  |
+| `prompt_recall`  | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                                                                    |
+| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost and command conventions lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                        |
+| `stop_test_gate` | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                         |
+| `test_report`    | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report)) |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
@@ -688,7 +689,8 @@ JavaScript, Go, Rust and Java source a unit is a place when it is a definition (
 function or method, a class, a named symbol); the file's leading comments and imports
 and its module-level code are not, and neither is any unit of a source file the index
 could not parse. A unit of any other file is a place: a notebook, a component file, SQL,
-shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift).
+shell, configuration, and source in a language that rule does not name (Kotlin, Ruby,
+PHP, C#, Swift).
 A document is a place when the request asks for documentation or the prompt names the
 file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log, release notes or a
 README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,
@@ -1106,7 +1108,8 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | Event                                                         | Script                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Off switch                                                                                                                         |
 | ------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | SessionStart                                                  | `loom-session-start.mjs`    | one budgeted `context.pack` primer (the guide and pinned rows of the other namespaces the user has taken up, on top of the budget: [what a session is given from other namespaces](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces); working-memory note, profile, the session's memory stack, recent runs with `LOOM_CONTEXT_RUNS`; and the memories, decisions and procedures a search for the project finds or, where a new or cleared conversation's prompts get the recall, the pinned and newest ones, listed), one line naming an indexed checkout's code namespace and the repository's memory tag (left out in a new session whose MCP connection carries the checkout: the server then applies both), a line naming the project's saved session briefs, a task-inbox line (`task.counts`), a few lines naming the collections the token can read (`collection.list`), and a line when [the instruction block](#the-instruction-block) needs setup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_INJECT_CONTEXT=false`, `LOOM_CODE_MAP=false`, `LOOM_TASK_INBOX_LINE=off`, `LOOM_COLLECTIONS_LINE=off`, `LOOM_SETUP_LINE=off` |
-| UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | no request with `prompt_pack` off; at its default no prompt text unless this Loom holds the checkout's own repository ([what a prompt gets](#what-a-prompt-gets)); otherwise up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk or the pick worded it `high` or `medium` (with `LOOM_PROMPT_PACK_MIN_CONF` set, from that confidence instead) and then only the answer's places to edit, one pointer per place: a definition, a unit of a file the hook does not hold to definitions, a document or a test when the prompt names it or asks for one, a Python migration or a release script only if named, and module-level code when it asks for tests or as a first pick; below them the test line for a pointer whose definition the prompt names ([the test gate](#the-test-gate)), and for a searched bug report, with or without pointers, the repository's test cost line and command conventions lines, from one `memory.get` each if needed ([what a whole run costs](#what-a-whole-run-costs), [command conventions](#command-conventions))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | off unless `prompt_pack` or `LOOM_PROMPT_PACK=on`; `LOOM_PROMPT_CONTEXT=off`                                                       |
+| UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | no request with `prompt_pack` off; at its default no prompt text unless this Loom holds the checkout's own repository ([what a prompt gets](#what-a-prompt-gets)); otherwise up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk or the pick worded it `high` or `medium` (with `LOOM_PROMPT_PACK_MIN_CONF` set, from that confidence instead) and then only the answer's places to edit, one pointer per place: a definition, a unit of a file the hook does not hold to definitions, a document or a test when the prompt names it or asks for one, a Python migration or a release script only if named, and module-level code when it asks for tests or as a first pick; below them the test line for a pointer whose definition the prompt names ([the test gate](#the-test-gate))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `LOOM_PROMPT_PACK=off`; `LOOM_PROMPT_CONTEXT=off`                                                                                  |
+| UserPromptSubmit                                              | `loom-prompt-rows.mjs`      | for a prompt that reads as a bug report, with or without pointers, the repository's test cost line and command conventions lines, from one `memory.get` each unless the session keeps the row, waited for 2.5 s at most; it sends no prompt text and needs the memory plane alone, so `prompt_pack` off and `mode=memory` keep the lines and `prompt_context` off removes them ([what a whole run costs](#what-a-whole-run-costs), [command conventions](#command-conventions))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_TEST_REPORT=off`; `LOOM_PROMPT_CONTEXT=off`                                                                                  |
 | UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain: whole records, and none of code as it was before a commit the checkout already has; of a record linked to a file of the checkout that the prompt does not name, one line: its key and the file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`; `LOOM_PROMPT_CONTEXT=off`                                                     |
 | UserPromptSubmit                                              | `loom-run.mjs`              | opens the session's run (`run.begin`, `run_id = cc-<session_id>`, goal = the first prompt); the prompt does not wait for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_RUN_LEDGER=off`                                                                                                              |
 | PreToolUse (Read, Grep; Bash for a command that runs `gh`)    | `loom-code-shunt.mjs`       | the code shunt and the tracker shunt ([next section](#the-code-shunt))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_CODE_SHUNT=off`, `LOOM_TRACKER_SHUNT=off`                                                                                    |
@@ -1116,7 +1119,8 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | PostToolUse (Edit, Write, MultiEdit)                          | `loom-blast-radius.mjs`     | one line from `code.impact`: callers, tests reaching the change, co-change files not yet touched; on a file's first edit, the test gate's line beside it in place of the tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_BLAST_RADIUS=off`                                                                                                            |
 | PostToolUse (Bash, PowerShell)                                | `loom-test-gate.mjs`        | for a file the command changed that has a test of its own, that test's command and what the index knows of it (`code.test_gate`); once per file and per test per session, on the tool result; nothing for a file with no such test or after a command that only reads ([the test gate](#the-test-gate))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `LOOM_TEST_GATE=off`                                                                                                               |
 | PostToolUse, PostToolUseFailure (Bash)                        | `loom-test-report.mjs`      | after a test command whose output names no failure's reason, a digest of the result file its pytest run wrote: totals and failures grouped by message; no request; it notes what a pytest run of one test file cost for the session's end ([the test report](#the-test-report))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_TEST_REPORT=off`                                                                                                             |
-| UserPromptSubmit                                              | `loom-record.mjs`           | the prompt's one process: runs `loom-prompt-pack` and `loom-prompt-recall` in the hook and prints their context as one answer, writes the run's begin to the session's run state, and hands the prompt's recording scripts (`loom-run`, the namespace audit) to a detached process                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | each script's own                                                                                                                  |
+| PreToolUse (Bash, for a command that names `pytest`)          | `loom-test-limit.mjs`       | gives a shell call that runs the repository's slow test file whole the timeout its test cost line named, where a call can ask for it and the call has a shorter one; the command is unchanged; no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_TEST_REPORT=off`                                                                                                             |
+| UserPromptSubmit                                              | `loom-record.mjs`           | the prompt's one process: runs `loom-prompt-pack`, `loom-prompt-rows` and `loom-prompt-recall` in the hook and prints their context as one answer, writes the run's begin to the session's run state, and hands the prompt's recording scripts (`loom-run`, the namespace audit) to a detached process                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | each script's own                                                                                                                  |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | `loom-record.mjs`           | the event's one process: runs the scripts the session waits for in the hook (the PostToolUse rows above, each for its tools, the test report after a failed call too, and the Stop gates below) and prints their answers as one, and runs the event's recording scripts (the other rows for those events) in one process: detached after a tool call the capture script records something of, at Stop and at SessionEnd, so the session does not wait for their requests and the client cannot cancel them, and in the hook itself before a compaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | each script's own                                                                                                                  |
 | PostToolUse, PostToolUseFailure (any tool)                    | `loom-capture.mjs`          | one episodic observation per tool call (`observe.record`); a failed call is typed `error`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | none                                                                                                                               |
 | Stop, SessionEnd                                              | `loom-conversation.mjs`     | appends new chat turns to the conversation plane (`conversation.append`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `LOOM_CAPTURE_CONVERSATIONS=false`                                                                                                 |
@@ -1180,14 +1184,14 @@ that arrives later replaces that close
   close itself (**SessionEnd budget**, below).
 - The launcher also runs, in its own process, the scripts whose answer the session waits
   for and prints what they answered as one answer, so an event starts one process: at a
-  prompt the two lookups (the code pointers and the recall), after a tool call the file's
-  memory, the mentor hint, the blast radius and the test line (the last only after a
-  command that may have written a file), at Stop the gates the install runs.
-  Each script's text is unchanged and on a line of its own; gates that hold the same stop
-  give one block. A script that throws, or is still running when the wait for its answer
-  is over, has no answer, and the others keep theirs. Before
-  a tool call the host starts the one script wired for the tool, and before a shell
-  command none unless the command runs `gh`.
+  prompt the code pointers, a bug report's test cost and command conventions lines and the
+  recall, after a tool call the file's memory, the mentor hint, the blast radius and the
+  test line (the last only after a command that may have written a file), at Stop the
+  gates the install runs. Each script's text is unchanged and on a line of its own; gates
+  that hold the same stop give one block. A script that throws, or is still running when
+  the wait for its answer is over, has no answer, and the others keep theirs. Before a
+  tool call the host starts the one script wired for the tool, and before a shell command
+  none unless the command runs `gh`.
 - Before a compaction the launcher runs the event's scripts itself and returns when they
   have, so the working-memory note is written before the compaction's primer reads it.
 - The namespace audit is asked once per session by the first prompt's detached process,
@@ -1213,22 +1217,43 @@ the client's budget for a slower one
 
 ### What a prompt gets
 
-Two lookups can answer a prompt before the model reads it. Each sends the first 2,000
-characters of the prompt, secrets redacted, to the server, and what comes back is added
-to the request as additional context. The code search also sends a prompt of more lines
-or characters with its lines, redacted and cut at 20,000 characters: the index reads the
-frames of a pasted traceback and the names a prompt spells as code from that text. A
-server with `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the
-prose of that text, without the code it pastes.
+Two lookups can answer a prompt before the model reads it. Memory recall sends the first
+2,000 characters of the prompt and the code search the first 2,000 characters of its
+search text, secrets redacted, to the server, and what comes back is added to the
+request as additional context. The code search also sends a prompt of more lines or
+characters with its lines, redacted and cut at 20,000 characters: the index reads the
+frames of a pasted traceback and the names a prompt spells as code from that text. For a
+long prompt that pastes a block, a name the prompt writes without an owner does not get
+its class, struct or Java record served directly after the first result
+([query patterns](../../architecture/code-index-architecture.md#query-patterns) gives
+the rule, and the owners to spell the type with). A server with
+`LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the prose of the
+text sent with its lines, without the code it pastes.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |
 | ---------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: where this Loom holds the checkout's own repository, each prompt is searched in its index and up to three pointers are added (`loom-prompt-pack.mjs`); elsewhere no prompt text is sent. `on`: each prompt is searched in whatever index Loom matched to the checkout. `off`: never. |
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: memory is asked once, on the first qualifying prompt of a session (`loom-prompt-recall.mjs`). `on`: every one. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows.                            |
-| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. Nothing is added to a prompt and its text goes to no lookup.                                                                                                                                                                      |
+| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no test cost or command conventions line. Nothing is added to a prompt and its text goes to no lookup.                                                                                                      |
 
 A variable outranks its option. Codex and a hand-wired client have no install option
 and set the variable.
+
+A prompt that reads as a bug report (twelve words or more, or the vocabulary of a failure,
+and no named question, slash command or prompt that `loom-prompt-pack.mjs` skips) also
+gets the lines of two memory rows of the checkout's repository: the test cost line
+([what a whole run costs](#what-a-whole-run-costs)) and the command conventions lines
+([command conventions](#command-conventions)). A script of their own reads the rows by key
+(`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no code
+index, so the switches act as follows:
+
+- `prompt_pack` off leaves the lines: they still come, and the session's shell commands
+  are still counted for the conventions;
+- `mode=memory` keeps the lines, as does a checkout that no index holds;
+- `prompt_context` off removes the lines too, and with them the count;
+- `test_report` off removes the lines and leaves the two lookups as they are.
+
+`prompt_pack` has three values:
 
 - **At `auto`, the default, a prompt goes only to the index of the checkout's own
   repository.** The hook reads what the last repository lookup found for the checkout:
@@ -1269,8 +1294,8 @@ and set the variable.
 - **`on` and `off`.** `on` searches whatever index the lookup matched to the checkout:
   the checkout's own, else the `upstream` remote's, another
   remote's, a fork's parent's or the one `code_repo` names; it also looks up a checkout
-  whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends
-  nothing for any prompt: the agent still has the code tools, and
+  whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends no
+  prompt to the code index: the agent still has the code tools, and
   [the instruction block](#the-instruction-block) says when to search. The hook has only
   the prompt's text to search with, and no rule it can apply tells a list that names the
   code a task changes from one that does not, so the pointers are candidates to check.
@@ -1488,31 +1513,31 @@ sentence of at most 600 characters, the most the server serves, and drops a long
 
 Beyond the off switches in the table:
 
-| Variable                           | Default                   | Effect                                                                                                                                                                                       |
-| ---------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes; the pack's `other_namespaces` section comes on top of it, at most 400 tokens               |
-| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                           |
-| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                 |
-| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                     |
-| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                          |
-| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor recall (the `prompt_context` option)                                                                                          |
-| `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                       |
-| `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option) |
-| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                          |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                       |
-| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                     |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits   |
-| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                 |
-| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                |
-| `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate |
-| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                                                                                                             |
-| `LOOM_TEST_REPORT`                 | `on`                      | `off`: no result-file option in `PYTEST_ADDOPTS`, no failure digest after a cut pytest run and no test cost or command convention noted or printed (the `test_report` option)                |
-| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                                                                                                           |
-| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                                                                                                                      |
-| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block                                                                                                   |
-| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                                                     |
-| `LOOM_SESSION_MEMORY_EVERY_TURNS`  | `40`                      | a Stop hands the session's turns to extraction once this many user and assistant turns follow the last hand-off; `0` turns the count rule off                                                |
-| `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30`                      | a Stop also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off                                     |
+| Variable                           | Default                   | Effect                                                                                                                                                                                                                      |
+| ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes; the pack's `other_namespaces` section comes on top of it, at most 400 tokens                                              |
+| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                                                          |
+| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                                                |
+| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                                                    |
+| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                         |
+| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor a bug report's test cost and command conventions lines nor recall (the `prompt_context` option)                                                              |
+| `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                      |
+| `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option)                                |
+| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                                                         |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                                                      |
+| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                                                    |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits                                  |
+| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                                                |
+| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                                               |
+| `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate                                |
+| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                                                                                                                                            |
+| `LOOM_TEST_REPORT`                 | `on`                      | `off`: no result-file option in `PYTEST_ADDOPTS`, no failure digest after a cut pytest run, no test cost or command convention noted or printed and no timeout given to a whole run's shell call (the `test_report` option) |
+| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                                                                                                                                          |
+| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                                                                                                                                                     |
+| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block                                                                                                                                  |
+| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                                                                                    |
+| `LOOM_SESSION_MEMORY_EVERY_TURNS`  | `40`                      | a Stop hands the session's turns to extraction once this many user and assistant turns follow the last hand-off; `0` turns the count rule off                                                                               |
+| `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30`                      | a Stop also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off                                                                    |
 
 `integrations/claude-code-plugin/README.md` documents the remaining knobs.
 
@@ -1901,44 +1926,68 @@ git does not list in the checkout, tracked or untracked (one `git ls-files` at t
 session's end): a file of a worktree or a submodule under the checkout is another
 checkout's, and one git ignores is not the repository's.
 
-**What a prompt gets.** A searched prompt that reads as a bug report
-([what a prompt gets](#what-a-prompt-gets)) carries one more line, under its pointers or
-alone where the search sends none:
+**What a prompt gets.** A prompt that reads as a bug report
+([what a prompt gets](#what-a-prompt-gets)) carries one more line, under its code pointers
+or alone where it gets none:
 
 ```text
-Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s, longer than the default 120 s timeout of a shell call. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects.
+Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects. A whole run needs a shell call timeout of about 210000 ms, more than the default 120000 ms.
 ```
 
-The clause about the timeout is printed for a run over 120 s, the default of a shell call
-under Claude Code, and the middle sentence where a filtered run was measured. The row is
-read with one `memory.get`, sent beside the prompt's search and never waited for past its
-answer: a read that fails or is slow adds nothing, and the pointers are printed as they
-are. The session keeps the row it read last, with the checkout it was read in: a later
-bug report in that checkout sends no read, and one in another checkout reads that
-repository's row in its place. `namespace.audit` leaves reads of the row's key out of its
-exact-key count (`exact_key_store` from rule version 3) and the mentor out of the agent's
-exact-key reads, so the sessions that run the plugin make neither their namespace read as
-a key-value store nor their agent as one that recalls by key alone; an older server
-counts one read a session and checkout in both. Before the read is sent the hook names the
-repository from the checkout's git remote. Where no other hook of the prompt has done so,
-that is one `git config` call as a rule, bounded at 1,500 ms, and the search's answer is
-taken after it. The line is made of the row's path and numbers, so a value someone rewrote
-is neither printed nor overwritten. A row whose whole run is under 60 s, or whose file the
-checkout does not hold, prints nothing.
+The sentence on a filtered run is printed where one was measured. The timeout of the last
+sentence is one and a half times the run's seconds, rounded up to a multiple of ten
+seconds and given in milliseconds. The half is there because pytest's seconds leave out
+the interpreter's start, and a busy machine runs slower. The last sentence is printed
+where that timeout is over 120 s, the default of a shell call under Claude Code (a run
+over 80 s). Where the timeout is over 600 s, the longest a call can ask for by default (a
+run over 400 s), the sentence names that limit and ends
+`more than the longest a call can ask for, 600000 ms` in place of the default. Where the
+line names a timeout a call can ask for, a shell call that starts a whole run of that file
+with a shorter timeout is given it before it runs (`loom-test-limit.mjs`): a run that
+reaches its call's timeout is moved to the background, and the session then spends model
+requests waiting for it. A call with no timeout has the session's default
+(`BASH_DEFAULT_TIMEOUT_MS`, else 120 s), so a session whose default covers the run is left
+alone and no call is given less than it had. The command is the agent's own, and a run
+that selects cases with `-k`, a node id or a mark, a call that asks for as much, and one
+started in the background are left as they are. A run that reaches the file through its
+folder (`pytest tests/`) or by a path relative to a folder below the checkout is not read,
+and where another `PreToolUse` hook rewrites the same call one of the two changes is lost. The row is
+read with one `memory.get` by a script of its own, with the code pointers on or off, and
+the read is waited for 2.5 s at most (less where `LOOM_HOOK_TIMEOUT_MS` is lower): a read
+that fails or takes longer adds nothing, and the pointers are printed as they are. The
+session keeps the row it read last, with the checkout it was read in: a later bug report
+in that checkout sends no read, and one in another checkout reads that repository's row in
+its place. `namespace.audit` leaves reads of the row's key out of its exact-key count
+(`exact_key_store` from rule version 3) and the mentor out of the agent's exact-key reads,
+so the sessions that run the plugin make neither their namespace read as a key-value store
+nor their agent as one that recalls by key alone; an older server counts one read a
+session and checkout in both. Before the read is sent that script names the repository
+from the checkout's git remote. Where no other script of the prompt has done so, that is
+git calls bounded at 1,500 ms each, one `git config` where the index's match is cached.
+The line is made of the row's path and numbers, so a value someone rewrote is neither
+printed nor overwritten. A row whose whole run is under 60 s, or whose file the checkout
+does not hold, prints nothing.
 
 What it does not do:
 
 - it is one row a repository and names one test file, the costliest one a session ran
   whole;
+- the factor is one and a half, whatever the machine and however the measured run was
+  started: a run that takes longer than the timeout, such as one without the xdist
+  workers the measured run had, still outlives its call, and a run stored at 401 to
+  600 s, whose measured seconds are within the longest call, is said to need more than
+  it; the 120 s and the 600 s are Claude Code's defaults, and a host that sets another
+  default or another longest timeout gets a sentence computed against 120 s and 600 s all
+  the same;
 - the session's state holds eight test files, the one with the costliest whole run and
   the seven others run last: the runs of any other file are dropped;
 - a whole run started with xdist workers (`-n`) counts with the seconds it took, and the
   row does not say how its run was started: a session that runs the file only in
   parallel lowers a row that a serial run made, a row under 60 s prints nothing, and the
   next serial run raises it again;
-- a session none of whose prompts read the row stores nothing: one with no bug report,
-  and every session in `memory` mode, with the prompt pointers off or in a repository
-  this Loom does not index;
+- a session none of whose prompts read the row stores nothing: one with no bug report, one
+  in a checkout with no remote and no `LOOM_REPO_REMOTE`, and every session with the
+  prompt's context off;
 - a session stores only where it ends in the checkout of the row it read last: one that
   ends in a checkout whose row it read before a bug report in another checkout stores
   nothing;
@@ -2039,11 +2088,12 @@ What it does not do:
   row and no line until that row is unpinned;
 - it is pytest under Claude Code only: Codex names no file for the result-file option.
 
-`LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
-and the write, and [`code` mode](#modes) all three. What a session noted and the row it
-read are removed from its private state when it ends, whatever it stores, and a day after
-their last write where it has not ended by then.
-`memory.delete` on the row's key removes the row.
+`LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note and
+the write, `LOOM_PROMPT_CONTEXT=off` the line and with it the write, and
+[`code` mode](#modes) all three. `LOOM_PROMPT_PACK=off` stops none of them, and `memory`
+mode keeps all three. What a session noted and the row it read are removed from its
+private state when it ends, whatever it stores, and a day after their last write where it
+has not ended by then. `memory.delete` on the row's key removes the row.
 
 ### Command conventions
 
@@ -2053,7 +2103,8 @@ runs the command, reads a result it cannot use, and runs it again with the flag.
 memory plane on and session memory not switched off, the plugin counts the flags that
 sessions add this way from their shell commands, with no model call, and a later session
 in the repository is told before its first run. It does so in a Claude Code session on a
-POSIX host, in any checkout that gets code pointers: the session needs no test report.
+POSIX host, in any checkout with a remote (or with `LOOM_REPO_REMOTE` set), with or
+without code pointers: the session needs no test report and no code index.
 
 The reader refuses a shape it does not know. A missed convention costs nothing. A wrong
 line is read by every later session.
@@ -2254,9 +2305,9 @@ nothing where it cannot tell at all:
   after a compaction is the same session's and changes nothing;
 - a session that starts with no credential gets none, also where a credential comes
   later: its shell commands are not noted;
-- a session none of whose prompts can read the row gets none: one in `memory` mode, and
-  one with the prompt pointers off ([what a prompt gets](#what-a-prompt-gets)). Its
-  shell commands are not read;
+- a session none of whose prompts can read the row gets none: one with the prompt's
+  context off ([what a prompt gets](#what-a-prompt-gets)). Its shell commands are not
+  read;
 - runs and names are noted from the prompt that read the repository's row on. A session
   that ran a shell command before that prompt stores nothing;
 - a session that ran a shell command of more than 64 KiB stores nothing;
@@ -2322,9 +2373,9 @@ under the repository's id. The hash has no secret part: who can read the row can
 program's flags against it and find the word. A value the secret redaction would change
 is not sent.
 
-**What a prompt gets.** A searched prompt that reads as a bug report
+**What a prompt gets.** A prompt that reads as a bug report
 ([what a prompt gets](#what-a-prompt-gets)) carries a line for each pair the row hands,
-below the test cost line, whether or not the search sends pointers:
+below the test cost line, with or without code pointers:
 
 ```text
 Command conventions in this repository (counted in earlier sessions, from the first that added the flag): of the 5 sessions that ran mypy, 3 first ran it without --no-incremental and then added that flag to a mypy command they had already run; none had the flag on its first mypy run.
@@ -2338,8 +2389,8 @@ Command conventions in this repository (counted in earlier sessions, from the fi
   start at the first session that converged on the pair, and the line says so;
 - a prompt gets two lines at most, for the pairs with the most converged sessions;
 - the line gives the counts and no instruction;
-- the row is read with one `memory.get`, sent beside the prompt's search and never
-  waited for past its answer. A read that fails or is slow adds nothing;
+- the row is read with one `memory.get`, by the script that reads the test cost row, and
+  waited for 2.5 s at most. A read that fails or takes longer adds nothing;
 - the session keeps the row it read, with the checkout it was read in. A later bug
   report in that checkout sends no read;
 - the line is made of the row's program, flag and counts. A value that is not the stored
@@ -2359,9 +2410,9 @@ What it does not do:
 - a change of folder or a program that the call's text does not spell as its own word
   is not seen: an alias, a shell function, an `eval`, a variable that expands to one. A
   run after such a change is noted in the command's folder;
-- a session none of whose prompts read the row stores nothing: one with no bug report,
-  one in a checkout with no remote, and every session in `memory` mode, with the prompt
-  pointers off or in a repository this Loom does not index;
+- a session none of whose prompts read the row stores nothing: one with no bug report, one
+  in a checkout with no remote and no `LOOM_REPO_REMOTE`, and every session with the
+  prompt's context off;
 - a convention that no longer holds stays in the row while the row hands it, since the
   sessions that are handed it do not count. So does a pair that 30 sessions did not
   hand, until a new pair takes its place in a full row: while the row holds it, a
@@ -2376,11 +2427,12 @@ What it does not do:
   not resolve (`/tmp/...`, a folder under the shell's own root), so no run is noted and
   no row is read.
 
-`LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
-and the write, and [`code` mode](#modes) all three. A session with no credential notes
-nothing and reads no row. What a session noted and the row it read are removed from its
-private state when it ends, whatever it stores and with or without a credential, and a
-day after their last write where it has not ended by then.
+`LOOM_TEST_REPORT=off` and `LOOM_PROMPT_CONTEXT=off` each stop the note and the line,
+`LOOM_SESSION_MEMORY=off` the note and the write, and [`code` mode](#modes) all three.
+`LOOM_PROMPT_PACK=off` stops none of them, and `memory` mode keeps all three. A session
+with no credential notes nothing and reads no row. What a session noted and the row it
+read are removed from its private state when it ends, whatever it stores and with or
+without a credential, and a day after their last write where it has not ended by then.
 
 ## The code shunt
 

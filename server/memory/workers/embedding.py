@@ -2,10 +2,13 @@
 
 Scans for two kinds of row: stubs (`embedding_dim = 0`), written by paths that
 can wait for a vector (such as `memory.promote` after a failed embed, or a copy
-into another namespace), and memories whose key holds no live embedding row, which a
-write that failed before its stub can leave. It computes the embedding and writes a
-replacement row that wins under ReplacingMergeTree FINAL. `memory.search`
-filters `embedding_dim > 0`, so stubs are hidden until filled.
+into another namespace), and memories whose key holds no live embedding row, or a
+served one of other text among the memories just created, which a write that failed
+before its stub can leave. It computes the embedding and writes a
+replacement row that wins under ReplacingMergeTree FINAL: the excerpt, the
+vector and the key-axis vector `memory.set` stores for the memory, built from
+the stub's head (`_fill_of`). `memory.search` filters `embedding_dim > 0`, so
+stubs are hidden until filled.
 
 A row whose embed raises deterministically (content-policy, token limit)
 accrues `embed_attempts` and retries; after `max_attempts` it's poisoned
@@ -23,9 +26,14 @@ from typing import Any
 
 import server.memory.store as memory_repo
 from server.core.datetimes import utc_now
+from server.core.hashing import hash_text
+from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
 from server.llm import customer, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
+from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
@@ -47,7 +55,7 @@ class EmbeddingWorkerResult:
     embedded: list[dict[str, Any]] = field(default_factory=list)
     failed: list[dict[str, Any]] = field(default_factory=list)
     poisoned: list[dict[str, Any]] = field(default_factory=list)
-    # Memories that had NO embedding row and were given a stub this pass.
+    # Memories with no embedding row of their text that were given a stub this pass.
     reconciled: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -73,7 +81,8 @@ async def _refresh_entities(rows: list[dict[str, Any]]) -> None:
         from server.core.ch import get_client
 
         keys = list({r["memory_key"] for r in rows})
-        fresh = await get_client().query_all(
+        fresh = await query_all_sliced(
+            get_client(),
             """
             SELECT org, namespace, agent, user_id, session_id, memory_key,
                    entities
@@ -81,6 +90,7 @@ async def _refresh_entities(rows: list[dict[str, Any]]) -> None:
             WHERE memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
             """,
             {"keys": keys},
+            "keys",
         )
         by_ident = {
             (
@@ -177,13 +187,77 @@ def _carry_signals(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass
+class _Fill:
+    """The texts `memory.set` stores and embeds for a stub's memory (`embedding_texts`),
+    and the key-axis vector once the provider returned it."""
+
+    excerpt: str
+    embed_text: str
+    key_text: str
+    key_vector: list[float] = field(default_factory=list)
+
+
+def _fill_of(r: dict[str, Any], head: dict[str, Any] | None) -> _Fill | None:
+    """`memory.set`'s texts for stub `r`, built from its head's type and stored value by
+    the one rule (`embedding_texts`). A stub carries the whole value or an excerpt of
+    it, and only the head says which.
+
+    None, and the stub's own text is embedded as it is stored, for a shared stub (its
+    text is its promoted source's excerpt), for a type `memory.set` never embeds (a
+    profile section's stub carries the profile leg's text) and for a head that is not
+    the stub's content: absent on a lagging read, or of another hash, whose fill the
+    insert refuses. Two rows stored without a hash prove no shared content."""
+    if head is None or str(r.get("scope") or "") == "shared":
+        return None
+    memory_type = str(head.get("memory_type") or "")
+    sha = hash_text(r.get("content_sha256"))
+    if not is_searchable_type(memory_type) or not is_content_hash(sha):
+        return None
+    if sha != hash_text(head.get("content_sha256")):
+        return None
+    raw = str(head.get("value") or "")
+    return _Fill(
+        *embedding_texts(
+            memory_type, memory_repo.parse_memory_value(raw), raw, str(r["memory_key"])
+        )
+    )
+
+
+async def _embed_group(
+    embedder: Any, rows: list[dict[str, Any]], fills: list[_Fill | None]
+) -> list[tuple[list[float] | None, str]]:
+    """One provider batch for the rows of one customer: each row's embed text, then the
+    key-axis texts of their fills, each once. A row is embedded when both of its vectors
+    came back: its key-axis vector is set on its fill, and a key-axis text the provider
+    refused fails its rows with that text's error."""
+    texts = [f.embed_text if f else r["content_excerpt"] for r, f in zip(rows, fills, strict=True)]
+    key_texts = sorted({f.key_text for f in fills if f and f.key_text})
+    embedded = await _embed_batch(embedder, texts + key_texts)
+    key_vectors = dict(zip(key_texts, embedded[len(texts) :], strict=True))
+    out = embedded[: len(texts)]
+    for i, f in enumerate(fills):
+        if f is None or not f.key_text or out[i][0] is None:
+            continue
+        key_vector, key_error = key_vectors[f.key_text]
+        if key_vector is None:
+            out[i] = (None, key_error)
+        else:
+            f.key_vector = key_vector
+    return out
+
+
 async def _embed_rows(
     embedder: Any,
     rows: list[dict[str, Any]],
     writers: dict[tuple[str, ...], str] | None = None,
+    fills: list[_Fill | None] | None = None,
 ) -> list[tuple[list[float] | None, str]]:
-    """Embed each writer's rows together; held identities retry without spending attempts."""
+    """Embed each writer's rows together; held identities retry without spending attempts.
+    `fills`, one per row, holds the texts of a row whose head was read (`_fill_of`); a
+    row without one is embedded by its own `content_excerpt`."""
     out: list[tuple[list[float] | None, str]] = [(None, "")] * len(rows)
+    fills = fills or [None] * len(rows)
     if writers is None:
         writers = await memory_writers(rows) if identity.reads_writer() else {}
     groups = await customer.groups(attribution_for(r, writers) for r in rows)
@@ -203,8 +277,7 @@ async def _embed_rows(
                 if not customer.names_one():
                     embedded = [(None, customer.NO_CUSTOMER)] * len(positions)
                 else:
-                    texts = [rows[i]["content_excerpt"] for i in positions]
-                    embedded = await _embed_batch(embedder, texts)
+                    embedded = await _embed_group(embedder, group, [fills[i] for i in positions])
         except customer.ModelCallsDisabled:
             embedded = [(None, HELD)] * len(positions)
         except customer.GROUP_HOLDS as e:
@@ -286,12 +359,25 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
     return out
 
 
+async def _stub_heads(rows: list[dict[str, Any]]) -> dict[memory_repo.IdentityKey, dict[str, Any]]:
+    """The live head of each private stub's key, in the pass's keyed read: its
+    sensitivity says whether the stub may be filled (`_stubs_still_served`), and its
+    type and value are what the fill's texts are built from (`_fill_of`)."""
+    from server.memory.store import read_your_writes_enabled
+
+    own = {memory_repo.identity_key(r) for r in rows if str(r.get("scope") or "") != "shared"}
+    return await memory_repo.stub_heads(sorted(own), sequential=read_your_writes_enabled())
+
+
 async def _stubs_still_served(
-    rows: list[dict[str, Any]], stub_embedding: list[float], now: datetime
+    rows: list[dict[str, Any]],
+    heads: dict[memory_repo.IdentityKey, dict[str, Any]],
+    stub_embedding: list[float],
+    now: datetime,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The stubs whose head may still keep a vector, and tombstones (two above the
-    stub, its excerpt cleared) for the rest. Shared stubs require their promoted
-    source proof before any provider work; an unbacked cache row is withheld."""
+    """The stubs whose head (`_stub_heads`) may still keep a vector, and tombstones
+    (two above the stub, its excerpt cleared) for the rest. Shared stubs require their
+    promoted source proof before any provider work; an unbacked cache row is withheld."""
     from server.core.ch import get_client
     from server.memory.store import read_your_writes_enabled
     from server.memory.store.shared import shared_embedding_source
@@ -304,15 +390,14 @@ async def _stubs_still_served(
     }
     own = [r for r in rows if str(r.get("scope") or "") != "shared"]
     sequential = read_your_writes_enabled()
-    heads = await memory_repo.head_sensitivities(
-        sorted({memory_repo.identity_key(r) for r in own}), sequential=sequential
-    )
 
     def served(r: dict[str, Any]) -> bool:
         if str(r.get("scope") or "") == "shared":
             return id(r) in shared
         head = heads.get(memory_repo.identity_key(r))
-        return head != "high" and (head is not None or not sequential)
+        if head is None:
+            return not sequential
+        return str(head.get("sensitivity") or "") != "high"
 
     keep = [r for r in rows if served(r)]
     dropped = [
@@ -336,11 +421,16 @@ def _replacement_rows(
     embedder: Any,
     stub_embedding: list[float],
     now: datetime,
+    fill: _Fill | None = None,
 ) -> list[dict[str, Any]]:
     """The embedded row for stub `r`, plus a tombstone of the stub when it is
     labelled with a model other than the served one. embedding_model is in
     the sort key, so the new model's row is a new key: without the tombstone
-    the stub stays dim=0 and is re-picked, and re-embedded, every pass."""
+    the stub stays dim=0 and is re-picked, and re-embedded, every pass.
+
+    With `fill` the row holds what `memory.set` stores for the memory: its excerpt and
+    its key-axis vector, all zeros at dim 0 for a key with no axis text. Without, the
+    stub's own text and key-axis columns."""
     common = {
         **_carry_signals(r),
         "content_excerpt": r["content_excerpt"],
@@ -348,6 +438,12 @@ def _replacement_rows(
         "embed_last_error": "",
         "embed_failed_at": None,
     }
+    if fill is not None:
+        common |= {
+            "content_excerpt": fill.excerpt,
+            "memory_key_embedding": fill.key_vector or [0.0] * embedder.dim,
+            "memory_key_embedding_dim": embedder.dim if fill.key_text else 0,
+        }
     rows = [
         memory_repo.build_embedding_row(
             **common,
@@ -461,28 +557,33 @@ async def run_pass(
         # This is the repair, not the path: a writer that stores a memory without its
         # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
         # write that failed between its memory insert and its stub and left the key with
-        # no live embedding row. The stub is the one a writer queues, under the model
-        # this embedder fills it with (`embedding_stub_row`).
+        # no live embedding row or, on a windowed pass, with a served row of other text.
+        # It takes a head only once it is older than the grace (`in_flight_cutoff`): a
+        # younger one may be a write between its two inserts, and a stub over that
+        # writer's vector is filled without its conflict mark. Under the Postgres
+        # authority a head whose search document a delivery still owes is left to that
+        # delivery at any age (`keys_owed_document`). The stub is the one a
+        # writer queues, under the model this embedder fills it with, and the writer's
+        # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
+        # whose served slot holds its text by now gets none.
         try:
             orphans = await memory_repo.find_memories_without_embedding_rows(
                 batch_size=cfg.batch_size,
+                embedding_model=embedder.model_name,
                 org_filter=cfg.org_filter,
                 namespace_filter=cfg.namespace_filter,
                 since_seconds=_orphan_scan_window(),
             )
-            if orphans:
-                reconciled = await memory_repo.insert_embedding_rows(
-                    [
-                        memory_repo.embedding_stub_row(o, embedding_model=embedder.model_name)
-                        for o in orphans
-                    ]
-                )
+            reconciled = await memory_repo.queue_heads_for_embedding(
+                orphans, embedding_model=embedder.model_name
+            )
+            if reconciled:
                 result.reconciled = [
                     {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled
                 ]
                 log.warning(
                     "embedding worker: reconciled %d memories that had NO embedding "
-                    "row (unsearchable until now)",
+                    "row of their text (unsearchable by it until now)",
                     len(reconciled),
                 )
         except Exception as e:  # noqa: BLE001 — repair is additive; never break the pass
@@ -504,21 +605,23 @@ async def run_pass(
         now = datetime.now(UTC)
         # A stub whose head is now 'high' (or gone, on a sequential read) is never sent
         # to the embedding provider: its excerpt may hold the high text. It is retired.
-        rows, dropped = await _stubs_still_served(rows, stub_embedding, now)
+        heads = await _stub_heads(rows)
+        rows, dropped = await _stubs_still_served(rows, heads, stub_embedding, now)
         if dropped:
             dropped = await memory_repo.insert_embedding_rows(dropped)
         writers = await memory_writers(rows) if rows and identity.reads_writer() else {}
         if rows:
-            embedded = await _embed_rows(embedder, rows, writers)
-            for r, (vec, embed_err) in zip(rows, embedded, strict=True):
-                content = r["content_excerpt"]
+            # The texts memory.set stores and embeds for each stub's memory.
+            fills = [_fill_of(r, heads.get(memory_repo.identity_key(r))) for r in rows]
+            embedded = await _embed_rows(embedder, rows, writers, fills)
+            for r, fill, (vec, embed_err) in zip(rows, fills, embedded, strict=True):
                 if vec is None and embed_err == HELD:
                     if r.get("embed_retry_at") is None:
                         continue  # switched-off orgs are excluded by the next selection
                     retries.append(
                         memory_repo.build_embedding_row(
                             **_carry_signals(r),
-                            content_excerpt=content,
+                            content_excerpt=r["content_excerpt"],
                             embedding_model=r["embedding_model"],
                             embedding_dim=0,
                             embedding=stub_embedding,
@@ -536,7 +639,7 @@ async def run_pass(
                     retries.append(
                         memory_repo.build_embedding_row(
                             **_carry_signals(r),
-                            content_excerpt=content,
+                            content_excerpt=r["content_excerpt"],
                             embedding_model=r["embedding_model"],
                             embedding_dim=0,
                             embedding=stub_embedding,
@@ -564,7 +667,7 @@ async def run_pass(
                         err,
                     )
                     continue
-                replacements.extend(_replacement_rows(r, vec, embedder, stub_embedding, now))
+                replacements.extend(_replacement_rows(r, vec, embedder, stub_embedding, now, fill))
             # Refresh mutable facets, then report only acknowledged publications.
             await _refresh_entities(replacements + retries)
             replacements = await memory_repo.insert_embedding_rows(replacements)

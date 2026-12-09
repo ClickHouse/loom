@@ -12,12 +12,23 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { claim as flagsClaim, flagsKey, renderFlag } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { packPayload } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
-import { claim, costKey, noteCommand, parseClaim, renderCost, revised, settleRun } from "../lib/test-cost.mjs";
-import { fileRun } from "../lib/test-gate.mjs";
+import {
+  callLimit,
+  claim,
+  costKey,
+  noteCommand,
+  parseClaim,
+  renderCost,
+  revised,
+  settleRun,
+} from "../lib/test-cost.mjs";
+import { fileRun, runsWhole } from "../lib/test-gate.mjs";
 import { newReport, reportPath, runCost } from "../lib/test-report.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
 
@@ -516,18 +527,33 @@ test("the stored claim and the prompt's line, byte for byte", () => {
   assert.deepEqual(parseClaim(REPO, claim(REPO, whole)), whole);
 
   const lead = `Test cost in this repository (measured in earlier sessions): a whole run of ${FILE} collects about `;
-  const slow = ", longer than the default 120 s timeout of a shell call";
   const check = " Check a change with -k selections of the cases it affects.";
-  // Over the default timeout of a shell call, with and without a time for a filtered run.
+  const needs = (ms, limit) => ` A whole run needs a shell call timeout of about ${ms} ms, more than ${limit}.`;
+  const byDefault = needs(210000, "the default 120000 ms");
+  const line = (seconds, closing) => `${lead}8000 cases and takes about ${seconds} s.${check}${closing}`;
+  // The timeout a whole run needs closes the line, after the -k sentences, with and
+  // without a time for a filtered run.
   assert.equal(
     renderCost({ ...whole, filtered: 2 }),
-    `${lead}8000 cases and takes about 140 s${slow}. A run filtered with -k takes about 2 s.${check}`,
+    `${lead}8000 cases and takes about 140 s. A run filtered with -k takes about 2 s.${check}${byDefault}`,
   );
-  assert.equal(renderCost(whole), `${lead}8000 cases and takes about 140 s${slow}.${check}`);
-  // At the timeout or under it, no clause.
+  assert.equal(renderCost(whole), line(140, byDefault));
+  // The timeout is one and a half times the run, rounded up to a multiple of ten
+  // seconds. It is named where it is over the default, against the longest a call
+  // can ask for where it is over that too.
+  const longest = needs(610000, "the longest a call can ask for, 600000 ms");
+  assert.equal(renderCost({ ...whole, seconds: 80 }), line(80, ""));
+  assert.equal(renderCost({ ...whole, seconds: 81 }), line(81, needs(130000, "the default 120000 ms")));
+  assert.equal(renderCost({ ...whole, seconds: 400 }), line(400, needs(600000, "the default 120000 ms")));
+  assert.equal(renderCost({ ...whole, seconds: 401 }), line(401, longest));
   assert.equal(
-    renderCost({ path: FILE, tests: 900, seconds: 120, filtered: 1 }),
-    `${lead}900 cases and takes about 120 s. A run filtered with -k takes about 1 s.${check}`,
+    renderCost({ ...whole, seconds: 401, filtered: 2 }),
+    `${lead}8000 cases and takes about 401 s. A run filtered with -k takes about 2 s.${check}${longest}`,
+  );
+  // At 80 s or under, no sentence.
+  assert.equal(
+    renderCost({ path: FILE, tests: 900, seconds: 80, filtered: 1 }),
+    `${lead}900 cases and takes about 80 s. A run filtered with -k takes about 1 s.${check}`,
   );
   assert.equal(renderCost({ path: FILE, tests: 900, seconds: 75 }), `${lead}900 cases and takes about 75 s.${check}`);
 });
@@ -1211,10 +1237,10 @@ const BLOCK =
   "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n" +
   "- src/parser.py:10-14 combine";
 const LINE = renderCost({ path: FILE, tests: 8000, seconds: 140, filtered: 2 });
-// Reads as a bug report: the prompt hook asks for the pick, and for the cost line.
+// Reads as a bug report: the pointer hook asks for the pick, and the row hook reads the cost row.
 const BUG = "Nested record prefixes raise an error before validation when the parser is given an empty prefix.";
 
-// The two requests of the hooks and the reply the prompt hook reads, as a
+// The two requests of the hooks and the reply the row hook reads, as a
 // checkout of ORIGIN sends and gets them: tests/unit/test_plugin_memory_contract.py
 // holds them to the server's wire models.
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/test-cost-wire.json", import.meta.url), "utf8"));
@@ -1225,9 +1251,9 @@ const row = (value = BOTH, agent = "claude-code") => ({ ...WIRE.responses["memor
 /** A stub Loom server. `get` is what memory.get answers, a function of the
  *  request's body that gives it, or a status for a failure; `getStall` holds
  *  that answer back; `search` is what code.search answers, after 300 ms,
- *  as one that embeds its query does. Each request is kept with what
- *  `mark()` says of the moment it came. */
-async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}), search = SEARCH } = {}) {
+ *  as one that embeds its query does; `pack` is what context.pack answers.
+ *  Each request is kept with what `mark()` says of the moment it came. */
+async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}), search = SEARCH, pack = {} } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -1243,8 +1269,13 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
       requests.push({ op, body, headers: req.headers, ...mark() });
       const failed = op === "memory.get" && typeof get === "number";
       const row = typeof get === "function" ? get(body) : get;
-      const answer =
-        op === "code.search" ? search : op === "memory.get" ? row : op === "run.begin" ? { run_id: body.run_id } : {};
+      const answers = {
+        "code.search": search,
+        "memory.get": row,
+        "context.pack": pack,
+        "run.begin": { run_id: body.run_id },
+      };
+      const answer = answers[op] ?? {};
       res.writeHead(failed ? get : 200, { "content-type": "application/json" });
       const wait = op === "code.search" ? 300 : op === "memory.get" ? getStall : 0;
       // Unreferenced: an answer still held back when the test ends does not keep the run open.
@@ -1342,12 +1373,10 @@ function afterCommand(box, command, output, xml, extra) {
 const endSession = (box, extra) =>
   run("loom-record.mjs", "SessionEnd", box.env(extra), { cwd: box.cwd, reason: "exit" });
 
-/** The prompt hook on `prompt`: alone, or in the launcher as Claude Code runs it. */
-const ask = (box, { prompt = BUG, extra, launcher = false } = {}) =>
-  run(launcher ? "loom-record.mjs" : "loom-prompt-pack.mjs", "UserPromptSubmit", box.env(extra), {
-    cwd: box.cwd,
-    prompt,
-  });
+/** The prompt's scripts on `prompt`, in the launcher as Claude Code runs
+ *  them, or the one `script` started on its own. */
+const ask = (box, { prompt = BUG, extra, script = "loom-record" } = {}) =>
+  run(`${script}.mjs`, "UserPromptSubmit", box.env(extra), { cwd: box.cwd, prompt });
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
 /** Wait until the server has `op`, and every detached job is done. */
@@ -1374,11 +1403,10 @@ test("a slow whole run and a filtered one are noted, and the session's end store
 }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  const quiet = { code: 0, stdout: "", stderr: "" };
   // The session's bug report finds no row.
   assert.equal(context(await ask(box)), BLOCK);
-  assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE), quiet);
-  assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED), quiet);
+  assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE), QUIET);
+  assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED), QUIET);
   assert.deepEqual(readJsonFile(box.runs, null), {
     files: { [box.file]: { whole: { tests: 8000, seconds: 140 }, filtered: [[12, 2]] } },
   });
@@ -1387,7 +1415,7 @@ test("a slow whole run and a filtered one are noted, and the session's end store
   assert.deepEqual(server.sent("memory.set"), []);
   assert.equal(server.sent("memory.get").length, 1);
 
-  assert.deepEqual(await endSession(box), quiet);
+  assert.deepEqual(await endSession(box), QUIET);
   await arrived(server, box, "memory.set");
   const [stored] = server.sent("memory.set");
   assert.equal(server.sent("memory.set").length, 1);
@@ -1801,6 +1829,8 @@ test("a session that read the row revises it, under the agent that wrote it", { 
   assert.equal(body.agent, "team-bot");
   assert.equal(body.if_match_sha256, "abc");
   assert.equal(body.value, claim(REPO, { path: FILE, tests: 9000, seconds: 200, filtered: 2 }));
+  // A revision names the file too: a row stored with no entity has a model asked for them.
+  assert.deepEqual(body.entities, [FILE]);
 });
 
 test("a session lowers the row of a file that got faster, and replaces the row of a file that is gone", {
@@ -1829,6 +1859,7 @@ test("a session lowers the row of a file that got faster, and replaces the row o
   await arrived(renamed, moved, "memory.set");
   const { body } = renamed.sent("memory.set")[0];
   assert.equal(body.value, claim(REPO, { path: FILE, tests: 8000, seconds: 100 }));
+  assert.deepEqual(body.entities, [FILE]);
   assert.equal(body.if_match_sha256, "abc");
 });
 
@@ -1947,7 +1978,7 @@ test("a session without the test report, or with it switched off, reads no row",
   assert.equal(server.sent("memory.get").length, 1);
 });
 
-test("a read that fails or is slow leaves the pointer block as it is, and does not hold it back", {
+test("a read that fails, or has not answered within its bound, prints no line and leaves the pointer block as it is", {
   skip: WINDOWS,
 }, async (t) => {
   const failing = await loom(t, { get: 500 });
@@ -1958,16 +1989,335 @@ test("a read that fails or is slow leaves the pointer block as it is, and does n
   assert.equal(failing.sent("memory.get").length, 2);
   assert.equal(fs.existsSync(failed.row), false);
 
-  // The row's answer comes five seconds after the search's: the launcher
-  // prints the pointers when the search has answered.
-  const slow = await loom(t, { get: row(), getStall: 5000 });
+  // The row's answer comes ten seconds after it is asked for, inside a
+  // request bound of twenty: the read is given up at its own bound, 2,500 ms,
+  // which a higher request bound does not raise, and the pointers are printed
+  // without the line.
+  const slow = await loom(t, { get: row(), getStall: 10000, mark: () => ({ at: Date.now() }) });
   const box = sandbox(t, slow);
+  const extra = { LOOM_HOOK_TIMEOUT_MS: "20000" };
+  // The ms between the arrivals of the last two row reads, the test cost row's and the
+  // command conventions row's: one sent after the other's bound would come 2,500 ms later.
+  const apart = () => {
+    const [first, second] = slow.requests.filter((q) => q.op === "memory.get").slice(-2);
+    return second.at - first.at;
+  };
   const started = Date.now();
-  const r = await ask(box, { launcher: true });
+  const r = await ask(box, { extra });
   const took = Date.now() - started;
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   assert.equal(context(r), BLOCK);
   assert.equal(slow.sent("memory.get").length, 1);
-  assert.ok(took < 4000, `the hook returned after ${took} ms`);
+  // The prompt waited for the read as long as its bound, and not for the answer.
+  assert.ok(took >= 2500 && took < 10000, `the hook returned after ${took} ms`);
+  // The two reads were sent together.
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 2);
+  assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
+  // Nothing is kept of a read that did not answer: the next bug report asks again.
+  assert.equal(fs.existsSync(box.row), false);
+  // The row hook started alone gives the read up at the same bound and prints nothing.
+  const from = Date.now();
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET);
+  const alone = Date.now() - from;
+  assert.ok(alone >= 2500 && alone < 10000, `the row hook returned after ${alone} ms`);
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 4);
+  assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
+  assert.equal(fs.existsSync(box.row), false);
   await settled(box);
+});
+
+test("a row that answers after the search, inside its bound, prints its line; a lower request bound is the read's too", {
+  skip: WINDOWS,
+}, async (t) => {
+  // The search answers after 300 ms, the row a second later.
+  const server = await loom(t, { get: row(), getStall: 1300 });
+  const box = sandbox(t, server);
+  assert.equal(context(await ask(box, { extra: { LOOM_HOOK_TIMEOUT_MS: "600" } })), BLOCK);
+  assert.equal(fs.existsSync(box.row), false);
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  assert.equal(server.sent("memory.get").length, 2);
+});
+
+test("a bug report carries the cost line with the code pointers off, in memory mode and in a checkout no index holds, and a question or a slash command carries none", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  // The pointers off: the line alone.
+  assert.equal(context(await ask(sandbox(t, server), { extra: { LOOM_PROMPT_PACK: "off" } })), LINE);
+  // Memory mode runs no code plane.
+  assert.equal(context(await ask(sandbox(t, server), { extra: memoryMode(server) })), LINE);
+  // A checkout with a remote that no index holds, at the default.
+  const box = sandbox(t, server);
+  unindexed(box, server);
+  assert.equal(context(await ask(box)), LINE);
+  // None of the three searched the prompt, and each read the row by its key.
+  assert.deepEqual(server.sent("code.search"), []);
+  assert.deepEqual(
+    server.sent("memory.get").map((r) => r.body.memory_key),
+    [KEY, KEY, KEY],
+  );
+  // A question is no bug report: nothing is printed, though the session keeps the row.
+  const question = await ask(box, { prompt: "How are nested record prefixes combined?" });
+  assert.deepEqual(question, QUIET);
+  // Nor is a question that names a definition, or a slash command, with the words of a
+  // failure in it.
+  for (const prompt of [
+    "Where is combine_prefixes defined? It raises an error",
+    "/review the crash in the record parser, it raises an error",
+  ]) {
+    assert.deepEqual(await ask(box, { prompt }), QUIET, prompt);
+  }
+});
+
+test("a session with the code pointers off, in memory mode or in a checkout no index holds stores the first row", {
+  skip: WINDOWS,
+}, async (t) => {
+  for (const [name, setup] of [
+    ["the pointers off", () => ({ LOOM_PROMPT_PACK: "off" })],
+    ["memory mode", (server) => memoryMode(server)],
+    ["a checkout no index holds", (server, box) => unindexed(box, server)],
+  ]) {
+    const server = await loom(t);
+    const box = sandbox(t, server);
+    const extra = setup(server, box);
+    // The session's bug report reads the row and finds none.
+    assert.deepEqual(await ask(box, { extra }), QUIET, name);
+    assert.deepEqual(
+      server.sent("memory.get").map((r) => r.body.memory_key),
+      [KEY],
+      name,
+    );
+    assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, extra), QUIET, name);
+    assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED, extra), QUIET, name);
+    assert.deepEqual(await endSession(box, extra), QUIET, name);
+    await arrived(server, box, "memory.set");
+    assert.deepEqual(
+      server.sent("memory.set").map((r) => [r.body.memory_key, r.body.value, r.body.if_match_sha256]),
+      [[KEY, BOTH, "absent"]],
+      name,
+    );
+  }
+});
+
+test("the prompt's context off stops the cost line, with the code pointers on or off", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  for (const extra of [
+    { LOOM_PROMPT_CONTEXT: "off" },
+    { LOOM_PROMPT_CONTEXT: "off", LOOM_PROMPT_PACK: "on" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_PACK: "off" },
+  ]) {
+    assert.deepEqual(await ask(box, { extra }), QUIET, JSON.stringify(extra));
+  }
+  // The row hook reads the switch itself, as a hook of its own does.
+  for (const extra of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
+    assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET, JSON.stringify(extra));
+  }
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.deepEqual(server.sent("code.search"), []);
+  // On again, the same prompt has the line.
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+});
+
+test("the row hook started alone reads no row in code mode: the rows are the memory plane's", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra: { LOOM_MODE: "code" } }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+});
+
+test("a folder outside a checkout has no row to read, and a checkout with no remote has one only where LOOM_REPO_REMOTE names a remote", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  execFileSync("git", ["remote", "remove", "origin"], { cwd: box.cwd, stdio: "ignore" });
+  assert.deepEqual(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } }), QUIET);
+  assert.deepEqual(await ask({ ...box, cwd: box.home }, { extra: { LOOM_PROMPT_PACK: "off" } }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+  // With the remote named, the folder still reads nothing and the checkout reads that
+  // repository's row.
+  const named = { LOOM_PROMPT_PACK: "off", LOOM_REPO_REMOTE: ORIGIN };
+  assert.deepEqual(await ask({ ...box, cwd: box.home }, { extra: named }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(context(await ask(box, { extra: named })), LINE);
+});
+
+test("the pointer hook alone reads no row and prints no line, and the row hook alone prints the line and no pointers", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.equal(context(await ask(box, { script: "loom-prompt-pack" })), BLOCK);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(context(await ask(box, { script: "loom-prompt-rows" })), LINE);
+  assert.equal(server.sent("memory.get").length, 1);
+  assert.equal(server.sent("code.search").length, 1);
+});
+
+test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall", {
+  skip: WINDOWS,
+}, async (t) => {
+  // What the memory recall answers the prompt with: one record.
+  const pack = {
+    section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
+    blocks: [
+      { section: "memories", label: "recall.memories", rendered: "- use the unit suite", citations: ["memory:n/k"] },
+    ],
+  };
+  const pairs = [
+    { program: "mypy", flag: "--no-incremental", converged: 4, first: 1, ran: 9 },
+    { program: "ruff", flag: "--preview", converged: 3, first: 0, ran: 5 },
+  ];
+  const conventions = { ...WIRE.responses["memory.get"], value: flagsClaim(REPO, pairs) };
+  const server = await loom(t, { get: (body) => (body.memory_key === KEY ? row() : conventions), pack });
+  const box = sandbox(t, server);
+  const lines = `${LINE}\n${pairs.map(renderFlag).join("\n")}`;
+  const r = await ask(box);
+  assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
+  // One answer, the bytes the pointer hook and the row hook each print, joined by a line end.
+  assert.equal(r.stdout, `${JSON.stringify(packPayload(`${BLOCK}\n${lines}`))}\n`);
+  // The two reads are sent together: either may arrive first.
+  assert.deepEqual(
+    server.requests
+      .filter((q) => q.op === "memory.get")
+      .map((q) => q.body.memory_key)
+      .sort(),
+    [KEY, flagsKey({ repo: { id: REPO } })].sort(),
+  );
+  // With the pointers off the same lines come alone, from the session's state.
+  assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), lines);
+  assert.equal(server.requests.filter((q) => q.op === "memory.get").length, 2);
+  // The recall's block follows the lines.
+  const recalled = context(await ask(box, { extra: { LOOM_PROMPT_RECALL: "on" } }));
+  assert.ok(recalled.startsWith(`${BLOCK}\n${lines}\n`), recalled);
+  assert.match(recalled.slice(`${BLOCK}\n${lines}\n`.length), /use the unit suite/);
+});
+
+// --- the timeout of a call that runs the file whole ---------------------------
+
+test("a command runs the file whole where a pytest run names it with no selection, whatever stands beside the run", () => {
+  for (const command of [
+    WHOLE_COMMAND,
+    `pytest ${FILE}`,
+    `cd /work/app && python -m pytest -q -n8 ${FILE} tests/test_app.py 2>&1 | tail -3; git status --short`,
+    `sed -i s/a/b/ src/app.py; python -m mypy --no-incremental /tmp/t.py; python -m pytest -q /work/app/${FILE}`,
+    `python - <<'E'\nprint("edit")\nE\npython -m pytest -x "${FILE}" > /tmp/out.txt 2>&1`,
+    `timeout 500 .venv/bin/pytest -q ${FILE}`,
+    `python -m pytest -q 2>&1 ${FILE} | tail -3`,
+    `python -m pytest --ignore tests/other.py -n 8 ${FILE}`,
+    `if true; then\npytest ${FILE}\nfi`,
+  ]) {
+    assert.equal(runsWhole(command, FILE), true, command);
+  }
+  for (const command of [
+    FILTERED_COMMAND,
+    `python -m pytest ${FILE}::test_case -q`,
+    `python -m pytest ${FILE} --lf`,
+    `python -m pytest -qk parse ${FILE}`,
+    `python -m pytest ${FILE} 2>&1 -k parse`,
+    `python -m pytest tests --ignore ${FILE}`,
+    `python -m pytest tests --ignore=/work/app/${FILE}`,
+    `python -m pytest tests --ignore-glob ${FILE}`,
+    `(pytest ${FILE})`,
+    `if true; then pytest ${FILE}; fi`,
+    `python -m pytest tests/test_app.py -q`,
+    `python -m pytest tests/other/${FILE.split("/").pop()}`,
+    `echo "pytest ${FILE}"`,
+    `docker exec app pytest ${FILE}`,
+    `grep -n pytest ${FILE}`,
+    "",
+  ]) {
+    assert.equal(runsWhole(command, FILE), false, command);
+  }
+});
+
+test("a call that runs the row's file whole is given the timeout the line names, and no other call is", (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-test-limit-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cwd = path.join(tmp, "work");
+  fs.mkdirSync(path.join(cwd, "pkg"), { recursive: true });
+  const held = (seconds) =>
+    writeJsonFile(sessionStatePath("test-cost-row", SESSION, { tmp }), {
+      read: true,
+      root: cwd,
+      repo: REPO,
+      row: { path: FILE, tests: 8000, seconds },
+    });
+  const limit = (input, at = cwd, env = {}) => withTmpdir(tmp, () => callLimit(SESSION, input, at, env));
+  // No row read: nothing is changed.
+  assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(140);
+  // 140 s times 1.5: the timeout the line names.
+  assert.match(LINE, /timeout of about 210000 ms/);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 210000);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 120000 }), 210000);
+  assert.equal(
+    limit({ command: `sed -i s/a/b/ src/app.py; python -m pytest -q -n8 ${FILE} tests/test_app.py` }),
+    210000,
+  );
+  // In a folder of the checkout too.
+  assert.equal(limit({ command: `python -m pytest -q ${cwd}/${FILE}` }, path.join(cwd, "pkg")), 210000);
+  // The call's own timeout is enough, the run is a selection or another file's, or the
+  // agent started it in the background.
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 210000 }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 600000 }), 0);
+  assert.equal(limit({ command: FILTERED_COMMAND }), 0);
+  assert.equal(limit({ command: "python -m pytest tests/test_app.py -q" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND, run_in_background: true }), 0);
+  // Another checkout's session folder, and another session.
+  assert.equal(limit({ command: WHOLE_COMMAND }, tmp), 0);
+  assert.equal(
+    withTmpdir(tmp, () => callLimit("another-session", { command: WHOLE_COMMAND }, cwd, {})),
+    0,
+  );
+  // A call with no timeout has the session's default: where that covers the run the call
+  // is left alone, so no call is given less than it had. A shorter default is raised.
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "210000" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "5000" }), 210000);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 150000 }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 210000);
+  // A value that is empty or no number is the host's default.
+  assert.equal(
+    limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "", BASH_MAX_TIMEOUT_MS: "long" }),
+    210000,
+  );
+  // A session whose calls cannot ask for that much.
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_MAX_TIMEOUT_MS: "180000" }), 0);
+  // A whole run the default timeout covers, and one no call can wait for.
+  held(80);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(81);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 130000);
+  held(500);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(400);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 600000);
+});
+
+test("the hook answers a whole run with the call's own input and the longer timeout, and is silent otherwise", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  const before = (tool_input, extra) =>
+    run("loom-test-limit.mjs", "PreToolUse", box.env(extra), { cwd: box.cwd, tool_name: "Bash", tool_input });
+  const call = { command: WHOLE_COMMAND, description: "Run the tests" };
+  // No bug report yet: the session holds no row.
+  assert.deepEqual(await before(call), QUIET);
+  assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), LINE);
+  await settled(box);
+  const sent = server.requests.length;
+  const answered = JSON.parse((await before(call)).stdout);
+  assert.deepEqual(answered, {
+    hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...call, timeout: 210000 } },
+  });
+  // A selection of the file, a call that asks for enough, and the report switched off.
+  assert.deepEqual(await before({ command: FILTERED_COMMAND }), QUIET);
+  assert.deepEqual(await before({ ...call, timeout: 300000 }), QUIET);
+  assert.deepEqual(await before(call, { LOOM_TEST_REPORT: "off" }), QUIET);
+  // It sent nothing.
+  assert.equal(server.requests.length, sent);
 });
