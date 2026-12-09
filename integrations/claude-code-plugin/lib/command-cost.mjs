@@ -189,9 +189,10 @@ function lead(words) {
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
   // A name that says nothing of what ran, where a word follows it (the three
-  // are above). `starts(i)`: the word after `named[i]` is a program.
+  // are above). `starts(i)`: the word after `named[i]` is a program. A
+  // launcher after any other word is that word's target (`make npx`).
   const starts = (i) =>
-    LAUNCHERS.has(named[i]) ||
+    (LAUNCHERS.has(named[i]) && (i === 0 || starts(i - 1))) ||
     (named[i] === "run" && RUN_LAUNCHERS.has(named[i - 1])) ||
     (named[i] === "exec" && EXEC_LAUNCHERS.has(named[i - 1]));
   const at = named.length - 1;

@@ -61,6 +61,8 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["./gradlew test --info", ["gradlew test"]],
     ["./gradlew --info test", ["gradlew"]],
     ["pnpm tsx build.ts", ["pnpm tsx"]],
+    ["make npx V=1", ["make npx"]],
+    ["npm run bunx -- --prod", ["npm run bunx"]],
     [".venv/bin/python -m pytest tests", ["python -m pytest tests"]],
     ["python3.11 -m pytest -q", ["python3.11 -m pytest"]],
     // A command that only assigns adds nothing, whatever it assigns.
@@ -156,6 +158,8 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "go run ./cmd/server",
     "cargo run --release",
     "cargo run > out.log",
+    "uv run npx tsx build.ts",
+    "pnpm exec npx tsc -p .",
     "pdm run watch --port 3000",
     "pnpm exec node build.js",
     "npm exec -- tsc",
