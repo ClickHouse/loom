@@ -599,8 +599,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.schema_checks.get": ("sdk_method",),
-    "knowledge.schema_checks.list": ("sdk_method",),
+    "knowledge.schema_checks.get": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "knowledge.schema_checks.list": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "knowledge.schema_checks.run": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.schema_checks.set": (
         "sdk_method",
         "sdk_example",
@@ -1052,7 +1062,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "namespace.findings_history": ("sdk_method",),
+    "namespace.findings_history": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.get": (
         "sdk_method",
         "plugin_hook",

@@ -7,6 +7,7 @@ import {
   inspectKnowledge,
   inspectMemories,
   mentorBrief,
+  namespaceFindingsHistory,
   namespaceInventory,
   namespaceWorklist,
   storedToken,
@@ -26,7 +27,8 @@ import { isOpAbsent } from "../../../lib/opAbsent";
 import { useStore } from "../../../lib/state";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
-import { tokenReadScope } from "../tokenScope";
+import { narrowedToken, tokenReadScope } from "../tokenScope";
+import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
 
@@ -82,13 +84,37 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
   };
 }
 
+/** The stored finding counts beside an audit, as the card keeps them. The server refuses
+ *  them to a token narrowed to one user or session, so such a token is not asked. A server
+ *  that does not serve the op adds nothing; any other failure is said in the card and
+ *  never fails it. */
+function readOverTime(scope: { org: string; namespace: string }, signal: AbortSignal): Promise<OverTimeRead> {
+  if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
+  return namespaceFindingsHistory(scope, { signal })
+    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
+}
+
+/** The audit and the stored counts, read together under one signal. The audit decides the
+ *  card: its failure is the card's, whatever the counts answered. The audit's window does
+ *  not reach the counts, which are stored at each report's default inputs. */
+async function readAudit(
+  scope: { org: string; namespace: string },
+  windowSeconds: number | undefined,
+  signal: AbortSignal,
+): Promise<NamespaceAuditResult & OverTimeRead> {
+  const stored = readOverTime(scope, signal);
+  const audit = await auditNamespace(scope, { windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+  return { ...audit, ...(await stored) };
+}
+
 function read(card: TurnCard, scope: { org: string; namespace: string }, signal: AbortSignal): Promise<unknown> {
   const a = card.args;
   switch (card.op) {
     case "namespace.inventory":
       return namespaceInventory(scope, { signal });
     case "namespace.audit":
-      return auditNamespace(scope, { windowSeconds: a.windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+      return readAudit(scope, a.windowSeconds, signal);
     case "mentor.brief":
       return mentorBrief(scope, { agent: a.agent || undefined, windowSeconds: a.windowSeconds, signal });
     case "memory.inspect":

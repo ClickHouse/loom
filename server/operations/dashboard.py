@@ -229,10 +229,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
         ),
-        "namespace.findings_history": (
-            "a table of stored counts by day for agents and scripts; the dashboard's audit "
-            "card shows the live namespace.audit"
-        ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
@@ -268,6 +264,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.schema_checks.list": (
             "Experimental schema checks; the dashboard has no schema check list yet"
+        ),
+        "knowledge.schema_checks.run": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
         ),
         "knowledge.schema_checks.set": (
             "an admin attaches a check through the API or the CLI; the dashboard has no "
