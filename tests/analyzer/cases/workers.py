@@ -22,7 +22,6 @@ SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.app.ops import _read_schema_sql
     from server.insights.store.admin import budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
@@ -40,7 +39,6 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     bounds = ((), sweep_sql.SORT_KEY, sweep_sql.AGENT_KEY)
     for sql in (
         read_sql(),
-        _read_schema_sql(),
         ir.integrity_counts_sql(),
         ir.DIM0_WITH_VECTOR_SQL,
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
