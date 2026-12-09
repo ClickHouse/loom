@@ -7,7 +7,7 @@ on-demand store is the caller's `store` flag — never for a measurement consume
 
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
-`history_bound.holds`. One outside the head answers `missing`, as a PR nobody knows. An
+`history_bound.placement`. One outside the head answers `missing`, as a PR nobody knows. An
 open PR (`open: true`) is by definition outside it and is briefed against it."""
 
 from __future__ import annotations
@@ -32,11 +32,7 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.index import (
-    history_bound,
-    review_brief_build,
-    review_brief_sources,
-)
+from server.code.app.index import history_bound, review_brief_build, review_brief_sources
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
@@ -344,7 +340,7 @@ class _Hold(NamedTuple):
 
     cause: str
     notes: list[str]
-    ttl_s: float = STAGE_READ_TTL_S
+    ttl_s: float
 
 
 # Rows this process is rebuilding, or whose last rebuild may store later: a read serves
@@ -376,8 +372,9 @@ async def _rebuild(
     if held is not None:
         return _stale_served(stale, held.cause, held.notes)
     # held before the first await, so a read arriving meanwhile builds nothing; the hold
-    # ends with the build, or is replaced by the one the build returns
-    running = _Hold(REBUILD_RUNNING, [])
+    # ends with the build, or is replaced by the one the build returns; its TTL only has
+    # to outlast any build
+    running = _Hold(REBUILD_RUNNING, [], STAGE_READ_TTL_S)
     _HELD_REBUILDS.put(held_key, running, ttl_s=running.ttl_s)
     try:
         served, hold = await _rebuild_under_hold(
@@ -439,7 +436,7 @@ async def _rebuild_under_hold(
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
             # as long as `code.impact` keeps the stage read that held the placement
-            hold = _Hold(PLACEMENT_PENDING, [])
+            hold = _Hold(PLACEMENT_PENDING, [], STAGE_READ_TTL_S)
         else:
             # as long as the namespace probe keeps a failed read's answer that a sooner
             # build would read back
@@ -811,7 +808,7 @@ async def _mirror_facts(
     when no commit is named; None on a miss, a commit whose subject names another PR than
     the one asked for, a merge the indexed head does not contain (the mirror's branch runs
     ahead of an index of an older commit) or that this mirror cannot place under it yet
-    (noted), a git failure (a miss, logged) or no mirror here."""
+    (noted), a git failure (a miss, noted) or no mirror here."""
     git_dir, gap = await history_dir(cfg)
     if gap:
         logger.info("code.review_brief: mirror lookup for PR %s skipped: %s", pr_number, gap)
