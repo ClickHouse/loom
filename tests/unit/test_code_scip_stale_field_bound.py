@@ -28,12 +28,12 @@ FIELD_BUDGET = 64 * 1024
 ROUND = 200
 PATH_BYTES = 192
 # a suffix of each tier in turn, so the paths of one statement read different watermarks
-SUFFIXES = (".cpp", ".ts", ".go", ".py")
+ONE_SUFFIX_PER_TIER = (".cpp", ".ts", ".go", ".py")
 
 
 def _path(i: int, width: int = PATH_BYTES) -> str:
     """A distinct path of exactly `width` bytes."""
-    head, tail = f"src/mod{i:04d}/", f"{i:04d}{SUFFIXES[i % len(SUFFIXES)]}"
+    head, tail = f"src/mod{i:04d}/", f"{i:04d}{ONE_SUFFIX_PER_TIER[i % len(ONE_SUFFIX_PER_TIER)]}"
     return head + "d" * (width - len(head) - len(tail)) + tail
 
 

@@ -157,12 +157,8 @@ def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
     dirs = sorted({d.strip("/") for d in module_dirs}, key=len, reverse=True)
     out: set[str] = set()
     for path in changed:
-        base = path.rsplit(".", 1)[-1]
         # the suffix in upper or lower case, as the freshness read assigns a file its tier
-        if (
-            not (owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES)
-            and base != "go"
-        ):
+        if not (owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES):
             continue
         for d in dirs:
             if d == "" or path.startswith(d + "/"):
