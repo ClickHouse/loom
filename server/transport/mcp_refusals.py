@@ -17,21 +17,17 @@ from __future__ import annotations
 
 from typing import Any
 
-# A 401 means the credential itself failed; the client must re-authenticate,
-# so it stays a transport error. 5xx is a server failure.
-_NOT_REFUSALS = frozenset({401})
-
 
 def refusal_body(e: BaseException) -> dict[str, Any] | None:
     """The structured refusal for a handler's 4xx, or None when `e` is not
     one (a bug, a 5xx, a 401)."""
-    from server.core.errors import default_code, status_and_detail
+    from server.core.errors import NOT_REFUSALS, default_code, status_and_detail
 
     got = status_and_detail(e)
     if got is None:
         return None
     status, detail, headers = got
-    if not 400 <= status < 500 or status in _NOT_REFUSALS:
+    if not 400 <= status < 500 or status in NOT_REFUSALS:
         return None
     if isinstance(detail, dict):
         body: dict[str, Any] = dict(detail)
@@ -59,13 +55,13 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
     or BACKEND_TIMEOUT, or an HTTPException whose detail names one): its wire detail plus
     `status`, the body HTTP answers with. None for anything else. It stays a JSON-RPC
     error, but one that names its code and hint instead of reading as an internal error."""
-    from server.core.errors import status_and_detail
+    from server.core.errors import NOT_REFUSALS, status_and_detail
 
     got = status_and_detail(e)
     if got is None:
         return None
     status, detail, headers = got
-    if status < 500 and status not in _NOT_REFUSALS:
+    if status < 500 and status not in NOT_REFUSALS:
         return None
     if not isinstance(detail, dict) or not detail.get("code"):
         return None

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server.auth import revocation
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, mint_token
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.observability import ledger, metrics, otel
 from server.operations.base import OP_BUDGETS_P99_MS, Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -219,6 +219,13 @@ def _coded(status: int, code: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": "no"})
 
 
+def _chained(status: int, cause: Exception) -> HTTPException:
+    """`raise HTTPException(status, "...") from cause`, as a handler writes it."""
+    error = HTTPException(status, "backend down")
+    error.__cause__ = cause
+    return error
+
+
 def _mcp_failure(error: Exception, op: Operation) -> str:
     """MCP's answer to a handler that raised `error`, as the code the caller reads."""
     from server.transport import mcp_outcome
@@ -249,6 +256,14 @@ _RAISED = [
     (lambda: _coded(404, "NOT_FOUND"), "NOT_FOUND", "client", "HANDLER_HTTP_ERROR"),
     (lambda: HTTPException(404, "gone"), "RESOURCE_NOT_FOUND", "client", "HANDLER_HTTP_ERROR"),
     (lambda: HTTPException(503, "down"), "INTERNAL_ERROR", "server", "HANDLER_HTTP_ERROR"),
+    (lambda: _coded(401, "AUTH_INVALID"), "AUTH_INVALID", "client", "HANDLER_HTTP_ERROR"),
+    (lambda: HTTPException(401, "who are you"), "INTERNAL_ERROR", "client", "HANDLER_HTTP_ERROR"),
+    (
+        lambda: _chained(503, BackendUnavailableError("down")),
+        "INTERNAL_ERROR",
+        "server",
+        "HANDLER_HTTP_ERROR",
+    ),
     (lambda: ValidationError("bad sha", code="BAD_SHA"), "BAD_SHA", "client", "VALIDATION_FAILED"),
 ]
 
@@ -297,24 +312,6 @@ def test_both_transports_record_one_code_for_one_failure(
     ]
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.requests"))
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.request.duration"))
-
-
-@pytest.mark.parametrize(
-    ("raise_", "code"),
-    [
-        (lambda: _coded(401, "AUTH_INVALID"), "AUTH_INVALID"),
-        (lambda: HTTPException(401, "who are you"), "INTERNAL_ERROR"),
-    ],
-)
-def test_an_mcp_handler_401_is_recorded_under_the_code_it_answers(
-    reader: Any, emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, raise_: Any, code: str
-) -> None:
-    from server.transport import mcp_outcome
-
-    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
-    assert _mcp_failure(raise_(), OPERATIONS_BY_NAME["memory.get"]) == code
-    assert [(e.error_code, e.status_class) for e in emitter.rows] == [(code, "client")]
-    assert [a["loom.error_code"] for a, _ in _points(reader, "loom.request.errors")] == [code]
 
 
 def test_a_paid_failure_counts_by_op_alone(reader: Any) -> None:

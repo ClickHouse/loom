@@ -644,6 +644,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             # The row names the status and the detail's code, so a refused
             # request is not a mute row.
             error=_http_exception_note(he),
+            answered=he,
         )
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
@@ -943,6 +944,7 @@ def _emit_event(
     error_code: str,
     result: Any = None,
     error: BaseException | None = None,
+    answered: BaseException | None = None,
 ) -> None:
     identity = ledger_identity(raw_body)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty
@@ -964,6 +966,7 @@ def _emit_event(
         raw_args=raw_body,
         result=result,
         error=error,
+        answered=answered,
         server_fault=answered_unverified(),
         **sli_columns(op.name, "http"),
     )

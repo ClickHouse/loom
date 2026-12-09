@@ -1029,6 +1029,11 @@ def default_code(status: int) -> str:
     }.get(status, f"HTTP_{status}")
 
 
+# A 401 means the credential itself failed; the client must re-authenticate, so MCP
+# keeps it a transport error rather than a refusal. A 5xx is a server failure.
+NOT_REFUSALS = frozenset({401})
+
+
 def status_and_detail(e: BaseException) -> tuple[int, Any, dict[str, str]] | None:
     """The status, detail and headers of a LoomServerError or an HTTPException; None for
     any other error."""
@@ -1042,21 +1047,17 @@ def status_and_detail(e: BaseException) -> tuple[int, Any, dict[str, str]] | Non
 
 def wire_code(error: BaseException | str | None, row_code: str) -> str:
     """The code MCP answers `error` under, which the request metrics carry for it on both
-    transports: the detail's own code, the default code of a 4xx refusal, else
-    INTERNAL_ERROR (a 401 with no code included: MCP does not treat it as a refusal).
-    `row_code` for an error with no status. HTTP's ledger note for a handler's
-    HTTPException is read through to the original it is chained to."""
+    transports: the detail's own code, else the default code of a 4xx refusal, else
+    INTERNAL_ERROR. A 401 is never a refusal, so without a code it is INTERNAL_ERROR.
+    `row_code` for an error with no status."""
     if not isinstance(error, BaseException) or (got := status_and_detail(error)) is None:
         return row_code
     status, detail, _ = got
-    cause = error.__cause__
-    if not isinstance(detail, dict) and cause is not None:
-        original = status_and_detail(cause)
-        if original is not None and original[0] == status:
-            return wire_code(cause, row_code)
     if isinstance(detail, dict) and detail.get("code"):
         return str(detail["code"])
-    return default_code(status) if 400 <= status < 500 and status != 401 else "INTERNAL_ERROR"
+    if 400 <= status < 500 and status not in NOT_REFUSALS:
+        return default_code(status)
+    return "INTERNAL_ERROR"
 
 
 def handler_failure_detail(detail: Any, status: int, idempotent: bool) -> Any:

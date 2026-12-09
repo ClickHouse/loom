@@ -175,6 +175,7 @@ def emit_agent_event(
     kind: str = "request",
     result: Any = None,
     error: BaseException | str | None = None,
+    answered: BaseException | None = None,
     consumer: str | None = None,
     traffic_class: str | None = None,
     subject: str | None = None,
@@ -198,6 +199,9 @@ def emit_agent_event(
     class name and a bounded, quote-redacted first line ride the row as
     `args.error_class` / `args.error`, so an INTERNAL_ERROR is attributable
     from the ledger without a trace lookup. Ignored on success.
+    `answered`: the exception the caller was answered with, when `error` is a shortened
+    copy of it (HTTP's note for a handler's HTTPException). The request metrics read
+    its code; None reads `error`.
 
     `transport`, `slo_class`, `budget_ms`: the SLI columns a transport fills
     (`server.observability.sli`); the row's `status_class` is derived here.
@@ -313,7 +317,7 @@ def emit_agent_event(
     )
     if _dispatch_event(event):
         if sli.counts_toward_sli(event):
-            _record_request(event, error)
+            _record_request(event, error if answered is None else answered)
         _record_cost_metrics(op_name, acc, success)
 
 
