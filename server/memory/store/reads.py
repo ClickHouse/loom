@@ -29,8 +29,10 @@ from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
 from server.memory.store.rows import (
+    LIVE_HEADS_IDS_MAX,
     Identity,
     IdentityKey,
+    IdHead,
     MemoryRow,
     _hydrate,
     identity_key,
@@ -334,6 +336,67 @@ async def derived_sources(
     return out
 
 
+# One row for each key whose newest row carries one of the ids. Judged per key: a
+# namespace restored into itself under another agent holds an id under two keys, one
+# deleted leaves the other live, and a restore over a key replaces its id without a
+# delete. An alias named as its column would shadow the column the expression reads, and
+# argMax skips a null argument, so the nullable time is read through a tuple. The answer
+# is bounded by the ids asked and the keys that hold them.
+_LIVE_HEADS_SQL = """
+        SELECT namespace,
+               toString(argMax(memory_id, version)) AS id,
+               argMax(tuple(tombstoned_at), version).1 AS deleted_at,
+               toString(argMax(status, version)) AS head_status,
+               argMax(redacted_at IS NOT NULL, version) AS redacted
+        FROM loom.memory
+        WHERE org = {org:String}
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
+              WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}
+                AND (empty({namespaces:Array(String)}) OR namespace IN {namespaces:Array(String)}))
+        GROUP BY namespace, agent, user_id, session_id, memory_key
+        HAVING argMax(memory_id, version) IN {ids:Array(UUID)}
+        ORDER BY namespace, id
+        """
+
+
+async def live_heads(
+    org: str,
+    ids: Sequence[str],
+    namespaces: Sequence[str] | None = None,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+) -> list[IdHead]:
+    """The head of each key of `org` whose newest row carries one of `ids`, deleted,
+    rejected and redacted heads included: a namespace that holds an id under two keys
+    answers two. `namespaces`: only heads in these; None reads every namespace of `org`,
+    an empty list none. `strong`: read with sequential consistency. More than
+    `LIVE_HEADS_IDS_MAX` ids is a ValueError."""
+    if len(ids) > LIVE_HEADS_IDS_MAX:
+        raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
+    if pg.enabled():
+        return await pg_memory.live_heads(org, ids, namespaces)
+    if not ids or (namespaces is not None and not namespaces):
+        return []
+    ch = ch or _default_client()
+    sequential = strong and read_your_writes_enabled()
+    rows = await ch.query_all(
+        _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else ""),
+        params={"org": org, "ids": list(ids), "namespaces": list(namespaces or [])},
+    )
+    return [
+        IdHead(
+            namespace=str(r["namespace"]),
+            memory_id=str(r["id"]),
+            tombstoned_at=r["deleted_at"],
+            status=str(r["head_status"]),
+            redacted=bool(r["redacted"]),
+        )
+        for r in rows
+    ]
+
+
 async def namespaces_of_id(
     org: str, memory_id: str, *, strong: bool, ch: _CHClient | None = None
 ) -> list[str]:
@@ -344,29 +407,14 @@ async def namespaces_of_id(
     answer."""
     if pg.enabled():
         return await pg_memory.namespaces_of_id(org, memory_id)
-    ch = ch or _default_client()
-    # Judged per key by its newest row: a namespace restored into itself under another
-    # agent holds the id under two keys, one deleted leaves the other live, and a
-    # restore over a key replaces its id without a delete.
-    sql = """
-        SELECT DISTINCT namespace FROM (
-            SELECT namespace FROM loom.memory
-            WHERE org = {org:String}
-              AND (namespace, agent, user_id, session_id, memory_key) IN (
-                  SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {org:String} AND memory_id = {mid:UUID})
-            GROUP BY namespace, agent, user_id, session_id, memory_key
-            HAVING argMax(memory_id, version) = {mid:UUID}
-               AND argMax(tombstoned_at IS NULL, version)
-        )
-        ORDER BY namespace
-        """
-    params = {"org": org, "mid": memory_id}
-    sequential = strong and read_your_writes_enabled()
-    rows = await ch.query_all(sql + (_SEQUENTIAL if sequential else ""), params=params)
-    if not rows and not sequential and read_your_writes_enabled():
-        rows = await ch.query_all(sql + _SEQUENTIAL, params=params)
-    return [str(r["namespace"]) for r in rows]
+    live = _live_namespaces(await live_heads(org, [memory_id], strong=strong, ch=ch))
+    if not live and not strong and read_your_writes_enabled():
+        live = _live_namespaces(await live_heads(org, [memory_id], strong=True, ch=ch))
+    return live
+
+
+def _live_namespaces(heads: Sequence[IdHead]) -> list[str]:
+    return sorted({h.namespace for h in heads if h.tombstoned_at is None})
 
 
 async def get_by_id(
