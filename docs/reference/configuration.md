@@ -171,6 +171,8 @@ ClickHouse connection, query shaping and vector storage.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
+| `LOOM_STORAGE` | `'clickhouse' \| 'chdb'` | `'clickhouse'` |  | Where the ClickHouse engine runs: `clickhouse` connects to a server (`ch_host` and the rest); `chdb` runs it inside the Loom process with its data in `chdb_path` (Loom Lite, `loom lite`), and the connection settings are not read. |
+| `LOOM_CHDB_PATH` | `str` | `'~/.loom/lite'` |  | The directory chDB keeps Loom's data in with `storage=chdb`; one process opens it. |
 | `LOOM_CH_HOST` | `str` | `'localhost'` |  | Host name of the ClickHouse server Loom stores everything in. |
 | `LOOM_CH_PORT` | `int` | `8123` |  | ClickHouse HTTP port; 8443 (the Cloud HTTPS port) turns TLS on when `ch_secure` is unset. |
 | `LOOM_CH_USER` | `str` | `'loom'` |  | User name the server connects to ClickHouse as. |
