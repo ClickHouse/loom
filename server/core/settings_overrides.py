@@ -54,9 +54,23 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL with userinfo, which httpx sends as Basic auth; group 1 is its scheme. Bounded, so
-# a search over caller text is linear: each start reads at most 32 + 1024 characters.
-_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/?#\s]{0,1024}@")
+# A URL's scheme and authority; userinfo, which httpx sends as Basic auth, is the authority
+# up to its last `@`. Linear over caller text: a start without `://` within 33 characters
+# fails, and one with it takes its authority, which no later start reads again.
+_AUTHORITY = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)([^/?#\s]*)")
+
+
+def _masked(m: re.Match[str]) -> str:
+    scheme, authority = m.group(1), m.group(2)
+    at = authority.rfind("@")
+    return m.group(0) if at < 0 else f"{scheme}***{authority[at:]}"
+
+
+def _has_userinfo(value: str) -> bool:
+    """Whether a URL in `value` names a user, masked as *** or not."""
+    return any("@" in m.group(2) for m in _AUTHORITY.finditer(value))
+
+
 _LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
 
 
@@ -90,7 +104,7 @@ def check_field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
-    if isinstance(value, str) and _redacted(value) != value:
+    if isinstance(value, str) and _has_userinfo(value):
         raise ValidationError(
             f"{name}: a live value is stored and audited, so it carries no credential: set "
             f"LOOM_{name.upper()} with the URL's userinfo in the environment instead"
@@ -105,7 +119,7 @@ def _redacted(value: Any) -> Any:
     """`value` with the userinfo of every URL in its text shown as `***`: a value from the
     environment may hold one, and a listing, the audit and a refusal show it."""
     if isinstance(value, str):
-        return _USERINFO.sub(r"\1***@", value)
+        return _AUTHORITY.sub(_masked, value)
     if isinstance(value, list):
         return [_redacted(v) for v in value]
     if isinstance(value, dict):
@@ -179,7 +193,8 @@ async def change(
     `expected`: refuse unless that is the value in force after a fresh read of the
     table, so a change made since through another replica or the CLI is not
     overwritten unseen; two changes in the same instant can still both pass (the
-    table has no conditional write)."""
+    table has no conditional write). The process applies the rows it read with its own:
+    one another replica stored meanwhile applies here at the next refresh."""
     snapshot = await refresh(ch=ch)
     known = name in Settings.model_fields
     before = row(name) if known else None

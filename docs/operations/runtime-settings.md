@@ -53,9 +53,12 @@ startup, and refused with the startup message when it breaks one:
 Another live setting those rules fill in from the change changes with it, stores nothing
 and goes back when the override is reset: `assistant_provider=vertex` routes the
 assistant's model (`gemini-3.1-flash-lite` runs as `vertex:gemini-3.1-flash-lite`), and the
-listing shows that model's source as `inferred`. A value that holds a URL with userinfo is
-refused: a live value is stored and audited, so a credential stays in the environment. A listing, the audit and a refusal show a URL's userinfo as `***`
-(`http://***@host/v1`), whichever source set it. The check uses the values in force in the
+listing shows that model's source as `inferred`. A provider set live away from a Vertex
+provider the environment set keeps the routed model it started with, so set
+`assistant_model` with it. A value that holds a URL with userinfo, `***` included, is
+refused: a live value is stored and audited, so a credential stays in the environment. A
+listing, the audit and a refusal show a URL's userinfo as `***` (`http://***@host/v1`),
+whichever source set it. The check uses the values in force in the
 process that runs it: a `loom settings set` from a CLI whose environment differs from the
 servers' is judged against the CLI's values, and each server judges the stored overrides
 again when it adopts them. The override is one row of `loom.runtime_overrides`. The process

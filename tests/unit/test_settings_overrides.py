@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from server.core import runtime_overrides as ro
 from server.core import settings_overrides as so
 from server.core.errors import ValidationError, register_exception_handler
 from server.settings import settings
+from tests.unit.code_fixtures import assert_linear
 
 LIVE = "memory_ask_recency_weight"
 LIVE_TEXT = "memory_search_fanout_kinds"
@@ -359,7 +361,15 @@ def test_a_base_that_does_not_hold_keeps_each_override_its_field_takes(
 async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None) -> None:
     """A live value is stored, audited and named in refusals: a credential stays in the
     environment."""
-    for url in ("http://user:s3cret@127.0.0.1:8080/v1", "https://:s3cret@models.example"):
+    long_token = "s3cret" + "x" * 2000
+    for url in (
+        "http://user:s3cret@127.0.0.1:8080/v1",
+        "https://:s3cret@models.example",
+        # A listed value sent back edited: its masked userinfo would go out as user ***.
+        "http://***@models.example/v2",
+        # A token past any bound on the userinfo's length.
+        f"https://x:{long_token}@models.example/v1",
+    ):
         with pytest.raises(ValidationError, match="in the environment") as refused:
             await so.change("local_llm_base_url", url)
         assert "s3cret" not in refused.value.message
@@ -378,6 +388,7 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         ("http://user:s3cret@[::1]:8080/v1", "http://***@[::1]:8080/v1"),
         ("http://us%40er:s3%2Fcret@host/v1", "http://***@host/v1"),
         ("http://user:p@ss@host/v1", "http://***@host/v1"),
+        ("https://x:" + "t" * 2000 + "@gw.example/v1", "https://***@gw.example/v1"),
         ("not 'https://a:b@h/x', nor ftp://c@d", "not 'https://***@h/x', nor ftp://***@d"),
         ("http://host/v1?user=a@b", "http://host/v1?user=a@b"),
         ("user@host, mailto:a@b", "user@host, mailto:a@b"),
@@ -390,9 +401,6 @@ def test_a_url_userinfo_is_shown_as_stars(value: str, shown: str) -> None:
 @pytest.mark.parametrize("unit", ["a", "a://", "a://b:", "+", "a:/"])
 def test_redaction_takes_linear_time(unit: str) -> None:
     """Text a caller sends is redacted: no shape of it costs more than linear time."""
-    import time
-
-    from tests.unit.code_fixtures import assert_linear
 
     def cost(size: int) -> float:
         text = unit * (size // len(unit))
