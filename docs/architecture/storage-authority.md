@@ -561,12 +561,13 @@ On one ClickHouse node, flush-shaped inserts with no server (about five busy pro
 the default pace) made two-minute bursts of about 21 new parts a second into one partition
 of each memory table, peaking at 58 active parts, and merges brought the peak down to 9
 within 30 seconds; 16 single-worker serving processes at 8 `memory.set` a second made at
-most 7.9 a second. This settles merges only, not whether every flush publishes under load.
-Not measured: such a load held past two minutes, past about five busy processes, a cluster,
-`audit_log` past the 15.4 new parts a second the 16-process fleet run gave it, and a flush
-of updates to keys of older months, which also makes a part in each older month it spans,
-since an update keeps its key's `created_at`. The runs, their figures and the series left
-out are in [results](../benchmarks/results.md#memory-at-scale).
+most 7.9 new parts a second in each memory table. This settles merges only, not whether
+every flush publishes under load. Not measured: such a load held past two minutes, past
+about five busy processes, a cluster, `audit_log` past the 15.4 new parts a second the
+16-process fleet run gave it, and a flush of updates to keys of older months, which also
+makes a part in each older month it spans, since an update keeps its key's `created_at`. The
+runs, their figures and the series left out are in
+[results](../benchmarks/results.md#memory-at-scale).
 
 The search document is built, and its vector computed, by the writer before its commit,
 as on the ClickHouse authority; until its flush it is held in the writer's process, and

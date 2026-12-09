@@ -804,7 +804,7 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
     monkeypatch.setattr(scale_load, "own_stores", lambda ch: events.append("own_stores"))
     stops = _fake_watcher(monkeypatch, events, _sample({"memory": (4, 6)}, {}))
     real_sleep = time.sleep
-    now = [1000.0]  # `time.time`, moved by the sleeps alone
+    now = [1000.0]  # `time.time`, moved by the sleeps and the held insert
     moving = threading.Lock()  # the main thread and the held insert's timer both move it
 
     def sleep(s: float) -> None:  # the run's wait is real, the settle's recorded
