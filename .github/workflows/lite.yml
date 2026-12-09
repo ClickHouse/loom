@@ -57,7 +57,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: lite-${{ github.ref }}
+  # A release run apart from the push and nightly runs on its ref.
+  group: lite-${{ github.ref }}${{ inputs.release && '-release' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -153,7 +154,8 @@ jobs:
           name: lite-dist
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          # In a release run, as long as the run can be re-run: pypi-lite reads it.
+          retention-days: ${{ inputs.release && 30 || 7 }}
 
   scan:
     name: Scan the pinned set
@@ -259,5 +261,8 @@ jobs:
           engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # The unit job has no chDB: the engine's own cases (kills, streams, the guard) run here.
+      - name: pytest the chDB engine's unit cases
+        run: python -m pytest -q -p no:randomly tests/unit/test_chdb.py
       - name: pytest tests/integration against Lite
         run: make test-integration-lite

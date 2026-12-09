@@ -143,7 +143,7 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
 
     from server.assistant.app.service import current_definition
     from server.assistant.app.tools import Tools
-    from server.assistant.domain.instructions import INSTRUCTIONS, SQL_INSTRUCTION
+    from server.assistant.domain.instructions import INSTRUCTIONS
     from server.core.errors import AnalysisUnavailableError
     from server.insights.api.models_analysis import InsightsQueryInput
     from server.insights.app import analysis
@@ -157,7 +157,6 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
         )
     assert "insights.query" not in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
     # Nor told to call it: a model that did would fail the whole answer.
-    assert SQL_INSTRUCTION in INSTRUCTIONS
     assert "loom_insights_query" not in current_definition().instructions
     monkeypatch.setattr(analysis.settings, "storage", "clickhouse")
     assert "insights.query" in {op.name for op in Tools("o", "n", "t", "r").operations.values()}

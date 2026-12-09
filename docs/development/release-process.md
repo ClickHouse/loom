@@ -374,7 +374,7 @@ the same tag run publishes:
 
 | Publisher      | Publishes                                                   | How                                                                                                                                                               |
 | -------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC. Skips files already accepted.                                                                                   |
+| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `lite` passed, since the SDK runs Lite. Skips files already accepted.                                       |
 | `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals.                                      |
 | `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch. |
 | `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.  |

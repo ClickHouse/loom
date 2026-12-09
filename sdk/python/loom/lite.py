@@ -77,13 +77,20 @@ def _failing(url: str) -> list[str] | None:
     return [str(f) for f in failing] if isinstance(failing, list) else []
 
 
+def _lite_release(version: str) -> str:
+    """The Lite package `uvx` runs for an SDK at `version`: that release, or for a
+    candidate (`1.5.0rc1`), for which no Lite is published, the newest one."""
+    final = version.replace(".", "").isdigit()
+    return f"clickhouse-loom-lite=={version}" if final else "clickhouse-loom-lite"
+
+
 def command() -> list[str]:
     """How to run Loom Lite here: the installed `clickhouse-loom-lite`, else `uvx` with
     the release this SDK belongs to, on an interpreter it supports."""
     if installed := shutil.which("clickhouse-loom-lite"):
         return [installed]
     if uvx := shutil.which("uvx"):
-        return [uvx, "--python", PYTHON, f"clickhouse-loom-lite=={__version__}"]
+        return [uvx, "--python", PYTHON, _lite_release(__version__)]
     raise FileNotFoundError(
         "Loom Lite is not installed: `pipx install --python 3.13 clickhouse-loom-lite`, or "
         "install uv (https://docs.astral.sh/uv/) to run it through uvx"

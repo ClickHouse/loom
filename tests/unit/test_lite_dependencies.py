@@ -107,7 +107,7 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     assert engine["run"] == 'python3 scripts/gates/lite_engine.py "$MODE"'
     assert "pull_request' && '--report'" in engine["env"]["MODE"]
     assert jobs["smoke"]["if"] == "${{ needs.engine.outputs.published == 'true' }}"
-    assert "engine" in jobs["smoke"]["needs"] and "smoke" in jobs["publish"]["needs"]
+    assert "engine" in jobs["smoke"]["needs"]
     triggers = workflow[True]  # YAML reads the key `on` as True
     pr = triggers["pull_request"]["paths"]
     # Everything the server wheel ships (hatch_build.py), and the SDK the smoke drives.
@@ -127,14 +127,16 @@ def test_the_release_holds_only_the_python_sdk_for_the_engine() -> None:
     import yaml
 
     jobs = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    # The preflight, which every build needs, warns; the SDK that runs Lite waits on it.
+    # The preflight, which every build needs, warns; the SDK that runs Lite waits on
+    # lite, whose engine check refuses outside a pull request.
     assert "python3 scripts/gates/lite_engine.py --report" in _runs(jobs["preflight"])
-    pypi = _runs(jobs["pypi"])
-    assert "python3 scripts/gates/lite_engine.py" in pypi
-    publish = next(
-        i for i, s in enumerate(jobs["pypi"]["steps"]) if "publish" in str(s.get("uses"))
+    assert "lite" in jobs["pypi"]["needs"]
+    assert "needs.lite.result == 'success'" in jobs["pypi"]["if"]
+    assert not any(
+        "lite" in str(job.get("needs", ""))
+        for name, job in jobs.items()
+        if name not in {"pypi", "pypi-lite", "sdk-check"}
     )
-    assert pypi.index("python3 scripts/gates/lite_engine.py") < publish
 
 
 def test_lite_runs_the_images_extras_and_lemma_where_it_has_wheels() -> None:

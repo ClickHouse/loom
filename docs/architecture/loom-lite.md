@@ -256,24 +256,26 @@ Two wheels, both pure Python:
   `clickhouse-loom-lite`, is `loom lite`, and it puts no other `loom` command on PATH.
   It is installed as an application (uvx, pipx), which is what makes exact pins safe.
 
-Every pinned package has a wheel for macOS 14 or later on Apple silicon and for Linux
-on x86_64 and arm64 with glibc 2.28 or later, so an install needs no compiler there.
-Intel macOS is not among them: `cryptography` and `onnxruntime` publish macOS wheels
-for Apple silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an
-older glibc, below `pyarrow`'s. The `lite` workflow first checks that the chdb-core
-release Lite pins is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves
-before it is: on main, a tag and the nightly run it fails there with one error, and on a
-pull request it warns and the smoke does not run. It builds both wheels, checks
-what the server wheel carries, scans the pinned set for a critical CVE with a fix,
-installs binaries only on each platform with Python 3.12 and 3.13, and runs
-`scripts/gates/lite_smoke.py`; a final release's tag publishes both wheels with trusted
-publishing. It runs on a pull request that touches anything the server wheel ships or
-the Python SDK the smoke drives, on every cell when Lite's own files change and on one
-cell (Linux x86_64, Python 3.12) otherwise, and on every cell on main and nightly. In
-the release workflow the preflight reports the same engine check as a warning, and the
-job that publishes the Python SDK runs it before the upload, so no tag publishes an SDK
-whose `uvx` fallback names a Lite that cannot be installed, while the images and the
-other packages do not wait on it.
+Every pinned package has a wheel for macOS 14 or later on Apple silicon and for Linux on
+x86_64 and arm64 with glibc 2.28 or later, so an install needs no compiler there. Intel
+macOS is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
+silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
+below `pyarrow`'s. The `lite` workflow first checks that the chdb-core release Lite pins
+is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves before it is: on
+main, a tag and the nightly run it fails there with one error, and on a pull request it
+warns and the smoke does not run. It builds both wheels, checks what the server wheel
+carries, scans the pinned set for a critical CVE with a fix, installs binaries only on
+each platform with Python 3.12 and 3.13, and runs `scripts/gates/lite_smoke.py`. It
+publishes nothing itself: the release workflow calls it at the tag (`lite`), and
+`pypi-lite` publishes both wheels of a final release with trusted publishing once the
+release is out. It runs on a pull request that touches anything the server wheel ships
+or the Python SDK the smoke drives, on every cell when Lite's own files change and on
+one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on main and nightly.
+In the release workflow the preflight reports the same engine check as a warning, and
+the job that publishes the Python SDK waits on `lite`, so no tag publishes an SDK whose
+`uvx` fallback names a Lite that does not install and serve, while the images and the
+other packages do not wait on it. A candidate publishes no Lite, so an SDK at a
+candidate version runs the newest Lite (`loom.lite.command`).
 
 ## The one user
 

@@ -149,6 +149,19 @@ def test_start_runs_lite_through_uvx_at_the_sdks_release(
         lite.command()
 
 
+@pytest.mark.parametrize(
+    ("version", "package"),
+    [
+        ("1.5.0", "clickhouse-loom-lite==1.5.0"),
+        # A candidate publishes no Lite: its SDK runs the newest one.
+        ("1.5.0rc1", "clickhouse-loom-lite"),
+        ("1.5.0.dev3", "clickhouse-loom-lite"),
+    ],
+)
+def test_a_candidate_sdk_runs_the_newest_lite(version: str, package: str) -> None:
+    assert lite._lite_release(version) == package
+
+
 def test_start_names_the_log_when_lite_exits_without_serving(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
