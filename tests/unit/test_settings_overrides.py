@@ -401,6 +401,13 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         ("http://user:p@ss@host/v1", "http://***@host/v1"),
         ("https://x:" + "t" * 2000 + "@gw.example/v1", "https://***@gw.example/v1"),
         ("http://u:pa ss@h/v1", "http://***@h/v1"),
+        # Unencoded in the password: the refusal counts them, so the display hides them too.
+        ("http://user:p#s3cret@h/v1", "http://***@h/v1"),
+        ("http://user:p?s3cret@h/v1", "http://***@h/v1"),
+        (
+            "http://u:p?s3cret@h/v1, see https://docs.example/a",
+            "http://***@h/v1, see https://docs.example/a",
+        ),
         ("a://b http://u:s3cret@h/v1", "a://b http://***@h/v1"),
         ("not 'https://a:b@h/x', nor ftp://c@d", "not 'https://***@h/x', nor ftp://***@d"),
         ("http://host/v1?user=a@b", "http://host/v1?user=a@b"),
