@@ -633,9 +633,15 @@ OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a sign
 Converse stream through that pool. The fake route is explicit and offline. Real
 providers need configured credentials and a known price. `assistant_price_model`
 names a price-table reference for an alias; its operator must verify that rate for
-the selected route. Usage records preserve cache reads and both cache-write TTLs;
-reasoning tokens remain unknown when the provider does not report them. No default
-temperature or speculative 400 negotiation is sent.
+the selected route. A `local` server Loom sends no credential (no workload token, no
+userinfo, no customer header) at a host `LOOM_INFERENCE_GATEWAY_HOSTS` does not list is
+priced at the $0 `local` entry, and so are an answer's tool calls to its Chat
+Completions path that carry no credential; a keyed call there (another provider on a
+shared router) or an embeddings call is priced by its body. Behind the gateway it needs a
+price like any route. A model merely named `local` elsewhere reports as
+`<provider>:local`, which has no price. Usage records preserve cache reads and both
+cache-write TTLs; reasoning tokens remain unknown when the provider does not report
+them. No default temperature or speculative 400 negotiation is sent.
 
 Bounds cover total time, model steps, tool count, context bytes, tool result size,
 answer size, per-turn output tokens, total tokens and model cost. Each model turn
@@ -646,7 +652,8 @@ including failures after usage arrived.
 
 Host context and model-selected tools share the answer's remaining cost allowance.
 The shared model HTTP sender reserves a priced upper bound before every provider
-send, including retries and redirects. Only text inputs use the serialized-byte
+send, including retries and redirects; a redirect the sender follows releases its
+hop's reservation, and the request it leads to is reserved and booked. Only text inputs use the serialized-byte
 input bound; image, audio, document and provider-owned tool payloads refuse.
 Serialized request bytes bound text input tokens;
 the output cap and largest cache-write rate bound completion cost. Unpriced models,
