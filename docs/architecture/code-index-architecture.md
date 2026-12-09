@@ -611,9 +611,15 @@ would describe. The refusals and what a client does on each are in
 [the operations](../features/code-index/operations.md#an-index-shipped-by-another-instance).
 
 `code_paths_apply` (`server/code/workers/paths_apply.py`) takes the pending batches whose
-every part has arrived, a namespace's oldest first, each namespace under its own lease.
-A delta applies only while the entry's `git_head` is the commit it follows; a complete
-snapshot applies at any head.
+every part has arrived, a namespace's oldest first. A delta applies only while the
+entry's `git_head` is the commit it follows; a complete snapshot applies at any head.
+
+A namespace's batches are applied under its lease (`code_paths_apply:<org>/<namespace>`)
+and only under it: the lease orders the applies of one namespace across workers. A pass
+lists the batches before it holds the lease, so under the lease it reads each batch
+again and applies it only while it is still pending, from the cursor that read returns.
+A lease another worker holds, or a lease store that does not answer, leaves the
+namespace's batches for the next pass.
 
 A batch is read from its cursor a line at a time
 (`server/code/app/index/paths_apply.py`): a part is checked against its stored hash and

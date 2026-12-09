@@ -7,13 +7,15 @@ follows, a complete snapshot at any head. A batch larger than a pass continues a
 cursor in the next one, and an apply that runs twice writes the same rows once.
 
 Two copies of the worker can overlap (a lease handover, two colours during a deploy).
-Each namespace is applied under its own lease, so they do not embed the same chunks
-twice.
+A namespace's batches are applied under its lease, and only under it: the lease orders
+the applies of one namespace. A pass lists the pending batches before it holds a lease,
+so under the lease it reads each batch again and applies the ones still pending; a
+lease another worker holds, or one the lease store cannot give, leaves the namespace's
+batches for the next pass.
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -28,6 +30,7 @@ from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, chain_of
 from server.code.store.index import CodeRepo
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import leases
+from server.core.ch import sequential_reads
 from server.llm import customer
 from server.workers import pass_context
 from server.workers.status import record_pass, set_worker_identity
@@ -38,7 +41,7 @@ logger = logging.getLogger("loom.workers.code_paths_apply")
 MAX_PASS_SECONDS = 900.0
 # The share of a pass in which a round may start; the rest is for the round under way.
 _START_SHARE = 0.75
-# A namespace's apply lease. A dead holder's lease expires.
+# A namespace's apply lease: what orders its applies. A dead holder's lease expires.
 _LEASE_TTL_S = 120  # not a setting: the lease takeover protocol between workers
 
 
@@ -98,18 +101,26 @@ async def _run(result: CodePathsApplyResult) -> None:
 
 
 async def _take_lease(org: str, ns: str) -> leases.Lease | None:
-    """The namespace's apply lease; None when the lease store cannot be asked (the apply
-    goes on without it: its writes are idempotent). LeaseBusy when another worker holds
-    it."""
+    """The namespace's apply lease; None while another worker holds it, and when the
+    lease store cannot be asked, which is logged. Either way the namespace's batches
+    wait for the next pass: nothing of a namespace is applied without its lease."""
     name = apply_lease_name(org, ns)
     try:
-        lease = await leases.take(name, ttl_s=_LEASE_TTL_S)
+        return await leases.take(name, ttl_s=_LEASE_TTL_S)
     except leases.LeaseUnavailable as e:
-        logger.warning("code_paths_apply lease %s: %s", name, e.__cause__ or e)
+        logger.warning("code_paths_apply lease %s: %s; its batches wait", name, e.__cause__ or e)
         return None
-    if lease is None:
-        raise leases.LeaseBusy(name)
-    return lease
+
+
+async def _fresh(repo: CodeRepo, listed: PathsBatch) -> PathsBatch | None:
+    """`listed` as it is now, read under the namespace's lease; None when it is gone or
+    settled. The pass listed it before it held the lease: another worker may have
+    applied it since, and a complete snapshot applied again takes the index back to its
+    commit. The row read here also carries the cursor the apply continues at."""
+    org, ns = str(listed["org"]), str(listed["namespace"])
+    with sequential_reads():
+        batch = await repo.get_paths_batch(org, ns, str(listed["batch_id"]))
+    return batch if batch is not None and batch["status"] == "pending" else None
 
 
 async def _fail_unowned(
@@ -134,9 +145,9 @@ async def _apply_namespace(
     result: CodePathsApplyResult,
     stop_after: float,
 ) -> None:
-    """Apply one namespace's pending batches, oldest first, under its lease. A batch
-    that is cut by the budget or has to wait ends the namespace for this pass: the
-    batches after it follow its commit."""
+    """Apply one namespace's listed batches, oldest first, under its lease, each as it
+    is now (`_fresh`). A batch that is cut by the budget or has to wait ends the
+    namespace for this pass: the batches after it follow its commit."""
     if await erasing.being_erased(org, ns):
         return  # nothing is written: the purge deletes its batches
     cfg = repo_for_namespace(org, ns)
@@ -145,17 +156,16 @@ async def _apply_namespace(
         return
     if await customer.switched_off(org):
         return  # new chunks are embedded: the batches wait until its model calls are back
-    try:
-        lease = await _take_lease(org, ns)
-    except leases.LeaseBusy:
-        return  # another worker is applying it
-    held: contextlib.AbstractAsyncContextManager[object] = (
-        lease.renewed() if lease is not None else contextlib.nullcontext()
-    )
+    lease = await _take_lease(org, ns)
+    if lease is None:
+        return  # another worker is applying it, or the lease store did not answer
     counters: dict[str, int] = {}
-    async with held:
+    async with lease.renewed():
         await ensure_registered(cfg)
-        for batch in batches:
+        for listed in batches:
+            batch = await _fresh(repo, listed)
+            if batch is None:
+                continue  # applied or failed since the pass listed it
             with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
                 outcome = await apply_batch(
                     repo, cfg, batch, stop_after=stop_after, counters=counters

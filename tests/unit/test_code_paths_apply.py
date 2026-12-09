@@ -915,11 +915,73 @@ async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:
     result = await worker.run_pass()
     assert result.batches_applied == 1 and env.locks.holder(name) is None
 
-    # a lease table that cannot be asked: the apply goes on, its writes are idempotent
-    again = _ship(env, 2, [_file("src/b.py", "g")])
+
+async def test_a_lease_store_that_does_not_answer_applies_nothing_and_fails_nothing(
+    env: Any,
+) -> None:
+    """The lease orders a namespace's applies, so nothing of it is applied without one:
+    its batches wait for the next pass, and the pass counts no error for them."""
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
     env.locks.down = True
     result = await worker.run_pass()
-    assert result.batches_applied == 1 and env.store.batch(again)["status"] == "applied"
+    assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+    assert env.store.batch(batch_id)["status"] == "pending"
+    assert env.store.written() == [] and env.store.state == {} and env.registered == []
+
+    env.locks.down = False
+    result = await worker.run_pass()
+    assert result.batches_applied == 1 and env.store.batch(batch_id)["status"] == "applied"
+
+
+async def test_a_batch_another_worker_applied_since_the_pass_listed_it_is_not_applied_again(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass lists the pending batches before it holds a namespace's lease. A worker
+    that listed a complete snapshot, and then finds another worker applied it and the
+    delta after it, applies nothing: a complete snapshot has no base to refuse it, and
+    applied again it would take the index back to its commit."""
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    listed = [dict(env.store.batch(first))]  # as this worker's pass listed it: pending
+    later = [_file("src/a.py", "f", "g", commit=B), _file("src/b.py", "h", commit=B)]
+    _ship(env, 2, later, commit_sha=B, base_sha=A)
+    assert (await worker.run_pass()).batches_applied == 2  # the other worker's pass
+
+    async def listed_before_the_lease() -> list[dict[str, Any]]:
+        return listed
+
+    monkeypatch.setattr(env.store, "pending_paths_batches", listed_before_the_lease)
+    written, row = len(env.store.inserts), dict(env.store.batch(first))
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.paths) == (0, 0, 0)
+    assert len(env.store.inserts) == written and env.store.batch(first) == row
+    assert env.store.state_of(ORG, NS)["git_head"][0] == B
+    assert sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS)) == ["f", "g", "h"]
+    assert env.locks.holder(worker.apply_lease_name(ORG, NS)) is None
+
+
+async def test_a_pass_continues_a_batch_at_the_cursor_it_reads_under_the_lease(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another worker applied two rounds of the batch after this pass listed it. The row
+    read under the lease carries their cursor: the pass applies the third record alone."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    records = [_file(f"src/f{i}.py", f"f{i}") for i in range(3)]
+    batch_id = _ship(env, 1, records)
+    listed = [dict(env.store.batch(batch_id))]  # no cursor yet
+    env.clock.allow(2)
+    assert await _apply(env, batch_id) == "partial"  # the other worker's two rounds
+    assert env.store.batch(batch_id)["paths_applied"] == 2 and listed[0]["cursor"] == ""
+
+    async def listed_before_the_lease() -> list[dict[str, Any]]:
+        return listed
+
+    monkeypatch.setattr(env.store, "pending_paths_batches", listed_before_the_lease)
+    env.clock.allow(float("inf"))
+    rounds = _rounds_read(monkeypatch)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.paths) == (1, 1)
+    assert rounds == [["src/f2.py"]]
+    assert env.store.batch(batch_id)["paths_applied"] == 3
 
 
 async def test_a_batch_waits_while_its_org_has_model_calls_switched_off(env: Any) -> None:
