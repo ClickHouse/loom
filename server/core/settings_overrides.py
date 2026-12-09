@@ -14,7 +14,7 @@ once and ignores it, as it does an override that does not hold beside the others
 stored (settings that refuse with no override at all judge none: each is taken as its
 field takes it). Another LIVE field a validator settles from an override (a Vertex
 provider routes the assistant's model) is applied with it, stores nothing, and goes back
-with it. A listing, the audit and a refusal show a URL's userinfo as `***`. A
+with it. A listing, the audit and a refusal show a URL up to its `@` as `***` (`_SPANS`). A
 check judges the values in force in the process that runs it: a
 `loom settings set` from a CLI started with another environment than the servers' is
 judged against the CLI's, and each server judges the stored set again when it adopts it.
@@ -58,7 +58,8 @@ _assigned: dict[str, Callable[[], Iterable[str]]] = {}
 # A URL's userinfo may end at any `@` after its `//`: one span runs to the next whitespace (a
 # password may hold an unencoded `/`), the other to the next `/` (it may hold whitespace).
 # Each is masked up to its last `@` and a refusal counts an `@` in either, so a display hides
-# more than the userinfo, never less. Each match consumes its span: both passes are linear.
+# whatever a refusal catches, at times more than the userinfo. Each match consumes its span:
+# both passes are linear.
 _SPANS = (re.compile(r"(//)(\S*)"), re.compile(r"(//)([^/]*)"))
 
 
@@ -120,8 +121,9 @@ def check_field(name: str, value: Any) -> Any:
 
 
 def _redacted(value: Any) -> Any:
-    """`value` with the userinfo of every URL in its text shown as `***`: a value from the
-    environment may hold one, and a listing, the audit and a refusal show it."""
+    """`value` with every URL in its text shown as `***` up to its `@` (`_SPANS`): a value
+    from the environment may hold a credential, and a listing, the audit and a refusal
+    show it."""
     if isinstance(value, str):
         for span in _SPANS:
             value = span.sub(_masked, value)
@@ -208,8 +210,9 @@ async def change(
     if expected is not NOT_GIVEN and known:
         try:
             wanted, current = coerce(Settings, name, expected), getattr(settings, name)
-            # A caller sends back what a listing showed it, a URL's userinfo as ***: no
-            # override holds userinfo, so the shown form hides only the environment's own.
+            # A caller sends back what a listing showed it, a URL up to its `@` as ***: no
+            # override holds an `@` after a `//`, so the shown form hides only the
+            # environment's own.
             matches = wanted == current or (
                 not is_secret_field(name)
                 and "***@" in str(expected)
@@ -408,7 +411,7 @@ def _sources() -> dict[str, str]:
 
 def _shown(name: str, value: Any) -> Any:
     """JSON for the listing and the audit; a set secret shows only its length
-    (`Settings._mask`), a URL's userinfo as `***` (`_redacted`)."""
+    (`Settings._mask`), a URL up to its `@` as `***` (`_redacted`)."""
     if is_secret_field(name):
         return settings._mask(name, value)
     return _redacted(to_json(Settings, name, value))
