@@ -16,8 +16,7 @@ a host LOOM_INFERENCE_GATEWAY_HOSTS does not list, the identity headers go only
 to a host it lists, and a job's call for an identity the gateway holds is
 refused unsent (`server.llm.gateway.sending`). `_on_response` runs after every
 answer, which tells the gateway's bearer and its identity holds what it said
-(`server.llm.gateway.answered`) and releases the tool-budget reservation a
-redirected request made (`server.observability.provider_budget.redirected`).
+(`server.llm.gateway.answered`).
 """
 
 from __future__ import annotations
@@ -108,10 +107,6 @@ async def _on_response(response: httpx.Response) -> None:
     from server.llm import gateway
 
     await gateway.answered(response)
-    if response.is_redirect:
-        from server.observability import provider_budget
-
-        provider_budget.redirected(response.request)
 
 
 def _build(**extra: Any) -> httpx.AsyncClient:

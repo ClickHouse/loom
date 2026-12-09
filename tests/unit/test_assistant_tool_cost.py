@@ -776,23 +776,38 @@ def test_responses_refuses_work_without_a_text_and_output_bound(overrides: dict)
     assert budget.sends == []
 
 
-def test_a_redirected_priced_send_releases_its_reservation() -> None:
+@pytest.mark.parametrize("hop", ["followed", "unfollowed", "retried"])
+def test_only_a_followed_redirect_releases_its_hops_reservation(hop: str) -> None:
+    # A followed hop billed nothing, so the request it leads to is the one send. A 3xx the
+    # client does not follow (Bedrock, Vertex) is a failed send and keeps its estimate, and
+    # a retry re-sends its own request, which leaves the first attempt's estimate as well.
     from server.observability import provider_budget
 
     body = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "q"}]}
     body["max_completion_tokens"] = 9
-    hop = httpx.Request("POST", "https://api.openai.com/v1/chat/completions", json=body)
-    final = httpx.Request("POST", "https://api.openai.com/v1/chat/completions/", json=body)
+    url = "https://api.openai.com/v1/chat/completions"
+    first = httpx.Request("POST", url, json=body)
     with cost_accumulator.isolated_op() as acc:
         with provider_budget.limited(1) as budget:
-            provider_budget.sending(hop)
-            provider_budget.redirected(hop)
-            provider_budget.sending(final)
-            # A redirect answering a request that reserved nothing (the gateway's token
-            # exchange) leaves the pending send alone.
-            provider_budget.redirected(httpx.Request("POST", "https://gateway.example/token"))
-            provider_budget.observed("gpt-4o-mini", 1e-6)
-    [sent] = budget.sends
-    assert sent.reported and sent.reserved > 0
-    assert budget.reserved == sent.reserved and budget.cost_usd == sent.reserved
-    assert not budget.refused and not acc.cost_estimated
+            provider_budget.sending(first)
+            if hop != "unfollowed":
+                # httpx builds a redirect request with the hop's extensions copied.
+                again = (
+                    httpx.Request("POST", url + "/", json=body, extensions=first.extensions)
+                    if hop == "followed"
+                    else first
+                )
+                provider_budget.sending(again)
+                provider_budget.observed("gpt-4o-mini", 1e-6)
+    sends = [(sent.reserved > 0, sent.reported) for sent in budget.sends]
+    assert (
+        sends
+        == {
+            "followed": [(True, True)],
+            "unfollowed": [(True, False)],
+            "retried": [(True, False), (True, True)],
+        }[hop]
+    )
+    assert budget.reserved == sum(sent.reserved for sent in budget.sends)
+    assert acc.cost_estimated is (hop != "followed")
+    assert not budget.refused

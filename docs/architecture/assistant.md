@@ -652,8 +652,8 @@ including failures after usage arrived.
 
 Host context and model-selected tools share the answer's remaining cost allowance.
 The shared model HTTP sender reserves a priced upper bound before every provider
-send, including retries and redirects; a redirect answer releases its hop's
-reservation, and the request it leads to is reserved and booked. Only text inputs use the serialized-byte
+send, including retries and redirects; a redirect the sender follows releases its
+hop's reservation, and the request it leads to is reserved and booked. Only text inputs use the serialized-byte
 input bound; image, audio, document and provider-owned tool payloads refuse.
 Serialized request bytes bound text input tokens;
 the output cap and largest cache-write rate bound completion cost. Unpriced models,

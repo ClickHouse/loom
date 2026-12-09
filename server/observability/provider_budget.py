@@ -81,7 +81,7 @@ class Budget:
                 cost_accumulator.report_charge(sent.model, sent.reserved, estimated=True)
 
 
-# The request extension holding the send a request reserved.
+# The request extension holding (request, the send it reserved).
 _SEND = "loom_provider_send"
 
 _last_send: contextvars.ContextVar[Send | None] = contextvars.ContextVar(
@@ -114,18 +114,18 @@ def observed(model: str, dollars: float) -> None:
         budget.observed(model, dollars)
 
 
-def redirected(request: httpx.Request) -> None:
-    """A redirect bills nothing: release the reservation `request` made, so the call the
-    client follows it to is the one send booked. A request that reserved nothing (the
-    token exchange) releases nothing."""
-    budget, sent = _current.get(), request.extensions.get(_SEND)
-    if budget is None or not isinstance(sent, Send) or sent.reported:
+def _followed(budget: Budget, request: httpx.Request) -> None:
+    """Release the reservation of the hop whose redirect `request` follows: httpx copies a
+    request's extensions into the redirect request it builds, so another request's send
+    here is a 3xx that billed nothing. A retry re-sends its own request and releases
+    nothing; an unfollowed redirect keeps its reservation, as any failed send does."""
+    held = request.extensions.get(_SEND)
+    if not isinstance(held, tuple) or held[0] is request:
         return
-    if any(item is sent for item in budget.sends):
+    sent = held[1]
+    if not sent.reported and any(item is sent for item in budget.sends):
         budget.sends = [item for item in budget.sends if item is not sent]
         budget.reserved -= sent.reserved
-    if _last_send.get() is sent:
-        _last_send.set(None)
 
 
 def _text(value: object) -> bool:
@@ -256,10 +256,11 @@ def sending(request: httpx.Request) -> None:
     # The gateway token exchange is authentication, not inference.
     if gateway.exchanging() and request.url == httpx.URL(settings.inference_token_url):
         return
+    _followed(budget, request)
     try:
         model, dollars = _price(request)
     except (ValueError, TypeError, AttributeError, httpx.RequestNotRead):
         budget.refuse()
         return
     budget.reserve(model, dollars)
-    request.extensions[_SEND] = _last_send.get()
+    request.extensions[_SEND] = (request, _last_send.get())
