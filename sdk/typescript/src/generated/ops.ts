@@ -2631,6 +2631,7 @@ export interface ConversationGetInput {
   limit?: number;
   offset?: number;
   order?: "asc" | "desc";
+  msg_ids?: string[];
 }
 
 export interface ConversationEntry {

@@ -295,6 +295,9 @@ class ConversationGetInput(BaseModel):
     # newest N turns, newest first — one call for "the last N turns" instead
     # of fetching the whole thread and slicing client-side.
     order: Literal["asc", "desc"] = "asc"
+    # With one `agent`: which of these ids were deleted comes back as `deleted_msg_ids`,
+    # however many turns the thread holds (1-1000 ids).
+    msg_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 
 class ConversationGetOutput(BaseModel):
@@ -309,9 +312,8 @@ class ConversationGetOutput(BaseModel):
     # Whether `memory.set_from_messages` keeps a declared `source_class` downgrade (the
     # `memory_extract_declared_source_class` setting); an import extracts only when true.
     imported_extraction: bool = False
-    # With `include_messages` and one `agent`: the ids of that agent's turns in the
-    # thread that were deleted, newest first (up to `limit`); `conversation.import`
-    # refuses them. Empty otherwise.
+    # With one `agent`: the `msg_ids` of that agent's turns in the thread that were
+    # deleted; `conversation.import` refuses them. Empty otherwise.
     deleted_msg_ids: list[str] = Field(default_factory=list)
     # Title from `conversation.create` or `update`; empty when none was set.
     title: str = ""

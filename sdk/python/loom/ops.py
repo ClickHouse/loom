@@ -10435,6 +10435,7 @@ class ConversationGetInput(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     order: NotRequired[Literal["asc", "desc"]]
+    msg_ids: NotRequired[list[str]]
 
 
 class ConversationGetBody(TypedDict, total=False):
@@ -10448,6 +10449,7 @@ class ConversationGetBody(TypedDict, total=False):
     limit: NotRequired[int]
     offset: NotRequired[int]
     order: NotRequired[Literal["asc", "desc"]]
+    msg_ids: NotRequired[list[str]]
 
 
 class ConversationGetOutput(TypedDict, total=False):

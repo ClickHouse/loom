@@ -1057,9 +1057,9 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
     retention_days = await _conversation_retention_days(input.org, input.namespace)
     cutoff = naive_utc_now() - timedelta(days=retention_days) if retention_days > 0 else None
     deleted: list[str] = []
-    if input.include_messages and agent is not None:
+    if input.msg_ids and agent is not None:
         deleted = await conversation_repo.deleted_msg_ids(
-            input.org, input.namespace, agent, input.thread_id, limit=input.limit
+            input.org, input.namespace, agent, input.thread_id, input.msg_ids
         )
     if thread is None and msg_count == 0:
         return ConversationGetOutput(

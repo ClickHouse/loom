@@ -353,6 +353,7 @@ class _FakeServer:
         # What conversation.get reports; conversation.import refuses an older turn.
         self.retention_cutoff: str | None = None
         self.tombstoned: set[str] = set()  # this importer's deleted msg_ids
+        self.asked: list[int] = []  # how many msg_ids each deleted-turn check named
         self.imported_extraction = True  # memory_extract_declared_source_class
         self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
 
@@ -371,9 +372,10 @@ class _FakeServer:
                 "retention_cutoff": self.retention_cutoff,
                 "imported_extraction": self.imported_extraction,
             }
+            if body.get("msg_ids") and agent != "*":
+                self.asked.append(len(body["msg_ids"]))
+                out["deleted_msg_ids"] = sorted(self.tombstoned & set(body["msg_ids"]))
             if body.get("include_messages"):
-                if agent != "*":
-                    out["deleted_msg_ids"] = sorted(self.tombstoned)
                 start = body.get("offset", 0)
                 newest = list(reversed(rows))[start : start + body["limit"]]
                 out["messages"] = [
@@ -1113,6 +1115,21 @@ def test_a_tombstoned_turn_alone_is_left_out_of_extraction(
     [batch] = server.extracts
     sent = [m["content"] for m in batch["messages"]]
     assert sent == [f"turn {i} of the long session about caching" for i in range(12) if i != 5]
+
+
+def test_deleted_turns_of_a_long_thread_are_all_found(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server answers for the ids it is asked about, in as many requests as the
+    session needs, so a deleted turn far into a long thread is not extracted."""
+    _long_session(tmp_path, 2100)
+    server.tombstoned = {"t001", "t1500", "t2098"}
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.asked == [1000, 1000, 100]
+    sent = [m["content"] for b in server.extracts for m in b["messages"]]
+    assert len(sent) == 2097
+    for gone in (1, 1500, 2098):
+        assert f"turn {gone} of the long session about caching" not in sent
 
 
 def test_a_closing_window_large_enough_only_with_expired_turns_waits(

@@ -807,24 +807,25 @@ async def test_get_reports_whether_extraction_keeps_the_imported_class(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("agent", "include", "read"),
-    [("ingest-cli", True, True), ("*", True, False), ("ingest-cli", False, False)],
-    ids=["own-turns", "every-agent", "no-messages"],
+    ("agent", "ids", "read"),
+    [("ingest-cli", ["a-1", "a-2"], True), ("*", ["a-1", "a-2"], False), ("ingest-cli", [], False)],
+    ids=["own-turns", "every-agent", "no-ids"],
 )
-async def test_get_reports_the_agents_deleted_turns(
-    monkeypatch: pytest.MonkeyPatch, agent: str, include: bool, read: bool
+async def test_get_reports_which_of_the_asked_turns_were_deleted(
+    monkeypatch: pytest.MonkeyPatch, agent: str, ids: list[str], read: bool
 ) -> None:
-    """An importer reads which of its turns were deleted, also once none is left."""
+    """An importer asks about its turn ids and reads which were deleted, also once no
+    turn is left."""
     from server.knowledge.api.models_conversations import ConversationGetInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
 
-    calls: list[tuple[str, str, str, str, int]] = []
+    calls: list[tuple[str, str, str, str, list[str]]] = []
 
     async def deleted_msg_ids(
-        org: str, ns: str, agent: str, thread_id: str, *, limit: int
+        org: str, ns: str, agent: str, thread_id: str, msg_ids: list[str]
     ) -> list[str]:
-        calls.append((org, ns, agent, thread_id, limit))
+        calls.append((org, ns, agent, thread_id, list(msg_ids)))
         return ["a-1"]
 
     async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
@@ -843,10 +844,9 @@ async def test_get_reports_the_agents_deleted_turns(
             namespace="finance",
             agent=agent,
             thread_id="t-1",
-            include_messages=include,
-            limit=50,
+            msg_ids=ids,
         )
     )
     assert out.found is False
     assert out.deleted_msg_ids == (["a-1"] if read else [])
-    assert calls == ([("clickhouse", "finance", "ingest-cli", "t-1", 50)] if read else [])
+    assert calls == ([("clickhouse", "finance", "ingest-cli", "t-1", ids)] if read else [])

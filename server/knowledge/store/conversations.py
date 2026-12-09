@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, NotRequired, TypedDict, cast
@@ -1215,24 +1215,30 @@ async def deleted_msg_ids(
     namespace: str,
     agent: str,
     thread_id: str,
+    msg_ids: Sequence[str],
     *,
-    limit: int,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The ids of `agent`'s turns in one thread that were deleted (tombstoned), newest
-    first, at most `limit`: `conversation.import` refuses them as `deleted`."""
+    """Which of `msg_ids` are `agent`'s turns in one thread that were deleted
+    (tombstoned): `conversation.import` refuses them as `deleted`."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
         SELECT msg_id FROM loom.conversations
         WHERE org = {org:String} AND namespace = {ns:String}
           AND agent = {agent:String} AND thread_id = {tid:String}
+          AND msg_id IN {ids:Array(String)}
           AND tombstoned_at IS NOT NULL
         GROUP BY msg_id
-        ORDER BY max(ts) DESC
-        LIMIT {limit:UInt32}
+        ORDER BY msg_id
         """,
-        params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id, "limit": limit},
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent,
+            "tid": thread_id,
+            "ids": list(msg_ids),
+        },
     )
     return [str(r["msg_id"]) for r in rows]
 

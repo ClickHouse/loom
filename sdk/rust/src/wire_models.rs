@@ -20118,6 +20118,12 @@ pub struct ConversationGetInput {
         deserialize_with = "present_value"
     )]
     pub order: Option<ConversationGetInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub msg_ids: Option<Vec<String>>,
 }
 impl ConversationGetInput {
     pub fn new(thread_id: impl Into<String>) -> Self {
@@ -20130,6 +20136,7 @@ impl ConversationGetInput {
             limit: None,
             offset: None,
             order: None,
+            msg_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -20158,6 +20165,10 @@ impl ConversationGetInput {
     }
     pub fn order(mut self, order: ConversationGetInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn msg_ids(mut self, msg_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.msg_ids = Some(msg_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(

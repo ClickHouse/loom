@@ -3471,14 +3471,15 @@ type ConversationEntry struct {
 
 // ConversationGetInput is the request to conversation.get.
 type ConversationGetInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           string  `json:"agent"`
-	ThreadID        string  `json:"thread_id"`
-	IncludeMessages *bool   `json:"include_messages,omitempty"`
-	Limit           *int64  `json:"limit,omitempty"`
-	Offset          *int64  `json:"offset,omitempty"`
-	Order           *string `json:"order,omitempty"`
+	Org             string    `json:"org"`
+	Namespace       string    `json:"namespace"`
+	Agent           string    `json:"agent"`
+	ThreadID        string    `json:"thread_id"`
+	IncludeMessages *bool     `json:"include_messages,omitempty"`
+	Limit           *int64    `json:"limit,omitempty"`
+	Offset          *int64    `json:"offset,omitempty"`
+	Order           *string   `json:"order,omitempty"`
+	MsgIds          *[]string `json:"msg_ids,omitempty"`
 }
 
 // ConversationGetOutput is the response from conversation.get.

@@ -580,7 +580,32 @@ def _read_thread(
             return 0, out, first
 
 
-def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | None]:
+def _deleted_turns(run: _LocalRun, thread_id: str, msg_ids: Sequence[str]) -> tuple[int, set[str]]:
+    """Which of `msg_ids` this importer stored and the thread's owner deleted since:
+    the server answers for the ids it is asked about, so a long thread's deleted turns
+    are all found."""
+    out: set[str] = set()
+    step = 1000  # conversation.get's msg_ids limit
+    for i in range(0, len(msg_ids), step):
+        code, resp = _post_op(
+            run,
+            "conversation.get",
+            {
+                **run.identity,
+                "thread_id": thread_id,
+                "msg_ids": list(msg_ids[i : i + step]),
+            },
+            f"checking the deleted turns of {thread_id}",
+        )
+        if code != 0:
+            return code, set()
+        out.update(str(m) for m in resp.get("deleted_msg_ids") or [])
+    return 0, out
+
+
+def _thread_state(
+    run: _LocalRun, thread_id: str, msg_ids: Sequence[str]
+) -> tuple[int, _ThreadState | None]:
     from server.cli._transcript_exports import parse_iso_ts
 
     code, every, answer = _read_thread(run, thread_id, "*")
@@ -603,7 +628,10 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | N
         return 4, None
     me = run.identity["agent"]
     peer = [m for m in every if str(m.get("agent") or "") not in ("", me)]
-    code, own, own_answer = _read_thread(run, thread_id, me)
+    code, own, _ = _read_thread(run, thread_id, me)
+    if code != 0:
+        return code, None
+    code, deleted = _deleted_turns(run, thread_id, msg_ids)
     if code != 0:
         return code, None
     marked = next(
@@ -621,7 +649,7 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | N
         marked=marked,
         own={str(m.get("msg_id") or "") for m in own},
         retention_cutoff=parse_iso_ts(answer.get("retention_cutoff")),
-        deleted={str(i) for i in own_answer.get("deleted_msg_ids") or []},
+        deleted=deleted,
     )
 
 
@@ -695,10 +723,10 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     if sess is None:
         return 0
     thread_id = file.session_id
-    code, state = _thread_state(run, thread_id)
+    ids = [t.msg_id for t in sess.turns]
+    code, state = _thread_state(run, thread_id, ids)
     if code != 0 or state is None:
         return code
-    ids = [t.msg_id for t in sess.turns]
     if state.peer_count and (not state.held & set(ids) or set(ids) <= state.held):
         run.captured += 1
         return 0
@@ -902,6 +930,35 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     return 0
 
 
+def _discover_local_projects(args: argparse.Namespace) -> int:
+    """`--discover`: list the local Claude Code and Codex projects, writing nothing."""
+    if getattr(args, "file", None) or getattr(args, "project", None):
+        print(
+            "ERROR: --discover cannot be combined with --file or --project.",
+            file=sys.stderr,
+        )
+        return 4
+    from server.cli._local_sessions import discover_projects
+
+    summaries = discover_projects()
+    if not summaries:
+        print("No Claude Code or Codex sessions found.")
+        return 0
+    for s in summaries:
+        srcs = ", ".join(s.sources)
+        span = (
+            s.earliest_date
+            if s.earliest_date == s.latest_date
+            else f"{s.earliest_date}..{s.latest_date}"
+        )
+        print(
+            f"{sanitize_display_title(s.project)}  [{srcs}]  {s.session_count} session(s)  "
+            f"{span}  {format_bytes(s.total_bytes)}"
+        )
+    print("Import a project's sessions with --project <path>.")
+    return 0
+
+
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Read a chat history file or local sessions and POST each turn to the server.
 
@@ -921,31 +978,7 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     import time
 
     if getattr(args, "discover", False):
-        if getattr(args, "file", None) or getattr(args, "project", None):
-            print(
-                "ERROR: --discover cannot be combined with --file or --project.",
-                file=sys.stderr,
-            )
-            return 4
-        from server.cli._local_sessions import discover_projects
-
-        summaries = discover_projects()
-        if not summaries:
-            print("No Claude Code or Codex sessions found.")
-            return 0
-        for s in summaries:
-            srcs = ", ".join(s.sources)
-            span = (
-                s.earliest_date
-                if s.earliest_date == s.latest_date
-                else f"{s.earliest_date}..{s.latest_date}"
-            )
-            print(
-                f"{sanitize_display_title(s.project)}  [{srcs}]  {s.session_count} session(s)  "
-                f"{span}  {format_bytes(s.total_bytes)}"
-            )
-        print("Import a project's sessions with --project <path>.")
-        return 0
+        return _discover_local_projects(args)
 
     if getattr(args, "project", None) and getattr(args, "file", None):
         print("ERROR: --project and --file cannot be used together.", file=sys.stderr)
