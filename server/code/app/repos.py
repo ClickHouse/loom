@@ -317,11 +317,12 @@ _KeySet = set[tuple[str, str]]
 
 class _DirectoryState(NamedTuple):
     """The listing's one directory read, per configured (org, namespace): the resolved join
-    policy, the directory row's kind, the caller's standing from its own rows (`member` or
-    `pending`; absent, none), the caller's role as the listing read it (`_known_grant_kw`),
-    the entries that HAVE an active admin (None when any directory read but the account
-    row's failed, which the caller renders as "maintained"), and the entries whose
-    directory row says `restricted` (`_is_restricted` reads the entry too)."""
+    policy, the directory row's kind, the caller's standing from its own rows (a delegated
+    token's creator's; `member` or `pending`; absent, none), the caller's role as the
+    listing read it (`_known_grant_kw`), the entries that HAVE an active admin (None when
+    any directory read but the account row's failed, which the caller renders as
+    "maintained"), and the entries whose directory row says `restricted` (`_is_restricted`
+    reads the entry too)."""
 
     policies: _Keyed
     kinds: _Keyed
@@ -506,12 +507,12 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 """,
                 params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
             )
-            # The gate's rows: every row but the token's own, which is every row spelled as
-            # the creator's, read with no spelling for a caller that is not delegated; one
-            # under both counts for both (a token minted for its creator's own subject).
+            # A delegated token's gate reads its creator's rows; a row under both spellings
+            # counts for both (a token minted for its creator's own subject).
             theirs, mine = set(subs), set(own_subs)
-            gate_rows = [g for g in grants if not _spelled(g, mine) or _spelled(g, theirs)]
-            _fold_grants(gate_rows, roles, standing)
+            _fold_grants(
+                [g for g in grants if _spelled(g, theirs)] if creator else grants, roles, standing
+            )
             _fold_grants([g for g in grants if _spelled(g, mine)], own_roles, own_standing)
             # A delegated token reads as its creator already, whose gate reads no further
             # inheritance (`authz._check_delegated`).

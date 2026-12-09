@@ -96,7 +96,7 @@ import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waiting
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
-import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
+import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
 import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "../lib/repositoryCard";
@@ -262,7 +262,7 @@ function useJoinActions(onChanged: () => void) {
   const leave = async (r: CodeRepoSummary) => {
     setBusy(r.namespace);
     try {
-      if (await leaveTarget(branchTarget(r))) onChanged();
+      if (await leaveTarget(branchTarget(r), branchState(r) === "held")) onChanged();
     } finally {
       setBusy(null);
     }
@@ -343,7 +343,11 @@ function useJoinActions(onChanged: () => void) {
     if (
       !(await confirmAction({
         title: `Leave all ${targets.length} branches of ${targets[0].repo}?`,
-        message: `${targets.map((b) => b.branch).join(", ")}. You stop seeing these indexes and new tokens no longer include them. You can join again any time.`,
+        message: `${targets.map((b) => b.branch).join(", ")}. ${
+          targets.every((b) => branchState(b) === "held")
+            ? LEAVE_HELD
+            : "You stop seeing the indexes you read and new tokens no longer include them. You can join again any time."
+        }`,
         confirmLabel: "Leave all",
         danger: true,
       }))

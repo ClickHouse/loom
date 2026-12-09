@@ -450,12 +450,13 @@ def _wire_inheriting_account(
 
     class _CH:
         async def query_all(self, sql, params=None):
-            # The caller's grants: writer on BRANCH, a request on MASTER, viewer on LOWER.
+            # The account's grants: writer on BRANCH, a request on MASTER, viewer on LOWER.
             if "lower(subject)) IN" in sql:
+                held = [(BRANCH, "active", "writer"), (MASTER, "pending", "writer")]
+                held.append((LOWER, "active", "viewer"))
                 return [
-                    {"org": ORG, "namespace": BRANCH, "status": "active", "role": "writer"},
-                    {"org": ORG, "namespace": MASTER, "status": "pending", "role": "writer"},
-                    {"org": ORG, "namespace": LOWER, "status": "active", "role": "viewer"},
+                    {"org": ORG, "namespace": ns, "status": st, "role": r, "spelling": "sa:bot"}
+                    for ns, st, r in held
                 ]
             if "FROM loom.namespaces FINAL" in sql:  # PRIVATE's row restricts it
                 restricted = {"join_policy": "approval", "classification": "restricted"}

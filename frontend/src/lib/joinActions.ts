@@ -93,12 +93,18 @@ export async function withdrawTarget(t: JoinTarget): Promise<boolean> {
   }
 }
 
-/** Confirm, then `namespace.leave`. Resolves true when left. */
-export async function leaveTarget(t: JoinTarget): Promise<boolean> {
+/** What leaving a grant this token does not read with ends. */
+export const LEAVE_HELD = "Your own grant here ends; what this token reads does not change.";
+
+/** Confirm, then `namespace.leave`; `held`: the grant admits this token no read. Resolves
+ *  true when left. */
+export async function leaveTarget(t: JoinTarget, held = false): Promise<boolean> {
   if (
     !(await confirmAction({
       title: `Leave ${t.label}?`,
-      message: "You stop seeing this index and new tokens no longer include it. You can join again any time.",
+      message: held
+        ? LEAVE_HELD
+        : "You stop seeing this index and new tokens no longer include it. You can join again any time.",
       confirmLabel: "Leave",
     }))
   )

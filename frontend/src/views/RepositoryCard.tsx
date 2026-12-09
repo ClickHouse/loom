@@ -305,7 +305,7 @@ export function BranchChip({
       disabled={busy}
       onClick={onClick}
       extraTip={`${b.repo} @ ${b.branch}`}
-      hint={b.unreadable_reason === "token_scope" ? TOKEN_SCOPE_HINT : undefined}
+      hint={b.unreadable_reason === "token_scope" && st === "closed" ? TOKEN_SCOPE_HINT : undefined}
     />
   );
 }
@@ -705,6 +705,11 @@ function Settings({
 // The row
 // ---------------------------------------------------------------------------
 
+/** Whether anything on the card can be requested, which the restricted sentence explains. */
+function requestable(card: CardModel): boolean {
+  return (card.code?.joinable.length ?? 0) > 0 || !!card.record?.namespaces.some((n) => n.state === "approval");
+}
+
 /** Line 2: "3 branches · 31,539 files · indexed 2h ago · you read 2 of 3"; a record-only
  *  row: "22,579 issues · 65,328 PRs · not joined". */
 export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
@@ -980,7 +985,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                 </Suspense>
               </FacetRow>
             )}
-            {card.restricted && card.joinedCount === 0 && card.pendingCount === 0 && (
+            {card.restricted && card.joinedCount === 0 && card.pendingCount === 0 && requestable(card) && (
               <p className="text-xs text-text-muted">{RESTRICTED_SENTENCE}</p>
             )}
           </div>

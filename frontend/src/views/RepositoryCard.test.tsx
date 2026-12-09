@@ -656,8 +656,10 @@ describe("RepositoryCard: the branch table", () => {
       unreadable_reason: "token_scope" as const,
     };
     mount([branch(unnamed), branch({ ...unnamed, namespace: "b", branch: "25.8" })], []);
-    // Nor a card menu: every branch of Choose branches… would be disabled.
+    // Nor a card menu: every branch of Choose branches… would be disabled; nor the sentence
+    // that explains a Request.
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse" })).toBeNull();
+    expect(screen.queryByText(RESTRICTED_SENTENCE)).toBeNull();
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ master" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^More actions|^Join|^Request/ })).toBeNull();
   });
