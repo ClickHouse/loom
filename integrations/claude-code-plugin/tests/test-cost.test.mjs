@@ -2194,6 +2194,14 @@ test("a bug report's context is the pointer block, then the cost line, then the 
   const recalled = context(await ask(box, { extra: { LOOM_PROMPT_RECALL: "on" } }));
   assert.ok(recalled.startsWith(`${BLOCK}\n${lines}\n`), recalled);
   assert.match(recalled.slice(`${BLOCK}\n${lines}\n`.length), /use the unit suite/);
+  // The recall asks the pack to leave out the rows the lines came from, and names no key
+  // for a prompt that got no line.
+  const asked = () => server.sent("context.pack").at(-1).body;
+  assert.deepEqual(asked().exclude_keys, [KEY, flagsKey({ repo: { id: REPO } })]);
+  const question = { prompt: "Which decisions did we record about the loader?", extra: { LOOM_PROMPT_RECALL: "on" } };
+  assert.doesNotMatch(context(await ask(box, question)), /Test cost|mypy/);
+  assert.equal(server.sent("context.pack").length, 2);
+  assert.equal("exclude_keys" in asked(), false);
 });
 
 // --- the timeout of a call that runs the file whole ---------------------------
