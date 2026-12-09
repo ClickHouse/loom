@@ -41,8 +41,8 @@ function countText(hits: KnowledgeHit[] | null, done: boolean): string {
   return `${hits.length} passage${hits.length === 1 ? "" : "s"}`;
 }
 
-// The methods that rank a search's vector leg, in the settings dialog's words, the
-// approximate one first.
+// The methods that rank a search's vector leg, by the settings dialog's names without
+// the gloss on brute force, the approximate one first.
 const METHOD_LABELS = [
   ["hnsw", "HNSW index"],
   ["brute_force", "Brute force"],

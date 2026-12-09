@@ -200,7 +200,7 @@ describe("NamespaceSettingsDialog document vector search", () => {
     await open(READY);
     await pick(BRUTE_FORCE);
     expect(sent("knowledge.vector_search_set")).toEqual([]);
-    expect(block()).toHaveTextContent("The index is removed. Searches use brute force at once.");
+    expect(block()).toHaveTextContent("The index is removed. Searches use brute force within about 30 seconds.");
     await userEvent.click(button("Remove index") as HTMLElement);
     await settle();
     expect(sent("knowledge.vector_search_set")).toEqual([
@@ -301,6 +301,18 @@ describe("NamespaceSettingsDialog document vector search", () => {
     expect(sent("knowledge.vector_search_set")).toEqual([]);
   });
 
+  // Fails when a namespace whose method is `hnsw`, on a deployment with the index turned
+  // off, shows the method and no word that searches use brute force.
+  it("an index turned off for the deployment says searches use brute force", async () => {
+    const DISABLED = "The HNSW index is turned off for this deployment.";
+    await open(
+      { ...READY, state: "off", serving: false, eligible: false, refusal: DISABLED, detail: DISABLED },
+      "viewer",
+    );
+    expect(screen.getByLabelText(CONTROL)).toHaveTextContent(HNSW);
+    expect(state()).toHaveTextContent(`${DISABLED} Searches use brute force.`);
+  });
+
   // Fails when a server one release behind turns the dialog's block into an error.
   it("a server without the op shows no block", async () => {
     await open(null);
@@ -315,6 +327,8 @@ describe("NamespaceSettingsDialog document vector search", () => {
   // Fails when a namespace that holds no documents is offered an index of nothing.
   it("a namespace with no documents shows no block", async () => {
     await open({ ...OFF, chunks_live: 0, eligible: false, refusal: "This namespace has 0 chunks." });
+    // The status was read: the absence follows from what it answered.
+    expect(sent("knowledge.vector_search_status")).toHaveLength(1);
     expect(screen.queryByRole("group", { name: "Document vector search" })).toBeNull();
   });
 

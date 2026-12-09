@@ -69,7 +69,8 @@ function stateText(status: VectorSearchStatus): string {
         : "";
     return `Ready.${checked} The index takes ${size(status.index_bytes ?? 0)} on disk and ${size(status.memory_bytes ?? 0)} of ClickHouse memory.`;
   }
-  if (status.state === "ready" || status.state === "failed") {
+  // An index no search reads: ready, failed, or turned off for the deployment.
+  if (status.method === "hnsw") {
     const scan = "Searches use brute force";
     const detail = status.detail ?? "";
     // The server's sentence, which for some reasons already says what searches use.
@@ -191,7 +192,7 @@ export function NamespaceVectorSearchControl({ org, namespace }: { org: string; 
         {stateText(status)}
       </p>
       {canSet && pending === "brute_force" && (
-        <p className="m-0 text-sm">The index is removed. Searches use brute force at once.</p>
+        <p className="m-0 text-sm">The index is removed. Searches use brute force within about 30 seconds.</p>
       )}
       {canSet && build && (
         <Button type="primary" htmlType="button" onClick={() => void set("hnsw")} disabled={busy || !status.eligible}>
