@@ -175,15 +175,14 @@ measured in production. Raise them with a multiplier in
 `LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A
 tracker statement of `changed_by` can keep running on the tracker's server after
 the wall; the answer does not wait for it.
-The answers' ClickHouse statements hold a bounded share of the pool
+The answers' ClickHouse statements hold a bounded number of the pool's slots
 (`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
 [statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
-gives the share, each call's width and the work that runs outside it. An answer
-that does not come back reads `{"unread": why}`, and the rest of the response is
-served:
+gives that number, each call's width and the work that runs outside it. An answer that does
+not come back reads `{"unread": why}`, and the rest of the response is served:
 
 - `deadline`: still running when the budget ran out.
-- `busy`: other calls held the share, or the pool had no slot free at once.
+- `busy`: other calls held the block's pool slots, or the pool had no slot free at once.
 - `failed`: the op raised.
 - `policy`: a history policy rule denies the op.
 - `ambiguous`: the op refused an ambiguous name.
@@ -194,13 +193,13 @@ each answer that read `busy` or `failed`, as
 `code.symbol: lead_tested_unread (busy)`; a `failed` one names the error the op
 raised. The other kinds are not listed: each is a limit working, not a fallback.
 
-The uses brief and the definitions are fitted to `token_budget` first; a block
-that does not fit what they leave is withheld whole. When less than 0.1 s is left
-for the answers, none starts and the block is left out, so the call keeps the
-budget it has without the block. A block whose answers all came back as `busy`,
-`policy` or `unresolved` before any of them read in the share is served, and its
-call keeps that budget too. `lead: false` leaves the block out.
-`code.edit_context` has no `lead` block; it reads the definition's tests itself.
+The uses brief and the definitions are fitted to `token_budget` first; a block that does not
+fit what they leave is withheld whole. When less than 0.1 s is left for the answers, none
+starts and the block is left out, so the call keeps the budget it has without the block. A
+block whose answers all came back as `busy`, `policy` or `unresolved` before any of them
+held one of the block's pool slots is served, and its call keeps that budget too.
+`lead: false` leaves the block out. `code.edit_context` has no `lead` block; it reads the
+definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping

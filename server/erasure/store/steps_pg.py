@@ -330,7 +330,9 @@ async def _erase_knowledge_once(
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated() as conn, conn.transaction():
         # Idle in this transaction while each ClickHouse evidence read runs.
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {_evidence_idle_ms()}")
+        await conn.execute(
+            f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
+        )
         arg: list[str] | str  # the namespaces, or the user
         scoped: list[str] | None  # None: a user's scope reads the org's evidence
         if user_id is None:
@@ -469,20 +471,6 @@ async def documents_in_clickhouse(
             params["uri"], params["id"] = page[-1]
 
 
-def _evidence_idle_ms() -> int:
-    """How long the erasure's transaction may sit idle while one ClickHouse evidence read
-    runs: every attempt the client makes of it (`ch_replica_bound_retries` more after the
-    first, each up to the read timeout) and 10 s for its reconnects, never below the
-    pool's own limit; 0 (none) when reads are unbounded."""
-    from server.core.ch import class_timeout_s
-
-    read_s = class_timeout_s("read")
-    if read_s <= 0:
-        return 0
-    attempts = 1 + settings.ch_replica_bound_retries
-    return max(int(pg.idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
-
-
 async def _keep_evidence(conn: Any, org: str, gone: list[tuple[str, str]], quiet_s: float) -> None:
     if not gone:
         return
@@ -616,6 +604,11 @@ def pg_census(scope_type: str) -> dict[str, str]:
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
+    "loom.authority_mover_scopes": (
+        "each scope's fingerprint at its last pre-copy (counts and hashes, no content); "
+        "truncated at the authority switch."
+    ),
+    "loom.authority_mover_copy": "the id of the pre-copy this Postgres holds; no tenant data.",
     "loom.cell_first": "whether this cell is the deployment's first, and its name; no tenant data.",
     "loom.tenancy_mode": "the cell's tenancy mode (recording or enforced); no tenant data.",
     "loom.cell_probe": "a nonce `loom cell prepare` writes and deletes; no tenant data.",

@@ -854,6 +854,14 @@ async def redact_version(
         [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
         + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
     )
+    # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
+    # to be copied again, redacted, by the next pass. The profiles and the shared copies
+    # share the namespace. After the announcement, as it alone needs the copy's Postgres:
+    # when it fails, the caller's retry removes it, and receivers already heard.
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.marker()) is not None:
+        await authority_copy.forget(copy, org, [target.namespace])
     return MemoryRedactOutput(
         redacted=True,
         redacted_at=now,

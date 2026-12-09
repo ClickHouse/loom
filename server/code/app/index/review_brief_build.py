@@ -79,6 +79,7 @@ from server.code.domain.index.epistemic import (
     CAUSE_UNMAPPED,
 )
 from server.code.domain.index.test_gate import is_test_path, run_first
+from server.core import ch
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,24 @@ async def build_brief(
     """Assemble the brief: one code.impact read seeds `paths` and `symbols`
     and names the functions every other section fans out over (bounded);
     the fan-outs run concurrently, each op failing open to a `failed`
-    section. Returns the payload dict (canonicalise with `canonical`)."""
+    section. Returns the payload dict (canonicalise with `canonical`).
+
+    The fan-outs start more statements at once than a process's pool holds, so they run in
+    the pool's share (`ch.bulk_share()`): a statement past it waits for a share slot up to
+    its class deadline instead of the pool's `ch_pool_wait_ms`, and the rest of the pool
+    stays free for other requests."""
+    with ch.bulk_share():
+        return await _assemble(inp, call=call, repo=repo, tracker_rows=tracker_rows, now=now)
+
+
+async def _assemble(
+    inp: BriefInputs,
+    *,
+    call: CallOp,
+    repo: Any,
+    tracker_rows: Callable[..., Awaitable[tuple[str, list[dict[str, Any]]]]] | None,
+    now: Callable[[], datetime] | None,
+) -> dict[str, Any]:
     started = time.monotonic()
     sections: dict[str, dict[str, Any]] = {}
     facts = parse_diff(inp.diff)
