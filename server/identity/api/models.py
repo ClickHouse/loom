@@ -325,6 +325,9 @@ class NamespaceGetOutput(BaseModel):
     # Rows older than this many days are deleted, except memory, document and chunk rows
     # under the Postgres authority; 0 inherits the global retention.
     retention_days: int | None = None
+    # Effective conversation TTL in days: namespace `retention_days` when non-zero,
+    # otherwise deployment `retention_conversations_days` (0 = forever).
+    effective_retention_conversations_days: int | None = None
     # Rows older than this many days move to the warm tier; 0 inherits the global tiering.
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).

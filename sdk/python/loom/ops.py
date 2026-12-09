@@ -21957,6 +21957,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
+    effective_retention_conversations_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
     visibility: NotRequired[Optional[Literal["private", "public"]]]
     requires_approval: NotRequired[Optional[bool]]
