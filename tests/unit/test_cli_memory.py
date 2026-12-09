@@ -7,8 +7,8 @@ These tests fail when the totals are not the first line, a narrowing flag is sen
 anything but its boolean or sent when it was not given, a preview sends `dry_run: false`,
 `--apply` sends anything it did not read from a plan file, the plan holds a refused row,
 a memory's text or a version as a number, a plan of another org or namespace or a
-malformed one sends a request, the same file sends another idempotency key, and a
-refused or failed row or an unanswered call exits 0.
+malformed one sends a request, the same file sends another idempotency key, two previews
+send the same one, and a refused or failed row or an unanswered call exits 0.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -461,8 +462,8 @@ def test_a_preview_writes_the_rows_that_would_apply_with_their_versions_as_text(
 ) -> None:
     """Five rows, one refused by a lock: the file holds the head with the action's block
     and the four rows that would apply, in the answer's order, each with its version as
-    decimal text and its marks. The refused row, a version as a number, a memory's text
-    or a head without the block fails."""
+    decimal text and its marks. The refused row, a version as a number, a memory's text,
+    a head without the block or a head without the id drawn for this preview fails."""
     _wired(monkeypatch, tmp_path, _Wire(_preview_of(5, refused=2)))
     out_file = tmp_path / "plan.jsonl"
     out_file.write_text("an older plan\n", encoding="utf-8")
@@ -471,8 +472,9 @@ def test_a_preview_writes_the_rows_that_would_apply_with_their_versions_as_text(
     )
     assert (code, err) == (0, "")
     lines = [json.loads(line) for line in out_file.read_bytes().decode("utf-8").splitlines()]
+    assert re.fullmatch(r"[0-9a-f]{32}", lines[0].get("preview_id", ""))
     assert lines == [
-        {**_HEAD, "user_id": "u1"},
+        {**_HEAD, "preview_id": lines[0]["preview_id"], "user_id": "u1"},
         *(
             {
                 "memory_key": f"note/{i}",
@@ -503,6 +505,7 @@ def test_a_delete_plan_has_no_block_in_its_head(
     flags = ("--key", "note/0", "--action", "delete", "--reason", "cleanup")
     assert _run(capsys, *flags, "--out", str(out_file))[0] == 0
     head = json.loads(out_file.read_text(encoding="utf-8").split("\n")[0])
+    del head["preview_id"]
     assert head == {k: v for k, v in {**_HEAD, "action": "delete"}.items() if k != "expire"}
 
 
@@ -646,6 +649,20 @@ def test_from_without_apply_prints_what_would_be_sent_and_sends_nothing(
             APPLY_HINT,
             "",
         ]
+    assert wire.bodies == []
+
+
+def test_from_with_json_and_no_apply_prints_the_request_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Standard output holds the request `--apply` would send, as JSON alone; the hint
+    that nothing was sent goes to standard error."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    code, out, err = _cli(capsys, "--from", str(_plan_file(tmp_path)), "--json")
+    assert code == 0
+    request = json.loads(out)
+    assert request["target"] == {"rows": _PLAN_ROWS} and request["dry_run"] is False
+    assert err == APPLY_HINT + "\n"
     assert wire.bodies == []
 
 
@@ -873,6 +890,9 @@ def test_an_empty_plan_sends_nothing_and_exits_zero(
     for more in ((), ("--apply",)):
         code, out, err = _cli(capsys, "--from", str(plan), *more)
         assert (code, out, err) == (0, "the plan holds no row: nothing to send\n", "")
+        # With --json, standard output holds JSON or nothing.
+        code, out, err = _cli(capsys, "--from", str(plan), "--json", *more)
+        assert (code, out, err) == (0, "", "the plan holds no row: nothing to send\n")
     assert [body["dry_run"] for body in wire.bodies] == [True]
 
 
@@ -952,6 +972,27 @@ def test_the_same_file_sends_the_same_idempotency_key_and_an_edited_file_another
     assert edited == f"plan-{hashlib.sha256(plan.read_bytes()).hexdigest()}" != first
     assert wire.bodies[0] == wire.bodies[1]
     assert wire.bodies[2]["target"] == {"rows": _PLAN_ROWS[:1]}
+
+
+def test_two_previews_of_the_same_rows_send_two_idempotency_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A plan whose rows all failed is applied again from a new preview: the second
+    preview of the same answer is another file, so its apply is another request and not
+    the stored answer of the first. One file applied twice is one request."""
+    rows = [{"memory_key": "note/0", "status": "failed", "detail": "TimeoutError: see the log"}]
+    wire = _wired(monkeypatch, tmp_path, _Wire(_preview_of(1), write=_written(rows, failed=1)))
+    plans = [tmp_path / "first.jsonl", tmp_path / "second.jsonl"]
+    for plan in plans:
+        assert _run(capsys, "--tag", "old", *_EXPIRE, "--out", str(plan))[0] == 0
+        assert _cli(capsys, "--from", str(plan), "--apply")[0] == 1
+    assert _cli(capsys, "--from", str(plans[1]), "--apply")[0] == 1
+    # In the order sent: a preview and its apply, twice, then the second file again.
+    assert [body["dry_run"] for body in wire.bodies] == [True, False, True, False, False]
+    first, second, again = wire.keys[1], wire.keys[3], wire.keys[4]
+    assert first != second == again
+    assert [key.startswith("plan-") for key in (first, second)] == [True, True]
+    assert wire.bodies[1] == wire.bodies[3] == wire.bodies[4]
 
 
 def test_a_connection_lost_during_the_apply_exits_non_zero_and_a_rerun_finishes(

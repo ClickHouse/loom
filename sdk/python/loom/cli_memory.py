@@ -29,11 +29,12 @@ with a JSON object for `lock`, `label` and `demote`, and for `expire` in place o
 two flags; `delete` takes none.
 
 `--out FILE` also writes the plan: JSON lines in UTF-8, replacing a file of that name.
-The first line is the head: `plan`, `org`, `namespace`, `agent`, `user_id`,
-`session_id`, `action`, `reason` and the action's block. Each line after it is one row
-that would apply: `memory_key`, `version` as decimal text, and the marks `pinned`,
-`verified` and `has_files`, which are for the reader. The file holds no memory's text.
-Delete a row's line to leave that memory as it is.
+The first line is the head: `plan`, `preview_id` (an id drawn for this preview), `org`,
+`namespace`, `agent`, `user_id`, `session_id`, `action`, `reason` and the action's
+block. Each line after it is one row that would apply: `memory_key`, `version` as
+decimal text, and the marks `pinned`, `verified` and `has_files`, which are for the
+reader. The file holds no memory's text. Delete a row's line to leave that memory as it
+is.
 
 The apply form (`--from FILE`, `-` for standard input) takes the action, the identity,
 the reason and the rows from the file, so it takes no other such flag. `--namespace`,
@@ -42,10 +43,12 @@ would send and sends nothing. With `--apply` it sends one `memory.apply` that na
 file's rows, each at its version: a row written, pinned, verified or locked since the
 preview is refused, not written over. The same file sends the same request, so a
 second run within the server's idempotency window prints the first answer, and a later
-one reports the rows already changed as refused or unchanged.
+one reports the rows already changed as refused or unchanged. A new preview is a new
+file and a new request, even over rows that did not change.
 
 `--apply` sends a plan file only: the command writes nothing it did not read from one.
-`--json` prints the operation's answer and nothing else.
+`--json` prints the operation's answer and nothing else; with `--from` and no `--apply`
+it prints the request `--apply` would send.
 
 Exit 0 when a preview was printed, when `--from` printed what it would send, and when
 `--apply` changed every row or left it unchanged. Exit 1 when `--apply` answers a row
@@ -60,6 +63,7 @@ import asyncio
 import hashlib
 import json
 import sys
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -324,6 +328,9 @@ def plan_text(
     Raises ValueError when such a row carries none."""
     head: dict[str, Any] = {
         "plan": OP,
+        # Drawn for each preview: the apply's idempotency key is the hash of the file, so
+        # a second preview of rows that did not change is another request.
+        "preview_id": uuid.uuid4().hex,
         "org": org,
         "namespace": args.namespace,
         "agent": request["agent"],
@@ -523,13 +530,14 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
                 f"not {_line(ours[0])}/{_line(ours[1])}"
             )
         if not rows:
-            # With --json, standard output holds an answer or nothing.
+            # With --json, standard output holds JSON or nothing.
             print(EMPTY_PLAN, file=sys.stderr if args.json else sys.stdout)
             return 0
         request = plan_body(head, rows)
         if args.dry_run:
             if args.json:
                 print(json.dumps(request, indent=2))
+                print(APPLY_HINT, file=sys.stderr)
             else:
                 print("\n".join([*would_send(agent.org, head, rows), APPLY_HINT]))
             return 0

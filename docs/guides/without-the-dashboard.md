@@ -194,14 +194,14 @@ printed and is not in the file. Without `--out` nothing is saved.
 The plan file is JSON lines in UTF-8 and holds no memory's text:
 
 ```jsonl
-{"plan": "memory.apply", "org": "acme", "namespace": "team", "agent": "bot", "user_id": "-", "session_id": "-", "action": "expire", "reason": "old notes", "expire": {"ttl_seconds": 86400}}
+{"plan": "memory.apply", "preview_id": "3f2a9c1e5b7d4a60b8e2c4d6f1a39b57", "org": "acme", "namespace": "team", "agent": "bot", "user_id": "-", "session_id": "-", "action": "expire", "reason": "old notes", "expire": {"ttl_seconds": 86400}}
 {"memory_key": "note/a", "version": "1765000000000000001", "pinned": false, "verified": false, "has_files": false}
 {"memory_key": "note/b", "version": "1765000000000000002", "pinned": false, "verified": false, "has_files": false}
 ```
 
-- The first line is the head: the org, the namespace, the identity the preview read under,
-  the action with its block (`expire`, `lock`, `label` or `demote`; `delete` has none) and
-  the reason.
+- The first line is the head: an id drawn for this preview, the org, the namespace, the
+  identity the preview read under, the action with its block (`expire`, `lock`, `label` or
+  `demote`; `delete` has none) and the reason.
 - Each line after it is one row: its key and its version as decimal text. The three marks
   are for the reader and are not sent back. Delete a line to leave that memory as it is.
 
@@ -212,7 +212,8 @@ counts, and exits 1 when a row was refused or failed. `--from -` reads the plan 
 standard input. `--apply` without `--from` is refused: the command writes only what it
 read from a plan file.
 
-It refuses each of these before it sends anything, naming the file and the line at fault:
+It refuses each of these before it sends anything, and names the file and the line of a
+fault in the file:
 
 - a flag beside `--from` that the file carries: a target, an action, an identity,
   `--reason`, `--limit` or `--out`;
@@ -227,11 +228,12 @@ It refuses each of these before it sends anything, naming the file and the line 
 A plan with no row sends nothing and exits 0.
 
 The idempotency key is the hash of the file's bytes, so the same file is the same request
-and an edited file is another. A second run of the same file inside the server's
-idempotency window prints the first answer and writes nothing. After the window, or after
-a call that was cut off, it applies the rows not yet changed and reports the others as
-refused (`PRECONDITION_FAILED` or `NOT_FOUND`) or unchanged. When the call does not
-answer, the command says to run it again and exits 1.
+and an edited file is another. A new preview is a new file and a new request, even over
+rows that did not change. A second run of the same file inside the server's idempotency
+window prints the first answer and writes nothing. After the window, or after a call that
+was cut off, it applies the rows not yet changed and reports the others as refused
+(`PRECONDITION_FAILED` or `NOT_FOUND`) or unchanged. When the call does not answer, the
+command says to run it again and exits 1.
 
 ## Work the report queue
 
