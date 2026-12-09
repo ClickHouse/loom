@@ -43,6 +43,7 @@ _SEARCH_OPS = frozenset(
 # its status is the handler's, read from the exception recorded with it.
 CLIENT_CODES = frozenset(
     {
+        "CLIENT_DISCONNECTED",
         "IDEMPOTENT_CONFLICT",
         "IDEMPOTENT_IN_PROGRESS",
         "NAMESPACE_NOT_ACCESSIBLE",

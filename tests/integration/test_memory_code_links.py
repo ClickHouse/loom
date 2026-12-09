@@ -4873,6 +4873,7 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     assert not [v for (v,) in cursors if user in v]
 
 
+@pytest.mark.lite_zero_server_uuid
 @pytest.mark.parametrize(
     ("scoped", "tag_kind"),
     [

@@ -399,11 +399,21 @@ def test_a_row_pinned_after_the_preview_is_left_out_by_the_enforcing_call(
 ) -> None:
     """The enforcing call selects again: a row pinned since the preview is not written
     to, and a row unpinned since is."""
+    from tests.integration._eventually import wait_until
+
     for key in ("a", "b", "c"):
         _set(writer, ns, key, _text(key), ["old"])
     target = {"filter": {"tags_all": ["old"], "pinned": False}}
-    preview = _apply(writer, ns, target).json()
-    assert sorted(_marks(preview)) == ["a", "b", "c"] and preview["would_apply"] == 3
+
+    def selecting_all() -> dict | None:
+        answer = _apply(writer, ns, target).json()
+        return answer if sorted(_marks(answer)) == ["a", "b", "c"] else None
+
+    # A filter reads ClickHouse's copies, which under the Postgres authority hold a write
+    # once its flush lands, a moment after it answered (docs/architecture/
+    # storage-authority.md): the preview is read again until it selects the three.
+    preview = wait_until(selecting_all, description="the preview to select a, b and c")
+    assert preview["would_apply"] == 3
 
     value = _post(writer, "memory.get", _ident(ns, memory_key="b")).json()["value"]
     pin = _ident(

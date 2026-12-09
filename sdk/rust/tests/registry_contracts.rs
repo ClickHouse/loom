@@ -7162,6 +7162,11 @@ fn namespace_get() {
         "namespace.get:retention_days"
     );
     assert_eq!(
+        encoded["effective_retention_conversations_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:effective_retention_conversations_days"
+    );
+    assert_eq!(
         encoded["warm_days"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:warm_days"
@@ -12656,6 +12661,11 @@ fn code_index_status() {
         encoded["profile"],
         serde_json::from_str::<serde_json::Value>("\"generic\"").unwrap(),
         "code.index_status:profile"
+    );
+    assert_eq!(
+        encoded["indexer"],
+        serde_json::from_str::<serde_json::Value>("\"local\"").unwrap(),
+        "code.index_status:indexer"
     );
     assert_eq!(
         encoded["compiler_candidates"],

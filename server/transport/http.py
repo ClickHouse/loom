@@ -23,6 +23,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
 
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, verify_bearer_header
@@ -272,6 +273,17 @@ async def _read_body(
     422."""
     try:
         parsed = await request.json()
+    except ClientDisconnect as e:
+        # The caller closed the connection before the body arrived: the request was
+        # never invalid, so its row says so; nobody is left to read the answer.
+        _emit_event(op, request_id, {}, 0, success=False, error_code="CLIENT_DISCONNECTED", error=e)
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "CLIENT_DISCONNECTED",
+                "message": "The client closed the connection before the body arrived",
+            },
+        ) from e
     except Exception as e:
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED", error=e)
         raise HTTPException(

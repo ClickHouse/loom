@@ -1773,29 +1773,35 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      such a build serves N's briefs as stored; the release after N deletes that write. N-1
      serves a brief of N's higher version as it is, answering its verdict (where N-1 has
      one) by its own rules, and never rewrites a row of its own version or higher, or one a
-     newer build marked. So a bump that adds a cause N-1 does not know ships N-1's reading
-     of that cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief
-     N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
-     rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
-     the brief lists, or of any file when it lists none or may list only part
-     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
-     the ingest, or N re-extracts after a parser change and has not healed those files), and
-     a brief N builds then whose build names `placement_pending` is not stored. On a
-     rebuild, that server process then serves the old brief for five minutes without
+     newer build marked under `rebuilt_for`. So a bump that adds a cause N-1 does not know
+     ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N leaves
+     `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version, and N
+     rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may place
+     no line of the files the brief lists, or of any file when it lists none or may list
+     only part (`placement_pending`: the recorded symbol stage stamp is not N's, as while
+     N-1 holds the ingest, or N re-extracts after a parser change and has not healed those
+     files), and a brief N builds then whose build names `placement_pending` is not stored.
+     On a rebuild, that server process then serves the old brief for five minutes without
      building it; a later read once placement runs builds it. Which files N holds during its
-     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
-     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
-     one, so any build stored later replaces it, and neither build tries that row again
-     until a higher version serves, whatever made the build fail, with one exception in N; a
-     row whose marker could not be written is built again by the next read. The exception: N
-     writes no marker for a build refused with `OVERLOADED`, and that server process does
-     not build it again for 30 seconds; N builds again a marker whose notes name
-     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1 keeps
-     honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its
-     host's clock: on a host whose clock runs behind the stale row's writer by more than the
-     time since that write, the stored rebuild loses to the row, and reads build again until
-     the clock passes it. Both builds read the same rows, so a rollback leaves rebuilt
-     briefs as newer rows N-1 serves as they are
+     re-extraction is rule 4's. A build that finds nothing and notes nothing writes the old
+     brief again with `found_nothing_for` set to its version, with the replaced row's
+     `version` column plus one, so any build stored later replaces it, and no build that
+     reads `found_nothing_for`, of that version or lower, tries the row again; a row whose
+     marker could not be written is built again by the next read. A build that raises, notes
+     a failed read, or comes back unstored for a cause other than placement pending writes no
+     marker, and its server process serves the old brief for 30 seconds without building it;
+     while a build of the row runs, that process serves the old brief too. A build before
+     `found_nothing_for` marks a failed build under `rebuilt_for`, unless the build was
+     refused with `OVERLOADED`, and builds again a `rebuilt_for` marker whose notes name
+     `OVERLOADED`. N does not read `rebuilt_for`, so N builds a row such a build marked.
+     Such a build rebuilds a row N marked once and then marks it (or holds it, after a
+     refusal), unless it had marked it before N did: N's marker keeps `rebuilt_for` and its
+     notes, so that build reads the row as it marked it. The release after N deletes this
+     rule's `rebuilt_for` text: no build it runs beside writes that marker. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
      ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
@@ -2787,6 +2793,56 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_pg_authority.py` checks the orders with the lease off,
      `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
      gate does not check this rule.
+
+152. **An entry indexed by another Loom instance** (`indexer` on an entry of
+     `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
+     and treats the entry as its own. Its ingest worker clones the remote, fetches it
+     each pass and indexes the entry from its indexed commit once it has one; its
+     serving processes clone the mirror for history reads; its compiler tiers take the
+     entry up; and its `code.refresh` runs a pass. The key is process configuration:
+     name it only in the configuration of processes that run N, once every replica
+     does. N-1 answers a `code.repos` call whose `fields` names `indexer` with a 422, as
+     for any field it does not know. A status snapshot a process of N-1 published
+     carries no `indexer` and parses as `local` on N until a process of N publishes the
+     next; `code.repos` takes the field from the entry and `code.index_status` reads no
+     snapshot, so neither answers from it. Nothing is written differently, so nothing
+     is gated. After a rollback N-1 clones the entry's remote and indexes it as above,
+     or reports its fetch tier failing where it cannot reach the remote: remove the
+     entry from `LOOM_CODE_REPOS_JSON` before the rollback to avoid the clone
+     ([rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
+     migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
+     `memory.refusals.delivered`, which records refusals again from the scope's
+     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
+     document of either build that lands after the `memory.refusals` step read history is
+     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
+     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
+     what was written after the erasure, and a replay after a ClickHouse restore runs no
+     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
+     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
+     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
+     again too. An open erasure requeued after a Postgres restore runs both captures again:
+     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
+     lists them, and the scope's intake is still blocked, so the rerun refuses no later
+     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
+     undid is lost once the saga has run the ClickHouse steps after the captures
+     (`memory_versions.delete` among them), and so is every refusal a completed erasure
+     recorded after the restore's point, since its Postgres-restore replay runs no
+     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
+     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
+     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
+     step waits only for those fences and N-1 does not run the capture.
+     `tests/unit/test_pg_authority.py` checks the step's place,
+     `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
+     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
+     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
+     runs it again and that a Postgres-restore requeue reruns both captures, and
+     `tests/integration/test_pg_authority.py` a memory row and a search document that land
+     after the refusal step.
 
 ## What checks them
 

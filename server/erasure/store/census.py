@@ -659,6 +659,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "authority_copy.forget": (),
     # Captures retained hash-only consent policy; this auxiliary step erases no table.
     "memory.refusals": (),
+    # Captures again what the removed deliveries landed; erases no table.
+    "memory.refusals.delivered": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
     "agent_events.scrub": ("loom.agent_events", "loom.agent_events_private"),
     "subject_last_seen.delete": ("loom.subject_last_seen",),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 
-from server.assistant.domain.instructions import INSTRUCTIONS
+from server.assistant.domain.instructions import INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
@@ -39,7 +39,9 @@ class Definition:
 def current_definition() -> Definition:
     provider = settings.assistant_provider
     default_model = "fake-echo-1" if provider == "fake" else ""
-    return Definition(provider, settings.assistant_model or default_model)
+    # Without a ClickHouse user per statement the model has no SQL tool (`Tools`).
+    instructions = INSTRUCTIONS if settings.ch_users_per_statement() else INSTRUCTIONS_WITHOUT_SQL
+    return Definition(provider, settings.assistant_model or default_model, instructions)
 
 
 def configuration_error() -> str:

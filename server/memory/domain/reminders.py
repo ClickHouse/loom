@@ -22,7 +22,8 @@ MAX_ACCOUNTS = 20
 # A key without an entry is shown in the brief and causes nothing: `proposals_pending`
 # has none, since a queue in daily use always holds some. The oldest pending proposal
 # causes a post once it has waited the days a review is due in. One critical audit
-# finding, one validation error, or finding counts that stopped being stored cause one.
+# finding, one validation error, or finding counts that stopped being stored cause one,
+# and so does one schema check that failed or went out of date.
 # not a setting: a posted brief keeps the counts it was posted with, whatever the values
 TRIGGERS: dict[str, int] = {
     "proposals_oldest_days": 14,
@@ -31,6 +32,7 @@ TRIGGERS: dict[str, int] = {
     "audit_critical": 1,
     "validate_errors": 1,
     "findings_not_stored": 1,
+    "schema_checks_failing": 1,
 }
 # The `waiting` keys the objective has words for, one and many, in the order it lists
 # them. A key without an entry is written as its count and its name.
@@ -40,6 +42,10 @@ WAITING_WORDS: dict[str, tuple[str, str]] = {
     "drafts_pending": ("draft to review", "drafts to review"),
     "audit_critical": ("critical audit finding", "critical audit findings"),
     "validate_errors": ("validation error", "validation errors"),
+    "schema_checks_failing": (
+        "schema check failed or went out of date",
+        "schema checks failed or went out of date",
+    ),
 }
 # The keys that are flags, each with the clause it adds when set, after the counted ones.
 WAITING_FLAGS: dict[str, str] = {"findings_not_stored": "daily findings are no longer stored"}

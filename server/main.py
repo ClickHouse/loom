@@ -305,7 +305,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.insights.app import analysis as _analysis
 
     # Provisioned and probed in the background: the lease can wait for minutes.
-    track(_analysis.start_probe_loop())
+    if settings.ch_users_per_statement():
+        track(_analysis.start_probe_loop())
     track(boot.start_tracker_sources_refresher(ch))
     from server.code.app.index import repo_registry as _repo_registry
 

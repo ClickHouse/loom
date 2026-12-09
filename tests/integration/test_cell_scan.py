@@ -29,6 +29,10 @@ from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.log_tables import LOGGED, closure
 
+pytestmark = pytest.mark.lite_differs(
+    "cells span ClickHouse hosts and their users and grants; Lite refuses LOOM_CELL"
+)
+
 
 @pytest.fixture
 async def ch() -> AsyncIterator[Any]:

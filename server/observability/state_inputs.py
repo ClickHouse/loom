@@ -47,7 +47,7 @@ class StateInputs:
     unembedded_memory_types: tuple[str, ...]
     # the usage event kinds an agent, not the server, writes
     agent_label_kinds: tuple[str, ...]
-    # the configured code repositories, as of the call
+    # the configured code repositories this deployment indexes itself, as of the call
     code_repos: Callable[[], Sequence[CodeRepo]]
     # conditions in the repo config this process could not use; None before
     # the config was first read

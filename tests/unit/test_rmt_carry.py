@@ -22,7 +22,7 @@ import server.memory.store.rows
 import server.memory.store.shared  # noqa: F401
 from server.core import ch as ch_mod
 from server.core import rmt_carry
-from tests.unit.ch_fake import server_error
+from tests.unit.ch_fake import chdb_error, server_error
 from tests.unit.schema_ddl import column_names, ddl
 
 TABLE = "loom.memory"
@@ -561,6 +561,64 @@ def test_a_carried_batch_is_sent_guarded_by_the_lists_it_was_built_against(
     assert driver.sent[0][1]["max_execution_time"] > 0  # bounded even with no class limit
 
 
+def test_on_chdb_a_carried_batch_is_selected_under_the_same_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """chDB has no request body for `input()`, and its data insert would send a plain
+    INSERT in place of the first block's statement: a client that has the chDB client's
+    guarded insert gets the rows and the guard there, never through data_insert."""
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    sent: list[dict[str, Any]] = []
+
+    async def fenced_insert(table: str, data: Any, **kw: Any) -> Any:
+        sent.append({"table": table, "data": data, **kw})
+        return SimpleNamespace(written_rows=1)
+
+    async def no_data_insert(ctx: Any) -> Any:
+        raise AssertionError("a guarded batch went through chDB's data insert")
+
+    driver.fenced_insert = fenced_insert  # type: ignore[attr-defined]
+    driver.data_insert = no_data_insert  # type: ignore[method-assign]
+    asyncio.run(client.insert(TABLE, [_row("k1")]))
+    (call,) = sent
+    assert call["table"] == TABLE and len(call["data"]) == 1
+    assert call["column_names"] == list(_row("k1"))
+    assert "FROM system.columns WHERE database = 'loom' AND table = 'memory'" in call["condition"]
+    assert ch_mod.FENCE_MESSAGE in call["condition"] and "now64(3)) >" in call["condition"]
+    assert call["settings"]["async_insert"] == 0 and call["settings"]["max_execution_time"]
+
+
+@pytest.mark.parametrize(
+    ("message", "answer", "invalidated"),
+    [
+        (f"{ch_mod.FENCE_MESSAGE}: while executing 'FUNCTION throwIf'.", "changed under", True),
+        (f"{ch_mod.DEADLINE_MESSAGE}: while executing 'FUNCTION throwIf'.", "too late", False),
+    ],
+)
+def test_on_chdb_a_refused_guarded_batch_is_retried_as_on_a_server(
+    monkeypatch: pytest.MonkeyPatch, message: str, answer: str, invalidated: bool
+) -> None:
+    """The chDB backend raises the engine's refusal without the HTTP driver's prefix:
+    it is still a retry, and a fence refusal has the next write read the lists again."""
+    from server.core.errors import BackendUnavailableError
+    from server.settings import settings
+
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    monkeypatch.setattr(settings, "storage", "chdb")
+
+    async def fenced_insert(table: str, data: Any, **kw: Any) -> Any:
+        raise chdb_error(f"{message} (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
+
+    driver.fenced_insert = fenced_insert  # type: ignore[attr-defined]
+    before = TABLE_STATE.stored
+    with pytest.raises(BackendUnavailableError, match=answer):
+        asyncio.run(client.insert(TABLE, [_row("k1")]))
+    assert (rmt_carry._TABLES[TABLE].stored is None) is invalidated
+    if not invalidated:
+        assert TABLE_STATE.stored is before
+    assert not rmt_carry._pinned and not rmt_carry._inflight
+
+
 def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -680,6 +738,38 @@ class _ProcessesCH:
         if self.running is None:
             raise ConnectionError("down")
         return {"n": self.running}
+
+
+async def test_on_chdb_the_carry_finds_and_kills_its_statements_by_their_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """chDB drops `query_id`: a statement carries it as `loom_query_id`, which the
+    processes table shows quoted."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "ch_cluster", "")
+    sent: list[str] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            sent.append(sql)
+            return {"n": 1}
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append(sql)
+            return [{"process": "p1"}]
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            sent.append(sql)
+
+    ch = _CH()
+    assert await rmt_carry._still_running(ch, ["loom-carry/p1/q1"]) == 1
+    assert await rmt_carry._running_writers(ch) == {"p1"}
+    await rmt_carry._kill(ch, ["loom-carry/p1/q1"])
+    column = "trim(BOTH '\\'' FROM Settings['loom_query_id'])"
+    assert len(sent) == 3 and all(column in sql for sql in sent)
+    assert not any(re.search(r"[(\s]query_id\b", sql) for sql in sent)
 
 
 async def _cut_off_write(deadline: float, max_s: float = 60.0) -> None:

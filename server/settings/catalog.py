@@ -739,6 +739,12 @@ _SHARED_DATABASES = frozenset({"default", "system", "information_schema"})
 class ClickHouseSettings(BaseModel):
     """ClickHouse connection, query shaping and vector storage."""
 
+    # Where the ClickHouse engine runs: `clickhouse` connects to a server (`ch_host` and
+    # the rest); `chdb` runs it inside the Loom process with its data in `chdb_path`
+    # (Loom Lite, `loom lite`), and the connection settings are not read.
+    storage: Literal["clickhouse", "chdb"] = "clickhouse"
+    # The directory chDB keeps Loom's data in with `storage=chdb`; one process opens it.
+    chdb_path: str = "~/.loom/lite"
     # Host name of the ClickHouse server Loom stores everything in.
     ch_host: str = "localhost"
     # ClickHouse HTTP port; 8443 (the Cloud HTTPS port) turns TLS on when `ch_secure` is unset.
