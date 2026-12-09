@@ -216,9 +216,9 @@ def key_match_sql(where_sql: str) -> str:
 def key_match_component_sql(where_sql: str) -> str:
     """The key-match arm's component-only statement: the strength of the keys already in the
     pool, and nothing else. The same idf weights as `key_match_sql` (`_KEY_STATS`) and the
-    same predicate and floor, but the candidate
-    read is restricted to `{pool_keys}` and touches no vector or text column: the wide FINAL
-    pass that costs 289 of the full statement's 304 MiB on a 30k-row namespace is not issued.
+    same predicate and floor, but the candidate read is restricted to `{pool_keys}` and
+    touches no vector or text column: the wide FINAL pass that costs 289 of the full
+    statement's 304 MiB on a 30k-row namespace is not issued.
     Used when the gate says only a pooled row can be affected (`pool_key`), so a row the pool
     missed would not have been served.
     """

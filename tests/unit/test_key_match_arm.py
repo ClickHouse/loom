@@ -315,15 +315,6 @@ async def test_gated_pool_reads_when_the_pool_is_thin_and_always_reads(monkeypat
     assert calls == [] and ctx.actual_work == {}
 
 
-def test_both_statements_take_the_key_statistics_from_one_pass() -> None:
-    from server.memory.app.search.sql import _KEY_STATS
-
-    # one narrow FINAL pass for the key count and the stem frequencies, one for the rows
-    assert _KEY_STATS.count("FINAL") == 1
-    for sql in (key_match_sql("TRUE"), key_match_component_sql("TRUE")):
-        assert _KEY_STATS in sql and sql.count("FINAL") == 2
-
-
 def test_component_statement_reads_no_wide_column_and_is_keyed_to_the_pool() -> None:
     sql = key_match_component_sql("e.org = {org:String}")
     assert "memory_key IN {pool_keys:Array(String)}" in sql

@@ -5,6 +5,8 @@ splits it, and a key without whitespace reads as it did at the `_` split alone."
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from server.memory.app.search.key_match import key_match_query_stems, key_parts
@@ -141,12 +143,17 @@ def test_a_key_without_whitespace_reads_as_it_did_at_the_underscore_split(
     assert [r["memory_key"] for r in run([], _SQL, params, path=tmp_path)] == keys
 
 
-def test_the_wide_and_the_component_statement_give_a_key_one_strength(tmp_path) -> None:
-    """Both weigh a stem by the key count and the stem frequencies of one shared pass."""
+def test_a_key_is_weighed_by_its_stems_inverse_frequency_in_both_statements(tmp_path) -> None:
+    """Nine live keys; `path` is in one, `task` in four, `worktre` in two."""
     run(_setup(*(_row(f"s{i % 3}", key) for i, key in enumerate(_KEYS))), "SELECT 1", path=tmp_path)
     params = {**_params(per_key=1, limit=10), "stems": key_match_query_stems("task worktree path")}
+    path, task, worktre = math.log(1 + 9 / 1), math.log(1 + 9 / 4), math.log(1 + 9 / 2)
+    expected = {
+        "worktree_path": pytest.approx((path + worktre) / (path + task + worktre)),
+        "user_task_worktree": pytest.approx((task + worktre) / (path + task + worktre)),
+    }
     wide = {r["memory_key"]: r["strength"] for r in run([], _SQL, params, path=tmp_path)}
     component = key_match_component_sql("e.org = {org:String} AND e.tombstoned_at IS NULL")
     pooled = run([], component, {**params, "pool_keys": list(_KEYS)}, path=tmp_path)
-    assert set(wide) == {"worktree_path", "user_task_worktree"}
-    assert wide == {r["memory_key"]: r["strength"] for r in pooled}
+    assert wide == expected
+    assert {r["memory_key"]: r["strength"] for r in pooled} == expected
