@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+import pytest
+
+from bench import write_parity_store as store
 from bench.write_parity import (
     compare,
     pair_ratios,
@@ -130,3 +134,44 @@ def test_shape_lines_are_sorted_and_masked() -> None:
     assert "tables=[loom.memory, loom.memory_versions]" in text
     assert "views=[loom.memory_versions_mv:1]" in text and "written_rows=1" in text
     assert [line.endswith(" x2") for line in lines].count(True) == 1
+
+
+def test_a_clickhouse_that_never_answers_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the store builder leaves its container behind after a start that
+    # ran `docker run` and then timed out.
+    removed: list[str] = []
+
+    class NeverUp(store.Clickhouse):
+        def start(self) -> None:
+            raise RuntimeError("ClickHouse did not start")
+
+        def stop(self) -> None:
+            removed.append(self.name)
+
+    monkeypatch.setattr(store, "Clickhouse", NeverUp)
+    with pytest.raises(RuntimeError, match="did not start"):
+        store.build(tmp_path / "snapshot", name="wp-test", tree=tmp_path, logs=tmp_path)
+    assert removed == ["wp-test"]
+
+
+def test_a_container_the_run_did_not_make_is_never_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a `docker run` refused for a name another container holds is followed
+    # by the removal of that container.
+    ran: list[list[str]] = []
+
+    def docker(cmd: list[str], **kw: Any) -> Any:
+        ran.append(cmd[:2])
+        if cmd[1] == "run":
+            raise store.subprocess.CalledProcessError(125, cmd)
+        return store.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(store.subprocess, "run", docker)
+    ch = store.Clickhouse("held-by-another-run", tmp_path)
+    with pytest.raises(store.subprocess.CalledProcessError):
+        ch.start()
+    ch.stop()
+    assert ran == [["docker", "run"]]

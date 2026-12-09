@@ -68,6 +68,8 @@ class Clickhouse:
 
     def __init__(self, name: str, data: Path) -> None:
         self.name, self.data, self.port = name, data, free_port()
+        # Set once `docker run` made the container: only then is it this run's to remove.
+        self.created = False
 
     def start(self) -> None:
         cfg = ROOT / "deploy" / "clickhouse-config"
@@ -86,6 +88,7 @@ class Clickhouse:
         for src, dst in mounts:
             cmd += ["-v", f"{src}:{dst}:ro"]
         subprocess.run([*cmd, gate.CH_IMAGE], check=True, capture_output=True)
+        self.created = True
         deadline = time.monotonic() + START_S
         while time.monotonic() < deadline:
             with contextlib.suppress(httpx.HTTPError):
@@ -99,11 +102,14 @@ class Clickhouse:
 
     def stop(self) -> None:
         """A clean shutdown, so the folder holds every part, then the container's removal."""
-        subprocess.run(["docker", "stop", "-t", "120", self.name], capture_output=True)
+        if self.created:
+            subprocess.run(["docker", "stop", "-t", "120", self.name], capture_output=True)
         self.remove()
 
     def remove(self) -> None:
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        if self.created:
+            subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+            self.created = False
 
 
 class BuildServer(gate.Server):
@@ -143,8 +149,8 @@ def build(
     schema that holds `keys` keys of `versions` versions each."""
     snapshot.mkdir(parents=True)
     ch = Clickhouse(name, snapshot)
-    ch.start()
     try:
+        ch.start()  # inside the block: a start that times out has run the container
         server = BuildServer("schema", tree, ch.port, logs)
         try:
             server.start()  # an empty database replays the tree's migrations at boot
