@@ -51,6 +51,8 @@ class _SearchRun:
     # Which namespaces the caller took up (`taken_up.launch_take_up_read`); None when the
     # request gets no taken-up hit.
     taken_up_namespaces_task: asyncio.Task[list[str]] | None = None
+    # The key-axis probes of those namespaces (`taken_up.launch_key_axis_warm_up`).
+    key_axis_warm_task: asyncio.Task[None] | None = None
     # Scope, filled before the embed (parser-gate prelaunch) or after it.
     namespaces: list[str] = field(default_factory=list)
     # Whether `namespaces` is a priority order (a scoped token's), and the
@@ -99,6 +101,7 @@ class _SearchRun:
                 self.calibration_task,
                 self.fanout_task,
                 self.taken_up_namespaces_task,
+                self.key_axis_warm_task,
                 self.canonical_task,
                 self.term_task,
                 *self.side_tasks,
@@ -153,12 +156,14 @@ def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
     if input.namespace_scope == "all_mine":
         _fanout_task = create_deferred_task(resolve_fanout(input.org))
         _fanout_task.add_done_callback(_retain_task_result)
+    _taken_up_task = taken_up.launch_take_up_read(input)
     return _SearchRun(
         rerank_override=request_rerank_override,
         rerank_cfg_task=_rerank_cfg_task,
         calibration_task=_calibration_task,
         fanout_task=_fanout_task,
-        taken_up_namespaces_task=taken_up.launch_take_up_read(input),
+        taken_up_namespaces_task=_taken_up_task,
+        key_axis_warm_task=taken_up.launch_key_axis_warm_up(input, _taken_up_task),
     )
 
 

@@ -505,6 +505,88 @@ async def test_the_calibration_of_a_taken_up_namespace_is_read_beside_its_dense_
     assert out.namespaces_searched == [HOME, "t1"]
 
 
+async def test_the_key_axis_of_each_taken_up_namespace_is_probed_beside_the_home_search(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the key-axis probe of a taken-up namespace is not started before the
+    home search answered, so that a cold process spends the namespace's bound on it; when
+    a namespace past the third or the home namespace is probed; when a failed probe is
+    noted by the warm-up; or when a request that names its `key_axis` is probed."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.app.retrieval import key_axis
+
+    for ns in ("t1", "t2", "t3", "t4"):
+        world.namespace(ns, (f"{ns}-key", 0.9))
+    probed: list[str] = []
+    all_probed = asyncio.Event()
+
+    async def _probe(org: str, namespace: str, **kw: Any) -> bool:
+        probed.append(namespace)
+        if len(probed) == 3:
+            all_probed.set()
+        degradations.partial("memory.search", "key_axis_dropped", "the probe failed")
+        return False
+
+    faked = retrieval.vector_search
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        if q.namespace == HOME:  # the home search answers once the three probes started
+            await asyncio.wait_for(all_probed.wait(), 1.0)
+        return await faked(q)
+
+    monkeypatch.setattr(key_axis, "key_axis_auto", _probe)
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    out = await _search()
+    assert sorted(probed) == ["t1", "t2", "t3"]
+    assert len(out.taken_up_results) == 3
+    assert not any("key_axis_dropped" in n for n in degradations.current())
+
+    probed.clear()
+    monkeypatch.setattr(retrieval, "vector_search", faked)
+    await _search(key_axis=False)
+    await _search("this")
+    assert probed == []
+
+
+async def test_a_taken_up_read_waits_for_the_probe_in_flight(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of a taken-up namespace starts while the key-axis probe
+    started beside the home search is still running, so that it sends the probe again;
+    or when a probe that fails drops the namespace."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.app.retrieval import key_axis
+
+    world.namespace("t1", ("a", 0.9))
+    order: list[str] = []
+    answered = asyncio.Event()
+
+    async def _probe(org: str, namespace: str, **kw: Any) -> bool:
+        await answered.wait()
+        order.append(f"probed {namespace}")
+        raise RuntimeError("the probe failed")
+
+    faked = retrieval.vector_search
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        order.append(f"read {q.namespace}")
+        return await faked(q)
+
+    guarded = taken_up._guarded
+
+    async def _started(*args: Any) -> Any:
+        # the probe answers a moment after the namespace's read started
+        asyncio.get_running_loop().call_later(0.01, answered.set)
+        return await guarded(*args)
+
+    monkeypatch.setattr(key_axis, "key_axis_auto", _probe)
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    monkeypatch.setattr(taken_up, "_guarded", _started)
+    out = await _search()
+    assert order == [f"read {HOME}", "probed t1", "read t1"]
+    assert _keys(out) == [("t1", "a")]
+
+
 # --- chaos: each fails when the search raises or `results` change -------------------
 
 

@@ -97,6 +97,42 @@ async def test_a_failing_stage_cancels_the_take_up_read(
     assert run.taken_up_namespaces_task.cancelled()
 
 
+async def test_a_failing_stage_cancels_the_key_axis_warm_up(
+    launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that fails leaves the key-axis probes of the taken-up
+    namespaces running."""
+
+    async def _taken_up(org: str, home: str) -> list[str]:
+        return ["t1"]
+
+    probing = asyncio.Event()
+
+    async def _probe(*_a: Any, **_k: Any) -> bool:
+        probing.set()
+        await asyncio.sleep(3600)
+        return False
+
+    async def _fail_once_probing(*_a: Any, **_k: Any) -> Any:
+        await asyncio.wait_for(probing.wait(), 1.0)
+        raise RuntimeError("enrichment failed")
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_membership.taken_up_memory_namespaces", _taken_up
+    )
+    monkeypatch.setattr("server.memory.app.retrieval.key_axis.key_axis_auto", _probe)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(search_handler, "_resolve_query_enrichment", _fail_once_probing)
+    with pytest.raises(RuntimeError):
+        await search_handler.handle_memory_search(
+            _input().model_copy(update={"namespace_scope": "taken_up"})
+        )
+    (run,) = launched
+    assert run.key_axis_warm_task is not None
+    await asyncio.sleep(0)
+    assert run.key_axis_warm_task.cancelled()
+
+
 async def test_a_timed_out_pass_cancels_the_scope_reads(
     launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:

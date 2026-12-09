@@ -99,8 +99,16 @@ async def key_axis_auto(
 async def resolve_key_axis(q: SearchQuery, *, ch: Any, settings_obj: Any | None = None) -> bool:
     """The request's `key_axis` when given; else the deployment mode: on,
     off, or auto (per namespace)."""
-    if q.key_axis is not None:
-        return bool(q.key_axis)
+    return await key_axis_for(q.org, q.namespace, q.key_axis, ch=ch, settings_obj=settings_obj)
+
+
+async def key_axis_for(
+    org: str, namespace: str, requested: bool | None, *, ch: Any, settings_obj: Any | None = None
+) -> bool:
+    """`resolve_key_axis` for a namespace no query is built for yet: `requested` is the
+    request's `key_axis`."""
+    if requested is not None:
+        return bool(requested)
     from server.settings import settings as _default_settings
 
     _s = _default_settings if settings_obj is None else settings_obj
@@ -109,4 +117,4 @@ async def resolve_key_axis(q: SearchQuery, *, ch: Any, settings_obj: Any | None 
         return True
     if mode == "off":
         return False
-    return await key_axis_auto(q.org, q.namespace, ch=ch, settings_obj=_s)
+    return await key_axis_auto(org, namespace, ch=ch, settings_obj=_s)
