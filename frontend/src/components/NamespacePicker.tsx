@@ -73,22 +73,18 @@ export function NamespacePicker() {
     const { myNamespaces, setMyNamespaces } = useStore.getState();
     const picked = myNamespaces?.find((r) => r.namespace === ns);
     const takesUp = picked?.in_sessions === false && !picked.inherited;
-    if (myNamespaces && (picked?.is_new || takesUp)) {
-      setMyNamespaces(
-        myNamespaces.map((r) =>
-          r.namespace === ns ? { ...r, is_new: false, ...(takesUp ? { in_sessions: true } : {}) } : r,
-        ),
-      );
+    if (myNamespaces && picked && (picked.is_new || takesUp)) {
+      const taken = { ...picked, is_new: false, ...(takesUp ? { in_sessions: true } : {}) };
+      setMyNamespaces(myNamespaces.map((r) => (r === picked ? taken : r)));
       markNamespaceSeen(identity.org, ns)
         .then(() => invalidateShared("mine:"))
-        // A visit that was not recorded took nothing up: the row says what it said before.
+        // A visit that was not recorded took nothing up: the row this pick wrote says what it
+        // said before. A row written since holds a newer answer and stays.
         .catch(() => {
           const now = useStore.getState();
-          now.setMyNamespaces(
-            now.myNamespaces?.map((r) =>
-              r.namespace === ns ? { ...r, is_new: picked?.is_new ?? r.is_new, in_sessions: picked?.in_sessions } : r,
-            ) ?? null,
-          );
+          if (now.myNamespaces?.includes(taken)) {
+            now.setMyNamespaces(now.myNamespaces.map((r) => (r === taken ? picked : r)));
+          }
         });
     }
     setIdentity({ ...identity, namespace: ns });

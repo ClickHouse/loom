@@ -104,6 +104,15 @@ describe("NamespacePicker: picking a namespace takes it up", () => {
     expect(useStore.getState().identity?.namespace).toBe("billing");
   });
 
+  it("states nothing again after a failed mark where the server serves no such field", async () => {
+    vi.mocked(markNamespaceSeen).mockRejectedValueOnce(new Error("503"));
+    open();
+    fireEvent.click(await rowButton("legacy"));
+    await waitFor(() => expect(markNamespaceSeen).toHaveBeenCalledWith("dev", "legacy"));
+    await waitFor(() => expect(stored("legacy")?.is_new).toBe(true));
+    expect(stored("legacy")?.in_sessions).toBeUndefined();
+  });
+
   it("marks nothing for a namespace a token inherits: its creator takes it up", async () => {
     open();
     fireEvent.click(await rowButton("shared"));
