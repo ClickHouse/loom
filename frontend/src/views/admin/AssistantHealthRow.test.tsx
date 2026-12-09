@@ -118,7 +118,7 @@ describe("what the row says", () => {
     expect(await shown()).toHaveTextContent("Check its provider configuration in Health.");
   });
 
-  it("names an unloaded token state, which no configuration change fixes", async () => {
+  it("names a token state out of date as its own cause", async () => {
     signIn(true);
     check = "token_state";
     const row = await shown();

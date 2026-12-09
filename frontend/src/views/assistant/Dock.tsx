@@ -53,7 +53,9 @@ export const READINESS_POLL_MS = 10_000;
 
 /** A reason readiness reports and reads again until it clears: the configuration failing,
  *  or the token state out of date. */
-const settingUp = (k?: string): k is "failing" | "token_state" => k === "failing" || k === "token_state";
+const settingUp = (
+  k?: AssistantReason["kind"],
+): k is Extract<AssistantReason["kind"], "failing" | "token_state"> => k === "failing" || k === "token_state";
 
 type ModelCallsState = "loading" | "admin" | "locked" | "just_on" | "unknown";
 
@@ -277,7 +279,8 @@ export function DockBody() {
     ask(question, c.namespace ?? header, asked, null, { ...again, fromField: draft === question });
   };
 
-  // A refused question keeps its draft controls while configuration is repaired.
+  // A refused question keeps its draft controls while the setup fails or the token state is
+  // out of date.
   const setupDown = reason?.kind === "not_configured" || (settingUp(reason?.kind) && !refused);
   const memory = isMemoryNamespace(namespace, mine);
   const mismatch = turns.length > 0 && convNamespace !== null && convNamespace !== namespace;
@@ -686,7 +689,7 @@ function SetupState({
   starters,
   onTryAgain,
 }: {
-  kind: "not_configured" | "failing" | "token_state";
+  kind: Extract<AssistantReason["kind"], "not_configured" | "failing" | "token_state">;
   starters: boolean;
   onTryAgain: () => void;
 }) {

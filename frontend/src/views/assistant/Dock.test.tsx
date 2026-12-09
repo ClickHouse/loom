@@ -209,7 +209,7 @@ describe("reasons, worded per reader", () => {
   });
 
   it.each<Who>(["platform", "viewer"])(
-    "an unloaded token state, for a %s: says what clears it, read again until it does",
+    "a token state out of date, for a %s: says what clears it, read again until it does",
     async (who) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       check = { ok: false, reason: "revocation_list_unready", required: false };
@@ -268,15 +268,16 @@ describe("reasons, worded per reader", () => {
     await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
   });
 
-  it("a route configuration refusal is read again, and goes once readiness reads ready", async () => {
+  it.each([
+    ["failing", "The assistant configuration needs attention. An admin of this deployment fixes it."],
+    ["revocation_list_unready", "has not read its token revocation list or signing keys from ClickHouse recently"],
+  ])("a route refusal for %s is read again, and goes once readiness reads ready", async (reason, said) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     signIn("viewer");
     show();
-    chat.push(refusal(503, { code: "ASSISTANT_UNAVAILABLE", message: "not set up yet", reason: "failing" }));
+    chat.push(refusal(503, { code: "ASSISTANT_UNAVAILABLE", message: "not set up yet", reason }));
     await askIt("Who owns billing?");
-    expect(await unavailable()).toHaveTextContent(
-      "The assistant configuration needs attention. An admin of this deployment fixes it.",
-    );
+    expect(await unavailable()).toHaveTextContent(said);
     const reads = paths.filter((p) => p === "/v1/health/ready").length;
     await act(async () => {
       vi.advanceTimersByTime(READINESS_POLL_MS + 10);

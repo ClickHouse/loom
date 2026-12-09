@@ -606,7 +606,7 @@ describe("the search's answer card", () => {
     expect(await screen.findByTestId("search-answer")).toHaveTextContent("Ask AI can't answer: configuration failed.");
   });
 
-  it("is offered while the token state is not loaded, and names that state in a refusal", async () => {
+  it("is offered while the token state is out of date, and names that state in a refusal", async () => {
     useDock.setState({ reason: { kind: "token_state" }, reasonShort: "token state out of date" });
     const user = userEvent.setup();
     render(<HeaderSearch />);

@@ -708,7 +708,7 @@ describe("readiness", () => {
     expect(useChat.getState().readiness).toBeNull();
   });
 
-  it("names an unloaded token state in the button's tooltip, not a configuration failure", async () => {
+  it("names a token state out of date in the button's tooltip, not a configuration failure", async () => {
     assistantCheck = { ok: false, reason: "signing_keyring_unready", required: false };
     await boot(1440);
     const user = userEvent.setup();

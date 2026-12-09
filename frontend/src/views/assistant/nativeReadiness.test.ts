@@ -40,7 +40,7 @@ it.each([
 });
 
 it.each(["revocation_list_unready", "signing_keyring_unready"])(
-  "names the unloaded token state %s, not a configuration failure, across chat and readiness",
+  "names the token state out of date %s, not a configuration failure, across chat and readiness",
   async (reason) => {
     vi.stubGlobal(
       "fetch",
