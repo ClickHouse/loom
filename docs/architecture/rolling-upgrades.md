@@ -2794,6 +2794,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
      gate does not check this rule.
 
+152. **An entry indexed by another Loom instance** (`indexer` on an entry of
+     `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
+     and treats the entry as its own. Its ingest worker clones the remote, fetches it
+     each pass and indexes the entry from its indexed commit once it has one; its
+     serving processes clone the mirror for history reads; its compiler tiers take the
+     entry up; and its `code.refresh` runs a pass. The key is process configuration:
+     name it only in the configuration of processes that run N, once every replica
+     does. N-1 answers a `code.repos` call whose `fields` names `indexer` with a 422, as
+     for any field it does not know. A status snapshot a process of N-1 published
+     carries no `indexer` and parses as `local` on N until a process of N publishes the
+     next; `code.repos` takes the field from the entry and `code.index_status` reads no
+     snapshot, so neither answers from it. Nothing is written differently, so nothing
+     is gated. After a rollback N-1 clones the entry's remote and indexes it as above,
+     or reports its fetch tier failing where it cannot reach the remote: remove the
+     entry from `LOOM_CODE_REPOS_JSON` before the rollback to avoid the clone
+     ([rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

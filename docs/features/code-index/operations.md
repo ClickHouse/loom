@@ -1027,6 +1027,10 @@ repository on another one, so its name is sent to no outside service, and
 `LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` stops the lookup for every candidate. The
 parent's index is answered only to a caller who can read it.
 
+`code.refresh` and `code.reindex` refuse an entry another Loom instance indexes
+(`indexer: external`) with a 422 `INDEXED_ELSEWHERE`: this deployment runs no ingest pass
+for it ([repositories.md](repositories.md#operator-configured-repositories)).
+
 Adding, branching, restricting and removing repositories (`code.repo.add`,
 `code.repo.remote_branches`, `code.repo.add_branch`, `code.repo.set_access`,
 `code.repo.set_source`, `code.repo.remove`) are on

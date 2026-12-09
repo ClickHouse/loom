@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -293,7 +293,7 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
@@ -429,7 +429,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
     # Before declaring the org: an unconfigured entry records nothing.
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()

@@ -966,6 +966,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `provider` | `str` |  |
 | `profile` | `str` |  |
+| `indexer` | `str` | Who builds the index: `local` (this deployment) or `external` (another Loom instance ships it; this deployment keeps no mirror of the repository). |
 | `compiler_candidates` | `list[str]` | Compiler tiers inferred from the indexed tree, even before a compiler worker has produced its first watermark. |
 | `quality_warnings` | `list[str]` | Actionable readiness gaps. |
 | `git_head` | `str` | The fast tier's watermark: the last commit whose files are ingested; '' before the first pass. |
