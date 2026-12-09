@@ -446,6 +446,27 @@ def test_an_open_brief_without_history_or_a_post_image_says_why(
     assert out.source == "missing" and out.overlay_note == NO_GIT_HISTORY
 
 
+def test_an_open_brief_of_a_post_image_without_a_repo_entry_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app import review_brief as h
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(h, "require_code_intel", lambda: None)
+    monkeypatch.setattr(h, "resolve_code_identity", lambda o, n: ("acme", "code-ch"))
+    monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(h, "set_code_span_attributes", lambda **kw: None)
+    monkeypatch.setattr(h, "CodeRepo", _BriefRepo)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: None)
+    out = asyncio.run(
+        h.handle_code_review_brief(
+            CodeReviewBriefInput(pr_number=7, open=True, pr_files={PATH: POST}, pr_diff=DIFF)
+        )
+    )
+    assert out.source == "missing" and out.overlay_note == po.NO_REPO
+
+
 # ---- code.verify_citations -----------------------------------------------------
 
 

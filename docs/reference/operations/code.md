@@ -596,7 +596,8 @@ Before editing, read source, tests and notes.
 | `names` | `list[str]` | *(computed)* | Exact names or locations. |
 | `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
-| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines is named `path:line` by the file's old path and line, on the revision the index holds or at `at_commit` (for a merged PR's diff, its merge base), and the… |
+| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
+| `token_budget` | `int` | `0` | Estimated-token cap on the definitions and candidates of a `diff` or `names`, but the first read is answered whatever its size; 0 (default) is no cap. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -622,8 +623,8 @@ Before editing, read source, tests and notes.
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
-| `names_not_read` | `list[str]` | code.edit_context with a `diff`: the names of its changed lines past the ones it read (`code_edit_context_diff_names`), in the diff's order and at most 256, to send as `names`, eight per call, with the same `at_commit`. |
-| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` (one per run of changed lines) the answer does not list; send a smaller diff for them. |
+| `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
+| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names it neither answered nor lists, the runs in no definition past the bound among them; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.enclosing`
@@ -892,6 +893,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `offset` | `int` | `0` | Rows to skip within each hop before `per_hop_limit` applies; pages a hub's radius. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds. |
 | `new_side_sha` | `str` | `''` | The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open PR's overlay is its new side), so a line the diff adds sits in the function of the index that spans it there; '' with no `pr_number` places no added line. |
+| `touched_ids` | `bool` | `False` | Adds each `touched_symbols` row's extent end (`end_line`) and ids: `symbol_id`, and on a row both tiers hold `tier_ids`, the ids its callers are read under. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -901,7 +903,8 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `impacted_tests` | `list[dict[str, Any]]` | The test files code.test_gate lists for the same change at its default depth (2, whatever `depth` the radius is walked at), at most 30, strongest evidence first: each row as a code.test_gate `tests` row ({test_path, why, evidence, run… |
 | `co_change_files` | `list[dict[str, Any]]` | Files changed in the same merged PRs as the seed paths, most often first ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape. |
 | `blast_radius_score` | `float` | impacted/50 + test-map rows/40, capped at 1. |
-| `touched_symbols` | `list[dict[str, Any]]` | Diff shape only: the symbols the change touches (the functions its changed lines sit in when a diff was given, and the class or function a C++ or Python member line or a C++ prototype outside every function is placed on; else every… |
+| `touched_symbols` | `list[dict[str, Any]]` | Diff shape only: the symbols the change touches, at most 200 index rows and 200 added functions (the functions its changed lines sit in when a diff was given, and the class or function a C++ or Python member line or a C++ prototype outside… |
+| `touched_source_left_out` | `int` | How many source (non-test) definitions `touched_symbols` leaves out past its cap; test rows left out are not counted. |
 | `co_change_missing` | `list[dict[str, Any]]` | Diff shape: co-change files absent from the change ({path, prs, of}, at most 5, support at least 4 PRs and 15%); empty for the symbol shape. |
 | `owners` | `list[dict[str, Any]]` | Who to ask: {author, share, prs, reviews, last_merged_at} from merged PRs over the seed paths — the PRs a person AUTHORED (`prs`) and the ones they REVIEWED (`reviews`, inline comments), recency-decayed (120-day half-life), share floor, at… |
 | `reverts` | `list[dict[str, Any]]` | Merged PRs over the seed paths that were REVERTS ({pr_number, title, merged_at}, newest first, <=5): the one kind of history that says what not to do, invisible to symbol lookups (the code is back) and to co-change (same files as the… |
@@ -966,6 +969,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `provider` | `str` |  |
 | `profile` | `str` |  |
+| `indexer` | `str` | Who builds the index: `local` (this deployment) or `external` (another Loom instance ships it; this deployment keeps no mirror of the repository). |
 | `compiler_candidates` | `list[str]` | Compiler tiers inferred from the indexed tree, even before a compiler worker has produced its first watermark. |
 | `quality_warnings` | `list[str]` | Actionable readiness gaps. |
 | `git_head` | `str` | The fast tier's watermark: the last commit whose files are ingested; '' before the first pass. |
@@ -1460,7 +1464,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (each source line it changes is in no function and one the brief exempts: a blank line or a C++ `//`, prose… |
-| `verdict_causes` | `list[str]` | The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`, `rationale_check`), or each check that did not run in full, decide or rest on more than a co-change, as `<section>:<verdict or cause>` (`tests:not_claimed:3`… |
+| `verdict_causes` | `list[str]` | Under gaps, the gap names (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`, `rationale_check`), then what the brief did not read in full, then the tests, history and settings causes; under unsettled, what was not read… |
 | `pr_number` | `int` | The PR the brief is of (from the stored brief when the request named only `merge_sha`). |
 | `merge_sha` | `str` | The PR's merge commit; '' on an open brief or when no brief was found. |
 | `source` | `Literal['precomputed', 'built', 'built_from_mirror', 'missing']` | precomputed (the ingest built it) \| built (this call built it from the ledger's row) \| built_from_mirror (no ledger row; the files, and the title when the tracker record has none, came from the mirror at the named merge commit, else at the… |
@@ -1470,7 +1474,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `overlay` | `bool` | On the wire only for `open: true`. |
 | `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |
 | `overlay_added` | `int` | Functions the open PR adds (the symbols section's `via: added` rows). |
-| `overlay_note` | `str` | Why no open brief exists (`head_not_in_mirror` \| `no_merge_base` \| `no_repo_entry`); when one was served, '', why its overlay was off (the same reasons), or how many changed files its overlay did not fully read (a brief whose overlay was… |
+| `overlay_note` | `str` | On a miss, why no open brief exists: `no_git_mirror: ...`, `no_git_history: ...`, `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; on a served one, why its overlay was off or how many changed files it did not fully read; else ''. |
 | `tier` | `str` | The tier served. |
 | `built_at` | `str` | When the brief was built (ISO-8601 UTC); '' when `source` is missing. |
 | `indexed_commit` | `str` | The fast-tier watermark the brief was built against; '' when it was unread. |
@@ -1705,8 +1709,8 @@ Find an exact definition by name or path:line.
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
-| `names_not_read` | `list[str]` | code.edit_context with a `diff`: the names of its changed lines past the ones it read (`code_edit_context_diff_names`), in the diff's order and at most 256, to send as `names`, eight per call, with the same `at_commit`. |
-| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` (one per run of changed lines) the answer does not list; send a smaller diff for them. |
+| `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
+| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names it neither answered nor lists, the runs in no definition past the bound among them; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.symbol_history`

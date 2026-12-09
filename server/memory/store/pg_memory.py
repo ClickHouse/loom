@@ -51,6 +51,7 @@ from server.memory.store.rows import (
     KeyInNamespace,
     MemoryRow,
     _hydrate,
+    compared_value,
     identity_key,
     key_in_namespace,
     memory_head_state,
@@ -214,31 +215,73 @@ def _field(row: Any, col: str) -> Any:
 
 
 def heads_unchanged(
-    read: Mapping[IdentityKey, Any], *, exact: bool = False
+    read: Mapping[IdentityKey, Any],
 ) -> Callable[[IdentityKey, dict[str, Any] | None], None]:
-    """An `Admission.recheck` of each written key's head against the row the write read
-    (`read[key]`, or None). By default the head may carry a value committed since (the
-    newer version wins, as in ClickHouse) but not another protection (a delete, a pin, a
-    lock, a status or a redaction since). `exact` (compare-and-set, a copy) also requires
-    the same value and metadata as the row read, even when versions tie; a write that read no
-    row is checked by protection alone. Raises HeadMoved."""
+    """An `Admission.recheck` holding each written key to the very head the write read
+    (`read[key]`), even when versions tie; a key with no head read (None) is held only to
+    having no live head. Raises HeadMoved."""
 
     def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
         then = read.get(key)
-        if exact and then is not None:
-            if not unchanged(then, head):
-                raise HeadMoved()
-        elif protection(head) != protection(then):
+        if then is None:
+            moved = protection(head) is not None
+        else:
+            moved = not unchanged(then, head)
+        if moved:
             raise HeadMoved()
 
     return recheck
 
 
+def write_recheck(
+    read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
+) -> Callable[[dict[str, Any] | None], None]:
+    """The commit's check of a `memory.set` or `memory.bulk_set` row against the head it
+    read, a tombstone included (None: no row). `restates`: the caller found the row's
+    value the same as the one read. A compare-and-set, and a pin that changes the value or
+    adds the pin, need that very head when one was read. A pin restating a pinned row needs
+    its value and protection, so restatements do not refuse each other; any other write
+    needs its protection. A tombstone other than `read` refuses each one. Raises
+    HeadMoved."""
+    pins = bool(row["pinned"])
+    restates_pin = (
+        restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
+    )
+    exact = read is not None and (compare or (pins and not restates_pin))
+
+    def recheck(head: dict[str, Any] | None) -> None:
+        if exact:
+            moved = not unchanged(read, head)
+        else:
+            moved = (
+                protection(head) != protection(read)
+                or (restates_pin and _value(read) != _value(head))
+                or _deleted_since(read, head)
+            )
+        if moved:
+            raise HeadMoved()
+
+    return recheck
+
+
+def _deleted_since(read: Any, head: Any) -> bool:
+    """Whether `head` is a tombstone other than the row `read` (None: no row)."""
+    if head is None or _field(head, "tombstoned_at") is None:
+        return False
+    return read is None or _field(read, "version") != _field(head, "version")
+
+
 def unchanged(read: Any, head: Any) -> bool:
-    """Whether `head` is still the very row `read` (`heads_unchanged(exact=True)`)."""
-    read_row = _hydrate(read) if isinstance(read, dict) else read
-    head_row = _hydrate(head) if isinstance(head, dict) else head
-    return memory_head_state(read_row) == memory_head_state(head_row)
+    """Whether `head` is still the very row `read`."""
+    return memory_head_state(_row(read)) == memory_head_state(_row(head))
+
+
+def _value(row: Any) -> str | None:
+    return None if row is None else compared_value(_row(row))
+
+
+def _row(row: Any) -> Any:
+    return _hydrate(row) if isinstance(row, dict) else row
 
 
 class AdmissionContendedError(LoomServerError):
@@ -385,22 +428,65 @@ async def generation(org: str, scope: str) -> int:
     return int(row["generation"]) if row else 0
 
 
-async def search_backlog(org: str, namespace: str, through: int, owed: int = SEARCHED) -> bool:
-    """Whether a revision at or below `through` owes ClickHouse one of the `owed` targets
-    (its memory row or search document): what a check reading ClickHouse would miss."""
+async def search_backlog(
+    org: str,
+    namespace: str,
+    through: int,
+    owed: int = SEARCHED,
+    *,
+    seqs: Sequence[int] | None = None,
+) -> bool:
+    """Whether a revision at or below `through` (of `seqs` alone when given) owes
+    ClickHouse one of the `owed` targets (its memory row or search document): what a
+    check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
+    args: list[Any] = [org, namespace, through, owed]
+    of_seqs = ""
+    if seqs is not None:
+        args.append(list(seqs))
+        of_seqs = f" AND d.seq = ANY(${len(args)}::bigint[])"
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
             "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
-            f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0)",
-            org,
-            namespace,
-            through,
-            owed,
+            f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0{of_seqs})",
+            *args,
         )
     )
+
+
+async def owed_seqs(
+    org: str,
+    namespace: str,
+    through: int,
+    owed: int,
+    key: KeyInNamespace,
+    *,
+    except_version: int | None = None,
+) -> list[int]:
+    """The revisions of `key` at or below `through`, other than those at `except_version`,
+    that owe ClickHouse one of the `owed` targets. One pass over the namespace's owed
+    deliveries: the revisions at or below a generation read are all committed, so a wait
+    reads these seqs back by primary key instead of passing over the backlog again."""
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return []
+    args: list[Any] = [org, namespace, through, owed, *key]
+    skip = ""
+    if except_version is not None:
+        args.append(except_version)
+        skip = f" AND r.version <> ${len(args)}"
+    rows = await pg.fetch(
+        "SELECT d.seq FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
+        "ON r.org = d.org AND r.namespace = d.namespace AND r.seq = d.seq "
+        "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
+        f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0 "
+        f"AND {_meta('agent', 'r')} = $5 AND r.user_id = $6 "
+        f"AND {_meta('session_id', 'r')} = $7 AND {_meta('memory_key', 'r')} = $8{skip} "
+        "ORDER BY d.seq",
+        *args,
+    )
+    return [int(r["seq"]) for r in rows]
 
 
 @dataclass(frozen=True)
@@ -478,7 +564,9 @@ WHERE e.erased_at > now() - make_interval(hours => $4))
 """
 
 # Takes its rows' locks in the order given: the caller passes the scopes sorted, which is
-# byte order (`COLLATE "C"`), the lock order the module docstring states.
+# byte order (`COLLATE "C"`), the lock order the module docstring states. Two creators of
+# a key with no head have no row to lock but this one, which orders them so the second's
+# recheck sees the first's head: an `if_match_sha256='absent'` write and a pin rely on it.
 _BUMP = """
 INSERT INTO loom.scope_generations AS g (org, scope, generation)
 SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[])
@@ -1112,13 +1200,15 @@ class Claimed:
     replaced_lease_s: float = -math.inf
 
 
-async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list[Claimed]:
+async def claim_due(
+    limit: int, *, scope: tuple[str, str] | None = None, seqs: Sequence[int] | None = None
+) -> list[Claimed]:
     """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
     lease token each, skipping locked and parked ones; one out of attempts is parked
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
-    journal order."""
+    journal order, and of `seqs` alone when given (`seqs` needs a `scope`)."""
     started = time.monotonic()
     args: list[Any] = [
         limit,
@@ -1136,6 +1226,9 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
         where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
         order = "seq"
         args += list(scope)
+        if seqs is not None:
+            args.append(list(seqs))
+            where += f" AND d.seq = ANY(${len(args)}::bigint[])"
     rows = await pg.fetch(
         f"""
         WITH due AS (
@@ -1919,6 +2012,59 @@ async def heads_by_ids(
         namespace,
     )
     return {str(r["memory_id"]): _counted(r) for r in rows}
+
+
+# The head fields a graph fence tests (`graph_holders`).
+_FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
+# Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.
+_FENCE_HEAD_SQL = (
+    "jsonb_strip_nulls(jsonb_build_object("
+    + ", ".join(f"'{f}', c.row->'{f}'" for f in _FENCE_FIELDS)
+    + "))"
+)
+
+
+def fence_head(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored head as a graph fence reads it: only `_FENCE_FIELDS`, a field left out at
+    its default."""
+    decoded = decode_row(stored)
+    return {f: decoded[f] for f in _FENCE_FIELDS}
+
+
+async def heads_at_values(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[str, str]],
+    *,
+    key: tuple[str, str, str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The heads of (`org`, `namespace`) whose current value is one of `versions`
+    ((memory_id, content_sha256) pairs), deleted ones included, each with only the
+    fields a graph fence tests (`_FENCE_FIELDS`). `key` (agent, user_id, session_id,
+    memory_key) narrows the read to that one row. A plain read (storage-authority.md,
+    "Only durable revisions are published")."""
+    if not versions or pg.unstorable((org, namespace, *(key or ()))):
+        return []
+    args: list[Any] = [org, namespace, [UUID(m) for m, _ in versions], [s for _, s in versions]]
+    keyed = ""
+    if key is not None:
+        args += list(key)
+        keyed = " AND c.agent = $5 AND c.user_id = $6 AND c.session_id = $7 AND c.memory_key = $8"
+    rows = await pg.fetch(
+        f"SELECT c.memory_id, c.content_sha256, {_FENCE_HEAD_SQL} AS head "
+        "FROM loom.memory_current c "
+        "JOIN unnest($3::uuid[], $4::text[]) AS v(memory_id, content_sha256) "
+        "ON c.memory_id = v.memory_id AND c.content_sha256 = v.content_sha256 "
+        f"WHERE c.org = $1 AND c.namespace = $2{keyed}",
+        *args,
+    )
+    heads = []
+    for r in rows:
+        head = fence_head(r["head"])
+        head["memory_id"] = str(r["memory_id"])
+        head["content_sha256"] = r["content_sha256"]
+        heads.append(head)
+    return heads
 
 
 async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set[str]:

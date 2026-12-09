@@ -16,7 +16,15 @@ import pytest
 from fastapi import FastAPI
 
 from server.auth import claims, device, oauth
-from server.auth.oauth_store import ClickHouseStore, CodeReplayed, Device, Grant, token_id
+from server.auth.oauth_store import (
+    ClickHouseStore,
+    CodeReplayed,
+    Device,
+    FamilyEnd,
+    Grant,
+    SessionEnded,
+    token_id,
+)
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -303,6 +311,107 @@ async def test_a_session_another_process_ended_reads_as_ended(
         await _delete("DELETE FROM loom.revoked_tokens WHERE jti = {v:String}", family)
 
 
+async def _end(store: Any, grant: Grant) -> FamilyEnd:
+    return await store.end_family(grant["family"], grant["exp"], grant["exp"] + 60)
+
+
+async def test_enders_at_once_end_the_key_once_and_the_current_token_reads_it(
+    store: Any,
+) -> None:
+    grant, token = _grant("loom-cli"), secrets.token_urlsafe(32)
+    await store.save_refresh(token, grant)
+    ends = await _all(*(_end(store, grant) for _ in range(5)))
+    assert all(isinstance(e, FamilyEnd) for e in ends), ends
+    assert sorted(e.by_this_call for e in ends) == [False] * 4 + [True]
+    assert len({e.at for e in ends}) == 1  # every ender reports the one end
+    with pytest.raises(SessionEnded) as ended:
+        await store.take_refresh(token, "loom-cli")
+    assert ended.value.ended_at == ends[0].at
+
+
+async def test_an_ender_whose_read_was_stale_finds_the_first_end(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grant = _grant("loom-cli")
+    await store.save_refresh(secrets.token_urlsafe(32), grant)
+    key = f"family:{grant['family']}"
+    before = await store._get(key)
+    first = await _end(store, grant)
+    real, reads = store._get, iter([before])
+
+    async def stale_once(k: str) -> str | None:
+        return next(reads, None) or await real(k)
+
+    monkeypatch.setattr(store, "_get", stale_once)  # its update then matches no row
+    assert await _end(store, grant) == FamilyEnd(first.at, by_this_call=False)
+
+
+async def test_a_key_read_as_absent_is_found_by_the_insert_and_ended(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grant, token = _grant("loom-cli"), secrets.token_urlsafe(32)
+    await store.save_refresh(token, grant)
+    real, lagged = store._get, []
+
+    async def lagging_once(k: str) -> str | None:
+        if not lagged:
+            lagged.append(k)
+            return None  # a Keeper replica that has not seen the key yet
+        return await real(k)
+
+    monkeypatch.setattr(store, "_get", lagging_once)  # the strict insert meets "Node exists"
+    assert (await _end(store, grant)).by_this_call
+    value = await real(f"family:{grant['family']}")
+    assert value is not None and value.startswith("1:ended:")  # past generation 0
+    with pytest.raises(SessionEnded):
+        await store.take_refresh(token, "loom-cli")
+
+
+async def test_the_ended_sessions_among_many_keys_are_read_at_once(store: Any) -> None:
+    live, ended = _grant("loom-cli"), _grant("loom-cli")
+    await store.save_refresh(secrets.token_urlsafe(32), live)
+    await store.save_refresh(secrets.token_urlsafe(32), ended)
+    await _end(store, ended)
+    families = [live["family"], ended["family"], uuid.uuid4().hex]
+    assert await store.ended_families(families) == {ended["family"]}
+
+
+async def test_a_first_issue_after_its_key_was_created_ended_saves_nothing(store: Any) -> None:
+    grant = _grant("loom-mcp")
+    assert (await _end(store, grant)).by_this_call  # a replayed code, before the first save
+    with pytest.raises(SessionEnded):
+        await store.save_refresh(secrets.token_urlsafe(32), grant)
+
+
+async def test_a_refresh_whose_key_ended_while_spending_saves_nothing(store: Any) -> None:
+    old, new = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    await store.save_refresh(old, _grant("loom-cli"))
+    grant = await store.take_refresh(old, "loom-cli")  # the key holds the spend
+    assert (await _end(store, grant)).by_this_call  # a logout meanwhile
+    with pytest.raises(SessionEnded):
+        await store.save_refresh(new, {**grant, "generation": grant["generation"] + 1})
+    with pytest.raises(SessionEnded):  # the spent token is still the current one
+        await store.take_refresh(old, "loom-cli")
+
+
+async def test_past_its_rows_window_an_ended_session_stays_refused(store: Any) -> None:
+    from server.core.ch import get_client
+
+    grant, token = _grant("loom-cli"), secrets.token_urlsafe(32)
+    await store.save_refresh(token, grant)
+    await _end(store, grant)
+    key = f"family:{grant['family']}"
+    held = await store._get(key)
+    generation, _, at, nonce = held.split(":")
+    long_ago = f"{generation}:ended:{int(at) - oauth._session_row_s()}:{nonce}"
+    assert await claims.swap(get_client(), key, held, long_ago, grant["exp"]) == long_ago
+    with pytest.raises(SessionEnded) as ended:
+        await store.take_refresh(token, "loom-cli")
+    refused = await oauth._refuse_ended_session(ended.value)
+    assert refused.error == "invalid_grant"
+    assert not await store.revocation_stored(grant["family"])  # the key answered alone
+
+
 async def test_the_sweep_worker_drops_keys_once_their_credential_expired(store: Any) -> None:
     import importlib
 
@@ -345,7 +454,7 @@ async def test_a_grant_put_back_wins_over_one_a_replica_ahead_wrote(store: Any) 
     }
     await get_client().insert("loom.oauth_state", [row])
     await store._save_refresh_grant(rid, {**grant, "upstream_refresh": "rotated-upstream"})
-    kept = await store._refresh_grant(rid)
+    kept = await store.refresh_grant(rid)
     assert kept is not None and kept["upstream_refresh"] == "rotated-upstream"
 
 

@@ -2,7 +2,7 @@
 
 The search drops `exclude_keys` from its pool before it cuts `top_k` hits
 (`tests/unit/test_context_pack_session_reads.py` shows the field reach it); here the field
-travels the wire and the served pack cites the row the two excluded ones stood before.
+travels the wire and the served pack cites the row that the two excluded ones outranked.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ async def test_a_pack_serves_the_next_hit_in_the_place_of_an_excluded_key(
             "org": ORG,
             "namespace": ns,
             "agent": "w",
-            "query": "what do we know about the export job",
+            "query": "a whole run of the export job test file with the linter's strict flag",
             "only_sections": ["memories", "decisions", "procedures"],
         }
 
@@ -56,9 +56,9 @@ async def test_a_pack_serves_the_next_hit_in_the_place_of_an_excluded_key(
             return pack if cited(pack) == {f"memory:{ns}/{key}" for key in ROWS} else {}
 
         await eventually(all_three, description="the pack serves the three rows")
-        # Two hits of three rows: without the field at least one of the held rows is served.
+        # The two held rows are the first two hits, so the third is served only in their place.
         two = await a.transport.post("/v1/context.pack", {**request, "top_k": 2})
-        assert cited(two) & {f"memory:{ns}/{key}" for key in held}
+        assert cited(two) == {f"memory:{ns}/{key}" for key in held}
         pack = await a.transport.post(
             "/v1/context.pack", {**request, "top_k": 2, "exclude_keys": held}
         )

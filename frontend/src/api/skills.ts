@@ -452,6 +452,10 @@ export interface SkillDecideResponse {
   revision_state: string;
   /** The served revision's number after the call; 0 when none is served. */
   published_revision: number;
+  /** The operations and tools the published revision named when it was saved, against
+   *  the serving build; empty for a reject and an archive, absent from a server one
+   *  release behind. */
+  operations?: SkillOperation[];
 }
 
 /** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own
@@ -509,8 +513,8 @@ export interface SkillUsage {
   published_at: string | null;
   /** One entry for each revision fetched in the window, highest revision first. */
   fetches: SkillFetches[];
-  /** What needs attention: `draft_waiting`, `unknown_operation`, or a code a later build
-   *  answers. */
+  /** What needs attention: `draft_waiting`, `unknown_operation`, for a fork
+   *  `fork_original_changed` or `fork_original_gone`, or a code a later build answers. */
   stale: string[];
   /** The counts in the server's words. */
   statement: string;

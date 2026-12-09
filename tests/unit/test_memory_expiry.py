@@ -612,7 +612,7 @@ async def test_expiry_rechecks_every_authoritative_head_before_planning(
         rows: Any, reads: list[MemoryRow], *, ch: Any, exact: bool, on_commit: Any
     ) -> None:
         assert exact
-        check = pg_memory.heads_unchanged({identity_key(r): r for r in reads}, exact=exact)
+        check = pg_memory.heads_unchanged({identity_key(r): r for r in reads})
         for row in rows:
             check(identity_key(row), stored)
         admitted.extend(reads)

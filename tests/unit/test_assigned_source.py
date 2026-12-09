@@ -1050,6 +1050,12 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
         copies[1]
     ]
     assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 3
+    # The grouped count answers each source the same number, and no row for a source
+    # that holds no live copy of the worker's.
+    empty = "55555555-2222-4333-8444-555555555555"
+    counted = source_store.count_copies_by_source(ORG, HOME, [other, empty, mine], ch=ch)
+    assert asyncio.run(counted) == {mine: 3, other: 1}
+    assert asyncio.run(source_store.count_copies_by_source(ORG, HOME, [mine], ch=ch)) == {mine: 3}
 
     # The retirement tombstones exactly what that read answers.
     pages: list[list[str]] = []

@@ -1337,10 +1337,21 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
     skill's acts, and the text of one revision; and what `skill.delete` issues: the
     check for its unfinished removal and the removal of one revision's rows and of a
-    whole skill's; and the acts of one namespace's skills that `skill.usage` folds."""
+    whole skill's; and what `skill.usage` reads: the acts of one namespace's skills,
+    the `origin` of the rows that decide its forks' lineage, and the `delete` rows and
+    last deciding acts of the forks' originals, by namespace and name."""
     from server.identity.store import skills as skills_repo
 
     await skills_repo.usage_acts(ORG, NS, ch=ch)
+    await skills_repo.origins(ORG, NS, [("deploy-notes", 1), ("runbook", 3)], ch=ch)
+    await skills_repo.last_acts_but(
+        ORG,
+        [NS, "n2"],
+        ("save", "reject", "delete"),
+        every=("delete",),
+        names=["deploy-notes", "runbook"],
+        ch=ch,
+    )
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
     await skills_repo.last_acts_but(
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch

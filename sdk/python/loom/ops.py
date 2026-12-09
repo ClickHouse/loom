@@ -3749,7 +3749,7 @@ OPS: dict[str, OpSpec] = {
         "MemoryApplyInput",
         "MemoryApplyBody",
         "MemoryApplyOutput",
-        False,
+        True,
         "writer",
         "experimental",
         3000,
@@ -4280,7 +4280,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "stable",
-        60,
+        110,
         True,
         False,
     ),
@@ -5673,7 +5673,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        200,
+        250,
         True,
         False,
     ),
@@ -7721,6 +7721,7 @@ class CodeEditContextInput(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7737,6 +7738,7 @@ class CodeEditContextBody(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -8194,6 +8196,7 @@ class CodeImpactInput(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8221,6 +8224,7 @@ class CodeImpactBody(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8231,6 +8235,7 @@ class CodeImpactOutput(TypedDict, total=False):
     co_change_files: Required[list[dict[str, Any]]]
     blast_radius_score: NotRequired[float]
     touched_symbols: NotRequired[list[dict[str, Any]]]
+    touched_source_left_out: NotRequired[int]
     co_change_missing: NotRequired[list[dict[str, Any]]]
     owners: NotRequired[list[dict[str, Any]]]
     reverts: NotRequired[list[dict[str, Any]]]
@@ -8311,6 +8316,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     namespace: Required[str]
     provider: NotRequired[str]
     profile: NotRequired[str]
+    indexer: NotRequired[str]
     compiler_candidates: NotRequired[list[str]]
     quality_warnings: NotRequired[list[str]]
     git_head: NotRequired[str]
@@ -8987,6 +8993,7 @@ class CodeRepoSummary(TypedDict, total=False):
     source: NotRequired[str]
     stage: NotRequired[str]
     stage_detail: NotRequired[str]
+    indexer: NotRequired[str]
     chunks_total: NotRequired[int]
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
@@ -15072,6 +15079,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
     silent: NotRequired[bool]
+    copies_withheld_at: NotRequired[str]
+    copies_delete_at: NotRequired[str]
+    copies_withheld: NotRequired[Optional[int]]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -15161,6 +15171,7 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
 
     expired_sources_week: NotRequired[int]
     silent_sources: NotRequired[int]
+    withheld_sources: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -16760,11 +16771,12 @@ class MemoryApplyInput(TypedDict, total=False):
 
 
 class ApplyTarget(TypedDict, total=False):
-    "Exactly one of keys | filter | search."
+    "Exactly one of keys | filter | search | rows."
 
     keys: NotRequired[Optional[list[str]]]
     filter: NotRequired[Optional["ApplyFilter"]]
     search: NotRequired[Optional["ApplySearch"]]
+    rows: NotRequired[Optional[list["ApplyRowRef"]]]
 
 
 class ApplyFilter(TypedDict, total=False):
@@ -16786,6 +16798,11 @@ class ApplyFilter(TypedDict, total=False):
 class ApplySearch(TypedDict, total=False):
     query: Required[str]
     min_score: NotRequired[Optional[float]]
+
+
+class ApplyRowRef(TypedDict, total=False):
+    memory_key: Required[str]
+    version: Required[Union[int, str]]
 
 
 class ApplyExpire(TypedDict, total=False):
@@ -16864,6 +16881,7 @@ class ApplyRow(TypedDict, total=False):
     session_id: NotRequired[str]
     status: Required[Literal["would_apply", "applied", "refused", "noop", "failed"]]
     version: NotRequired[Optional[int]]
+    version_text: NotRequired[str]
     detail: NotRequired[str]
     pinned: NotRequired[bool]
     verified: NotRequired[bool]
@@ -21959,6 +21977,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
+    effective_retention_conversations_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
     visibility: NotRequired[Optional[Literal["private", "public"]]]
     requires_approval: NotRequired[Optional[bool]]
@@ -22282,6 +22301,7 @@ class MineEntry(TypedDict, total=False):
     joined_at: NotRequired[Optional[str]]
     is_new: NotRequired[bool]
     inherited: NotRequired[bool]
+    in_sessions: NotRequired[Optional[bool]]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):
@@ -24922,6 +24942,7 @@ class SkillDecideOutput(TypedDict, total=False):
         Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
     ]
     published_revision: NotRequired[int]
+    operations: NotRequired[list["SkillOperation"]]
 
 
 class SkillDeleteInput(TypedDict, total=False):

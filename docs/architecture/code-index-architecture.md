@@ -195,6 +195,20 @@ remote, and any host can rebuild the mirror from it.
   whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
   what it indexed, and a host without the directory starts no git and leaves the row to
   a pass on a host that has it.
+- **An entry indexed by another Loom instance** (`indexer: "external"` on an entry of
+  `LOOM_CODE_REPOS_JSON`, `repos.externally_indexed`) has no mirror on any host. For it
+  the gate answers `no_git_mirror: <entry> is indexed by another Loom instance` before it
+  reads `LOOM_GIT_HISTORY` or the disk, so a directory left at its `git_dir` serves no
+  read, and `present_dir` and `dir_on_disk` answer that there is none. No loop names its
+  mirror: the warm-up and the host loop pass it over, `/v1/health?include=mirrors` and
+  `loom doctor` do not count it, and the sweep takes a mirror or checkout left from the
+  time this deployment indexed it as one no entry names. `clone_mirror` and
+  `fetch_mirror` return the same reason and take no lock. The ingest pass writes the
+  entry's directory row and then leaves it alone
+  (`ingest_pass._without_indexed_elsewhere`), every compiler tier passes it over
+  (`compiler_tier.run_tier`), and `code.refresh`, `code.reindex` and
+  `code.repo.add_branch` refuse it with `INDEXED_ELSEWHERE`
+  ([the entry](../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance)).
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and
@@ -1238,6 +1252,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 - Retrieval filters `embedding_dim > 0`; a stub chunk is searchable lexically only.
 - With `LOOM_CODE_GIT_PROXY_URL` set, git reaches a network remote through that proxy
   or not at all, and the proxy's password is in the environment of that git process only.
+- Loom starts no git for an entry another Loom instance indexes (`indexer: "external"`).
 
 ## Source entry points
 

@@ -30,7 +30,7 @@
  "code_conventions_diff_timeout_s",
  "code_coverage_control_ttl_s",
  "code_disk_check_interval_s",
- "code_edit_context_diff_names",
+ "code_edit_context_diff_reads",
  "code_egress_connect_timeout_s",
  "code_egress_half_close_timeout_s",
  "code_egress_idle_timeout_s",

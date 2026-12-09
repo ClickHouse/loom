@@ -219,7 +219,7 @@ class CodeRepoBase:
                     """,
                     {"org": org, "ns": ns, "keys": keys},
                 )
-            assert row is not None  # An aggregate without GROUP BY always returns one row.
+            assert row is not None  # an aggregate with no GROUP BY answers one row
             version, now = int(row["v"]), _now()
             await self._ch.insert(
                 "loom.code_index_state",

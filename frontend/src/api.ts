@@ -342,6 +342,9 @@ export interface MemoryListResponse {
 export interface MemoryApplyRow {
   memory_key: string;
   status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** The row's version as decimal text: the number is above 2^53, which a JSON number
+   *  rounds. A write names a previewed row by it; a server one release behind sends none. */
+  version_text?: string;
   /** Why a row was refused or failed, in the server's words. */
   detail: string;
   pinned?: boolean;
@@ -378,7 +381,8 @@ export interface MemoryApplyFilter {
   has_files?: false;
 }
 
-/** A bulk expire of one agent's memories filed under no user and no session. */
+/** The preview of a bulk expire of one agent's memories filed under no user and no
+ *  session: what a filter selects, with nothing written. */
 export interface MemoryApplyBody {
   agent: string;
   target: { filter: MemoryApplyFilter };
@@ -386,7 +390,14 @@ export interface MemoryApplyBody {
   expire: { ttl_seconds: number };
   reason: string;
   limit: number;
-  dry_run: boolean;
+  dry_run: true;
+}
+
+/** The write of a previewed bulk expire: the previewed rows to change, each at the
+ *  version the preview showed. A row written since is refused, not written over. */
+export interface MemoryApplyWrite extends Omit<MemoryApplyBody, "target" | "limit" | "dry_run"> {
+  target: { rows: Array<{ memory_key: string; version: string }> };
+  dry_run: false;
 }
 
 export interface Identity {
@@ -1054,10 +1065,15 @@ export interface MyNamespaceEntry {
   description: string;
   joined_at: string | null;
   is_new: boolean;
+  /** Whether the caller took the namespace up, which is when a session's context pack reads
+   *  its guide and pinned memories. `null`, or no field from a server a release behind,
+   *  states nothing: the row holds no memories for a session, its grant is a request, or
+   *  the state could not be read. */
+  in_sessions?: boolean | null;
 }
 
-/** POST /v1/namespace.mark_seen: the caller picked `namespace` in the picker, so list_mine
- *  stops calling it new. */
+/** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
+ *  list_mine stops calling it new and answers it as in the caller's sessions. */
 export async function markNamespaceSeen(org: string, namespace: string): Promise<void> {
   return post("/v1/namespace.mark_seen", { org, namespace });
 }

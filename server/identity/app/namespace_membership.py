@@ -870,7 +870,29 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        # Inside the block: `taken_up` asks each inherited namespace's repository entry.
+        await _say_in_sessions(ch, input.org, out_rows)
         return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _say_in_sessions(ch: Any, org: str, rows: list[_MineEntry]) -> None:
+    """Sets `in_sessions` on each memory row held by an active grant, from one `taken_up`
+    read over all of them: the read the context pack makes, so the label and the pack
+    agree. Every other row keeps None, as each row does when the read fails, noted: a
+    state that was not read is never answered as taken up."""
+    judged = [r for r in rows if r.kind == "memory" and r.status == "active"]
+    if not judged:
+        return
+    try:
+        taken = set(await taken_up(org, [r.namespace for r in judged], ch=ch))
+    except Exception as e:  # noqa: BLE001 — the list answers without the label
+        logging.getLogger(__name__).warning(
+            "namespace.list_mine: take-up state unread (%s); no in_sessions", e
+        )
+        degradations.partial("namespace.list_mine", "in_sessions_unread", e)
+        return
+    for r in judged:
+        r.in_sessions = r.namespace in taken
 
 
 async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
@@ -952,6 +974,9 @@ async def handle_namespace_mark_seen(
     ch = get_client()
     caller = _registry.resolve_subject(input.subject)
     now = datetime.now(UTC).replace(tzinfo=None)
+    # Committed, not batched: the table is partitioned by org, so a shared flush still
+    # makes a part per org, and a flush that spans more than 100 orgs fails for every
+    # insert in it.
     await ch.insert(
         "loom.namespace_visits",
         [

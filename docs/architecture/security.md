@@ -968,17 +968,40 @@ through `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. The OAuth server:
   account is active and re-derives its roles.
 
 **Sessions.** Each sign-in starts a session family. Its access tokens (one hour) carry the
-family as their `sid` claim, and its refresh tokens rotate within it. Revoking the family in
-`loom.revoked_tokens` ends every token of the session: on logout (`/oauth/revoke`), when the
-provider refuses the user at a refresh, and when a spent refresh token, code or device code
-comes back (RFC 9700 reuse detection). A spent credential coming back means a copy is in
-other hands, or a client lost the answer that spent it; rotation cannot tell the two apart,
-so it does what is safe for both: the session ends, and its owner signs in again. That
-verdict reaches no further: tokens minted from a `loom login` or dashboard SSO session, the
-person's other sessions and the subject are never touched by it (a third-party MCP client's
-minted tokens end with its session, below), and nothing automatic writes a subject-wide
-revocation (which could replace an operator's outright ban). A subject revoked outright is
-issued nothing.
+family as their `sid` claim, and its refresh tokens rotate within it. Ending the session
+ends every token of it: on logout (`/oauth/revoke`), when the provider refuses the user at
+a refresh, and when a spent refresh token, code or device code comes back (RFC 9700 reuse
+detection). A spent credential coming back means a copy is in other hands, or a client
+lost the answer that spent it; rotation cannot tell the two apart, so it does what is safe
+for both: the session ends, and its owner signs in again. That verdict reaches no further:
+tokens minted from a `loom login` or dashboard SSO session, the person's other sessions and
+the subject are never touched by it (a third-party MCP client's minted tokens end with its
+session, below), and nothing automatic writes a subject-wide revocation (which could
+replace an operator's outright ban). A subject revoked outright is issued nothing.
+
+**How a session ends.** The family's key in Keeper (below) moves one generation past its
+current refresh token and records when the session ended. That move is never undone, so the
+key refuses every refresh token of the session for as long as one could live. A revocation
+of the family in `loom.revoked_tokens` stops its access tokens. It lasts about a day: the
+longest an access token can live and the clock leeway, both at their setting caps, plus the
+clock skew between replicas, a device grant put back and redeemed late, and an issue in
+flight. When the key cannot be ended, the revocation lasts as long as the refresh tokens
+can (30 days). A key that reads as absent is created ended: a code or device grant
+presented again while its first issue runs ends a key that is not there yet, so that issue's
+refresh token never becomes current and is never handed out, and a read a moment behind
+Keeper meets the key in the insert and reads it again. A key a replay creates lasts as long
+as a refresh token can. One an access-token logout creates lasts as long as the revocation,
+which covers a session that never had a key (dashboard SSO). Ending the key revokes the
+identity provider's token that the session's current refresh token holds, so a client that
+never comes back leaves no live provider token. A refresh that fails or is cancelled after
+the provider rotated its token, in a session ended meanwhile, revokes the rotated token when
+it puts its refresh token back. While a token of the session may still verify, a credential
+of the ended session writes the revocation if it is missing (the first end answered 503) and
+revokes the provider token it holds. Once the provider accepts a revocation, a mark in
+Keeper records it, so a client retrying a dead token, or a second path that ends the
+session, calls the provider no more. A call the provider refused or never answered leaves no
+mark, and the next path asks again. Later the key answers alone, with no write and no call
+to the identity provider.
 
 Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's SSO
 sign-in; the access token's `fps` claim) are not clipped to the session's hour, and they
@@ -1015,12 +1038,13 @@ not a lease's: no timing or replica lag can let two requests through. Codes and 
 grants are the Keeper value itself; a refresh token's grant is a `loom.oauth_state` row
 written before the token is handed out and read with sequential consistency. Each key
 carries its credential's expiry and is swept once it passes. Starting a sign-in writes
-nothing on the server, so only an authenticated callback, a device sign-in start or a code
-adds a key. Sign-in starts are limited per address (an IPv6 /64 counts as one), and the
-table's key limit is the backstop: past it new sign-ins answer 503 and `/v1/health` reports
-`oauth_signin_state_full`. When Keeper fails mid-change, the change is undone before the
-client is told to retry, so its retry is not taken for a replay. A refresh token without a
-family is refused, so its owner signs in again.
+nothing on the server, so every key is created by a credential (an authenticated callback, a
+device sign-in start, a code) or by a sign-out, and expires with it. Sign-in starts are
+limited per address (an IPv6 /64 counts as one), and the table's key limit is the backstop:
+past it new sign-ins answer 503 and `/v1/health` reports `oauth_signin_state_full`. When
+Keeper fails mid-change, the change is undone before the client is told to retry, so its
+retry is not taken for a replay; a session's end is kept, since another request may already
+have acted on it. A refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -1062,7 +1086,7 @@ the tab would store unasked.
 
 **A revocation that cannot be written is owed.** When ending a session cannot write
 `loom.revoked_tokens`, a `revocation_owed` row in `loom.oauth_state` stands in for it for
-as long as a session revocation lasts (30 days): the process that wrote it refuses the
+30 days, the longest a session revocation lasts: the process that wrote it refuses the
 session at once, and the revocation snapshot every process loads (at boot and on its
 refresh cadence) counts the family as revoked, after any restart. A refresh asks storage
 itself whether its session ended, so it never waits for a snapshot. When neither write

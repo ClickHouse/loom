@@ -14,3 +14,8 @@ def main(argv: list[str] | None = None) -> int:
     from server.cli.app import main as server_main
 
     return server_main(raw)
+
+
+def lite_main() -> int:
+    """`clickhouse-loom-lite [flags]`, the Loom Lite package's command: `loom lite`."""
+    return main(["lite", *sys.argv[1:]])
