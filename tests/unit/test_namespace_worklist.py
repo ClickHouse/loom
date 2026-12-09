@@ -939,9 +939,10 @@ def test_a_lister_that_raises_makes_its_kind_unavailable_and_the_rest_answer(
     ]
 
 
-def test_the_listers_read_one_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A call's listers hold one statement between them at any time, however many kinds
-    the table has: each starts once the one before it answered or failed."""
+def test_a_call_reads_one_statement_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The memory-row statements, then each lister once the one before it answered or
+    failed: a call holds one statement at a time, however many kinds the table has."""
+    order: list[str] = []
     running: list[str] = []
     most = [0]
 
@@ -949,6 +950,7 @@ def test_the_listers_read_one_after_another(monkeypatch: pytest.MonkeyPatch) -> 
         async def __call__(
             self, org: str, namespace: str, limit: int, caller: Caller
         ) -> tuple[int, bool, list[Entry]]:
+            order.append(self.kind)
             running.append(self.kind)
             most[0] = max(most[0], len(running))
             try:
@@ -959,6 +961,15 @@ def test_the_listers_read_one_after_another(monkeypatch: pytest.MonkeyPatch) -> 
             finally:
                 running.remove(self.kind)
 
+    def statement(name: str, rows: list[dict[str, Any]]) -> Any:
+        def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            # No lister reads while a memory-row statement does.
+            assert not running
+            order.append(name)
+            return rows
+
+        return answer
+
     listers = _table(
         monkeypatch,
         _kind("report"),
@@ -968,8 +979,10 @@ def test_the_listers_read_one_after_another(monkeypatch: pytest.MonkeyPatch) -> 
         review=_Slow("review", error=BackendUnavailableError("the store is away")),
         correction=_Slow("correction"),
     )
-    _ch([_row("conflict", 1)]).install(monkeypatch)
+    ch = RecordingCH().on(RANKING, statement("ranking", [_row("conflict", 1)]))
+    ch.on(USAGE, statement("usage", [])).on(PROBE, statement("probe", [])).install(monkeypatch)
     out = _run()
+    assert order == ["ranking", "usage", "probe", "report", "review", "correction"]
     assert most == [1]
     # Each lister ran once, and the one after a failed lister still answered.
     assert [len(lister.limits) for lister in listers.values()] == [1, 1, 1]
@@ -1313,7 +1326,9 @@ def test_the_window_is_bound_as_a_utc_day_and_the_usage_read_names_the_listed_id
 
 
 @pytest.mark.parametrize("failing", [RANKING, USAGE, PROBE])
-def test_a_failed_statement_fails_the_call(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+def test_a_failed_statement_fails_the_call(
+    monkeypatch: pytest.MonkeyPatch, failing: str, disputed: _DisputeRead
+) -> None:
     def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise RuntimeError(f"statement failed: {failing}")
 
@@ -1323,6 +1338,8 @@ def test_a_failed_statement_fails_the_call(monkeypatch: pytest.MonkeyPatch, fail
     ch.install(monkeypatch)
     with pytest.raises(RuntimeError, match="statement failed"):
         _run()
+    # The call failed before any lister read.
+    assert disputed.sequential == []
 
 
 def test_a_row_the_authority_no_longer_serves_is_dropped_and_stays_in_total(

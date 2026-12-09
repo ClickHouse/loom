@@ -5,14 +5,17 @@ Three statements make that part of the answer: the ranking read, the listed rows
 usage totals, and, when no ranked row was served, one probe for whether the namespace
 recorded any served read in the window. A failed statement fails the call: a list ordered
 without its counts would be a wrong answer. A kind that is not a memory row is read by
-its lister, beside the statements and one lister after another; a lister that fails
+its lister, after the statements and one lister after another; a lister that fails
 makes its own kind unavailable and the others answer. A kind above the caller's role is
 not read at all. Nothing is written.
+
+A call holds one ClickHouse statement at a time, whatever kinds the table has: as many
+calls as the pool has slots run at once with none waiting for a slot, and a kind added
+to the table takes none from the calls beside it.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
@@ -214,10 +217,7 @@ async def _entries(
 async def _listed(
     kinds: list[Kind], org: str, namespace: str, limit: int, caller: Caller, named: set[str]
 ) -> list[tuple[int, bool, list[Entry]] | NotListed]:
-    """Each lister's answer, in the order of `kinds`, one lister after another: a call
-    holds one statement for its listers and one for its memory rows, however many kinds
-    the table has, so a kind added to it takes no further pool slot from the calls
-    beside this one."""
+    """Each lister's answer, in the order of `kinds`, one lister after another."""
     return [
         await _entries(k, org, namespace, limit if k.kind in named else 0, caller) for k in kinds
     ]
@@ -244,10 +244,10 @@ async def waiting(
     named = {k.kind for k in readable} if kinds is None else set(kinds)
     listers = [k for k in readable if not k.row]
     rows = frozenset(k.kind for k in readable if k.row and k.kind in named)
-    (totals, items, recorded), answers = await asyncio.gather(
-        _rows(org, namespace, since, limit, scope, rows),
-        _listed(listers, org, namespace, limit, caller, named),
-    )
+    # The memory rows, then the listers: one statement at a time. A failed row statement
+    # fails the call before any lister reads.
+    totals, items, recorded = await _rows(org, namespace, since, limit, scope, rows)
+    answers = await _listed(listers, org, namespace, limit, caller, named)
     read = dict(zip((k.kind for k in listers), answers, strict=True))
     counted: list[Counted] = []
     entries: list[Entry] = []
