@@ -49,12 +49,14 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
+elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
+  && [[ -s "$WORK/discovered" ]]; then
   # umbrella root tsconfig: index member projects instead of loading the root.
-  # One path per line (a member directory may contain a space). SCIP_TS_PATHS
-  # stays as configured: the rewrite lands in the config each member is indexed
-  # through, and in an unbuilt workspace it resolves imports between members.
-  mapfile -t PROJECTS <<<"$discovered"
+  # One NUL-terminated path per record (a member directory may contain a space, a tab
+  # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
+  # configured: the rewrite lands in the config each member is indexed through, and in
+  # an unbuilt workspace it resolves imports between members.
+  mapfile -t -d '' PROJECTS <"$WORK/discovered"
   WORKSPACES=""
 fi
 # Ownership uses the full discovered set even when a delta indexes a subset,
@@ -130,6 +132,17 @@ paths_rewrite() {
   "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
   # shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
   on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
+}
+
+# plan_field VAR WHAT: the next NUL-terminated field of the plan, read from this
+# function's stdin. The plan's fields are paths, so nothing splits on whitespace: a
+# member directory may hold a space, a tab or a newline. A plan cut mid-record is not a
+# plan to index against, so it stops the pass instead of indexing a truncated target.
+plan_field() {
+  IFS= read -r -d '' "$1" || {
+    echo ">> plan ends inside $2" >&2
+    exit 1
+  }
 }
 
 # index_workspace: scip-typescript over the checkout into $WORK/index.scip.
@@ -236,42 +249,137 @@ JSONEOF
   # through a generated config without them, and gives the merge each run once
   # per member whose process would have indexed it, in that order. A project
   # whose documents the merge would drop for every such member does not run.
-  local plan kind run own arg runs=() owns=() parts=() merge_args=() known_args=() t rc
+  #
+  # A member whose indexer fails leaves the others: the files it would have given
+  # the merge go to the converter as failed, so the server keeps their rows and
+  # marks them stale. A member whose tsconfig references a sibling is no
+  # exception: its run drops that reference into a generated config, so it reads
+  # no sibling's document and the sibling's delta does not need its output. A
+  # shared project of the closures — one no member owns, or one more than one
+  # member's merge reads — is not one member's to lose, so its failure fails the
+  # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
+  # pass whose every member failed, the pass fails too.
+  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
   done
-  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
-  while IFS=$'\t' read -r kind run arg own; do
+  # The plan is a file of NUL-terminated fields, read here field by field: a member
+  # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
+  # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
+  # without a skip record for the member whose rows the worker then retired.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" \
+    -- "${targets[@]}" >"$WORK/plan" || exit $?
+  while IFS= read -r -d '' kind; do
     case "$kind" in
-      config) on_exit "rm -f $(printf %q "$run")" ;;
+      config)
+        plan_field run "a config record"
+        on_exit "rm -f $(printf %q "$run")"
+        ;;
       index)
+        plan_field run "an index record"
+        plan_field arg "an index record"
+        plan_field own "an index record"
+        plan_field excl "an index record"
         runs[run]=$arg
         owns[run]=$own
+        exclusive[run]=$excl
         ;;
       merge)
-        merge_args+=(--project "$arg")
-        parts+=("$WORK/index.part.$run.scip")
+        # One merge input per (run, member) pair: the merge keeps the documents
+        # that member's own process would have indexed from that run.
+        plan_field run "a merge record"
+        plan_field arg "a merge record"
+        pair_run+=("$run")
+        pair_member+=("$arg")
+        ;;
+      *)
+        echo ">> unknown plan record: $kind" >&2
+        exit 1
         ;;
     esac
-  done <<<"$plan"
+  done <"$WORK/plan"
   for run in "${!runs[@]}"; do
     rc=0
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
       "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" \
       >"$WORK/index.part.$run.log" 2>"$WORK/index.part.$run.err" || rc=$?
     cat "$WORK/index.part.$run.log" "$WORK/index.part.$run.err" >&2
+    if [[ $rc -eq 0 ]]; then
+      run_ok[run]=1
+      continue
+    fi
     # A referenced project that matches no file was harmless inside a member's
-    # process; alone it is an empty part, which the merge reads as empty. Any
-    # other failure, a killed process included, fails the pass with its status.
-    if [[ $rc -ne 0 ]]; then
-      if [[ "${owns[run]}" == 0 ]] && indexed_no_file "$run" "$rc"; then
-        echo ">> ${runs[run]} indexed no file — read as empty" >&2
-      else
-        echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
-        exit "$rc"
-      fi
+    # process; alone it is an empty part, which the merge reads as empty. Which
+    # members use the run says nothing about this: a member's own run that drops
+    # its references can be empty the same way.
+    if [[ "${owns[run]}" == 0 ]] && indexed_no_file "$run" "$rc"; then
+      echo ">> ${runs[run]} indexed no file — read as empty" >&2
+      run_ok[run]=1
+      continue
+    fi
+    # A project no member owns, or one more than one member's merge reads: its
+    # documents are another member's input too, so its failure is not one
+    # member's to lose.
+    if [[ "${exclusive[run]}" == 0 ]]; then
+      echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
+      exit "$rc"
+    fi
+    echo ">> ${runs[run]} failed (exit $rc)" >&2
+    # Above 128 the indexer was killed by a signal (a V8 heap abort is 134, a
+    # SIGKILL 137), not stopped by its sources: the pass fails, so the watermark
+    # stays and the next pass retries the run. scip-typescript's own errors
+    # (a tsconfig it cannot load, no file indexed) and an uncaught exception exit 1.
+    [[ $rc -gt 128 ]] && exit "$rc"
+    [[ "${SCIP_STOP_ON_FAILED_DOCUMENT:-0}" == "1" ]] && exit "$rc"
+    failed_runs+=("$run")
+  done
+  # A member survives when one run its merge reads from succeeded. The partial
+  # output of a failed run is not merged, so a killed process cannot write rows.
+  local surviving=$'\n'
+  for i in "${!pair_run[@]}"; do
+    if [[ "${run_ok[${pair_run[i]}]:-0}" == 1 ]]; then
+      case "$surviving" in
+        *$'\n'"${pair_member[i]}"$'\n'*) ;;
+        *) surviving="$surviving${pair_member[i]}"$'\n' ;;
+      esac
     fi
   done
+  if [[ -z "${surviving//$'\n'/}" ]]; then
+    echo ">> every member failed — no delta" >&2
+    exit 1
+  fi
+  for i in "${!pair_run[@]}"; do
+    case " ${failed_runs[*]} " in
+      *" ${pair_run[i]} "*) continue ;;
+    esac
+    merge_args+=(--project "${pair_member[i]}")
+    parts+=("$WORK/index.part.${pair_run[i]}.scip")
+  done
+  if [[ ${#failed_runs[@]} -gt 0 ]]; then
+    # Every file a failed run's members own: the converter lists only the delta's
+    # own as skipped (`DeltaStream.tail`) and needs the rest to know which
+    # references lost their definition.
+    # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a
+    # quoted line names no path, so the file would lose its skip record. NUL-separated,
+    # the raw bytes reach the merge, which writes the failed list back NUL-separated
+    # for the converter.
+    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+    # Keyed by the whole member: a newline-separated string cannot tell a member from
+    # a line of another member's name.
+    local -A failed_members=()
+    for i in "${!pair_run[@]}"; do
+      case " ${failed_runs[*]} " in
+        *" ${pair_run[i]} "*) ;;
+        *) continue ;;
+      esac
+      [[ -n "${failed_members["${pair_member[i]}"]:-}" ]] && continue
+      failed_members["${pair_member[i]}"]=1
+      merge_args+=(--failed-project "${pair_member[i]}")
+    done
+    merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
+    CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+  fi
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
@@ -292,9 +400,10 @@ if [[ "$BASE" != "--full" ]]; then
     filter_args=()
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
-    filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
-    if [[ -n "$filtered" ]]; then
-      mapfile -t PROJECTS <<<"$filtered"
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
+      -- "${PROJECTS[@]}" >"$WORK/filtered"
+    if [[ -s "$WORK/filtered" ]]; then
+      mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
       # An empty filter is a real empty selection (e.g. an unowned
       # package.json or TypeScript file). Do not keep the full member set.
