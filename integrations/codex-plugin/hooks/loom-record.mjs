@@ -268,6 +268,9 @@ async function hook(script, event, client) {
   if (event.startsWith("PostToolUse") && payload.tool_name === "Bash" && planeEnabled("memory") && countsRuns()) {
     const { noteRuns } = await import("../lib/command-flags.mjs");
     noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
+    // And what the call cost, for the repository's command cost row.
+    const { noteCall } = await import("../lib/command-cost.mjs");
+    noteCall(payload.session_id, payload, event === "PostToolUse");
   }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
@@ -276,8 +279,10 @@ async function hook(script, event, client) {
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   } else if (event === "SessionEnd") {
     // No copy runs with no credential, so loom-session-memory does not remove
-    // the command conventions state of a session that lost its own.
+    // the command conventions and command cost state of a session that lost
+    // its own.
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
+    (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.

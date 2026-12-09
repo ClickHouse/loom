@@ -1,5 +1,5 @@
-"""The test cost and command conventions hooks send requests, and read a reply, that the
-memory wire models serve."""
+"""The test cost, command conventions and command cost hooks send requests, and read a reply,
+that the memory wire models serve."""
 
 import json
 import re
@@ -16,7 +16,9 @@ from server.operations import read_projection
 _FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
 
 
-@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+@pytest.mark.parametrize(
+    "name", ["test-cost-wire.json", "command-flags-wire.json", "command-cost-wire.json"]
+)
 def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) -> None:
     """The plugin's tests hold the hooks to the fixture. A field the server renames fails
     here: the hook would get a refusal or an empty field, print no line and store nothing."""
@@ -44,7 +46,9 @@ def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) 
     assert source_class_for(default="asserted", requested=stored.source_class) == "external"
 
 
-@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+@pytest.mark.parametrize(
+    "name", ["test-cost-wire.json", "command-flags-wire.json", "command-cost-wire.json"]
+)
 def test_the_audit_and_the_mentor_know_the_keys_the_prompt_hook_reads(name: str) -> None:
     """`namespace.audit` and the mentor leave the hook's reads out of their exact-key counts
     by the key each names. A key the plugin changes fails here: they would count a read in

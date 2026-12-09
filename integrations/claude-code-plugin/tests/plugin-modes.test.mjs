@@ -196,8 +196,8 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
 const rowReads = (s) =>
   s.requests.filter((r) => r.op === "memory.get").map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""));
 // What a bug report reads in a session with no test report: the command
-// conventions row, on a POSIX host only.
-const CONVENTIONS = process.platform === "win32" ? [] : ["command-flags/shell"];
+// conventions row and the command cost row, on a POSIX host only.
+const CONVENTIONS = process.platform === "win32" ? [] : ["command-flags/shell", "command-cost/shell"];
 
 test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out, and a bug report reads the conventions row unless code mode or the prompt's context switched off rules it out", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([

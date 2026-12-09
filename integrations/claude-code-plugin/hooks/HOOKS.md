@@ -61,14 +61,15 @@ is JSON on stdin.
   working-memory note is written before the compaction's primer reads it.
 - **An event starts one process.** `loom-record` also runs, in the hook
   itself and side by side, the scripts whose answer the host waits for: a
-  prompt's two lookups and a bug report's test cost and command conventions
-  lines (`loom-prompt-pack`, `loom-prompt-recall`, `loom-prompt-rows`;
+  prompt's two lookups and a bug report's test cost, command conventions
+  and command cost lines (`loom-prompt-pack`, `loom-prompt-recall`, `loom-prompt-rows`;
   **What a prompt gets**, below, says which are on), after a tool call the
   file context, the mentor hint, the blast radius, the tests line and the
   test report, each for the tools its row names, and at Stop the gates. It
   prints what they answered as one answer, each script's text unchanged on a
   line of its own, in the order of the events table: the code pointers, then
-  the test cost and command conventions lines, then the recall; a file's
+  the test cost, command conventions and command cost lines, then the
+  recall; a file's
   memory, then its test line; the reasons of the gates that hold a stop as
   one block. Of those it loads only the scripts for the call's tool whose
   plane the install's mode runs (**Modes**, below), of a prompt's three
@@ -153,12 +154,12 @@ receives on stdout.
 | SessionStart                                                  | loom-session-start    | cwd, session_id, source                | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a new session's start, the session's state for the command conventions, which a resume removes                                                                                                            | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                            | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                                                                                                                                                                                                                | each script's own                  |
 | UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id                | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state                                                                                                                                                                                                 | `LOOM_PROMPT_PACK=off`             |
-| UserPromptSubmit, in loom-record                              | loom-prompt-rows      | prompt, cwd, session_id                | its context                                         | for a bug report, one memory.get each for the test cost row (with a test report) and the command conventions row, unless the session keeps the row; no request for any other prompt                                                                                                                                                                                                                                                                                                                                                              | `LOOM_TEST_REPORT=off`             |
+| UserPromptSubmit, in loom-record                              | loom-prompt-rows      | prompt, cwd, session_id                | its context                                         | for a bug report, one memory.get each for the test cost row (with a test report), the command conventions row and the command cost row, unless the session keeps the row; no request for any other prompt                                                                                                                                                                                                                                                                                                                                        | `LOOM_TEST_REPORT=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id                | its context                                         | context.pack                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_PROMPT_RECALL=off`           |
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                     | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_RUN_LEDGER=off`              |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                        | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_NAMESPACE_HEALTH=off`        |
 | PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; one code.outline, code.symbol or tracker.duplicate_check before a deny; deny text                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_CODE_SHUNT=off`              |
-| PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row the session's prompt kept; gives a call that runs that file whole the timeout the line names, where a call can ask for it                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_TEST_REPORT=off`             |
+| PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row and the command cost row the session's prompt kept; gives a call that runs the test cost row's file whole, or a command of the command cost row, the timeout its line names, where a call can ask for it                                                                                                                                                                                                                                                                                                           | `LOOM_TEST_REPORT=off`             |
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id       | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse Read\|Grep\|Bash, in loom-record                  | loom-file-context     | tool_*, cwd, session_id, agent_id      | JSON additionalContext                              | memory.for_file for each file of the checkout the call read that this agent context has not been shown: at most three per call, 40 per session                                                                                                                                                                                                                                                                                                                                                                                                   | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response               | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_MENTOR_HINTS=off`            |
@@ -281,7 +282,7 @@ record: the run and its usage counters.
 | loom-session-memory   | memory                                                                                                                      |
 | loom-session-start    | memory (pack, tag, task, brief, collections and recording lines, the command conventions state); code (scope, map)          |
 | loom-test-gate        | code                                                                                                                        |
-| loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
+| loom-test-limit       | memory: reads the test cost row and the command cost row the session's prompt kept and sends nothing                        |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
 | loom-usage            | ledger                                                                                                                      |
 | loom-validate-gate    | memory                                                                                                                      |
@@ -304,11 +305,11 @@ hand-wired client) sets the variable.
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane. |
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                         |
-| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no test cost or command conventions line. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                                             |
+| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no test cost, command conventions or command cost line. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                               |
 
-A prompt that reads as a bug report also gets the lines of two memory rows
-of the checkout's repository, the test cost line and the command conventions
-lines (**loom-prompt-rows**, below). Their script sends no prompt text and
+A prompt that reads as a bug report also gets the lines of three memory rows
+of the checkout's repository, the test cost line, the command conventions
+lines and the command cost line (**loom-prompt-rows**, below). Their script sends no prompt text and
 needs the memory plane alone. With `prompt_pack` off the lines still come,
 as they do in memory mode and in a checkout no index holds. `prompt_context`
 off removes the lines too, and so does `test_report` off.
@@ -667,7 +668,11 @@ in.
   way to read a file.
   A second handler of the same group starts **loom-test-limit** before a
   Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
-  command that names both starts both scripts.
+  command that names both starts both scripts. That script also gives a
+  call of a command the command cost row holds the timeout the command
+  needs (**loom-record, command cost**, below). The host starts it for no
+  other command, so a slow command that does not name `pytest` is told in
+  the line and its call is left as it is.
   In a loom-indexed repo, a whole-file Read or `cat` of
   a file longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
   file's declarations (lines, qualified name, header) from one code.outline
@@ -764,7 +769,8 @@ in.
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
-  The repository's test cost row and command conventions row are memories
+  The repository's test cost row, command conventions row and command cost
+  row are memories
   of the namespace the pack reads and match every prompt about the
   repository. Where the prompt's session gets a row in the plugin's own
   lines (loom-prompt-rows), the request names that row's key in
@@ -773,7 +779,8 @@ in.
   over them. That is under loom-prompt-rows's own conditions: a bug report
   of a Claude Code session, in a checkout whose repository has an id, with
   the test report on; the test cost row where the session has the test
-  report, the command conventions row on a POSIX host. A row that gives no
+  report, the command conventions row and the command cost row on a POSIX
+  host. A row that gives no
   line under them (a row whose value is not the plugin's, a test cost row
   whose file the checkout does not hold, a row whose read did not answer in
   time) is left out too. Another client, a prompt that is no bug report and
@@ -1133,8 +1140,9 @@ in.
   where the model could name the changed function with no index, so the gain
   on private code is unconfirmed.
 - **loom-prompt-rows.** A prompt that reads as a bug report carries the
-  lines of two memory rows of the checkout's repository: one test cost line
-  and at most two command conventions lines, under the code pointers of
+  lines of three memory rows of the checkout's repository: one test cost
+  line, at most two command conventions lines and one command cost line,
+  under the code pointers of
   `loom-prompt-pack` or alone where it sends none. A bug report is a prompt
   that hook would search and ask the listwise pick for (**The listwise
   pick**, above): twelve words or more, or the vocabulary of a failure, in a
@@ -1269,6 +1277,25 @@ they had already run; none had the flag on its first <program> run.` The
   an earlier release counts it in both, one a session and checkout. The
   lines need a Claude Code session on a POSIX host, with or without the test
   report.
+  **The command cost line.** Below those lines, or first where there are
+  none, the same prompt carries one line for the two costliest commands of
+  the repository's command cost row (**loom-record, command cost**, below)
+  whose folder and paths the checkout holds:
+  `Command cost in this repository (measured in earlier sessions, flags left out): `cargo test` takes about 310 s. A call of it needs a timeout of about 470000 ms, more than the default 120000 ms. Other cargo test runs took about 10 s.`
+  A command names the timeout a call of it needs where that is over the
+  default, one and a half times its measure, and ends
+  `more than the longest a call can ask for, 600000 ms` where no call can
+  ask for it. A command the row holds only a timeout for reads
+  `ran past a shell call timeout of <ms> ms.` The sentence about the other
+  runs is there where the row holds their time (`renderCommand` in
+  lib/command-cost.mjs). The line gives measures and no instruction. The
+  row is a `memory.get` by key of its own, sent with the other two, and the
+  line is made of the row's parts and never of its text. The reads of its
+  key are left out of namespace.audit's exact-key count and of the mentor's
+  exact-key reads by a server that knows the key (`HOOK_READ_KEYS`); a
+  server of an earlier release counts it in both, one a session and
+  checkout. The line needs a Claude Code session on a POSIX host, with or
+  without the test report.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -2062,8 +2089,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     The hash has no secret part: who can read the row can try the program's
     flags against it and find the word. A value the secret redaction would
     change is not sent.
-  - **What it does not do.** The line names no time: the hooks hold no
-    duration of a shell call. A command behind a `&&` or a `||` is noted as
+  - **What it does not do.** The line names no time: what a command takes
+    is the command cost line's (**loom-record, command cost**, below). A command behind a `&&` or a `||` is noted as
     a run whether or not the shell ran it: the reader has the call's text,
     and no command's result. A `cd` that starts a call and fails before a
     `;` or a line end is followed all the same: the runs after it are noted
@@ -2087,6 +2114,100 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     state, whatever it stores, and the launcher removes them for a session
     that ends with no credential (`endFlags`). In a session that stays open
     they go with the other state files, a day after their last write.
+- **loom-record, command cost.** A build, a type check or a test run can
+  take minutes, and nothing in the repository says so. A session that does
+  not know starts the command with the default timeout of a shell call,
+  has it ended or moved to the background there, and spends model requests
+  waiting for it. The launcher notes what a shell command took from the
+  payload of every Bash PostToolUse and PostToolUseFailure, with no model
+  call (`noteCall` in lib/command-cost.mjs), where the session's shell
+  commands are counted (`countsRuns`, as for the command conventions) and
+  from the prompt that read the repository's row on. The feature page has
+  the rules in full
+  ([command cost](../../../docs/features/integrations/claude-code.md#command-cost)).
+  - **The clock.** The host's: the payload's `duration_ms`, the time the
+    call ran, which leaves out a permission prompt. A call reached its
+    timeout where its response holds `timedOutAfterMs` (the host moved it
+    to the background) or its failure's text holds a line that starts
+    `Command timed out after`. A payload with no `duration_ms`, a call in
+    the background, one the user interrupted and one under a second are
+    not noted.
+  - **One command.** A call is read as the command conventions read one
+    (`commandsOf` in lib/command-flags.mjs) and is noted where it holds
+    one simple command after the `cd` that may start it, with no redirect
+    to a file: the call's time is then that command's. Later stages of its
+    pipeline are left out. A pytest run of one test file in a session that
+    has the test report is the test cost row's, and is not noted. The
+    folder is the checkout's own, as a path under its root; after a `cd`
+    to a relative path it is that path from the payload's folder where a
+    folder is there, or the payload's folder where it ends in that path,
+    and the call is not noted where both hold or neither.
+  - **The name.** The program, at most two bare words after it
+    (lower-case letters, digits and `:_-`) and the paths: `cargo test`,
+    `npm run build`, `go test ./...`, `python -m pytest tests/unit`. The
+    program is a bare name the command conventions count, or a build tool,
+    a package runner or an interpreter they leave out (`RUNNERS`); `python
+-m <module>` stands as the program. A flag, alone or with a number as
+    its value, a lone `--` and a number are no part of the name: two calls
+    that differ in them are one command. A path holds a `.` or a `/` and
+    only letters, digits and `._/@+-`, is relative and climbs to no
+    parent; `.`, `./...` and `//...` name every package. A call with any
+    other word has no name, and counts only among the other runs.
+  - **The state.** One line a noted call in the session's private state
+    (`loom-command-cost-<session>.jsonl`): the folder, the program and bare
+    words, the name or none, the seconds, whether the call reached its
+    timeout and whether it passed with no pipeline to hide its status. A
+    call adds a line and rewrites none. The file stops growing at 64 KiB.
+  - **The row.** At SessionEnd `loom-session-memory` hands one
+    `memory.set` to the flusher (`commandsPost`), where the session ends in
+    the checkout of the row it read. The key is
+    `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>`
+    and `command-cost`, with `files: []`, `source_class: "external"` and
+    its programs as its entities. The value is one sentence:
+    `In the repository tagged repo:<id>, shell commands that take a minute or more: `cargo test`takes about 310 s, its other runs about 10 s;`npm run build` in web ran past a timeout of 120 s.`
+    It holds four commands at most, each of 60 s or more. A call that
+    passed measures its command, down as well as up, where it is more than
+    a quarter and two seconds from the row's measure. A call that failed,
+    or whose status a pipeline hid, may have stopped early and only raises
+    it. A timeout the command reached takes the measure's place where it
+    is longer, and a command that only reached its timeout is held with
+    that timeout. The other runs are the calls in the command's folder
+    that ended and start with its program and bare words, whatever
+    follows: the middle of their seconds is kept where it is half the
+    command's or less. A command that now takes under 60 s leaves the row,
+    and so does one whose folder or path the checkout no longer holds. A
+    new command takes a free place, or the place of the row's cheapest
+    where it costs over a quarter more. A row with no command left reads
+    `no shell command takes a minute or more`. The write revises the row
+    the session read (`if_match_sha256`) and is create-only (`absent`)
+    after a miss; a row another session wrote since refuses it. A value
+    that is not that sentence is left as it is and prints no line
+    (`parseClaim`).
+  - **The timeout of a call.** hooks/loom-test-limit.mjs gives a call of
+    a command the row holds, in that command's folder and in the
+    foreground, one and a half times its measure, or the most a call can
+    ask for where the row holds only a shorter timeout the command ran
+    past (`commandLimit`), under the conditions of a whole run's timeout:
+    over 120 s, no more than a call can ask for, and more than the call
+    has. The host starts that script only for a command that names
+    `pytest`.
+  - **What leaves the machine.** The commands' names, their folders under
+    the checkout and seconds, under the repository's id. A path is sent
+    only where the checkout's HEAD holds it, from the command's folder (one
+    bounded `git ls-tree`), and the row only where the secret redaction
+    leaves its text as it is.
+  - **What it does not do.** It times no call of two commands (`make build
+&& make test`), no command a wrapper or a script starts, and no program
+    named by a path (`./gradlew`). A bare word after the program is taken
+    as a subcommand: one that is a secret the redaction does not know
+    would be sent in the name. A session none of whose prompts read the
+    row stores nothing. It is Claude Code only, on a POSIX host.
+  - **Switches and state.** Those of the command conventions:
+    LOOM_TEST_REPORT=off and LOOM_PROMPT_CONTEXT=off stop the note and the
+    line, LOOM_SESSION_MEMORY=off the note and the write, and code-only
+    mode all three. The calls and the row leave the session's state at
+    SessionEnd, whatever is stored (`endCommands`), and with the other
+    state files a day after their last write.
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns; the server prices them. Not wired for Codex, whose
@@ -2287,43 +2408,43 @@ either; SessionStart says so once.
 
 Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 
-| Setting                                                                                                                                       | Read by                                                             | Meaning                                                                                                                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                                                          | the credential and the server                                                                                            |
-| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (`coding` namespace)                                                           |
-| `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                                                          | project name override (file memory is asked by repository); `namespace` makes it the namespace                           |
-| `LOOM_REPO_REMOTE`                                                                                                                            | every hook                                                          | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone                                        |
-| `LOOM_MODE` (both)                                                                                                                            | every hook, headers helper                                          | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                          |
-| `LOOM_CLIENT` (claude-code)                                                                                                                   | every hook                                                          | the client name when no argument names it                                                                                |
-| `LOOM_HOOK_TIMEOUT_MS`, `LOOM_HOOK_EXIT_MS`                                                                                                   | every hook                                                          | request bound and exit grace overrides                                                                                   |
-| `LOOM_HOOK_DEBUG` (off)                                                                                                                       | hooks ending in `runHookMain`                                       | swallowed errors to stderr, redacted                                                                                     |
-| `LOOM_AUTO_SIGNUP` (on)                                                                                                                       | session-start, headers helper                                       | first-session sign-up                                                                                                    |
-| `LOOM_INJECT_CONTEXT` (on)                                                                                                                    | session-start                                                       | the primer                                                                                                               |
-| `LOOM_CONTEXT_TOKEN_BUDGET` (1200), `LOOM_CONTEXT_RUNS` (off), `LOOM_CONTEXT_RUNS_LIMIT` (8)                                                  | session-start                                                       | primer budget, kept within the 200 to 12,000 `context.pack` takes, and the runs shortlist                                |
-| `LOOM_CODE_MAP` (on), `LOOM_CODE_MAP_TOKEN_BUDGET` (0 = no map)                                                                               | session-start                                                       | the repo map                                                                                                             |
-| `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                                                       | the task inbox line                                                                                                      |
-| `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                     |
-| `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                           |
-| `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key, the flusher's bound                                                                |
-| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt and notes no command conventions                                                |
-| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                                       | first, on or off; a value that names none is off; off leaves the memory search to the primer                             |
-| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                                                       | the confidence bar, hits per plane, pack budget, injected cap                                                            |
-| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start                             | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                          |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                                                         | the bound for a prompt that asks for no pick: its repository lookup and its answer, together                             |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                                                         | a searched bug report's bound, in place of the one above: its search asks for the listwise pick                          |
-| `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                                                                 | the run ledger; keep, demote or expire the run's rows                                                                    |
-| `LOOM_SESSION_END_WAIT` (off)                                                                                                                 | loom-record                                                         | on: the SessionEnd hook sends the session's close itself, for a host that ends with the client                           |
-| `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                                                             | tools never observed; read dedupe window                                                                                 |
-| `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                                                        | capture; wait for the last reply to flush                                                                                |
-| `LOOM_USAGE` (on)                                                                                                                             | usage                                                               | usage counters                                                                                                           |
-| `LOOM_WORKING_MEMORY` (on), `LOOM_PLUGIN_SCRATCHPAD` (off)                                                                                    | working-memory                                                      | the note; the per-turn scratchpad                                                                                        |
-| `LOOM_SESSION_MEMORY` (on), `LOOM_SESSION_MEMORY_EVERY_TURNS` (40), `LOOM_SESSION_MEMORY_IDLE_MINUTES` (30)                                   | session-memory, test-report, loom-record, session-start             | the session hand-off and when a Stop makes one (0 turns a rule off); the test cost note and the command conventions note |
-| `LOOM_MENTOR_HINTS` (on)                                                                                                                      | mentor-hint                                                         | mentor hints                                                                                                             |
-| `LOOM_NAMESPACE_HEALTH` (on)                                                                                                                  | namespace-health                                                    | the session's namespace audit                                                                                            |
-| `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start                                       | the X-Loom-Code-Scope header                                                                                             |
-| `LOOM_MCP_HOOK_WAIT_MS` (5000)                                                                                                                | headers helper                                                      | how long a helper with no token waits for the hook to save one                                                           |
-| `LOOM_MCP_CONTEXT_WAIT_MS` (1500)                                                                                                             | headers helper                                                      | how long the helper waits for the checkout context SessionStart publishes                                                |
-| `LOOM_CODE_REPO` (unset), the `code_repo` option / config key                                                                                 | repo-scope, every code hook                                         | the fallback repository for the index: outside a checkout, or when the checkout has none                                 |
+| Setting                                                                                                                                       | Read by                                                             | Meaning                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                                                          | the credential and the server                                                                                                                   |
+| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (`coding` namespace)                                                                                  |
+| `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                                                          | project name override (file memory is asked by repository); `namespace` makes it the namespace                                                  |
+| `LOOM_REPO_REMOTE`                                                                                                                            | every hook                                                          | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone                                                               |
+| `LOOM_MODE` (both)                                                                                                                            | every hook, headers helper                                          | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                                                 |
+| `LOOM_CLIENT` (claude-code)                                                                                                                   | every hook                                                          | the client name when no argument names it                                                                                                       |
+| `LOOM_HOOK_TIMEOUT_MS`, `LOOM_HOOK_EXIT_MS`                                                                                                   | every hook                                                          | request bound and exit grace overrides                                                                                                          |
+| `LOOM_HOOK_DEBUG` (off)                                                                                                                       | hooks ending in `runHookMain`                                       | swallowed errors to stderr, redacted                                                                                                            |
+| `LOOM_AUTO_SIGNUP` (on)                                                                                                                       | session-start, headers helper                                       | first-session sign-up                                                                                                                           |
+| `LOOM_INJECT_CONTEXT` (on)                                                                                                                    | session-start                                                       | the primer                                                                                                                                      |
+| `LOOM_CONTEXT_TOKEN_BUDGET` (1200), `LOOM_CONTEXT_RUNS` (off), `LOOM_CONTEXT_RUNS_LIMIT` (8)                                                  | session-start                                                       | primer budget, kept within the 200 to 12,000 `context.pack` takes, and the runs shortlist                                                       |
+| `LOOM_CODE_MAP` (on), `LOOM_CODE_MAP_TOKEN_BUDGET` (0 = no map)                                                                               | session-start                                                       | the repo map                                                                                                                                    |
+| `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                                                       | the task inbox line                                                                                                                             |
+| `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                                            |
+| `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                                                  |
+| `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key, the flusher's bound                                                                                       |
+| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt and notes no command conventions and no command cost                                                   |
+| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                                       | first, on or off; a value that names none is off; off leaves the memory search to the primer                                                    |
+| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                                                       | the confidence bar, hits per plane, pack budget, injected cap                                                                                   |
+| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start                             | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                                                 |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                                                         | the bound for a prompt that asks for no pick: its repository lookup and its answer, together                                                    |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                                                         | a searched bug report's bound, in place of the one above: its search asks for the listwise pick                                                 |
+| `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                                                                 | the run ledger; keep, demote or expire the run's rows                                                                                           |
+| `LOOM_SESSION_END_WAIT` (off)                                                                                                                 | loom-record                                                         | on: the SessionEnd hook sends the session's close itself, for a host that ends with the client                                                  |
+| `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                                                             | tools never observed; read dedupe window                                                                                                        |
+| `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                                                        | capture; wait for the last reply to flush                                                                                                       |
+| `LOOM_USAGE` (on)                                                                                                                             | usage                                                               | usage counters                                                                                                                                  |
+| `LOOM_WORKING_MEMORY` (on), `LOOM_PLUGIN_SCRATCHPAD` (off)                                                                                    | working-memory                                                      | the note; the per-turn scratchpad                                                                                                               |
+| `LOOM_SESSION_MEMORY` (on), `LOOM_SESSION_MEMORY_EVERY_TURNS` (40), `LOOM_SESSION_MEMORY_IDLE_MINUTES` (30)                                   | session-memory, test-report, loom-record, session-start             | the session hand-off and when a Stop makes one (0 turns a rule off); the test cost note, the command conventions note and the command cost note |
+| `LOOM_MENTOR_HINTS` (on)                                                                                                                      | mentor-hint                                                         | mentor hints                                                                                                                                    |
+| `LOOM_NAMESPACE_HEALTH` (on)                                                                                                                  | namespace-health                                                    | the session's namespace audit                                                                                                                   |
+| `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start                                       | the X-Loom-Code-Scope header                                                                                                                    |
+| `LOOM_MCP_HOOK_WAIT_MS` (5000)                                                                                                                | headers helper                                                      | how long a helper with no token waits for the hook to save one                                                                                  |
+| `LOOM_MCP_CONTEXT_WAIT_MS` (1500)                                                                                                             | headers helper                                                      | how long the helper waits for the checkout context SessionStart publishes                                                                       |
+| `LOOM_CODE_REPO` (unset), the `code_repo` option / config key                                                                                 | repo-scope, every code hook                                         | the fallback repository for the index: outside a checkout, or when the checkout has none                                                        |
 
 The code-plane hooks' own settings (`LOOM_CODE_SHUNT`, `LOOM_SHUNT_*`,
 `LOOM_FILE_CONTEXT*`, `LOOM_BLAST_*`, `LOOM_TEST_GATE*`, `LOOM_VALIDATE_GATE`,

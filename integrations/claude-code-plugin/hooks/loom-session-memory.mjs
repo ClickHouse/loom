@@ -30,7 +30,9 @@
 // The session's cost state is removed there, whatever is handed off. So it is
 // with the repository's command conventions row: one memory.set of the counts
 // of the flags the session added to commands it had already run
-// (lib/command-flags.mjs), under the same switches.
+// (lib/command-flags.mjs), and with its command cost row: one memory.set of
+// what the session's slow shell commands took (lib/command-cost.mjs), both
+// under the same switches.
 //
 // Off-switch: LOOM_SESSION_MEMORY=off. LOOM_SESSION_MEMORY_EVERY_TURNS (40)
 // and LOOM_SESSION_MEMORY_IDLE_MINUTES (30) set when a Stop hands off; 0 turns
@@ -49,6 +51,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import {
@@ -153,12 +156,14 @@ async function main() {
   // Read for a session that stores, and removed for every session.
   const cost = ends && stores && testReportOn() ? costPost(sid, payload.cwd) : null;
   const flags = ends && stores && testReportOn() ? flagsPost(sid) : null;
+  const commands = ends && stores && testReportOn() ? commandsPost(sid, payload.cwd) : null;
   if (ends) endCost(sid);
   if (ends) endFlags(sid);
+  if (ends) endCommands(sid);
   if (stores) {
     const window = await handOff(event, payload, from, handedOffAt);
     if (ends) {
-      const posts = [window && window.post, cost, flags].filter(Boolean);
+      const posts = [window && window.post, cost, flags, commands].filter(Boolean);
       // Spawn failure: nothing is lost that the next session cannot say again.
       if (posts.length) dispatchFlush({ posts });
     } else if (window) {

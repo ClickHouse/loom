@@ -12,16 +12,22 @@
 // background or selects cases of the file is left as it is. The answer
 // replaces the call's input and decides nothing about permission.
 //
-// It reads the row the session's prompt hook kept in the session's private
-// state and sends nothing. The row is the memory plane's: a mode without
+// A call of a command the repository's command cost row holds is given the
+// timeout that command needs in the same way (`commandLimit` in
+// lib/command-cost.mjs), in a session that is told that row. The host starts
+// this hook only for a command that names pytest.
+//
+// It reads the rows the session's prompt hook kept in the session's private
+// state and sends nothing. The rows are the memory plane's: a mode without
 // that plane keeps none, and the hook does nothing there. Silence on every
 // error.
 //
 //   LOOM_TEST_REPORT=off   disable (or the `test_report` install option)
 
+import { commandLimit } from "../lib/command-cost.mjs";
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { callLimit } from "../lib/test-cost.mjs";
-import { testReportOn } from "../lib/test-report.mjs";
+import { conventionsOn, testReportOn } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("memory") && testReportOn();
 
@@ -29,7 +35,9 @@ const ENABLED = planeEnabled("memory") && testReportOn();
 function answer(payload) {
   const input = payload.tool_input;
   if (payload.tool_name !== "Bash" || !payload.session_id || typeof input?.command !== "string") return null;
-  const timeout = callLimit(payload.session_id, input, payload.cwd || process.cwd());
+  const cwd = payload.cwd || process.cwd();
+  const timeout =
+    callLimit(payload.session_id, input, cwd) || (conventionsOn() ? commandLimit(payload.session_id, input, cwd) : 0);
   return timeout ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, timeout } } } : null;
 }
 
