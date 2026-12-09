@@ -11,7 +11,9 @@ A namespace's batches are applied under its lease, and only under it: the lease 
 the applies of one namespace. A pass lists the pending batches before it holds a lease,
 so under the lease it reads each batch again and applies the ones still pending; a
 lease another worker holds, or one the lease store cannot give, leaves the namespace's
-batches for the next pass.
+batches for the next pass. Under the lease a batch that a later one of its namespace
+has overtaken is failed, and so are the batches of a namespace that the registry, read
+then, gives no externally indexed entry.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound
+from server.code.app.index import erasing, history_bound, repo_registry
 from server.code.app.index.paths_apply import apply_batch
 from server.code.app.index.registry import ensure_registered
 from server.code.domain.index.repos import (
@@ -199,6 +201,22 @@ async def _apply_owned(
     result.embed_stubs += counters.get("embed_stubs", 0)
 
 
+async def _entry_now(org: str, ns: str) -> tuple[RepoConfig | None, bool]:
+    """(the namespace's externally indexed entry, whether the answer may be acted on).
+    This process's registry snapshot can be `code_repos_refresh_seconds` older than an
+    entry that was added, or turned external, a moment ago, and another replica may have
+    taken a shipment for it already. So before the namespace is said to have no such
+    entry the registry is read now. When that read fails the answer is (None, False):
+    no batch is failed on a snapshot that may be behind."""
+    cfg = repo_for_namespace(org, ns)
+    if externally_indexed(cfg):
+        return cfg, True
+    if not await repo_registry.read_registry():
+        return None, False
+    cfg = repo_for_namespace(org, ns)
+    return (cfg if externally_indexed(cfg) else None), True
+
+
 async def _apply_namespace(
     repo: CodeRepo,
     org: str,
@@ -208,17 +226,18 @@ async def _apply_namespace(
     stop_after: float,
 ) -> None:
     """One namespace's listed batches, under its lease: applied for an entry another
-    Loom instance indexes, failed for a namespace that has no such entry any more. The
-    entry is read under the lease too."""
+    Loom instance indexes, failed for a namespace that has no such entry any more
+    (`_entry_now`). The entry is read under the lease too."""
     if await erasing.being_erased(org, ns):
         return  # nothing is written: the purge deletes its batches
     lease = await _take_lease(org, ns)
     if lease is None:
         return  # another worker is applying it, or the lease store did not answer
     async with lease.renewed():
-        cfg = repo_for_namespace(org, ns)
-        if cfg is None or not externally_indexed(cfg):
-            await _fail_unowned(repo, batches, result)
+        cfg, known = await _entry_now(org, ns)
+        if cfg is None:
+            if known:
+                await _fail_unowned(repo, batches, result)
         elif not await customer.switched_off(org):
             # new chunks are embedded: the batches wait while its model calls are off
             await _apply_owned(repo, cfg, batches, result, stop_after)

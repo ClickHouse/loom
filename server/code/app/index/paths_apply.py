@@ -725,9 +725,10 @@ async def apply_batch(
 ) -> Outcome:
     """Apply one pending batch for the entry `cfg`, or as much of it as fits before
     `stop_after` (a monotonic instant). `applied` and `failed` settle the batch; `partial`
-    (the budget is spent) and `waiting` (an erasure, a held model call, a backend state
-    that clears) leave it pending at its cursor for the next pass. `counters` takes the
-    paths applied and retired and the chunks embedded and stubbed."""
+    (the budget is spent) and `waiting` (an erasure, an entry that is gone or turned
+    local, a held model call, a backend state that clears) leave it pending at its
+    cursor for the next pass. `counters` takes the paths applied and retired and the
+    chunks embedded and stubbed."""
     if (str(batch["org"]), str(batch["namespace"])) != (cfg.org, cfg.namespace):
         raise ValueError("a batch is applied for the entry of its own org and namespace")
     run = _Run(repo, cfg, batch, stop_after, counters if counters is not None else {})

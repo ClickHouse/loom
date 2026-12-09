@@ -1165,15 +1165,71 @@ async def test_the_batches_of_a_namespace_without_an_external_entry_are_failed_u
 
 
 class _Registry:
-    """`loom.code_repos` as the registry snapshot is read from it."""
+    """`loom.code_repos` as the registry snapshot is read from it; `down` fails the read."""
 
     rows: list[dict[str, Any]] = []
+    down = False
 
     def __init__(self, ch: Any = None) -> None:
         pass
 
     async def registry_rows(self) -> list[dict[str, Any]]:
+        if self.down:
+            raise ConnectionError("the registry did not answer")
         return [dict(row) for row in self.rows]
+
+
+async def test_a_worker_reads_the_registry_before_it_fails_a_namespaces_batches(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker's snapshot of the registry can be as old as the refresh interval. An
+    entry that became another instance's to index a moment ago is not in it, while a
+    replica with a newer snapshot has already taken a shipment. The worker reads the
+    registry before it calls the namespace unowned: a failed read fails nothing, and
+    the batch is applied once the snapshot has the entry."""
+    import server.code.store.index as store
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(repo_registry, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", env.read_registry)
+    monkeypatch.setattr(store, "CodeRepo", _Registry)
+    monkeypatch.setattr(_Registry, "rows", [])
+    monkeypatch.setattr(_Registry, "down", False)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    page = {"org": ORG, "namespace": NS, "repo": "acme/x", "row_kind": "page", "active": True}
+    repo_registry.reset_for_tests()
+    try:
+        await repo_registry.read_registry()
+        batch_id = _ship(env, 1, [_file("src/a.py", "f")])  # for the operator's entry
+        # this worker's snapshot is of a registry in which a member held the namespace
+        monkeypatch.setattr(_Registry, "rows", [page])
+        await repo_registry.read_registry()
+        assert not repos.externally_indexed(repos.repo_for_namespace(ORG, NS))
+        monkeypatch.setattr(_Registry, "rows", [])  # the row is gone; the snapshot is young
+
+        monkeypatch.setattr(_Registry, "down", True)
+        result = await worker.run_pass()
+        assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+        assert env.store.batch(batch_id)["status"] == "pending" and env.store.written() == []
+
+        monkeypatch.setattr(_Registry, "down", False)
+        result = await worker.run_pass()
+        assert (result.batches_applied, result.batches_failed) == (1, 0)
+        assert env.store.batch(batch_id)["status"] == "applied"
+
+        # a registry that still gives the namespace no such entry: the batch is failed
+        monkeypatch.setattr(_Registry, "rows", [page])
+        await repo_registry.read_registry()
+        later = _id(2)
+        head, payloads = kit.parts([_file("src/b.py", "g")], cfg=kit.entry())
+        env.store.stage(later, head, payloads, at=2)
+        result = await worker.run_pass()
+        assert (result.batches_applied, result.batches_failed) == (0, 1)
+        assert env.store.batch(later)["error"] == (
+            "VALIDATION_FAILED: the namespace has no externally indexed entry"
+        )
+    finally:
+        repo_registry.reset_for_tests()
 
 
 async def test_an_apply_under_way_stops_when_its_entry_turns_local(
