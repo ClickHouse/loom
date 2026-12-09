@@ -606,10 +606,10 @@ lineage until a rewrite.
 `memory.reject` and `memory.clear` write their changes as revisions, and their vectors
 are re-emitted at the revision's version (a search document a writer still owes, at an
 older version, lands under them). The table TTL a retention setting puts on
-`loom.memory` and `loom.memory_embeddings` (`LOOM_RETENTION_MEMORY_DAYS`,
-`LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`, a namespace's `retention_days`) would delete
-ClickHouse's copies alone, so it is not applied to either table under this authority,
-and the boot refuses the two settings.
+`loom.memory`, `loom.memory_versions` and `loom.memory_embeddings`
+(`LOOM_RETENTION_MEMORY_DAYS`, `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`, a namespace's
+`retention_days`) would delete ClickHouse's copies alone, so it is not applied to any of
+the three under this authority, and the boot refuses the two settings.
 
 ### Audit
 

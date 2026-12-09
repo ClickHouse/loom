@@ -1573,8 +1573,9 @@ projection.
 Table-level retention and tiering are operator TTLs, off by default
 ([ClickHouse](clickhouse.md#partitioning-and-ttl)).
 
-The memory window is the one TTL that removes durable memory. It is the operator's
-request to remove memory older than N days, and it removes a key from `loom.memory` and
+The memory window is the one TTL that removes durable memory. It is the request of the
+operator (`retention_memory_days`) or of a namespace's administrator (`retention_days`)
+to remove memory older than N days, and it removes a key from `loom.memory` and
 the key's versions from `loom.memory_versions`. Without the second, a window would leave
 every value it removed in the history, where `memory.history` and a read at another time
 reach it. The history's TTL is `created_at + N days`, not the head's
@@ -2023,8 +2024,9 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 - Writes are not transactional across tables; bulk writes and cross-namespace promotion
   are not atomic.
 - Loom deletes only what its writer asked to delete
-  ([retention](../concepts/memory.md#retention)). One path retires documents nobody
-  asked it to: the copies of a source assigned to a worker subject, once nobody has
+  ([retention](../concepts/memory.md#retention)). The memory retention window is a
+  removal the operator or a namespace's administrator asks for. One path retires
+  documents nobody asked it to: the copies of a source assigned to a worker subject, once nobody has
   verified its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
