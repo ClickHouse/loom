@@ -417,6 +417,30 @@ async def test_a_row_that_vanished_between_sweeps_does_not_stop_the_resume(setup
     assert barrier.stale_participants() is not None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["beats_again", "retired"])
+async def test_a_blocker_saved_by_an_earlier_sweep_is_dropped_once_its_row_recovers_or_goes(
+    setup, monkeypatch, change
+):
+    ids, rows = _expired_rows(3)
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    cut = AsyncMock(side_effect=[0, TimeoutError])
+    monkeypatch.setattr(barrier, "running_queries", cut)
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    # ids[0] was saved as a blocker; before the next sweep it recovers or is retired.
+    later = [_row(ids[0]) if change == "beats_again" else None, rows[1], rows[2]]
+    monkeypatch.setattr(
+        barrier, "participants", AsyncMock(return_value=[r for r in later if r is not None])
+    )
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(return_value=0))
+    await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
+    assert [p["participant_id"] for p in barrier.stale_participants()] == [
+        str(ids[1]),
+        str(ids[2]),
+    ]
+
+
 class _Running:
     """system.processes answers: `fail` is what the cluster read raises."""
 

@@ -520,6 +520,9 @@ async def sweep_stopped(*, end: float, now: float | None = None) -> None:
                         }
                     )
             _sweep_after = participant
-        _STALE = tuple(_sweep_stale)
+        # Blockers saved by earlier sweeps of this pass count only while this
+        # sweep's rows still hold them expired.
+        expired = {str(r["participant_id"]) for r in rows if r.get("expired")}
+        _STALE = tuple(b for b in _sweep_stale if b["participant_id"] in expired)
         _sweep_stale.clear()
         _sweep_after = None
