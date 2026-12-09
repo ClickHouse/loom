@@ -353,10 +353,10 @@ async def ensure(*, ch: CHClient | None = None, fresh: bool = False) -> None:
 
 
 async def _member(ch: CHClient, proof: str, *, fresh: bool) -> str:
-    """One request's answer, `absent` or `set`, from the kept proof, or with `fresh` or
-    outside the window from a proof that started after the request arrived. A proof that
-    reached no decision, or distrusted what it read, kept or the request's own, is
-    followed by one more for a request with time left; a set latch is final."""
+    """One request's answer, `absent` or `set`: the kept proof's while the request is
+    inside its window and not `fresh`, otherwise a proof that started after the request
+    arrived. A refusal, the kept proof's or its own, gets one more proof while time is
+    left; a set latch is final."""
     if ch.coordination_refused():
         # The proof's task carries none of this caller's context, so the caller answers
         # for it: an analyst identity or an open coordination session runs no proof.

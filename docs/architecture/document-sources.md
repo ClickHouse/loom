@@ -1616,8 +1616,12 @@ not declare protection. The first mirrored `add` waits until every live process 
 the switch on, so a process with the switch off that is live beside mirrored content
 started after that `add`, and its proofs read the row the processes with the switch on
 wrote. Only a lost row, or a restore of a copy without it, lets such a process read an
-absence beside mirrored content, and there the window adds at most 5 seconds to the time
-before a process with the switch on repairs the row at its startup or heartbeat.
+absence beside mirrored content. A process with the switch on repairs the row at its
+startup and heartbeat, and for its requests at most once in 5 seconds, so a repair by
+requests can come up to 5 seconds after the first request that follows the loss. A process
+with the switch off keeps an absence it read for up to 5 seconds after any repair. The
+window thus adds up to 10 seconds to a repair by requests, and at most 5 seconds to a
+repair at startup or heartbeat.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves
