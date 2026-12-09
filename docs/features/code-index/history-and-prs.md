@@ -321,6 +321,12 @@ values are tried in this order:
   rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
+`complete` is true when a brief was served and no read it was built or served from fell
+back or failed: the response has no `degraded`. A stale brief served in place of a failed
+rebuild is not complete, nor is a missing one. A cap or a token cut leaves it true: the
+subjects it left out are its section's causes, and the verdict still decides what a
+reviewer must check.
+
 The brief caps its fan-out: coverage claims for the first six touched definitions and
 four settings, regression records for the first six touched definitions (a name in two
 files is two; hubs last, as above), facts for the first eight settings, and the first 30

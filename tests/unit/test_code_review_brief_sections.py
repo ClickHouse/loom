@@ -3801,9 +3801,9 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 indexed_commit=SHA,
                 path_prefixes=kw["path_prefixes"],
             ),
-            call=_Calls(),
+            call=state.get("call") or _Calls(),
             repo=_Repo(),
-            tracker_rows=_tracker_not_bound,
+            tracker_rows=state.get("tracker_rows") or _tracker_not_bound,
             now=_fixed_now,
         )
         await repo.insert_rows(
@@ -4157,6 +4157,64 @@ async def test_unknown_pr_is_missing_not_an_error(wired: dict[str, Any]) -> None
     assert out.source == "missing" and out.sections == {} and out.decisions == {}
     assert repo.inserted == [] and wired["built"] == []
     assert wired["traces"][-1]["abstain"] is True and wired["traces"][-1]["verdict"] == "no_brief"
+
+
+class _LedgerUnreadCalls(_Calls):
+    """A sub-op that answers but notes the merge ledger it could not read."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "code.symbol_history":
+            degradations.partial("code_index", "merge_ledger_unread", RuntimeError("down"))
+        return await super().__call__(op, body)
+
+
+async def _tracker_unavailable(
+    org: str, ns: str, pr: int, syms: list[dict[str, Any]]
+) -> tuple[str, list[dict[str, Any]]]:
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    raise TrackerUnavailable("tracker down")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "complete"),
+    [
+        ("clean", True),
+        ("section_raised", False),
+        ("sub_op_note", False),
+        ("tracker_unavailable", False),
+        ("caps_only", True),
+        ("missing", False),
+    ],
+)
+async def test_complete_is_true_only_when_nothing_degraded(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str, complete: bool
+) -> None:
+    """A fan-out cap is a limit, not a fallback; any degraded note, and no brief, is not
+    complete. The flag agrees with the response's `degraded` key."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    wired["repo"] = _HandlerRepo(stored=None)
+    if case == "section_raised":
+        wired["call"] = _Calls(fail={"code.blame_range"})
+    elif case == "sub_op_note":
+        wired["call"] = _LedgerUnreadCalls()
+    elif case == "tracker_unavailable":
+        wired["tracker_rows"] = _tracker_unavailable
+    elif case == "caps_only":
+        monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
+    degradations.begin()
+    inp = CodeReviewBriefInput(pr_number=1 if case == "missing" else 117354)
+    out = await h.handle_code_review_brief(inp)
+    body = response_body(OPERATIONS_BY_NAME["code.review_brief"], {}, out)
+    assert out.complete is complete and body["complete"] is complete
+    assert (out.source == "missing") is (case == "missing")
+    if case != "missing":
+        assert complete is ("degraded" not in body)
+    if case == "caps_only":
+        assert "not_claimed:1" in out.sections["tests"]["causes"]
 
 
 def test_input_validates_names_and_the_key_rule_is_the_handlers() -> None:

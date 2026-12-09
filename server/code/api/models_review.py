@@ -151,6 +151,9 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
+    # True when a brief was served and nothing this read served it from fell back or
+    # failed: no `degraded` entry. False when no brief was found.
+    complete: bool = False
     # A mirror-built brief's disclosure — source, ledger, merge_commit
     # (mirror_first_parent: placed by PR number on the first-parent chain | named_commit:
     # the commit the read or the stored row named), files, title (tracker | mirror),

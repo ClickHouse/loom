@@ -219,6 +219,8 @@ async def handle_code_review_brief(input: Any) -> Any:
             and store
             and payload.get("stored", True)
         ),
+        # the same notes the transport merges into `degraded`
+        complete=payload is not None and not degradations.current(),
         trace_run_id=trace_run_id,
         **overlay_fields,
     )

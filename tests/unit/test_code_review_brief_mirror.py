@@ -1101,6 +1101,24 @@ async def test_a_refused_rebuild_whose_row_cannot_be_read_again_is_held(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["not_stored", "refused", "marked"])
+async def test_a_stale_brief_is_never_complete(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A stale brief is served with `stale_brief_served`, whether the read did not build it,
+    its rebuild was refused or a marker holds it."""
+    from server.core.errors import OverloadedError
+
+    mark = {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_NOTES: ["git_mirror: x"]}
+    demo["repo"].stored = await _stale_row(demo, **(mark if case == "marked" else {}))
+    if case == "refused":
+        _impact_refused(monkeypatch, counted=False, error=OverloadedError(_BUSY, retry_after_s=1))
+    out, notes = await _read(store=False) if case == "not_stored" else await _read()
+    assert out.source == "precomputed" and out.complete is False
+    assert any(n.startswith("code.review_brief: stale_brief_served") for n in notes)
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_with_an_overloaded_note_and_no_refusal_of_its_own_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
