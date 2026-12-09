@@ -705,7 +705,10 @@ whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, which is listed to a writer.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
-and read scope. A call that asks while that read runs is answered by the read after it,
+and read scope (two under the Postgres memory authority, where a call that waited for
+ClickHouse to catch up
+[shares a read only with calls that waited too](../architecture/storage-authority.md)).
+A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
 That read starts after the call asked, so the answer holds what the caller wrote before

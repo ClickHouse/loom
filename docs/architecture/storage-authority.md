@@ -897,7 +897,9 @@ its wait), and then read it sequentially; a parked delivery is not waited for.
 `namespace.worklist` reads at the same barrier and fails the same way; after its
 per-kind limit it lists a row only while the row is its key's live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
-leaves the list and stays in its kind's `total`. The
+leaves the list and stays in its kind's `total`. A call that waited at the barrier
+shares the read of a kind of entries only with calls that waited too, so two reads of
+a kind can run at once for one namespace. The
 diagnostic reports (`namespace.audit`, `namespace.validate`, `namespace.tune`,
 `memory.inspect`, and `knowledge.inspect`'s decision counts and memory findings) start
 at the same barrier, but a wait that runs out, or a Postgres that does not answer, does

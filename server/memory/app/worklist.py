@@ -13,10 +13,10 @@ A call holds one ClickHouse statement at a time, whatever kinds the table has: a
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
 to the table takes none from the calls beside it.
 
-A lister's read runs once at a time for one kind, namespace, limit and read scope
-(`_shared`): the calls that ask for it while it runs share the read after it, whoever
-makes them (`ANY_CALLER`), so forty of them at once cost two reads of each kind and not
-forty. Nothing is kept once they are answered.
+A lister's read runs once at a time for one kind, namespace, limit and read scope, and
+for whether the call reads sequentially (`_shared`): the calls that ask for it while it
+runs share the read after it, whoever makes them (`ANY_CALLER`), so forty of them at
+once cost two reads of each kind and not forty. Nothing is kept once they are answered.
 """
 
 from __future__ import annotations
