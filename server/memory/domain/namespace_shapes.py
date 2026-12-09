@@ -35,10 +35,11 @@ EPISODIC_BLOB_CHARS = 50_000
 # knowledge.upsert the procedures the plugin's own hooks captured.
 STRUCTURED_TYPES: frozenset[str] = frozenset({"procedural"})
 
-# A coding-agent plugin's prompt hook reads a repository's test cost row and its command
-# conventions row by their keys in a session, whatever the session's agent does (`costKey`
-# in integrations/claude-code-plugin/lib/test-cost.mjs, `flagsKey` in lib/command-flags.mjs):
-# counting those reads would grade a namespace, or an agent, by the plugin its sessions run.
-# The hook's request names no consumer, so a read is known by its key: a regular expression
-# that `match` holds the whole key to.
-HOOK_READ_KEYS = r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$"
+# A coding-agent plugin's prompt hook reads a repository's test cost row, its command
+# conventions row and its command cost row by their keys in a session, whatever the session's
+# agent does (`costKey` in integrations/claude-code-plugin/lib/test-cost.mjs, `flagsKey` in
+# lib/command-flags.mjs, `commandsKey` in lib/command-cost.mjs): counting those reads would
+# grade a namespace, or an agent, by the plugin its sessions run. The hook's request names no
+# consumer, so a read is known by its key: a regular expression that `match` holds the whole
+# key to.
+HOOK_READ_KEYS = r"^repo:[^/]+/(?:test-cost/pytest|command-(?:flags|cost)/shell)$"

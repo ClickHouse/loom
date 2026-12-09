@@ -328,12 +328,18 @@ and is not listed (below): an answer without `degraded` may still be cut to its 
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
 error's kind only; the full text is in the server log.
 
-- `degraded` is the one field to check. A fallback the op also reports in its own
-  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, a
+- `degraded` is the one field any op can carry. A fallback the op also reports in its own
+  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, most of a
   section's `failed`, an `unknown` verdict) is listed there too.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
   follow. An entry is listed once, and a request records at most 8.
+- `code.review_brief` also answers `complete`: true only when a brief was served whole and
+  the response has no `degraded`. A brief its build would not store is not whole, whichever
+  of its sections this read serves: a read that failed (some, such as `code.impact`'s
+  `new_side_failed`, are listed only in a section's `failed`) or fell back, or an open PR's
+  overlay a later read may complete. A cap or token cut leaves it true. A response without
+  `complete`, from an older server, is not complete.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.
@@ -396,9 +402,9 @@ error's kind only; the full text is in the server log.
   - `LOOM_CODE_PR_OVERLAY_FILE_TTL_S`: the PR overlay's per-file parse and edge results,
     including a parse or call extraction that failed, which each overlay built from them
     names;
-  - 5 seconds: `ops.incidents`' worker streaks and the org's request counts; 60
-    seconds: its failing sources per collection reach. A read that failed is cached as
-    long.
+  - 5 seconds: `ops.incidents`' ClickHouse ping, worker streaks and the org's request
+    counts; 60 seconds: its failing sources per collection reach. A read that failed is
+    cached as long.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.

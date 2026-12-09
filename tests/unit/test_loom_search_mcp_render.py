@@ -586,7 +586,7 @@ def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
     listed = next(t for t in listing if t["name"] == "loom_memory_get")["inputSchema"]
     read: list[Any] = []
 
-    async def point_lookup(identity: Any, _input: Any) -> None:
+    async def point_lookup(identity: Any, _input: Any, **_: Any) -> None:
         read.append((identity.namespace, identity.agent, identity.session_id))
 
     monkeypatch.setattr(handlers, "_point_lookup", point_lookup)

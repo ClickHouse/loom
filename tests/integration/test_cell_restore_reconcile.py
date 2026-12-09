@@ -41,11 +41,13 @@ class ScratchClickHouse:
             value = value.replace(source, target)
         return value
 
-    async def query_one(self, sql, params=None):
-        return await self.real.query_one(self.sql(sql), params)
+    # Each call passes on what the real client takes beside the statement: a read the
+    # erasure saga sends carries its settings.
+    async def query_one(self, sql, params=None, **kwargs):
+        return await self.real.query_one(self.sql(sql), params, **kwargs)
 
-    async def query_all(self, sql, params=None):
-        return await self.real.query_all(self.sql(sql), params)
+    async def query_all(self, sql, params=None, **kwargs):
+        return await self.real.query_all(self.sql(sql), params, **kwargs)
 
     async def execute(self, sql, params=None, **kwargs):
         return await self.real.execute(self.sql(sql), params, **kwargs)

@@ -181,6 +181,7 @@ _DATA_TABLES = frozenset(
         "loom.session_outcomes_by_user",
         "loom.session_summaries",
         "loom.shared",
+        "loom.shared_versions",
         "loom.skills",
         "loom.sql_access",
         "loom.sso_links",

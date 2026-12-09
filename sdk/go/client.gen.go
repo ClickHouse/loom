@@ -1106,6 +1106,12 @@ type DocumentDecisions = wire.DocumentDecisions
 // DocumentFinding is a model used by Loom operations.
 type DocumentFinding = wire.DocumentFinding
 
+// DocumentPassage is a model used by Loom operations.
+type DocumentPassage = wire.DocumentPassage
+
+// DocumentRevision is a model used by Loom operations.
+type DocumentRevision = wire.DocumentRevision
+
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
 
@@ -3605,6 +3611,9 @@ type SkillDeleteInput = wire.SkillDeleteInput
 // SkillDeleteOutput is the response from skill.delete.
 type SkillDeleteOutput = wire.SkillDeleteOutput
 
+// SkillEvidence is a model used by Loom operations.
+type SkillEvidence = wire.SkillEvidence
+
 // SkillFetchSubject is a model used by Loom operations.
 type SkillFetchSubject = wire.SkillFetchSubject
 
@@ -3691,6 +3700,9 @@ type SourceJobs = wire.SourceJobs
 
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
+
+// SourceWithoutReader is a model used by Loom operations.
+type SourceWithoutReader = wire.SourceWithoutReader
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
@@ -11253,6 +11265,8 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
+	"knowledge.get":              {fields: []string{"known_as_of", "revision"}, block: "history_coverage"},
+	"knowledge.search":           {fields: []string{"known_as_of"}, block: "coverage"},
 	"memory.ask":                 {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},

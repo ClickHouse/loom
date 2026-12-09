@@ -1,4 +1,6 @@
 {{- if .Values.workers.enabled }}
+{{- $pgFigures := include "loom.pgFigures" . | fromYaml }}
+{{- $pgHost := (include "loom.postgres" . | fromYaml).host }}
 {{- /* Background workers apart from the web pods: no application traffic routes here, the
 pods elect one leader among themselves and run its passes inline. */}}
 apiVersion: apps/v1
@@ -8,6 +10,10 @@ metadata:
   labels:
     {{- include "loom.labels" . | nindent 4 }}
     app.kubernetes.io/component: workers
+  {{- if $pgHost }}
+  annotations:
+    loom.clickhouse.com/pg-connections: {{ $pgFigures.workers | int | quote }}
+  {{- end }}
 spec:
   replicas: {{ .Values.workers.replicaCount }}
   revisionHistoryLimit: 5
@@ -34,6 +40,9 @@ spec:
         {{- end }}
       annotations:
         kubectl.kubernetes.io/default-container: loom
+        {{- if $pgHost }}
+        loom.clickhouse.com/pg-connections: {{ $pgFigures.workersPod | int | quote }}
+        {{- end }}
         {{- with include "loom.publishedToken" . }}
         loom.clickhouse.com/published: {{ . | quote }}
         {{- end }}

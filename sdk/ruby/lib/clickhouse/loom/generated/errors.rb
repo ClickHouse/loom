@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, model price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the inference gateway is required.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end
@@ -660,6 +660,11 @@ module ClickHouse
       CODE = "NOT_FOUND"
     end
 
+    # `NOT_IN_LEDGER`: Server code
+    class NotInLedger < Error
+      CODE = "NOT_IN_LEDGER"
+    end
+
     # `NO_CELL`: Server code
     class NoCell < Error
       CODE = "NO_CELL"
@@ -715,12 +720,22 @@ module ClickHouse
       CODE = "ORG_MISMATCH"
     end
 
+    # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
+    class OrgNotFound < Error
+      CODE = "ORG_NOT_FOUND"
+    end
+
+    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
+    class OrgSuspended < Error
+      CODE = "ORG_SUSPENDED"
+    end
+
     # `ORG_TOO_LONG`: Server code
     class OrgTooLong < Error
       CODE = "ORG_TOO_LONG"
     end
 
-    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's…
+    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres…
     class Overloaded < Error
       CODE = "OVERLOADED"
     end
@@ -1115,7 +1130,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (222 codes); a code not
+    # The Error subclass for each server code (225 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1249,6 +1264,7 @@ module ClickHouse
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_FOUND" => NotFound,
+      "NOT_IN_LEDGER" => NotInLedger,
       "NO_CELL" => NoCell,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,
@@ -1260,6 +1276,8 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_NOT_FOUND" => OrgNotFound,
+      "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,

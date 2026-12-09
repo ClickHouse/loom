@@ -168,18 +168,26 @@ class KnowledgeSourceAccessRule(BaseModel):
     # whatever the provider permits; `source_permission_checked`: at most a reader of
     # the place whom the provider's permissions, as the last complete listing read them,
     # admit, while that listing is current; `owner_only`: at most the source's owner;
-    # `unavailable`: nobody, for `reason`; `not_stated`: this answer does not say, which
-    # never means nobody. A client reads a code it does not know as `not_stated`.
+    # `current_team_access`: a source worker's live source, read by its owner and by each
+    # member who links their own account, through that account; `unavailable`: nobody,
+    # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
+    # client reads a code it does not know as `not_stated`.
     reader_policy: str
-    # Why nobody reads an `unavailable` source's copies: `auth_off` (the deployment
-    # requires no sign-in, so no reader can be checked) or `mirrored_sources_off`
-    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off); '' for another policy.
+    # Why nobody reads an `unavailable` source: `auth_off` (the deployment requires no
+    # sign-in, so no reader can be checked), `mirrored_sources_off`
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
+    # registration, `worker_copies_off` (it keeps a copy and
+    # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
+    # paused); '' for another policy.
     reason: str = ""
-    # Whether the source stores copies of what it reads; None when `not_stated`.
+    # Whether the source stores copies of what it reads: false for a source worker's
+    # `live` registration; None when `not_stated`, and for a source worker's registration
+    # with sign-in off, paused in a copied mode, or with its copies turned off.
     stores_copy: bool | None = None
     # Whether a later pass may bring in documents the items do not name now: false when
     # every item of a gdrive source is one file, true for any other items; None when the
-    # caller is not shown the items, or when `not_stated`.
+    # caller is not shown the items, or when `not_stated`. Always false for a source
+    # worker's registration with a stated policy: it reads the resources it selected.
     later_matches: bool | None = None
     # The provider's shares the permission check does not follow: `groups_not_expanded`
     # (a share to a group admits nobody), `selected_groups_only` (a share to a group
@@ -236,7 +244,9 @@ class KnowledgeSourceEntry(BaseModel):
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Canonical connected owner, only in the owner's permitted detail projection.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
     # databases, projects); [] for a recording source.
@@ -641,7 +651,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Canonical connected owner, only in the owner's permitted detail projection.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads; [] for a recording source.
     items: list[dict[str, Any]] = Field(default_factory=list)
@@ -660,11 +672,14 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
-    # To a connected source's owner whose standing holds, whether the read check holds a
-    # current listing of the provider's permissions: `fresh`, `stale` (none, so nobody
-    # reads the copies) or `unknown` (it could not be read); '' to anyone else. `stale` is
-    # one code for any cause. '' is also what a source with no such state answers (a
-    # shared or crawl source), so it confirms nothing.
+    # Whether the read check holds a current listing of the provider's permissions
+    # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
+    # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds
+    # none, so nobody reads the copies, one code for any cause; `unknown`: the state
+    # could not be read. The owner is answered while their standing holds; an
+    # administrator, for a shared or crawl source whose copies those permissions decide.
+    # '' is also what sign-in off and a source with no such state answer, so it confirms
+    # nothing.
     permission_evidence: str = ""
     # The subject whose token syncs a source assigned to a worker subject; '' for every
     # other source.

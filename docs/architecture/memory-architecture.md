@@ -1325,7 +1325,15 @@ profiles](../features/memory/working-memory-and-profiles.md#structured-profiles)
 
 `memory.consolidate` is an op, not a worker. It clusters similar active memories by
 cosine and entity overlap (never a redacted one) and asks the LLM to merge each cluster
-into one summary. It writes `memory_belief_sources` lineage
+into one summary. A row joins a cluster when its cosine to the cluster's first row
+reaches `similarity_threshold` and either the two share an entity, read from the rows'
+vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
+summary carries the union of its sources' entities. A mark the entity extractor leaves on
+a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
+so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
+identifier, name or negation one of its sources carried is refused, whichever rule formed
+the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
+`failed` with what was lost, by kind and count, in `failure_reason`. It writes `memory_belief_sources` lineage
 (`support_type='derived_from'`) from the summary to its merged rows, tombstones the
 merged keys and logs to `loom.consolidation_runs`. A suppression memory never merges with
 a positive one. The summary is written in the namespace of its sources, in session `-`,
@@ -1793,8 +1801,13 @@ claim held by another run of the same saga writes nothing and answers `in_progre
 still can, when that run checkpointed an earlier step at the attempts budget before it
 stepped aside. Configured external backends (Langfuse traces and ClickStack rows)
 are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
-promoted rows in `loom.shared` (`shared.tombstone`); a user erasure matches them by
-provenance. A namespace scope that holds a document mirror is erased as a purge, in one
+promoted rows in `loom.shared` (`shared.tombstone`) and deletes their history in
+`loom.shared_versions` (`shared_versions.delete`); a user erasure matches both by
+provenance, and its census counts the history rows of the copies promoted from the
+user's memories, and of those promoted from a summary of them that `loom.memory` still
+names when the census runs. Under a purge it names none, and a summary rebuilt without
+the user, which only the deleted history named, is not counted. A namespace scope that
+holds a document mirror is erased as a purge, in one
 pass over the named namespaces and their mirrors, whatever the request asked. After the
 Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes the mirrors
 `deleted` ([document sources](document-sources.md#the-mirror)).

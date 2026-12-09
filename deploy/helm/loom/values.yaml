@@ -38,8 +38,8 @@ clickhouse:
 postgres:
   # The direct endpoint, never a transaction pooler. "" = the ClickHouse authority.
   # Both Secrets are required with it, and the names it renders (LOOM_STORAGE_AUTHORITY,
-  # LOOM_PG_DSN, LOOM_PG_DURABILITY, LOOM_PG_POOL_MAX_SIZE, PGPASSWORD) are refused in env,
-  # extraEnv, secrets.extra and, as settings, settingsFile.
+  # LOOM_PG_DSN, LOOM_PG_DURABILITY, PGPASSWORD and the connection sizes below) are refused
+  # in env, extraEnv, secrets.extra and, as settings, settingsFile.
   host: ""
   # 1 to 65535.
   port: 5432
@@ -61,9 +61,24 @@ postgres:
   # LOOM_PG_DURABILITY: synchronous refuses to start when the server's
   # synchronous_standby_names is empty; local accepts commits the primary alone holds.
   durability: synchronous
-  # LOOM_PG_POOL_MAX_SIZE: connections per Loom process, at least LOOM_PG_POOL_MIN_SIZE
-  # (2 by default); a smaller pool fails at boot.
-  poolMaxSize: 20
+  # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled
+  # connections per process, at least 2 (boot refuses fewer).
+  poolMaxSize: 4
+  # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
+  # processes: sessions outside the pool for request-bounded work and for work with no
+  # statement timeout, an erasure or the boot migration (each at least 1).
+  dedicatedMax: 2
+  dedicatedLongMax: 1
+  # The connections the cell's Postgres gives this release; "" = none checked. Set, every
+  # render refuses values whose pods, through a rollout, could open more
+  # (docs/operations/postgres.md#connection-budget). It needs webWorkers set.
+  connectionBudget: ""
+  # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
+  operatorReserve: 16
+  # For a render that cannot read the cluster (helm template, Argo CD): the sum of the
+  # running release's loom.clickhouse.com/pg-connections Deployment annotations, which
+  # the upgrade's old pods can still open. "" = the new values' own figure.
+  previousConnections: ""
 
 # Private deployment-identity listener on web and workers Deployment pods.
 # 0 disables it; otherwise a whole number from 1 to 65535, except the HTTP port 7777.
@@ -327,6 +342,11 @@ workers:
   # Merged over `cache` for the workers pods: mirrors plus a checkout (and its
   # build tree) per compiler tier, the Go module cache.
   cache: {}
+  # Postgres sizes of each workers process: a workers pod, or with `enabled` false
+  # the child the leading web pod starts. Its 60-odd loops share the pool.
+  pgPoolMaxSize: 8
+  pgDedicatedMax: 2
+  pgDedicatedLongMax: 2
 
 # A daily CronJob that runs `loom export-analytics`: the previous UTC day's
 # usage and a namespace snapshot as Parquet in an S3 bucket, for a data

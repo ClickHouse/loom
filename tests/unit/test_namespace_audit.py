@@ -1195,14 +1195,14 @@ _THRESHOLDS = {
             200,
             20,
             ("procedural",),
-            r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$",
+            r"^repo:[^/]+/(?:test-cost/pytest|command-(?:flags|cost)/shell)$",
             "('memory.search', 'memory.ask', 'search.query')",
         ),
     ),
     "intentional_exact_key_reads": (
         3,
         (tuple(sorted(na.STRUCTURED_TYPES)), na.HOOK_READ_KEYS),
-        (("procedural",), r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$"),
+        (("procedural",), r"^repo:[^/]+/(?:test-cost/pytest|command-(?:flags|cost)/shell)$"),
     ),
     "hand_rolled_index_rows": (
         1,

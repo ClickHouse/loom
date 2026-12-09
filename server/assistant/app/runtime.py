@@ -290,6 +290,16 @@ def _place(org: str, namespace: str) -> str:
 async def _afford(org: str, namespace: str) -> None:
     """Refuse unconfigured models, a disabled org or an unreadable or spent share."""
     reason = service.configuration_error()
+    if reason in service.TOKEN_STATE_REASONS:
+        # It clears once this process next reads the token state from ClickHouse, so a
+        # client may ask again: not an operator's fix.
+        raise AssistantUnavailableError(
+            "the native assistant cannot answer",
+            reason=reason,
+            category="dependency",
+            retryable=True,
+            retry_after_s=5,
+        )
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
     if await switched_off(org):

@@ -38,13 +38,14 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from server.core import pg, readiness, scim_tokens
+from server.core import org_registry, pg, readiness, scim_tokens
 from server.core.cell_identity import NAME
 from server.core.errors import caller_text
 from server.settings import Settings, settings
@@ -273,6 +274,20 @@ _deployment_id = ""
 # first read lands it is gated. Unset in a process that reads nothing (a CLI, the
 # workers child with LOOM_CELL unset), whose unread view is `open`.
 _awaiting_first_read = False
+# One cell-state read at a time: two in flight would land in either order.
+_reading = asyncio.Lock()
+# How often a call refused for want of a registry row may read the cell state early.
+EARLY_READ_EVERY_S = 1.0  # not a setting: bounds the reads unknown orgs can cause
+_early: asyncio.Task[bool] | None = None
+_early_at = -math.inf
+_now = time.monotonic  # the clock of the view, its stale bound and the early read
+_sleep = asyncio.sleep
+
+
+def _reset_for_tests() -> None:
+    global _reading, _early, _early_at
+    _reading = asyncio.Lock()  # a lock is bound to one event loop
+    _early, _early_at = None, -math.inf
 
 
 def discard_inherited_view() -> None:
@@ -369,7 +384,7 @@ def gate_reason() -> str:
     # Checked on every call, before the verdict kept for this read: time moves on. A
     # failed read trusts the last rows as long as a revocation snapshot is trusted.
     max_age = float(settings.jwt_revocation_max_stale_seconds)
-    if view.read_at is not None and (age := time.monotonic() - view.read_at) > max_age:
+    if view.read_at is not None and (age := _now() - view.read_at) > max_age:
         return (
             f"the cell's rows were last read {age:.0f} s ago, more than "
             "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS" + (f" ({view.error})" if view.error else "")
@@ -547,33 +562,95 @@ async def read_state_if_present(conn: Any) -> tuple[str, str]:
 
 
 async def refresh() -> bool:
-    """Read the state rows and the session's marker in one statement: on a cell after RESET
-    ALL in the same transaction (`pg.fetchrow_reset`), so the marker read is the startup
-    value of the server connection the read ran on; with LOOM_CELL unset a plain read,
-    where no marker is sent and `marked` reads false. A failed read, or rows that do not
-    decode, keeps the last view and is retried on schedule."""
+    """Read the state rows (`_read_state`), one read at a time, and in a process that holds
+    the org registry apply and acknowledge what it found. A failed read or acknowledgement
+    keeps the last view (cells.md, "The org registry"); the loop retries on schedule."""
+    async with _reading:
+        return await _read_and_apply()
+
+
+async def _read_and_apply() -> bool:
+    """`refresh`'s read, for a caller that holds `_reading`."""
     global _view
+    # The view's time is the read's start, so a read stalled before it lands (process
+    # stopped, loop blocked) is aged by the stall.
+    started = _now()
     try:
-        read = pg.fetchrow_reset if settings.cell else pg.fetchrow
-        _view = _decoded(await read(READ))
+        row, found = await _read_state()
+        view = _decoded(row, started)
     except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
         # The reason reaches callers in a 503: only what a caller may see.
         _view = dataclasses.replace(_view, error=caller_text(e))
         log.warning("cell state: read failed, keeping the last rows: %s", e)
         return False
+    if found is not None:
+        org_registry.apply(found)
+        if not await org_registry.acknowledge():
+            _view = dataclasses.replace(_view, error="the org registry read is not acknowledged")
+            return False
+    _view = view
     return True
+
+
+async def _read_state() -> tuple[Any, org_registry.RegistryRead | None]:
+    """`READ`'s row, and what the org registry read found in a process that holds it. On a
+    cell the row is read after RESET ALL, so the marker read is the server connection's
+    startup value; with LOOM_CELL unset no marker is sent and `marked` reads false."""
+    if not settings.cell:
+        return await pg.fetchrow(READ), None
+    if not org_registry.holds():
+        return await pg.fetchrow_reset(READ), None
+    await org_registry.enroll()
+    async with pg.reset_transaction() as conn:
+        return await conn.fetchrow(READ), await org_registry.read(conn)
+
+
+async def read_again() -> bool:
+    """Wait for a cell-state read that starts after this call, shared by every caller
+    waiting for it and at most one per `EARLY_READ_EVERY_S`, and return whether it landed
+    (`refresh`): an org created a moment ago is read before a call naming it is refused.
+    The read waits for connections as background work does, so a caller stops waiting
+    after the window and three connection waits of its own (enrolment, read,
+    acknowledgement) and reads False; the read goes on for the others."""
+    global _early
+    if _early is None:
+        from server.core.background import create_deferred_task
+
+        _early = create_deferred_task(_read_early(), name="cell-early-read")
+        _early.add_done_callback(_early_done)
+    try:
+        async with asyncio.timeout(EARLY_READ_EVERY_S + 3 * pg.acquire_wait_s()):
+            return await asyncio.shield(_early)
+    except TimeoutError:
+        return False
+
+
+async def _read_early() -> bool:
+    global _early, _early_at
+    await _sleep(max(0.0, _early_at + EARLY_READ_EVERY_S - _now()))
+    async with _reading:
+        # The read starts now: every caller until here shares it, a later one waits for
+        # the next.
+        _early, _early_at = None, _now()
+        return await _read_and_apply()
+
+
+def _early_done(task: asyncio.Task[bool]) -> None:
+    global _early
+    if _early is task:  # cancelled before it held the lock
+        _early = None
 
 
 class MalformedRow(ValueError):
     """A cell row whose value is not the shape this build reads."""
 
 
-def _decoded(row: Any) -> _View:
-    """`READ`'s one row (a SELECT with no FROM always returns one)."""
+def _decoded(row: Any, read_at: float) -> _View:
+    """`READ`'s one row (a SELECT with no FROM always returns one), read at `read_at`."""
     first = json_object(row["first"])
     own = json_object(row["own"])
     return _View(
-        read_at=time.monotonic(),
+        read_at=read_at,
         first=(bool(first["is_first"]), str(first["cell"])) if first else None,
         mode=str(row["mode"] or ""),
         current=json_object(own.get("current_fp")) if own else None,

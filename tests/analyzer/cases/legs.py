@@ -400,6 +400,8 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the text of the first ranked shared copies the history serves
+    await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
     # the keys that changed in a window: the key that ends a page's span, the page to
     # the end of the scope and up to a key, its detail rows and the counts; narrowed,
     # with a retention window and without what a user erasure's fence drops, which the

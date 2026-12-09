@@ -18,7 +18,7 @@ import pytest
 
 import server.code.app.review_brief as h
 from server.code.api.models_history import CodeSymbolHistoryInput
-from server.code.api.models_review import CodeReviewBriefInput
+from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, review_brief_sources
 from server.core.errors import caller_text
@@ -807,10 +807,29 @@ async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> N
         now=_fixed_now,
     )
     secs = payload["sections"]
-    assert rb.failed_reads(secs) == ["symbols:code.impact:placement_pending"]
+    assert rb.failed_reads(secs) == [
+        "symbols:code.impact:placement_pending",
+        "history:code.impact:placement_pending",
+    ]
     assert "placement_pending" not in secs["symbols"]["causes"]
     verdict, why = rb.brief_verdict({n: secs[n] for n in ("paths", "symbols")})
     assert verdict == "unsettled" and "symbols:unmapped_changes" in why
+
+
+@pytest.mark.asyncio
+async def test_a_held_placement_that_touched_nothing_has_a_failed_history() -> None:
+    """A held placement places no line, so impact returns no touched function: the touched
+    definitions are unknown, and the history is failed, not `no_symbols`."""
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_ImpactCalls(causes=["placement_pending"], touched_symbols=[]),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    hist = payload["sections"]["history"]
+    assert (hist["status"], hist["verdict"]) == (rb.FAILED, "unknown")
+    assert hist["failed"] == ["code.impact:placement_pending"]
 
 
 @pytest.mark.parametrize(
@@ -818,7 +837,10 @@ async def test_a_placement_held_back_for_a_re_extraction_is_a_failed_read() -> N
     [
         # left out as every build leaves it (past the size cap, absent at the commit)
         (["new_side_unread"], []),
-        (["new_side_unread", "new_side_failed"], ["symbols:code.impact:new_side_failed"]),
+        (
+            ["new_side_unread", "new_side_failed"],
+            ["symbols:code.impact:new_side_failed", "history:code.impact:new_side_failed"],
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -837,6 +859,8 @@ async def test_a_new_side_impact_failed_to_read_is_a_failed_read(
     )
     secs = payload["sections"]
     assert rb.failed_reads(secs) == failed
+    # the records of the functions impact returned are served beside the failed read
+    assert secs["history"]["status"] == rb.SERVED and secs["history"]["rows"]
     # the brief's gaps aside, which settle it first
     verdict, why = rb.brief_verdict({n: secs[n] for n in ("paths", "symbols")})
     assert verdict == "unsettled" and "symbols:new_side_unread" in why
@@ -1253,7 +1277,9 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
         "src",
         "test",
     }
-    assert secs["history"]["verdict"] == "no_symbols"
+    # the touched definitions are unknown, not absent: the history names the impact read
+    assert (secs["history"]["status"], secs["history"]["verdict"]) == (rb.FAILED, "unknown")
+    assert secs["history"]["failed"] == ["code.impact:RuntimeError"]
     assert secs["settings"]["verdict"] == "randomized"  # settings come off the diff, not off impact
     # every claim, record and setting read raised (an exception class of any spelling,
     # `zlib.error`): no subject was checked, so the brief is open on each, never
@@ -2637,16 +2663,23 @@ class _DownRepo(_ShiftRepo):
             raise TimeoutError("edges down")
         return await super().caller_counts(*a, **kw)
 
+    async def symbol_stats(self, *a: Any, **kw: Any) -> dict[str, dict[str, Any]]:
+        if self.down == "symbol_stats":
+            raise TimeoutError("stats down")
+        return await super().symbol_stats(*a, **kw)
 
-@pytest.mark.parametrize("down", ["file_rows_for_paths", "functions_for_paths", "caller_counts"])
+
+@pytest.mark.parametrize(
+    "down", ["file_rows_for_paths", "functions_for_paths", "caller_counts", "symbol_stats"]
+)
 @pytest.mark.asyncio
 async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_open(
     down: str,
 ) -> None:
-    """The file rows, the function rows and the caller counts decide what the section
-    lists and folds: a read of them that raised is a cause and a failed read, so the brief
-    is `unsettled` and not stored, and the next read builds it again. (The callers of a
-    factory or constructor: in the wiring test.)"""
+    """The file rows, the function rows, the caller counts and the fan-in stats decide
+    what the section lists, folds and ranks: a read of them that raised is a cause and a
+    failed read, so the brief is `unsettled` and not stored, and the next read builds it
+    again. (The callers of a factory or constructor: in the wiring test.)"""
     diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -2,0 +3 @@\n+\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT, _CONF])
 
@@ -2669,15 +2702,23 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
             "file_rows_for_paths": "file_rows_unread",
             "functions_for_paths": "function_rows_unread",
             "caller_counts": "caller_counts_unread",
+            "symbol_stats": "fan_in_unread",
         }[down]
-        why = {"file_rows_for_paths": "files", "functions_for_paths": "symbols"}.get(down, "edges")
+        why = {
+            "file_rows_for_paths": "files",
+            "functions_for_paths": "symbols",
+            "symbol_stats": "stats",
+        }.get(down, "edges")
         assert degradations.current() == [
             f"code_index: {effect} ({caller_text(TimeoutError(f'{why} down'))})"
         ]
-    assert secs["symbols"]["failed"] == [f"{down}:TimeoutError"]
-    assert rb.failed_reads(secs) == [f"symbols:{down}:TimeoutError"]
+    cause = f"{'fan_in' if down == 'symbol_stats' else down}:TimeoutError"
+    assert secs["symbols"]["failed"] == [cause]
+    # the function rows, caller counts and fan-in rank the functions the history reads
+    ranked = [] if down == "file_rows_for_paths" else [f"history:{cause}"]
+    assert rb.failed_reads(secs) == [f"symbols:{cause}", *ranked]
     verdict, causes = rb.brief_verdict(secs)
-    assert verdict == "unsettled" and f"symbols:{down}:TimeoutError" in causes
+    assert verdict == "unsettled" and f"symbols:{cause}" in causes
 
 
 _TS_CHANGE = _file_diff(_TS, "@@ -6 +6 @@\n-  return 1;\n+  return 2;\n")
@@ -3349,6 +3390,38 @@ async def test_a_history_or_setting_row_that_did_not_decide_is_named() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_history_read_at_merge_names_its_bound_and_its_unread_issue_times() -> None:
+    """Read with `before`, a record whose traced issues' opening times were not read is a
+    failed read of the section, and the brief's section names the bound even with no
+    function."""
+    bodies: list[dict[str, Any]] = []
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        bodies.append(body)
+        unread = body["name"] == "a"
+        return {
+            "verdict": "clean",
+            "causes": ["issue_times_unread"] if unread else [],
+            "summary": {},
+        }
+
+    inp = dataclasses.replace(_inputs(), history_before="2026-09-01T12:00:00Z")
+    hist = await review_brief_build._history_section(call, inp, [("a", ""), ("b", "")])
+    assert [b["before"] for b in bodies] == ["2026-09-01T12:00:00Z"] * 2
+    assert hist["causes"] == ["issue_times_unread:1"] and hist["failed"] == hist["causes"]
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_ImpactCalls(touched_symbols=[]),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    empty = payload["sections"]["history"]
+    assert (empty["status"], empty["verdict"]) == ("empty", "no_symbols")
+    assert empty["before"] == "2026-09-01T12:00:00Z"
+
+
 _GONE = "src/Functions/gone.cpp"
 
 
@@ -3845,28 +3918,32 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def _build_for_merge(repo: Any, org: str, ns: str, **kw: Any) -> dict[str, Any]:
         state["built"].append(kw)
-        payload = await review_brief_build.build_brief(
-            rb.BriefInputs(
-                org=org,
-                ns=ns,
-                pr_number=kw["pr_number"],
-                merge_sha=kw["merge_sha"],
-                title=kw["title"],
-                changed_paths=kw["changed_paths"],
-                diff=DIFF,
-                diff_unread=False,
-                parent_sha=PARENT,
-                indexed_commit=SHA,
-                path_prefixes=kw["path_prefixes"],
-            ),
-            call=_Calls(),
-            repo=_Repo(),
-            tracker_rows=_tracker_not_bound,
-            now=_fixed_now,
-        )
-        await repo.insert_rows(
-            "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
-        )
+        with degradations.unit():
+            payload = await review_brief_build.build_brief(
+                rb.BriefInputs(
+                    org=org,
+                    ns=ns,
+                    pr_number=kw["pr_number"],
+                    merge_sha=kw["merge_sha"],
+                    title=kw["title"],
+                    changed_paths=kw["changed_paths"],
+                    diff=DIFF,
+                    diff_unread=False,
+                    parent_sha=PARENT,
+                    indexed_commit=SHA,
+                    path_prefixes=kw["path_prefixes"],
+                ),
+                call=state.get("call") or _Calls(),
+                repo=_Repo(),
+                tracker_rows=state.get("tracker_rows") or _tracker_not_bound,
+                now=_fixed_now,
+            )
+            # the real build's store rule, without its mirror reads
+            why = review_brief_build.mark_held_back(payload)
+        if not why:
+            await repo.insert_rows(
+                "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
+            )
         return payload
 
     monkeypatch.setattr(review_brief_build, "build_for_merge", _build_for_merge)
@@ -4217,6 +4294,160 @@ async def test_unknown_pr_is_missing_not_an_error(wired: dict[str, Any]) -> None
     assert wired["traces"][-1]["abstain"] is True and wired["traces"][-1]["verdict"] == "no_brief"
 
 
+class _LedgerUnreadCalls(_Calls):
+    """A sub-op that answers but notes the merge ledger it could not read."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "code.symbol_history":
+            degradations.partial("code_index", "merge_ledger_unread", RuntimeError("down"))
+        return await super().__call__(op, body)
+
+
+class _NewSideUnreadCalls(_Calls):
+    """An impact whose read of the new side failed, which it reports as a cause only."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.impact":
+            out = {**out, "causes": [*(out.get("causes") or []), "new_side_failed"]}
+        return out
+
+
+async def _tracker_unavailable(
+    org: str, ns: str, pr: int, syms: list[dict[str, Any]]
+) -> tuple[str, list[dict[str, Any]]]:
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    raise TrackerUnavailable("tracker down")
+
+
+def _fail_blame(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _Calls(fail={"code.blame_range"})
+
+
+def _note_ledger_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _LedgerUnreadCalls()
+
+
+def _new_side_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _NewSideUnreadCalls()
+
+
+def _tracker_down(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["tracker_rows"] = _tracker_unavailable
+
+
+def _trunk_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import memory_links
+
+    def _raise(org: str, ns: str) -> str:
+        raise RuntimeError("trunk unread")
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", _raise)
+
+
+def _rationale_without_mirror(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision names a setting to check, and this host has no mirror to read the diff
+    from."""
+    from server.code.app import memory_links
+    from server.code.app.index import mirrors
+    from server.memory.app import code_plane_reads
+
+    async def _decisions(org: str, trunk: str, paths: Any, **kw: Any) -> Any:
+        row = {
+            "memory_key": "design/new-flag",
+            "tags": ["decision", "constraint"],
+            "pinned": False,
+            "code_state": "fresh",
+            "line": "- design/new-flag [constraint, decision]: Keep `new_flag` off …",
+            "text": "Keep `new_flag` off in the history file: CI randomizes it.",
+        }
+        return code_plane_reads.DecisionRows([row], [])
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _decisions)
+
+    async def _history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        assert kw == {"clone": False}  # a brief read never starts a clone
+        return "", "no_git_mirror: not cloned on this host"
+
+    monkeypatch.setattr(mirrors, "_present", lambda cfg: False)
+    monkeypatch.setattr(h, "history_dir", _history_dir)
+
+
+def _diff_unread(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return out.sections["rationale"]["verdict"] == "unknown" and any(
+        d.startswith("git_mirror: diff_unread") for d in body["degraded"]
+    )
+
+
+def _cap_coverage(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
+
+
+def _capped(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return "not_claimed:1" in out.sections["tests"]["causes"]
+
+
+def _new_side_failed(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    # listed nowhere else, so this case reaches `complete` through the held-back brief alone
+    return out.sections["symbols"]["failed"] == ["code.impact:new_side_failed"] and (
+        "degraded" not in body
+    )
+
+
+def _truncated(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return any(section["truncated"] for section in out.sections.values())
+
+
+_PR = {"pr_number": 117354}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setup", "inp", "complete", "shows"),
+    [
+        pytest.param(None, _PR, True, None, id="clean"),
+        pytest.param(_fail_blame, _PR, False, None, id="section_raised"),
+        pytest.param(_note_ledger_unread, _PR, False, None, id="sub_op_note"),
+        pytest.param(_tracker_down, _PR, False, None, id="tracker_unavailable"),
+        pytest.param(_new_side_unread, _PR, False, _new_side_failed, id="failed_without_note"),
+        pytest.param(
+            _new_side_unread, {**_PR, "sections": ["paths"]}, False, None, id="failed_unserved"
+        ),
+        pytest.param(_trunk_unread, _PR, False, None, id="rationale_unread"),
+        pytest.param(_rationale_without_mirror, _PR, False, _diff_unread, id="diff_no_mirror"),
+        pytest.param(_cap_coverage, _PR, True, _capped, id="caps_only"),
+        pytest.param(None, {**_PR, "token_budget": 50}, True, _truncated, id="token_cut"),
+        pytest.param(None, {"pr_number": 1}, False, None, id="missing"),
+    ],
+)
+async def test_complete_is_true_only_when_a_brief_is_served_with_nothing_degraded(
+    wired: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    setup: Any,
+    inp: dict[str, Any],
+    complete: bool,
+    shows: Any,
+) -> None:
+    """A cap or a token cut is a limit, not a fallback; any degraded note, and no brief,
+    is not complete."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    wired["repo"] = _HandlerRepo(stored=None)
+    if setup is not None:
+        setup(wired, monkeypatch)
+    degradations.begin()
+    out = await h.handle_code_review_brief(CodeReviewBriefInput(**inp))
+    body = response_body(OPERATIONS_BY_NAME["code.review_brief"], {}, out)
+    assert out.complete is complete and body["complete"] is complete
+    if complete:
+        assert "degraded" not in body and not rb.failed_reads(out.sections)
+    if shows is not None:
+        assert shows(out, body)
+
+
 def test_input_validates_names_and_the_key_rule_is_the_handlers() -> None:
     from pydantic import ValidationError
 
@@ -4421,6 +4652,93 @@ def _merge_reads(monkeypatch: pytest.MonkeyPatch, tracker: Any) -> None:
     monkeypatch.setattr(gitrepo, "run", run)
     monkeypatch.setattr(packs, "tracker_section_rows", tracker)
     monkeypatch.setattr(review_brief_build, "brief_row", lambda org, ns, payload: payload)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_whose_impact_read_failed_has_a_failed_history_not_no_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no impact read the touched definitions are unknown: the history section is
+    failed and names the read, where a PR that touches no function is `no_symbols`."""
+    from server.observability import degradations
+
+    _merge_reads(monkeypatch, _tracker_not_bound)
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            _FailingRepo("code.impact"),
+            ORG,
+            NS,
+            git_dir="/x",
+            pr_number=117354,
+            title="t",
+            merge_sha=SHA,
+            changed_paths=PATHS,
+            call=_Calls(fail={"code.impact"}),
+            history_before="2026-09-01T12:00:00Z",
+        )
+    hist = payload["sections"]["history"]
+    assert (hist["status"], hist["verdict"]) == ("failed", "unknown")
+    assert hist["failed"] == ["code.impact:RuntimeError"]
+    assert hist["before"] == "2026-09-01T12:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("failing", "cause", "status"),
+    [
+        # the PR's diff: impact places no line, so no function is touched
+        ("diff", "git_diff:OSError", "failed"),
+        # the merge's first parent the diff is taken from
+        ("rev-parse", "git_rev_parse:OSError", "failed"),
+        # the drift read: a line may have been placed on another definition
+        ("--literal-pathspecs", "git_diff:OSError", "served"),
+        # the caller counts and fan-in the touched functions are ranked by: the history
+        # may read another six of them
+        ("caller_counts", "caller_counts:TimeoutError", "served"),
+        ("symbol_stats", "fan_in:TimeoutError", "served"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_brief_whose_diff_or_drift_read_failed_has_a_failed_history(
+    monkeypatch: pytest.MonkeyPatch, failing: str, cause: str, status: str
+) -> None:
+    """The touched definitions rest on the PR's diff, the drift read and the reads they
+    are ranked by as on the impact read: when one failed the history names it in
+    `failed`, so a grade leaves the PR out rather than scoring a short record."""
+    from server.code.app.index import gitrepo
+    from server.observability import degradations
+
+    _merge_reads(monkeypatch, _tracker_not_bound)
+
+    async def run(git_dir: str, *args: str) -> str:
+        if args[0] == failing:
+            raise OSError("git down")
+        return PARENT if args[0] == "rev-parse" else DIFF
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    calls = _Calls()
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await calls(op, body)
+        return {**out, "touched_symbols": []} if op == "code.impact" and not body["diff"] else out
+
+    with degradations.unit():
+        payload = await review_brief_build.build_for_merge(
+            _FailingRepo(failing),
+            ORG,
+            NS,
+            git_dir="/x",
+            pr_number=117354,
+            title="t",
+            merge_sha=SHA,
+            changed_paths=PATHS,
+            call=call,
+            rows_at=PARENT,
+            history_before="2026-09-01T12:00:00Z",
+        )
+    hist = payload["sections"]["history"]
+    assert hist["status"] == status and cause in hist["failed"]
+    assert hist["before"] == "2026-09-01T12:00:00Z"
+    assert payload["stored"] is False
 
 
 @pytest.mark.parametrize(

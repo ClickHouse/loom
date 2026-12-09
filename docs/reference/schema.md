@@ -178,7 +178,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_backport_gaps` | `ReplacingMergeTree(version)` | `(org, code_namespace, branch_namespace, pr_number)` |  |  |  |
 | `code_call_sites_unresolved` | `ReplacingMergeTree(version)` | `(org, namespace, callee_name, path, line, from_symbol_id)` |  |  | 1 skip index (bloom_filter); 1 projection |
 | `code_caller_guards` | `ReplacingMergeTree(version)` | `(org, namespace, from_symbol_id, path)` |  |  | 1 skip index (bloom_filter) |
-| `code_chunks` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` | `(org, namespace)` |  | 4 skip index (bloom_filter, text) |
+| `code_chunks` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` |  |  | 4 skip index (bloom_filter, text) |
 | `code_chunks_prefix` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` |  |  |  |
 | `code_context_packs` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number)` |  |  |  |
 | `code_coverage_files` | `ReplacingMergeTree(version)` | `(org, namespace, path)` |  |  |  |
@@ -347,6 +347,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `session_outcomes_by_user` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id)` |  |  |  |
 | `session_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, embedding_model)` | `toYYYYMM(created_at)` |  |  |
 | `shared` | `ReplacingMergeTree(version)` | `(org, namespace, memory_key)` | `(org, namespace)` |  |  |
+| `shared_versions` | `ReplacingMergeTree` | `(org, namespace, memory_key, version)` | `toYYYYMM(promoted_at)` |  |  |
 | `signing_keys` | `ReplacingMergeTree(version)` | `kid` |  |  |  |
 | `skills` | `MergeTree` | `(org, namespace, name, seq)` |  |  |  |
 | `sql_access` | `ReplacingMergeTree(updated_at)` | `(user_name, org, namespace)` |  |  |  |
@@ -399,6 +400,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_usage_totals_mv` | `memory_usage_totals` | `memory_usage_events` | on insert |
 | `memory_versions_mv` | `memory_versions` | `memory` | on insert |
 | `session_brief_revisions_mv` | `session_brief_revisions` | `session_briefs` | on insert |
+| `shared_versions_mv` | `shared_versions` | `shared` | on insert |
 | `subject_last_seen_refresh` | `subject_last_seen` | `agent_events`, `agent_events_private` | refreshable, every 1 minute |
 | `loom_telemetry.sli_minute_refresh` | `loom_telemetry.sli_minute` | `agent_events` | refreshable, every 1 minute |
 

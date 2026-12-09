@@ -261,6 +261,10 @@ class SearchRequest:
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    if input.known_as_of is not None:
+        from server.knowledge.app import past_time
+
+        return await past_time.search_past(input)
     if input.live_sources:
         return await _search_with_live_sources(input)
     checked = await checked_knowledge_search(input)

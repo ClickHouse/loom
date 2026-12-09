@@ -77,6 +77,8 @@ _UNPUBLISHED = {
     "namespace committed; the report reads what it holds",
     pg.PostgresUnavailableError.code: "the Postgres authority did not answer; the report "
     "reads what ClickHouse holds, which may miss committed writes",
+    pg.PgPoolBusyError.code: "every Postgres connection of this process stayed in use; the "
+    "report reads what ClickHouse holds, which may miss committed writes",
 }
 
 
@@ -90,11 +92,12 @@ async def published_reads(
 ) -> AsyncIterator[None]:
     """A report's reads of ClickHouse under Postgres: they start once ClickHouse holds
     every revision committed in `namespaces` so far (`admit`; a parked delivery is not
-    waited for) and read sequentially when anything was behind. Past the wait, or with
-    Postgres down, the call fails with that 503, or, given `skip`, reads what ClickHouse
-    holds and reports why through `skip`. A report run inside another's reads (tune's
-    audit) waits no second time, and neither does one whose caller already found
-    Postgres down (`down`, said by that caller). On ClickHouse, the reads as they are."""
+    waited for) and read sequentially when anything was behind. Past the wait, with
+    Postgres down or with this process's pool full, the call fails with that 503, or,
+    given `skip`, reads what ClickHouse holds and reports why through `skip`. A report
+    run inside another's reads (tune's audit) waits no second time, and neither does one
+    whose caller already found Postgres down (`down`, said by that caller). On
+    ClickHouse, the reads as they are."""
     if _published.get():
         yield
         return
@@ -102,7 +105,7 @@ async def published_reads(
     if not down:
         try:
             behind = await admit(org, namespaces)
-        except (ProjectionBehindError, pg.PostgresUnavailableError) as e:
+        except (ProjectionBehindError, pg.PostgresUnavailableError, pg.PgPoolBusyError) as e:
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")

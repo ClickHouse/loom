@@ -150,7 +150,7 @@ boot calibration, the embedding caches and every telemetry write. See
 
 | Down                  | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ClickHouse            | `/v1/health` and `/v1/health/ready` answer 503; `/v1/health/live` stays 200. Requests fail with `OVERLOADED`, `BACKEND_TIMEOUT` or a 500 carrying the request id. Tokens verify on the last revocation snapshot. Workers fail their passes and back off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ClickHouse            | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds`, with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Tokens verify on the last revocation snapshot. Workers fail their passes and back off.                                                                                                                                                 |
 | Embedding provider    | `memory.set` and `memory.bulk_set` fail: no fact is stored without its vector. Paths that can wait store a stub for `embedding_worker` in the same call: `memory.promote`, chunk embeds, and the writes that store a memory without its vector (`memory.copy_to`, `memory.cross_promote`, a copy rule's run, `namespace.restore`). A conversation turn is stored with its embed error recorded and stays unembedded (nothing retries it); `conversation.compact` writes no summary and tombstones no turn (`embed-failed`). `memory.search` fails with 503 `EMBED_TIMEOUT` unless the query's vector is in the embedding cache. A hung provider sets no health flag (the log shows `query embed exceeded`); one that answers errors shows `provider_failing:<name>` on `/v1/health`. |
 | Embedding key missing | The process serves the fake embedder, with an error log and a `problems` entry; searches match only rows written under the fake model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | LLM provider          | Each call retries (four attempts). Fail-open stages (HyDE, rerank, the extraction verifier, titles) are skipped; extraction and `memory.ask` synthesis have no substitute. `LOOM_LLM_FALLBACK_MODEL` hands an outage to a second model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -252,9 +252,10 @@ supervisor runs them. Procedures are in [deployment](../operations/deployment.md
 | `LOOM_REPLICA_COUNT`             | Floor of the replica count that divides each rate-limit bucket (the live serving `loom.instances` rows, below).                                                                                                                              |
 | `LOOM_LATENCY_BUDGET_MULTIPLIER` | Scales every op's `budget_p99_ms` before a budget violation fires (default 1.0).                                                                                                                                                             |
 
-A new replica serves once `/v1/health/ready` answers 200: ClickHouse answers, no
-migration is pending, the revocation snapshot and signing keyring are loaded and fresh,
-the tracker registry and runtime overrides have loaded once (boot waits up to
+A new replica serves once `/v1/health/ready` answers 200: ClickHouse has answered and a
+successful ledger read found no migration pending (both checked until they first pass,
+and not again in that process), the revocation snapshot and signing keyring are loaded
+and fresh, the tracker registry and runtime overrides have loaded once (boot waits up to
 `LOOM_BOOT_WARMUP_TIMEOUT_S` for both), the similarity calibration is adopted, its
 configuration matches the deployment's, and the sandbox runs where it is required. On
 SIGTERM it answers 503 there and keeps serving for `LOOM_SHUTDOWN_READY_DELAY_S` before
@@ -558,11 +559,20 @@ it (409). One that commits and cannot publish is undone and answers 503. A purge
 also takes back the restored head and its delivery, and waits out that delivery's lease
 before it deletes the ClickHouse row.
 
+Restore writes its own audit row, and waits for it, before its first write. The delete's
+retirement rows are the only other record of when the document was deleted, and the
+restore removes them, so the row holds that time and the version the restore writes: a
+read at a record time between the two answers the document as deleted ([reading a
+document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
+A restore whose row cannot be written answers 503 and writes nothing. A process that
+stops after the row and before the write leaves a row naming a version no document
+carries: the document is still deleted and reads so at every time since its delete. A
+restore that is taken back leaves its row too, and the interval it names is the one the
+document was deleted for before the chunks came back.
+
 A restore whose caller goes away (the client disconnects, the request is cancelled)
-before it answers still runs to its end under the claim and takes itself back, since no
-audit row would record it; its undo finishes before the claim is given up. A caller that
-goes away after the restore answered, while the transport writes its audit row, can leave
-the restore standing with no audit row, as any audited write can.
+before it answers still runs to its end under the claim and takes itself back; its undo
+finishes before the claim is given up.
 
 What it cannot take back:
 

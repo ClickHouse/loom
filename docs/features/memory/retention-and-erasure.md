@@ -115,12 +115,15 @@ the filter leaves pinned and verified rows out of the change:
 
 ```bash
 loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
-  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+  --action expire --expire-ttl-seconds 86400 --reason "old notes" --out plan.jsonl
+loom memory apply --namespace team --from plan.jsonl --apply
 ```
 
-The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
-without the two flags), then a line a row, and writes nothing until it is given `--apply`.
-It sends this `memory.apply` body with the session's org:
+The first command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file
+rules` without the two flags), then a line a row, and writes no memory. `--out` saves the
+rows that would expire as a plan file, one line a row with its key and its version
+([the plan file](../../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)). It sends this
+`memory.apply` body with the session's org:
 
 ```json
 {
@@ -137,8 +140,9 @@ It sends this `memory.apply` body with the session's org:
 }
 ```
 
-Under `--apply` the command sends the same dry run and then one write that names the
-rows the dry run answered as `would_apply`, each with its `version_text`:
+The second command sends one write that names the rows of the plan file, each with the
+version the file holds, which is the row's `version_text` from the dry run. A line
+deleted from the file leaves that memory as it is:
 
 ```json
 {
@@ -269,7 +273,7 @@ those as the writer's too. Chunks stamped with another user stay.
 
 A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
 erasure those of the namespace's items
-([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
+([read receipts](../../architecture/read-receipts.md#erasure)). Four things stay until
 the table's 190-day TTL:
 
 - another reader's receipt of a row the user wrote, with the row's key, version and
@@ -282,6 +286,12 @@ the table's 190-day TTL:
   `loom erasure-re-verify --completed-since <ISO timestamp> --resume`, which deletes it
   while the ledger lists the erasure, for 89 days after its request
   ([abandoned sagas](#abandoned-sagas));
+- after a `user_id` erasure, the receipt of a document read the user was served
+  through a token narrowed to a user or a session whose read scope did not resolve
+  ([a read scope that does not resolve](../../architecture/read-receipts.md#a-read-scope-that-does-not-resolve)).
+  It is filed under the token's subject with user `-`, names no end user and holds none
+  of the user's content. It leaves earlier with the erasure of its namespace or with a
+  `user_id` erasure of the token's subject;
 - after a `namespace` erasure, receipts of reads its agents made of other namespaces'
   items: a receipt is filed under the namespace that holds the item.
 
@@ -339,6 +349,14 @@ flowchart TD
   and the consolidated summaries built from them, are tombstoned first and deleted in
   `memory.retire`, after every step that reads those keys. Refusal fingerprints are
   recorded before this content is removed and survive the erasure.
+- **The history of shared copies** (`loom.shared_versions`, every row written to
+  `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
+  the rows of every copy promoted from that user's rows, in `shared_versions.delete`,
+  the step after the one that retires the copies. The census counts the table. Until
+  the erasure finishes, a search at a past record time serves no shared copy of a
+  namespace it may reach. An erasure completed by a build without the table leaves the
+  rows: `loom erasure-re-verify --completed-since <ISO timestamp>` counts those stamped
+  before its census and, with `--resume`, deletes them.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -478,6 +496,30 @@ is written after the completed row on a best-effort basis and kept for
 worker finished, one run detached, a call that timed out), read `erasure.status` within 89
 days.
 
+#### Sources left without a reader
+
+A user erasure revokes the person's grants and retires no source. When that person was
+the last reader of a collection, its sources keep syncing documents nobody can read, and
+only a platform admin opens a collection that holds no grant. The status of a `user_id`
+erasure therefore carries two fields that are no part of the receipt:
+
+- `sources_without_reader`: the `namespace`, `name` and `kind` of each active source in a
+  collection of the org on which, with its parents, no person, group, agent or everyone
+  holds an active grant. A service account's grant does not count as a reader, a personal
+  collection is never listed, and a restricted collection the caller is not shown
+  elsewhere is left out. `[]` means none, and `null` means the list could not be read:
+  read the status again.
+- `sources_without_reader_truncated`: true when the list is not whole. Loom examines at
+  most 1000 sources, in `(namespace, name)` order, and lists at most 100. An empty list
+  with this flag says only that none of the sources examined is in such a collection.
+
+The list is the org's state at the read, not a record of what one erasure removed: every
+user erasure's status in the org shows the same list, whatever the saga's state, and a
+source leaves it when a reader is granted or the source is removed. Loom retires nothing
+here. An org admin erases the collection with a `namespace` erasure, or a platform admin
+grants a reader. Other scopes answer `[]` and `false`, and a withheld mirror receipt keeps
+both fields.
+
 #### Checking an erasure yourself
 
 An operator who holds the org's SQL surface grant with `--namespaces '*'`, or `--all` ([SQL
@@ -537,12 +579,13 @@ the matching rules and the rollout required to enforce them.
 
 The erased id stays where the proof of erasure needs it: in the ledger row (until the
 table's TTL drops it, 90 days after the request), in audit, in `loom.erasure_reversals`, and
-in the deployment's own logs of the statements that named it (the ClickHouse mutation log,
-`system.query_log` and `system.text_log` for a statement that wrote it, and Postgres
-statement logs with `log_statement` or `log_min_duration_statement` on). The bundled
-ClickHouse and the Helm chart's dev ClickHouse keep `system.query_log` and
-`system.text_log` for 30 days
-([log retention](../../operations/deployment.md#log-retention)).
+in the deployment's own logs of the statements that named it (the ClickHouse mutation log;
+`system.query_log` for a statement that wrote it; `system.text_log` for one that failed or,
+where it takes Debug lines, for any statement; the ClickHouse server's log file at its
+default trace level; and Postgres statement logs with `log_statement` or
+`log_min_duration_statement` on). The bundled ClickHouse and the Helm chart's dev
+ClickHouse keep `system.query_log` and `system.text_log` for 30 days, `system.text_log`
+from Information up ([log retention](../../operations/deployment.md#log-retention)).
 
 ### Abandoned sagas
 
@@ -555,8 +598,9 @@ failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
-`--resume` it deletes only their orphan row links and the read receipts that landed
-after their census ([maintenance](../../operations/maintenance.md#erasure)). See
+`--resume` it deletes only their orphan row links, the read receipts that landed after
+their census and the rows of the history of shared copies stamped before it
+([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 ### A mutation that keeps failing
@@ -601,7 +645,7 @@ reaches, so the extra cancellation stays.
 | Op                | Role                         | Does                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `erasure.request` | writer (admin on the target) | Run the saga for one scope. `urgency` `normal` or `urgent`; `purge`; `external`.                                                                                                                                                                                                                                                                            |
-| `erasure.status`  | viewer                       | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org. Not listed in the MCP toolsets.                                                                                                                                                                                      |
+| `erasure.status`  | viewer                       | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
 | `erasure.list`    | viewer                       | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`.                                                                                                                                                                                                                                                     |
 | `erasure.export`  | admin                        | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
 

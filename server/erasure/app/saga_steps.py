@@ -551,6 +551,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The search rows first: they are found through the shared rows, which a purge deletes.
     ("shared_embeddings.tombstone", memory_steps.tombstone_shared_embeddings_by_user),
     ("shared.tombstone", memory_steps.tombstone_shared_by_user),
+    # The history a read at a past record time serves a shared copy from.
+    ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
     ("agent_events.scrub", memory_steps.scrub_events_by_user),
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
@@ -623,6 +625,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory.tombstone", memory_steps.tombstone_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.tombstone_embeddings_by_namespace),
     ("shared.tombstone", memory_steps.tombstone_shared_by_namespace),
+    ("shared_versions.delete", memory_steps.delete_shared_versions_by_namespace),
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_namespace),
     ("code_links.delete", _step_delete_code_links_by_ns),
     ("working_memory.tombstone", memory_steps.tombstone_working_memory_by_namespace),

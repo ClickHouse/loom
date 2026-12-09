@@ -1137,9 +1137,10 @@ def test_a_document_read_under_a_scope_the_gate_cannot_complete_has_no_run(
 ) -> None:
     """`knowledge.get` takes no user or session, so no call completes the scope of an
     `own_session` token, or of an `own_user` token with no pin. The gate serves the read
-    with no scope bound and it gets no receipt. The user or session it names changes
-    nothing, since the input declares neither: the call begins and joins no session run
-    and its op ledger row names none. The session's run begins at the token's first call
+    with no scope bound, and its receipt is filed under the token's subject with user
+    `-` and no run. The user or session it names changes nothing, since the input
+    declares neither: the call begins and joins no session run and its op ledger row
+    names none. The session's run begins at the token's first call
     whose op declares them, filed under the user and session the gate bound. A caller
     read from every argument begins the run at the document read, under a session or a
     user the gate never bound."""
@@ -1153,9 +1154,13 @@ def test_a_document_read_under_a_scope_the_gate_cannot_complete_has_no_run(
 
     asyncio.run(_run())
     assert (ledger.begins[0].user_id, ledger.begins[0].session_id) == owner
-    # The second read's receipt and row landed: the document read left neither a
-    # receipt nor a run on its row.
-    assert session.filed() == [("svc-reader", owner[0], session.label)]
+    # The document read is filed under the subject alone and under no run, on its
+    # receipt and on its row; the second read under the user the gate bound.
+    assert session.filed() == [
+        ("svc-reader", "-", "-"),
+        ("svc-reader", owner[0], session.label),
+    ]
+    assert session.receipts[0]["session_id"] == "-"
     assert session.ledger_runs() == ["", session.label]
 
 

@@ -113,8 +113,8 @@ def _served(rows: list[dict[str, Any]]) -> dict[str, tuple[int, int, Any]]:
     }
 
 
-async def _same_rows(_org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return rows
+async def _same_rows(_org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    return rows, 0
 
 
 async def _no_guidance(_org: str, rows: list[dict[str, Any]]) -> list[None]:
