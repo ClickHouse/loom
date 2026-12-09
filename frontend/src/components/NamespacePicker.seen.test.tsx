@@ -95,6 +95,15 @@ describe("NamespacePicker: picking a namespace takes it up", () => {
     expect(stored("legacy")?.in_sessions).toBeUndefined();
   });
 
+  it("says the namespace is not in your sessions again when the visit was not recorded", async () => {
+    vi.mocked(markNamespaceSeen).mockRejectedValueOnce(new Error("503"));
+    open();
+    fireEvent.click(await rowButton("billing"));
+    await waitFor(() => expect(markNamespaceSeen).toHaveBeenCalledWith("dev", "billing"));
+    await waitFor(() => expect([stored("billing")?.is_new, stored("billing")?.in_sessions]).toEqual([true, false]));
+    expect(useStore.getState().identity?.namespace).toBe("billing");
+  });
+
   it("marks nothing for a namespace a token inherits: its creator takes it up", async () => {
     open();
     fireEvent.click(await rowButton("shared"));

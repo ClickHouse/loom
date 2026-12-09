@@ -81,8 +81,15 @@ export function NamespacePicker() {
       );
       markNamespaceSeen(identity.org, ns)
         .then(() => invalidateShared("mine:"))
-        // The badge is a convenience: after a failed mark it comes back on the next list read.
-        .catch(() => {});
+        // A visit that was not recorded took nothing up: the row says what it said before.
+        .catch(() => {
+          const now = useStore.getState();
+          now.setMyNamespaces(
+            now.myNamespaces?.map((r) =>
+              r.namespace === ns ? { ...r, is_new: picked?.is_new ?? r.is_new, in_sessions: picked?.in_sessions } : r,
+            ) ?? null,
+          );
+        });
     }
     setIdentity({ ...identity, namespace: ns });
     savePick(ns);
