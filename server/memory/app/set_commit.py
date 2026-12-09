@@ -482,8 +482,11 @@ async def _audit_set_receipt(
 
 
 async def _await_point_followups(followups: list[Awaitable[Any]]) -> list[Any]:
-    """Run a committed row's follow-ups together and return their results. The first
-    failure is raised once all have ended: a failed receipt must not abandon the others."""
+    """Run a committed row's follow-ups together and return their results.
+
+    The first failure is raised once all have ended, so one failed step does not abandon
+    the others.
+    """
     results = await asyncio.gather(*followups, return_exceptions=True)
     for result in results:
         if isinstance(result, BaseException):
@@ -1135,9 +1138,9 @@ async def _set_after_write(
 ) -> MemorySetOutput:
     """Phase 13 of memory.set: after-write work on the inserted row, then the answer.
 
-    Post-insert projections (audit, supersession, entities — _set_post_insert),
-    then the stated relations and the follow, and beside them the verbatim chunks of
-    a long value, the write tick, the response.
+    Post-insert projections (audit, supersession, entities — _set_post_insert), then the
+    stated relations and the follow; beside them, the verbatim chunks of a long value. Then
+    the write tick and the response.
     """
     from server.memory.app import set_chunks as _set_chunks
     from server.observability import degradations as _degradations
@@ -1146,7 +1149,7 @@ async def _set_after_write(
     new_sha = w.new_sha
     embedder, had_existing_row = w.embedder, w.had_existing_row
 
-    async def _graph() -> None:
+    async def _projections() -> None:
         await _set_post_insert(
             w,
             ch=ch,
@@ -1172,15 +1175,14 @@ async def _set_after_write(
         )
 
     async def _chunks() -> int:
-        # A long value is also written as verbatim chunks under the key, after the row is
-        # in and never as a condition of it. A duplicate writes none: its canonical answers
-        # for it. The graph steps neither read the chunks nor write what they read, so the
-        # embedding runs beside them.
+        # Written after the row is in and never as a condition of it. A duplicate writes
+        # none: its canonical answers for it.
         if duplicate_of_id:
             return 0
         return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
 
-    _, chunks_written = await _await_point_followups([_graph(), _chunks()])
+    chunks_written: int
+    _, chunks_written = await _await_point_followups([_projections(), _chunks()])
     # The insert happened either way; the verdict says what kind of row it is.
     count_write(
         input.namespace,

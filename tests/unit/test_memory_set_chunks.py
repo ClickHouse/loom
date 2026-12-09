@@ -956,7 +956,7 @@ class _SignallingEmbedder(_BatchEmbedder):
 
 
 @pytest.mark.asyncio
-async def test_the_chunks_embed_while_the_graph_steps_run(
+async def test_the_chunks_embed_while_the_projections_run(
     stubbed_after_write: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The post-insert projections wait for nothing the chunks write, so the chunks embed
@@ -982,12 +982,12 @@ async def test_the_chunks_embed_while_the_graph_steps_run(
 async def test_a_failed_post_insert_step_is_raised_once_the_chunks_are_in(
     stubbed_after_write: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row is committed when its post-insert step fails: its chunks still land, the
-    relations after the failed step do not run, and the failure is what the write raises."""
+    """The row is committed when its post-insert step fails unexpectedly: its chunks still
+    land, the relations after the failed step do not run, and the failure is raised."""
     relations: list[str] = []
 
     async def post_insert(*_: Any, **__: Any) -> None:
-        raise RuntimeError("supersession unavailable")
+        raise RuntimeError("unexpected post-insert failure")
 
     async def project(*_: Any, **__: Any) -> None:
         relations.append("projected")
@@ -995,7 +995,7 @@ async def test_a_failed_post_insert_step_is_raised_once_the_chunks_are_in(
     monkeypatch.setattr(set_commit, "_set_post_insert", post_insert)
     monkeypatch.setattr(set_commit, "project_stated_relations", project)
     ch = _served_chunks()
-    with pytest.raises(RuntimeError, match="supersession unavailable"):
+    with pytest.raises(RuntimeError, match="unexpected post-insert failure"):
         await _after_write("", ch=ch)
     assert relations == []
     assert any(r["tombstoned_at"] is None for r in ch.rows_for("loom.memory_chunks"))
