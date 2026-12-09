@@ -364,40 +364,43 @@ def _owing_head(heads: Any) -> Any:
     return head
 
 
-# Each head read, and how to take out the one head the fake answers it with. `pg` stands
-# in for `heads_on_connection`'s connection: its `fetch` is the fake's.
+# Each head read, given the fake, and how to take out the one head the fake answers it with.
 _COUNTED_READS = [
     pytest.param(
-        lambda: pg_memory.head_by_key(_KEY, scope=WHOLE_NAMESPACE), _itself, id="head_by_key"
+        lambda _fake: pg_memory.head_by_key(_KEY, scope=WHOLE_NAMESPACE), _itself, id="head_by_key"
     ),
     pytest.param(
-        lambda: pg_memory.head_by_id(_MID, scope=WHOLE_NAMESPACE, org="o", namespace="n"),
+        lambda _fake: pg_memory.head_by_id(_MID, scope=WHOLE_NAMESPACE, org="o", namespace="n"),
         _itself,
         id="head_by_id",
     ),
     pytest.param(
-        lambda: pg_memory.heads_by_ids("o", "n", [_MID]), itemgetter(_MID), id="heads_by_ids"
+        lambda _fake: pg_memory.heads_by_ids("o", "n", [_MID]), itemgetter(_MID), id="heads_by_ids"
     ),
     pytest.param(
-        lambda: pg_memory.heads_for_identity(_KEY[:5], ["k"], scope=WHOLE_NAMESPACE),
+        lambda _fake: pg_memory.heads_for_identity(_KEY[:5], ["k"], scope=WHOLE_NAMESPACE),
         itemgetter("k"),
         id="heads_for_identity",
     ),
-    pytest.param(lambda: pg_memory.heads_by_keys([_KEY]), itemgetter(_KEY), id="heads_by_keys"),
     pytest.param(
-        lambda: pg_memory.heads_on_connection(pg, [_KEY]),
+        lambda _fake: pg_memory.heads_by_keys([_KEY]), itemgetter(_KEY), id="heads_by_keys"
+    ),
+    pytest.param(
+        lambda fake: pg_memory.heads_on_connection(fake, [_KEY]),
         itemgetter(_KEY),
         id="heads_on_connection",
     ),
-    pytest.param(lambda: pg_memory.heads_owing([_KEY]), _owing_head, id="heads_owing"),
-    pytest.param(lambda: pg_memory.live_heads_in("o", "n"), itemgetter(0), id="live_heads_in"),
+    pytest.param(lambda _fake: pg_memory.heads_owing([_KEY]), _owing_head, id="heads_owing"),
     pytest.param(
-        lambda: pg_memory.live_heads_of("o", "n", "a", "u", "k"),
+        lambda _fake: pg_memory.live_heads_in("o", "n"), itemgetter(0), id="live_heads_in"
+    ),
+    pytest.param(
+        lambda _fake: pg_memory.live_heads_of("o", "n", "a", "u", "k"),
         itemgetter(0),
         id="live_heads_of",
     ),
     pytest.param(
-        lambda: pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE),
+        lambda _fake: pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE),
         itemgetter(0),
         id="live_key_heads",
     ),
@@ -411,5 +414,5 @@ async def test_each_head_read_serves_the_counter_row(fake: _PG, read: Any, pick:
     late = datetime(2026, 2, 1)
     record = _record(_head(memory_id=_MID), 2, 5, late)
     fake.rows = [{**record, "memory_key": "k", "memory_id": uuid.UUID(_MID), "owed": 0}]
-    head = pick(await read())
+    head = pick(await read(fake))
     assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)
