@@ -989,6 +989,11 @@ settings:
   # within it. [restart]
   # policy_cache_ttl_seconds: 30
 
+  # Seconds before a process recounts a namespace's live rows (a breadth fraction's
+  # denominator); the old count is served up to twice this while the recount runs.
+  # [live]
+  # policy_namespace_rows_ttl_seconds: 300
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]

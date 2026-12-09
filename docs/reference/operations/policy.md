@@ -111,7 +111,7 @@ Create or replace a namespace history-policy rule (effect, actions, condition).
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rule` | `PolicyRuleOut` | The rule as stored. |
-| `leaf_count` | `int` | How many history leaves the condition has; each is one query per evaluation. |
+| `leaf_count` | `int` | How many history leaves the condition has; each is one query per evaluation, and a breadth fraction also reads the namespace's cached row count. |
 | `widening` | `bool` | Did this change WIDEN what agents may do (raise a cap, drop a correlation, disable, downgrade mode)? |
 | `change` | `list[str]` | What changed against the stored version, one phrase per difference (`rule created` for a new id; `(widens)` / `(unknown)` mark widening ones). |
 
