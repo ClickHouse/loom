@@ -244,6 +244,93 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
         assert sorted(r.namespace for r in out.rows) == listed
 
 
+def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """To a caller with no grant or request there, `namespace.join` answers a closed
+    namespace as an absent name, so browse lists one, with `include_closed`, only to its
+    member (under any of their spellings, or a delegated token's creator, with that
+    standing), a flat admin or a caller with auth off, as `code.repos` lists one. It
+    decides in SQL, before the LIMIT: a stranger's one-row page holds the open repository,
+    not nothing."""
+    import asyncio
+
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+    from tests.unit.principals import acting_as, principal
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'code-open', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-closed', 'code', 'private', 'closed', 0, 'standard', 1, now(), now()), "
+        "('o', 'mem-closed', 'memory', 'public', 'closed', 0, 'standard', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
+        " granted_by, version) VALUES "
+        # alice's rows under her two spellings: the admin grant counts, whatever the order.
+        "('o', 'mem-closed', 'Alice@X.com', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'mem-closed', 'alice@x.com', 'writer', 'pending', now(), 'ann', 1), "
+        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1)",
+    )
+
+    async def _none(*_a: Any) -> set[str]:
+        return set()
+
+    async def _no_guides(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(ns_app, "_restricted_names", _none)
+    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject, {"carol": "carol@x.com", "alice": "alice@x.com"}.get(subject, subject)]
+
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
+
+    def browse(
+        subject: str, role: str, *, limit: int = 100, include_closed: bool = True, creator=""
+    ) -> list[Any]:
+        body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
+        who = principal(role, org="o", subject=subject, namespaces=("*",), creator=creator)
+        with acting_as(who if subject else None):  # no subject: auth off
+            return asyncio.run(ns_app.handle_namespace_browse(body)).rows
+
+    def listed(*args: Any, **kwargs: Any) -> list[str]:
+        return [r.namespace for r in browse(*args, **kwargs)]
+
+    def standing(*args: Any, **kwargs: Any) -> dict[str, tuple[str, str]]:
+        return {r.namespace: (r.my_status, r.my_role) for r in browse(*args, **kwargs)}
+
+    assert listed("bob", "viewer") == ["code-open"]
+    assert listed("bob", "viewer", limit=1) == ["code-open"]
+    assert listed("bob", "viewer", limit=1, include_closed=False) == ["code-open"]
+    assert standing("carol", "viewer") == {
+        "code-closed": ("pending", ""),
+        "code-open": ("none", ""),
+    }
+    assert standing("tok", "viewer", creator="alice") == {
+        "mem-closed": ("member", "admin"),
+        "code-open": ("none", ""),
+    }
+    assert listed("alice", "viewer") == ["mem-closed", "code-open"]
+    assert listed("alice", "viewer", include_closed=False) == ["code-open"]
+    assert sorted(listed("root", "admin")) == ["code-closed", "code-open", "mem-closed"]
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda *_a: "you")
+    assert sorted(listed("", "viewer")) == ["code-closed", "code-open", "mem-closed"]  # auth off
+    assert listed("root", "admin", include_closed=False) == ["code-open"]
+
+
 @pytest.mark.asyncio
 async def test_a_member_is_told_the_namespace_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.identity.app.namespace_membership as ns
