@@ -2813,7 +2813,63 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-153. **A delegated token's standing and role in the listings, and `delegated` on
+153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
+     migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
+     `memory.refusals.delivered`, which records refusals again from the scope's
+     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
+     document of either build that lands after the `memory.refusals` step read history is
+     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
+     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
+     what was written after the erasure, and a replay after a ClickHouse restore runs no
+     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
+     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
+     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
+     again too. An open erasure requeued after a Postgres restore runs both captures again:
+     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
+     lists them, and the scope's intake is still blocked, so the rerun refuses no later
+     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
+     undid is lost once the saga has run the ClickHouse steps after the captures
+     (`memory_versions.delete` among them), and so is every refusal a completed erasure
+     recorded after the restore's point, since its Postgres-restore replay runs no
+     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
+     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
+     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
+     step waits only for those fences and N-1 does not run the capture.
+     `tests/unit/test_pg_authority.py` checks the step's place,
+     `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
+     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
+     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
+     runs it again and that a Postgres-restore requeue reruns both captures, and
+     `tests/integration/test_pg_authority.py` a memory row and a search document that land
+     after the refusal step.
+
+154. **A session ended in its key** (`family:<id>` in `loom.oauth_signin_state`, no
+     migration and no gate). `jwt_leeway_seconds` now accepts at most 300, so a
+     deployment that sets `LOOM_JWT_LEEWAY_SECONDS` above that lowers it to 300 or less
+     before the roll starts; otherwise N fails settings validation at boot and the roll
+     stalls while N-1 serves. N ends a session by moving its key to
+     `<generation>:ended:<at>:<nonce>`, never undone, and writes the session's
+     revocation row for about a day instead of 30. N-1 compares the exact
+     `<generation>:ended` a refusal writes, so it reads N's value as a later generation:
+     its refresh of the current token raises a replay, which answers "this session has
+     ended" while the row exists and otherwise ends the session again with a 30-day row
+     and the replay's answer. Both refuse. N-1's code or device grant whose first save
+     meets an ended key answers 503 until the code or device grant expires and mints
+     nothing, as before. N reads the value an N-1 refusal writes as before. When an N-1
+     replay or access-token logout left the key current with a 30-day row, N retires the
+     key (`retire_refresh`, the refusal form) at the current token's next refresh or
+     logout, and that row covers the session. A subject revocation on N-1 counts a
+     session a logout ended more than a day earlier as ended by it, which only raises
+     the count it reports. The SCIM provisioning census (`server/cli/cell_scim.py`) on N
+     reads both ended forms as naming no current token. Run from N-1, it refuses while a
+     refresh grant whose save met an ended key is unexpired (up to 30 days); run it from
+     N. N-1 never reads the `idp_revoked:<id>` marks N writes. After a rollback the
+     ended keys keep refusing until they are swept. `tests/unit/test_session_end.py`
+     checks how each form of an ended key answers on N and, through a copy of N-1's
+     comparisons, on N-1; the mixed-version gate does not check this rule.
+
+155. **A delegated token's standing and role in the listings, and `delegated` on
      `/v1/whoami`** (no migration): for a token with a `creator` claim, N's `code.repos`
      lists the token's own grant or request as `my_status` and the role its gate admits
      as `my_role` (`authz.delegated_role`), N's `tracker.source.list` lists that role as
@@ -2825,9 +2881,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads N's `my_status` and `member_role` as membership. So a tab whose reads a
      replica of the other build answered offers a delegated token what N-1's dashboard
      offers: a Leave that ends nothing, verbs above the token's claim, or a grant of its
-     own read as access. The server checks every call on both builds, so the window
-     admits nothing more, and it lasts until the tab reads again from one build. No
-     gate holds the rollout. `tests/unit/test_code_repos_maintainer_truth.py`,
+     own read as access. A restricted or closed repository the token holds only by a row
+     of its own is listed by N's `code.repos` and named in N's refusals, and N-1 answers
+     it as a name that does not exist. The server checks every call on both builds, so
+     the window admits nothing more, and it lasts until the tab reads again from one
+     build. No gate holds the rollout. `tests/unit/test_code_repos_maintainer_truth.py`,
      `tests/unit/test_tracker_source_list.py`, `tests/unit/test_auth_routes.py` and
      `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
      gate does not check this rule.

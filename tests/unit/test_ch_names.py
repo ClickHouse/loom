@@ -211,7 +211,8 @@ def test_the_default_database_never_reads_for_a_moved_schema() -> None:
 def test_a_carried_write_goes_to_the_configured_database() -> None:
     from server.core import ch, rmt_carry
 
-    statement = ch._fenced_statement("loom.memory", ["id"], ["String"], frozenset({"id"}), 0.0)
+    condition = ch._fenced_condition("loom.memory", frozenset({"id"}), 0.0)
+    statement = ch._fenced_statement("loom.memory", ["id"], ["String"], condition)
     assert statement.startswith("INSERT INTO `acme-loom`.memory (`id`)")
     assert "database = 'acme-loom' AND table = 'memory'" in statement
     assert "loom." not in statement.replace("`acme-loom`.", "")
@@ -261,6 +262,8 @@ _UNWRAPPED = {
     "server/cli/sql_access.py",
     "server/core/remote_ch.py",
 }
+# Builds the embedded engine's connections (Loom Lite), which each module above wraps.
+_WRAPPED_BY_CALLERS = {"server/core/chdb.py"}
 
 
 def test_every_client_on_loom_clickhouse_is_wrapped() -> None:
@@ -269,6 +272,11 @@ def test_every_client_on_loom_clickhouse_is_wrapped() -> None:
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"clickhouse_connect\.get_(?:async_)?client\(", path.read_text("utf-8"))
     }
-    assert builders == _CLIENT_MODULES | _UNWRAPPED
+    assert builders == _CLIENT_MODULES | _UNWRAPPED | _WRAPPED_BY_CALLERS
     for module in _CLIENT_MODULES:
         assert "NamedClient(" in (ROOT / module).read_text("utf-8"), module
+    # Each module that opens the embedded engine wraps what it opens.
+    for path in (ROOT / "server").rglob("*.py"):
+        text = path.read_text("utf-8")
+        if re.search(r"\b(?:sync_client|AsyncChdbClient)\(", text) and path.name != "chdb.py":
+            assert str(path.relative_to(ROOT)) in _CLIENT_MODULES, path

@@ -2014,6 +2014,59 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+# The head fields a graph fence tests (`graph_holders`).
+_FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
+# Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.
+_FENCE_HEAD_SQL = (
+    "jsonb_strip_nulls(jsonb_build_object("
+    + ", ".join(f"'{f}', c.row->'{f}'" for f in _FENCE_FIELDS)
+    + "))"
+)
+
+
+def fence_head(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored head as a graph fence reads it: only `_FENCE_FIELDS`, a field left out at
+    its default."""
+    decoded = decode_row(stored)
+    return {f: decoded[f] for f in _FENCE_FIELDS}
+
+
+async def heads_at_values(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[str, str]],
+    *,
+    key: tuple[str, str, str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The heads of (`org`, `namespace`) whose current value is one of `versions`
+    ((memory_id, content_sha256) pairs), deleted ones included, each with only the
+    fields a graph fence tests (`_FENCE_FIELDS`). `key` (agent, user_id, session_id,
+    memory_key) narrows the read to that one row. A plain read (storage-authority.md,
+    "Only durable revisions are published")."""
+    if not versions or pg.unstorable((org, namespace, *(key or ()))):
+        return []
+    args: list[Any] = [org, namespace, [UUID(m) for m, _ in versions], [s for _, s in versions]]
+    keyed = ""
+    if key is not None:
+        args += list(key)
+        keyed = " AND c.agent = $5 AND c.user_id = $6 AND c.session_id = $7 AND c.memory_key = $8"
+    rows = await pg.fetch(
+        f"SELECT c.memory_id, c.content_sha256, {_FENCE_HEAD_SQL} AS head "
+        "FROM loom.memory_current c "
+        "JOIN unnest($3::uuid[], $4::text[]) AS v(memory_id, content_sha256) "
+        "ON c.memory_id = v.memory_id AND c.content_sha256 = v.content_sha256 "
+        f"WHERE c.org = $1 AND c.namespace = $2{keyed}",
+        *args,
+    )
+    heads = []
+    for r in rows:
+        head = fence_head(r["head"])
+        head["memory_id"] = str(r["memory_id"])
+        head["content_sha256"] = r["content_sha256"]
+        heads.append(head)
+    return heads
+
+
 async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set[str]:
     """Which of these memories (canonical ids) an erasure removed from (org, namespace)
     while their deletion evidence is kept."""

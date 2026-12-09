@@ -764,6 +764,28 @@ The copies are served again when a turn ends without an error, with nothing uplo
 embedded again. A document a member stored under the source's address prefix is withheld
 with them. An erasure still covers a withheld copy.
 
+The source list says what follows from the last verification. For each assigned source,
+`knowledge.source.list` and `knowledge.source.inspect` answer in `sync`:
+
+- `copies_withheld_at`: when its copies stop being served unless the worker verifies the
+  connection first.
+- `copies_delete_at`: when they are deleted unless it does.
+- `copies_withheld`: how many of its copies are withheld now, present only between those
+  two times, and 0 when the source holds no copy.
+
+`knowledge.source.list` also answers `copy_counts.withheld_sources`, how many of the
+namespace's sources are between the two times. `loom knowledge source list --namespace
+<ns>` prints the same answer as JSON. Both times follow the two settings as they are when
+the call is made. For up to 30 seconds after a worker verifies a source, the list can
+show it as served while a search still leaves its copies out.
+
+In the dashboard, a withheld source's row reads "Copies withheld" where a source that
+waits for nobody reads "Synced", and says under it how many copies are withheld, since
+when nobody verified the connection, and when they are deleted unless the worker verifies
+them. A source that waits for a person keeps its own badge and shows the same line. The
+Library's **Sources** button carries a warning mark, and its name says how many sources
+have withheld copies. The section opens from the address: `/library?namespace=<namespace>&sources=open`.
+
 The bound covers three cases:
 
 - A worker that stopped: nothing ends a turn, so nothing renews `verified_at`.

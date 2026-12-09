@@ -562,3 +562,113 @@ async def test_a_read_of_many_sources_binds_no_parameter_past_one_form_field() -
     assert len(statements) > 1 and all(ch_params.fits(s.params["names"]) for s in statements)
     assert sorted(name for s in statements for name in s.params["names"]) == names
     assert len(found) == 6000 and found[names[-1]] and not found[names[0]]
+
+
+# ---- the two times a source's row shows, and what "withheld" means in a count ----
+
+STAMP = datetime(2030, 4, 20, 9, 30, tzinfo=UTC)
+
+
+def test_the_two_times_follow_the_stamp_and_the_two_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `withheld_at` is not the stamp plus the smaller bound, when
+    `delete_at` is not the stamp plus the copy age bound, or when a bound changed
+    between two calls does not move the next call's times."""
+    times = copy_freshness.times(STAMP)
+    assert times.withheld_at == STAMP + timedelta(seconds=WITHHOLD)
+    assert times.delete_at == STAMP + timedelta(seconds=MAX_AGE)
+
+    held = copy_freshness.settings
+    monkeypatch.setattr(held, "knowledge_source_worker_copy_withhold_seconds", 3600)
+    assert copy_freshness.times(STAMP).withheld_at == STAMP + timedelta(hours=1)
+    assert copy_freshness.times(STAMP).delete_at == STAMP + timedelta(seconds=MAX_AGE)
+
+
+def test_withheld_is_past_the_first_time_and_not_past_the_second() -> None:
+    """Fails when a source exactly at its withhold time counts as withheld, when one a
+    second past it does not, when one exactly at its deletion time does not, or when
+    one a second past its deletion time still does."""
+    times = copy_freshness.times(STAMP)
+    second = timedelta(seconds=1)
+    assert not times.withheld(times.withheld_at)
+    assert times.withheld(times.withheld_at + second)
+    assert times.withheld(times.delete_at)
+    assert not times.withheld(times.delete_at + second)
+
+
+def test_a_withhold_bound_above_the_delete_bound_is_never_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a withhold bound at or above the copy age bound gives two different
+    times, or a moment at which the source counts as withheld: its copies are served
+    until they are deleted."""
+    held = copy_freshness.settings
+    for above in (MAX_AGE, MAX_AGE * 2):
+        monkeypatch.setattr(held, "knowledge_source_worker_copy_withhold_seconds", above)
+        times = copy_freshness.times(STAMP)
+        assert times.withheld_at == times.delete_at == STAMP + timedelta(seconds=MAX_AGE)
+        for at in (-1, 0, 1):
+            assert not times.withheld(times.delete_at + timedelta(seconds=at))
+
+
+def test_the_times_of_a_source_without_a_verified_time_count_from_its_creation() -> None:
+    """Fails when the times of a source whose state holds no verified time, or one that
+    does not parse, count from anything but its creation."""
+    from server.knowledge.domain import source_worker_schedule as schedule
+
+    for detail in ({}, {"verified_at": "soon"}):
+        stamp = schedule.verified_stamp(schedule.turn_state(detail), created_at=STAMP)
+        assert copy_freshness.times(stamp) == copy_freshness.CopyTimes(
+            withheld_at=STAMP + timedelta(seconds=WITHHOLD),
+            delete_at=STAMP + timedelta(seconds=MAX_AGE),
+        )
+
+
+async def test_the_grouped_count_names_each_asked_source_s_own_key_range() -> None:
+    """Fails when the count of the copies of many sources runs a statement a source or
+    a statement for no source, holds the sources by anything but each one's own start
+    of the sort key (a comparison of the id inside the address gives no key range, so
+    the copies of a source nobody asked for are read), or names more sources in one
+    statement than `_COUNT_SOURCES`."""
+    from server.knowledge.store import sources as source_store
+
+    copies = "FROM loom.documents"
+    ch = RecordingCH().on("GROUP BY copy_source", [{"copy_source": ONE, "n": 4}])
+    assert await source_store.count_copies_by_source(ORG, "docs", [], ch=ch) == {}
+    assert not ch.statements(copies)
+
+    counted = await source_store.count_copies_by_source(ORG, "docs", [TWO, ONE, ONE], ch=ch)
+    assert counted == {ONE: 4}
+    (statement,) = ch.statements(copies)
+    assert statement.params == {
+        "org": ORG,
+        "ns": "docs",
+        "prefix": "source-doc:",
+        "actor": "worker:knowledge-source-sync",
+        "limit": 2,
+        "copy_start": 12,
+        "range0": f"source-doc:{ONE}:",
+        "range1": f"source-doc:{TWO}:",
+    }
+    assert (
+        "AND (startsWith(source_uri, {range0:String}) "
+        "OR startsWith(source_uri, {range1:String})) GROUP BY"
+    ) in statement.sql
+    assert " IN " not in statement.sql
+    await source_store.count_copies_by_source(ORG, "docs", [TWO], ch=ch)
+    alone = ch.statements(copies)[-1].params
+    assert alone["prefix"] == alone["range0"] == f"source-doc:{TWO}:"
+
+    many = [_numbered(n) for n in range(source_store._COUNT_SOURCES * 2 + 1)]
+    await source_store.count_copies_by_source(ORG, "docs", many, ch=ch)
+    cut = ch.statements(copies)[2:]
+    named = [[value for name, value in s.params.items() if name.startswith("range")] for s in cut]
+    assert [len(some) for some in named] == [
+        source_store._COUNT_SOURCES,
+        source_store._COUNT_SOURCES,
+        1,
+    ]
+    assert [s.params["limit"] for s in cut] == [len(some) for some in named]
+    assert sorted(r for some in named for r in some) == sorted(f"source-doc:{i}:" for i in many)
+    assert [s.sql.count("startsWith(source_uri, {range") for s in cut] == [len(n) for n in named]

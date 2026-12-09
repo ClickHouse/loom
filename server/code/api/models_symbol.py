@@ -38,7 +38,8 @@ from server.operations.base import MCP_HIDDEN
 
 EDIT_TEST_CONTEXT_LINES = 10
 # An edit-context batch reads at most this many names, files, git diffs and caller lessons
-# at once, and the read sources of this many targets at a time; exact clue batching shares it.
+# at once, and the read sources of this many targets that bring new definitions at a time;
+# exact clue batching shares it.
 # not a setting: the request schema's `names` limit, and `DIFF_NAMES_LISTED` derives from it.
 EDIT_CONTEXT_MAX_NAMES = 8
 EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
@@ -82,14 +83,19 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
-    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
-    # is named `path:line` by the file's old path and line, on the revision the index holds
-    # or at `at_commit` (for a merged PR's diff, its merge base), and the first
-    # `code_edit_context_diff_names` (64) are read as one batch of `names`; the rest are
-    # listed in `names_not_read`. A file it adds, copies or deletes names no line, nor does
-    # a file the index reads no definitions from (docs, plain config) or a path a
-    # `path:line` name cannot spell. Not with `name`, `names` or `clues`.
+    # A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of
+    # changed lines in the first `code_edit_context_diff_reads` files, answers the first
+    # `code_edit_context_diff_reads` definitions they reach, and lists in `names_not_read`,
+    # up to 256, each definition it did not read by its first run and each run of a later
+    # file. Each run is named `path:line` by the file's old path and line, on the revision
+    # the index holds or at `at_commit` (for a merged PR's diff, its merge base);
+    # docs/features/code-index/operations.md gives the bounds and the files that name no
+    # line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
+    # Estimated-token cap on the definitions and candidates of a `diff` or `names`, but
+    # the first read is answered whatever its size; 0 (default) is no cap. The names past
+    # the cap are listed in `names_not_read`. Not with `name` or `clues`.
+    token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
 
 
 # ============================================================
@@ -401,15 +407,19 @@ class CodeSymbolOutput(BaseModel):
     # before the removal. `at_head` is '' when the head no longer holds the file, or
     # holds it as a submodule or with its type changed between regular file and symlink,
     # whose name is answered not found; in a range with more added and removed files
-    # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
-    # otherwise.
+    # than git's rename limit pairs, a file renamed and edited reads so too. With a `diff`,
+    # a run that stands for later runs, of its definition or of a gone file, has a row whose
+    # `last` is the last of them. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: the names of its changed lines past the ones it read
-    # (`code_edit_context_diff_names`), in the diff's order and at most 256, to send as
-    # `names`, eight per call, with the same `at_commit`. Off the wire otherwise.
+    # code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it
+    # did not answer, in the diff's or the batch's order, to send as `names`, eight per
+    # call, with the same `at_commit` and `token_budget`: one per definition it did not
+    # answer, by its first changed line, each run of a file past the ones it took and each
+    # run in no definition past `token_budget` (docs/features/code-index/operations.md).
+    # Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
-    # code.edit_context with a `diff`: how many names past `names_not_read` (one per run
-    # of changed lines) the answer does not list; send a smaller diff for them. Off the
+    # code.edit_context with a `diff`: how many names it neither answered nor lists, the
+    # runs in no definition past the bound among them; send a smaller diff for them. Off the
     # wire when 0.
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.

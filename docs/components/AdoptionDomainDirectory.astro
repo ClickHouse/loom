@@ -64,7 +64,7 @@ const total = names?.length ?? 0;
 const formatted = (value?: number | null) => (value == null ? "—" : number.format(value));
 const day = (value?: string | null) => (value ? date.format(Date.parse(value)) : "—");
 const databaseVersion = ([hosting, version]: DatabaseVersion) => {
-  const label = hosting === "cloud" ? "Cloud" : hosting === "oss" ? "OSS" : "";
+  const label = { cloud: "Cloud", oss: "OSS", chdb: "chDB" }[hosting] ?? "";
   return [label, version].filter(Boolean).join(" ") || "—";
 };
 const databaseVersions = (pairs?: DatabaseVersion[]) => pairs?.map(databaseVersion).join(", ") || "—";

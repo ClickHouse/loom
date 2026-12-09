@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import overrides_adopted, within_cache_life
+from tests.integration._resources import past_rate_limit
 from tests.integration.test_knowledge_source_expiry import (
     _assign,
     _bound,
@@ -35,6 +36,7 @@ from tests.integration.test_knowledge_source_expiry import (
     _pass_over,
     connected,  # noqa: F401 — the fixture of a pass run in the test process
 )
+from tests.integration.test_knowledge_source_expiry import _listed as _source_list
 from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claimed, _post
 
 TWO_DAYS = timedelta(days=2)
@@ -1372,3 +1374,367 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
     allowed = int(took // STAMP_CACHE_SECONDS) + 1
     over = [row for row in logged if int(row["statements"]) > allowed]
     assert not over, (allowed, took, over[:5])
+
+
+# ---- what the source list and the inspection say of a withheld source ----
+
+COPY_FIELDS = ("copies_withheld", "copies_withheld_at", "copies_delete_at")
+
+
+def _copies(
+    ch_client: Any, org: str, source_id: str, copies: int, *, actor: str = "", first: int = 0
+) -> None:
+    """`copies` live documents at the source's addresses in the org's home, written by
+    the sync worker's actor, or by `actor`."""
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+
+    ch_client.insert(
+        "loom.documents",
+        [
+            [
+                org,
+                HOME,
+                f"source-doc:{source_id}:{n:064x}",
+                "Kiln firing log.",
+                actor or SYNC_WORKER_ACTOR,
+            ]
+            for n in range(first, first + copies)
+        ],
+        column_names=["org", "namespace", "source_uri", "content", "actor"],
+    )
+
+
+def _sources(base: str, token: str, org: str) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """The sync block of each source of the org's home by name, with the id its copy
+    addresses name under `source_id`, and the list's counts."""
+    listed = _source_list(base, token, org)
+    shown = {
+        s["name"]: {**s["sync"], "source_id": s["uri_prefix"].removeprefix("source-doc:")[:-1]}
+        for s in listed["sources"]
+    }
+    return shown, listed["copy_counts"]
+
+
+def _at(sync: dict[str, Any], field: str) -> datetime:
+    return datetime.fromisoformat(sync[field])
+
+
+def _inspected(base: str, token: str, org: str, name: str = "notes") -> dict[str, Any]:
+    body = {"org": org, "namespace": HOME, "name": name}
+    answer = _post(base, token, "knowledge.source.inspect", body)
+    assert answer.status_code == 200, answer.text[:300]
+    return dict(answer.json()["sync"])
+
+
+def test_the_list_shows_a_withheld_source_its_time_and_its_deletion_time(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a source two days unverified that holds three copies does not answer
+    `copies_withheld` 3, a withhold time in the past at its verified time plus the
+    bound, a deletion time in the future at its verified time plus the copy age bound
+    and `copy_counts.withheld_sources` 1; when a member's document at its addresses is
+    in the number; or when `knowledge.source.inspect` answers other values."""
+    from server.knowledge.app import copy_freshness
+
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-shown")
+    reader = _reader(mint_test_token, org)
+    source_id = _imported(base, worker, org, {"notes"})["notes"]
+    _copies(ch_client, org, source_id, 2)
+    _copies(ch_client, org, source_id, 1, actor="vera", first=10)
+    _left(ch_client, org, "notes", "ok", TWO_DAYS)
+
+    shown, counts = _sources(base, reader, org)
+    sync, now = shown["notes"], datetime.now(UTC)
+    verified = _at(sync, "verified_at")
+    assert sync["copies_withheld"] == 3
+    assert _at(sync, "copies_withheld_at") == verified + timedelta(
+        seconds=copy_freshness.bound_seconds()
+    )
+    assert _at(sync, "copies_delete_at") == verified + _bound()
+    assert _at(sync, "copies_withheld_at") < now < _at(sync, "copies_delete_at")
+    assert counts["withheld_sources"] == 1
+    inspected = _inspected(base, reader, org)
+    assert {f: inspected[f] for f in COPY_FIELDS} == {f: sync[f] for f in COPY_FIELDS}
+
+
+def test_a_verified_source_shows_both_times_in_the_future_and_no_count(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a source verified an hour ago carries a copy count or is counted as
+    withheld, in the list or the inspection, or when one of its two times is not ahead."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-fresh")
+    _left(ch_client, org, "notes", "ok", timedelta(hours=1))
+    shown, counts = _sources(base, worker, org)
+    _copies(ch_client, org, shown["notes"]["source_id"], 2)
+
+    shown, counts = _sources(base, worker, org)
+    now = datetime.now(UTC)
+    for sync in (shown["notes"], _inspected(base, worker, org)):
+        assert sync["copies_withheld"] is None
+        assert now < _at(sync, "copies_withheld_at") < _at(sync, "copies_delete_at")
+    assert counts["withheld_sources"] == 0
+
+
+def test_a_source_past_its_deletion_time_shows_no_count_and_is_not_counted(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a source unverified for longer than the copy age bound, whose copies
+    no pass has retired yet, still carries a copy count or counts as withheld: its
+    deletion time has passed."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-gone")
+    _left(ch_client, org, "notes", "ok", _bound() + timedelta(days=1))
+    shown, _counts = _sources(base, worker, org)
+    _copies(ch_client, org, shown["notes"]["source_id"], 2)
+
+    shown, counts = _sources(base, worker, org)
+    now = datetime.now(UTC)
+    for sync in (shown["notes"], _inspected(base, worker, org)):
+        assert sync["copies_withheld"] is None
+        assert _at(sync, "copies_withheld_at") < _at(sync, "copies_delete_at") < now
+    assert counts["withheld_sources"] == 0
+
+
+def test_a_paused_source_is_judged_the_same_way(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a paused source two days unverified shows no times, no copy count or
+    is not counted: pausing stops its turns, not the bound on its copies."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-paused")
+    _assign(base, _host(mint_test_token, org), org, "parked", paused=True)
+    _left(ch_client, org, "parked", "ok", TWO_DAYS)
+    _left(ch_client, org, "notes", "ok", timedelta(hours=1))
+    shown, _counts = _sources(base, worker, org)
+    _copies(ch_client, org, shown["parked"]["source_id"], 2)
+
+    shown, counts = _sources(base, worker, org)
+    parked, now = shown["parked"], datetime.now(UTC)
+    assert parked["next_due_at"] == "" and parked["copies_withheld"] == 2
+    assert _at(parked, "copies_withheld_at") < now < _at(parked, "copies_delete_at")
+    assert counts["withheld_sources"] == 1
+    assert _inspected(base, worker, org, "parked")["copies_withheld"] == 2
+
+
+def test_every_withheld_source_carries_its_own_count(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the list gives a withheld source another source's copies, counts the
+    copies of a served source, answers no 0 for a withheld source that holds no copy,
+    or leaves that source out of `withheld_sources`."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-each")
+    host = _host(mint_test_token, org)
+    held = {"notes": 3, "bare": 0, "more": 1}
+    for name in ("bare", "more", "fresh"):
+        _assign(base, host, org, name)
+    for name in held:
+        _left(ch_client, org, name, "ok", TWO_DAYS)
+    _left(ch_client, org, "fresh", "ok", timedelta(hours=1))
+    shown, _counts = _sources(base, worker, org)
+    for name, copies in {**held, "fresh": 4}.items():
+        if copies:
+            _copies(ch_client, org, shown[name]["source_id"], copies)
+
+    shown, counts = _sources(base, worker, org)
+    assert {name: sync["copies_withheld"] for name, sync in shown.items()} == {
+        **held,
+        "fresh": None,
+    }
+    assert counts["withheld_sources"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_bound_changed_live_moves_the_times_on_the_next_call(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a withhold bound lowered through the live settings does not move the
+    withhold time of the next list to the verified time plus the new bound, or leaves a
+    source that is now past it without a count."""
+    name = "knowledge_source_worker_copy_withhold_seconds"
+    key = os.environ.get("LOOM_API_KEY")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-live")
+    _left(ch_client, org, "notes", "ok", timedelta(hours=2))
+    shown, counts = _sources(base, worker, org)
+    _copies(ch_client, org, shown["notes"]["source_id"], 1)
+    before = shown["notes"]
+    assert before["copies_withheld"] is None and counts["withheld_sources"] == 0
+
+    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=30) as admin:
+        try:
+            made = await admin.post("/v1/admin/settings.set", json={"name": name, "value": 3600})
+            assert made.status_code == 200, made.text[:300]
+            await overrides_adopted()
+            shown, counts = _sources(base, worker, org)
+        finally:
+            cleared = await admin.post("/v1/admin/settings.set", json={"name": name, "clear": True})
+            assert cleared.status_code == 200, cleared.text[:300]
+            await overrides_adopted()
+    after = shown["notes"]
+    assert _at(after, "copies_withheld_at") == _at(after, "verified_at") + timedelta(hours=1)
+    assert _at(after, "copies_withheld_at") < _at(before, "copies_withheld_at")
+    assert after["copies_delete_at"] == before["copies_delete_at"]
+    assert after["copies_withheld"] == 1 and counts["withheld_sources"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reader_of_another_namespace_sees_none_of_the_fields(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    connected: Any,  # noqa: F811
+) -> None:
+    """Fails when a reader of another namespace of the org is answered the list or the
+    inspection of a namespace that holds a withheld source, or counts it in their own
+    namespace's list; or when a worker source that is no assignment or a shared source
+    beside the withheld one carries one of the three fields or is counted."""
+    import dataclasses
+
+    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+    from server.knowledge.store import sources as store
+    from tests.integration.test_assigned_source_ch import _row
+
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "withheld-other")
+    _left(ch_client, org, "notes", "ok", TWO_DAYS)
+    shown, _counts = _sources(base, worker, org)
+    _copies(ch_client, org, shown["notes"]["source_id"], 2)
+    private = dataclasses.replace(
+        _row(org, str(uuid.uuid4())), name="owned", access=MIRRORED_ACCESS
+    )
+    assert private.worker_history is not None
+    await store._insert(private, store._history_columns(private, private.worker_history), ch=None)
+    await store.insert_source(
+        KnowledgeSource(
+            org=org, namespace=HOME, name="decks", kind="gdrive", source_id=str(uuid.uuid4())
+        )
+    )
+    for name in ("owned", "decks"):
+        _left(ch_client, org, name, "ok", TWO_DAYS)
+
+    other = mint_test_token(org=org, namespaces=["other-team"], roles=["viewer"], subject="omar")
+    elsewhere = _source_list(base, other, org, "other-team")
+    assert elsewhere["sources"] == [] and elsewhere["copy_counts"]["withheld_sources"] == 0
+    for op, more in (
+        ("knowledge.source.list", {}),
+        ("knowledge.source.inspect", {"name": "notes"}),
+    ):
+        refused = _post(base, other, op, {"org": org, "namespace": HOME, **more})
+        assert refused.status_code in (403, 404), refused.text[:300]
+        assert "copies_withheld" not in refused.text
+
+    # The sentinel: the namespace's own reader is shown the withheld source, and it alone.
+    shown, counts = _sources(base, _reader(mint_test_token, org), org)
+    assert set(shown) == {"notes", "owned", "decks"}
+    assert shown["notes"]["copies_withheld"] == 2 and counts["withheld_sources"] == 1
+    for name in ("owned", "decks"):
+        assert {f: shown[name][f] for f in COPY_FIELDS} == {
+            "copies_withheld": None,
+            "copies_withheld_at": "",
+            "copies_delete_at": "",
+        }, name
+
+
+# The assigned sources of the list the stress case reads, and how often it reads it.
+WITHHELD_SOURCES = 200
+WITHHELD_LISTS = 3
+# The copies of the one served source beside them: more than ten granules of the
+# documents' sort key, which a count of the withheld sources has no reason to read.
+SERVED_COPIES = 1000
+
+
+@pytest.mark.asyncio
+async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    connected: Any,  # noqa: F811
+) -> None:
+    """Fails when the list of a namespace of 200 withheld sources reads their copies
+    with more than one statement over the documents a call, when that statement reads
+    as many rows as the served source beside them holds copies (it read the served
+    copies, not the withheld sources' own key ranges), when a source lacks its count or
+    its two times, when the served source carries a count, when the count of sources is
+    not 200, or when the fastest of three calls takes a second. The statements that
+    group the copies by their source are read from `system.query_log` by the op's query
+    tag and the org their text names."""
+    import dataclasses
+    from functools import partial
+
+    from server.knowledge.store import sources as store
+    from tests.integration._resources import unique_org
+
+    base = control_plane_url
+    org = worker_source_org(unique_org("withheld-many"))
+    rows = [
+        dataclasses.replace(_stamp_source(org, HOME), name=f"source-{n:03d}")
+        for n in range(WITHHELD_SOURCES)
+    ]
+    old = (datetime.now(UTC) - TWO_DAYS).replace(microsecond=0).isoformat()
+    detail = {"status": "ok", "verified_at": old, "turn_ended_at": old}
+    await _each(
+        [partial(store.write_state, org, HOME, r.name, state_value="", detail=detail) for r in rows]
+    )
+    await _each([partial(store.insert_assigned_source, row) for row in rows])
+    held = {rows[0].name: 2, rows[100].name: 1, rows[-1].name: 3}
+    for row in rows:
+        if row.name in held:
+            _copies(ch_client, org, row.source_id, held[row.name])
+    served = dataclasses.replace(_stamp_source(org, HOME), name="served")
+    fresh = datetime.now(UTC).replace(microsecond=0).isoformat()
+    verified = {"status": "ok", "verified_at": fresh, "turn_ended_at": fresh}
+    await store.write_state(org, HOME, served.name, state_value="", detail=verified)
+    await store.insert_assigned_source(served)
+    _copies(ch_client, org, served.source_id, SERVED_COPIES)
+    reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+
+    async with httpx.AsyncClient(base_url=base, timeout=60) as client:
+
+        async def listed() -> tuple[float, dict[str, Any]]:
+            began = time.monotonic()
+            answer = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/knowledge.source.list",
+                    json={"org": org, "namespace": HOME},
+                    headers={"Authorization": f"Bearer {reader}"},
+                )
+            )
+            took = time.monotonic() - began
+            assert answer.status_code == 200, answer.text[:300]
+            return took, dict(answer.json())
+
+        await listed()  # every process has read the list once before a call is timed
+        await connected.execute("SYSTEM FLUSH LOGS query_log")
+        began_at = (await connected.query_one("SELECT toString(now64(6)) AS at"))["at"]
+        answers = [await listed() for _ in range(WITHHELD_LISTS)]
+
+    assert min(took for took, _answer in answers) < 1.0, [took for took, _answer in answers]
+    _took, answer = answers[-1]
+    assert answer["copy_counts"]["withheld_sources"] == WITHHELD_SOURCES
+    assert [s["name"] for s in answer["sources"]] == [served.name, *(row.name for row in rows)]
+    assert {s["name"]: s["sync"]["copies_withheld"] for s in answer["sources"]} == {
+        served.name: None,
+        **{row.name: held.get(row.name, 0) for row in rows},
+    }
+    assert all(
+        s["sync"]["copies_withheld_at"] and s["sync"]["copies_delete_at"] for s in answer["sources"]
+    )
+
+    await connected.execute("SYSTEM FLUSH LOGS query_log")
+    logged = await connected.query_one(
+        "SELECT count() AS statements, max(read_rows) AS read_rows FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        "AND event_time_microseconds >= toDateTime64({began:String}, 6) "
+        "AND startsWith(log_comment, 'knowledge.source.list') "
+        "AND has(tables, 'loom.documents') AND position(query, 'copy_source') > 0 "
+        "AND position(query, {org:String}) > 0",
+        params={"org": org, "began": began_at},
+    )
+    assert int(logged["statements"]) == WITHHELD_LISTS, logged
+    assert int(logged["read_rows"]) < SERVED_COPIES, logged
