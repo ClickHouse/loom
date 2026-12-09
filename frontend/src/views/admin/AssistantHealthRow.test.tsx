@@ -9,15 +9,15 @@ import { AssistantHealthRow } from "./AssistantHealthRow";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-type Check = "ready" | "not_configured" | "failing" | "read_failed";
+type Check = "ready" | "not_configured" | "failing" | "token_state" | "read_failed";
 const FIX = "Configure the native assistant provider and credentials.";
 
 let check: Check = "ready";
 let problem = false;
 
 function readiness(): Response {
-  const a =
-    check === "ready" ? { ok: true, required: false } : { ok: false, reason: "provider_key_missing", required: false };
+  const reason = check === "token_state" ? "revocation_list_unready" : "provider_key_missing";
+  const a = check === "ready" ? { ok: true, required: false } : { ok: false, reason, required: false };
   return json({ ready: check === "ready", checks: check === "not_configured" ? {} : { assistant: a } });
 }
 
@@ -73,10 +73,12 @@ describe("who sees the Assistant row", () => {
     ["a platform admin", true, "ready", true],
     ["a platform admin", true, "not_configured", true],
     ["a platform admin", true, "failing", true],
+    ["a platform admin", true, "token_state", true],
     ["a platform admin", true, "read_failed", false],
     ["a viewer", false, "ready", false],
     ["a viewer", false, "not_configured", false],
     ["a viewer", false, "failing", true],
+    ["a viewer", false, "token_state", true],
     ["a viewer", false, "read_failed", false],
   ])("%s (platform admin: %s), check %s: shown %s", async (_who, platform, c, visible) => {
     signIn(platform);
@@ -88,6 +90,7 @@ describe("who sees the Assistant row", () => {
 describe("the fix sentence", () => {
   it.each<[Check, boolean]>([
     ["failing", true],
+    ["token_state", false],
     ["ready", false],
   ])("with the problem listed and check %s: shown %s", async (c, withFix) => {
     signIn(true);
@@ -105,5 +108,23 @@ describe("the fix sentence", () => {
       });
       expect(row).not.toHaveTextContent(FIX);
     }
+  });
+});
+
+describe("what the row says", () => {
+  it("names a configuration failure as one", async () => {
+    signIn(true);
+    check = "failing";
+    expect(await shown()).toHaveTextContent("Check its provider configuration in Health.");
+  });
+
+  it("names an unloaded token state, which no configuration change fixes", async () => {
+    signIn(true);
+    check = "token_state";
+    const row = await shown();
+    expect(row).toHaveTextContent(
+      "Assistant: The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse. This clears once it does.",
+    );
+    expect(row).not.toHaveTextContent("configuration");
   });
 });

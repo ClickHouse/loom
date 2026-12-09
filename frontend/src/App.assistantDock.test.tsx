@@ -707,4 +707,17 @@ describe("readiness", () => {
     await until(() => paths.includes("/v1/health/ready"));
     expect(useChat.getState().readiness).toBeNull();
   });
+
+  it("names an unloaded token state in the button's tooltip, not a configuration failure", async () => {
+    assistantCheck = { ok: false, reason: "signing_keyring_unready", required: false };
+    await boot(1440);
+    const user = userEvent.setup();
+    await user.click(launcher());
+    await until(() => useChat.getState().readiness !== null);
+    // The click closed the tooltip: the pointer leaves and comes back.
+    await user.unhover(launcher());
+    await user.hover(launcher());
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Ask AI: token state not loaded yet$/));
+    expect(launcher()).toHaveAccessibleName("Ask AI, unavailable");
+  });
 });
