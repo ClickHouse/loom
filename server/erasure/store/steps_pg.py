@@ -630,6 +630,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the configuration fingerprints the directory accepted for this cell (hosts, "
         "issuers, org patterns, store ids); no tenant data."
     ),
+    "loom.orgs": (
+        "the cell's replica of each org's registry row (its state); no memory content, "
+        "and no process of this cell writes it."
+    ),
+    "loom.org_registry_state": "when this cell's org registry became required; no tenant data.",
+    "loom.cell_readers": (
+        "each process's last read of the cell state and the org change it had applied; "
+        "no tenant data; swept a day after the process stops reading."
+    ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "

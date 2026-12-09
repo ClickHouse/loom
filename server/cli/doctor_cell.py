@@ -287,7 +287,11 @@ async def _stray_reads(ch: Any, budget_s: float) -> list[tuple[str, str, str]]:
             + ") t)"
         )
     # Smallest first: a budget that runs out leaves the largest unchecked.
-    work: list[tuple[int, str, Any]] = [(int(r["n"]), "postgres", str(r["name"])) for r in pg_rows]
+    work: list[tuple[int, str, Any]] = [
+        (int(r["n"]), "postgres", str(r["name"]))
+        for r in pg_rows
+        if r["name"] not in cell_scan.NOT_ORG_DATA
+    ]
     work += [(sizes.get(t.canonical, 0), "clickhouse", t) for t in ch_tables]
     work.sort(key=lambda w: (w[0], str(w[2])))
     budget = cell_sync.Budget(budget_s)
