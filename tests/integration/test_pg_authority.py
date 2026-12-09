@@ -737,6 +737,47 @@ async def test_a_write_is_the_postgres_head_and_its_clickhouse_rows(
     assert stored["content_sha256"] == out["content_sha256"]
 
 
+class _NoClickHouse:
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        raise AssertionError(f"a fence on named values read ClickHouse: {sql}")
+
+
+async def test_a_graph_fence_on_named_values_reads_the_postgres_heads(
+    call: Any, org: str, pg_conn: Any
+) -> None:
+    """A fence on named values reads `memory_current` and sends ClickHouse nothing: the
+    value a write just committed is held at once, a revision's old value no longer is,
+    and a deleted row holds none."""
+    from server.core import pg
+    from server.memory.app import graph_holders
+    from server.memory.store import pg_memory
+
+    ns = f"fence-{uuid.uuid4().hex[:8]}"
+    key = ("a", "-", "-", "k")
+    body = _set(ns, "k", "Alice met Bob in Paris", entities=["alice", "bob"], classify=False)
+    first = (await call("memory.set", body)).json()
+    old = (first["memory_id"], first["content_sha256"])
+    try:
+        held = await graph_holders.versions_held(org, ns, [old], ch=_NoClickHouse(), key=key)
+        assert held == {old}
+        holders = await graph_holders.edge_holders(org, ns, [old], ch=_NoClickHouse())
+        assert holders[old][1] == {"alice", "bob"}
+        (head,) = await pg_memory.heads_at_values(org, ns, [old])
+        assert head["status"] == "active" and "value" not in head and "value_json" not in head
+        revised = _set(ns, "k", "Alice met Bob in Rome", entities=["alice", "bob"], classify=False)
+        second = (await call("memory.set", revised)).json()
+        new = (second["memory_id"], second["content_sha256"])
+        assert second["memory_id"] == first["memory_id"] and new != old
+        held = await graph_holders.versions_held(org, ns, [old, new], ch=_NoClickHouse())
+        assert held == {new}
+        gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k"})
+        assert gone.status_code == 200, gone.text
+        assert await graph_holders.versions_held(org, ns, [new], ch=_NoClickHouse()) == set()
+        assert await graph_holders.edge_holders(org, ns, [new], ch=_NoClickHouse()) == {}
+    finally:
+        await pg.close_pool()
+
+
 async def test_a_revisions_audit_rows_name_its_caller(
     call: Any, pg_conn: Any, org: str, ch_client: Any, control_plane_url: str, mint_test_token: Any
 ) -> None:

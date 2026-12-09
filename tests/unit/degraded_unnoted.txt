@@ -251,8 +251,8 @@ server/memory/app/bulk_set.py::_bulk_resolve_entities::1                        
 server/memory/app/bulk_set.py::_bulk_run_projections._projection._run::1               write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::1                                write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::2                                write
+server/memory/app/bulk_set.py::_bulk_verdicts::1                                       cache_fallback
 server/memory/app/bulk_set.py::_close_overtaken_edges::1                               write
-server/memory/app/bulk_set.py::_namespace_policy::1                                    cache_fallback
 server/memory/app/bulk_set.py::_record_evidence::1                                     write
 server/memory/app/bulk_set.py::_type_floor::1                                          cache_fallback
 server/memory/app/capacity.py::_count::1                                               telemetry
