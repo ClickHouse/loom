@@ -144,6 +144,12 @@ seed also returns `VECTOR_INPUT_TOO_LARGE`. Narrow the query or filter before re
 This refusal propagates through search retries, `memory.ask` and `loom_search`;
 these paths do not replace the refused read with an empty or partial result.
 
+A search that reads the whole namespace (scope `private`, no agent, `user_id`,
+`session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
+does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
 second list, `taken_up_results`: up to three hits from the memory namespaces the caller
 took up ([what a session is given from other namespaces](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)

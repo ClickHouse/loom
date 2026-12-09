@@ -36,7 +36,7 @@ _DIRECTIVE_RE = re.compile(
     r"^--[ \t]*loom:[ \t]*view-cutover[ \t]+loom\.(\w+)[ \t]*(?:--.*)?$", re.MULTILINE
 )
 _MODIFY_RE = re.compile(r"^ALTER\s+TABLE\s+loom\.(\w+)\s+MODIFY\s+QUERY\s+(.*)$", re.DOTALL)
-_POLL_S = 1.0
+_POLL_S = 1.0  # not a setting: the pause between drain polls; the wait has its own setting
 
 
 class DrainTimeout(RuntimeError):

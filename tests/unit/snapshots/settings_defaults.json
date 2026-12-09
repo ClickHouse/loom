@@ -1234,6 +1234,7 @@
  "runtime_dir": "",
  "runtime_overrides_refresh_seconds": 10.0,
  "schema_status_ttl_s": 60.0,
+ "search_scope_ceiling_rows": 1000000,
  "search_trace_log_enabled": false,
  "self_signup": "off",
  "self_signup_org": "dev",
