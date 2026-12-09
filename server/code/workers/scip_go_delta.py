@@ -544,7 +544,9 @@ async def _mark_unbuilt(
     else:
         rows = set(module_files(await repo.live_scip_paths(cfg.org, cfg.namespace), dirs, modules))
     if rows:
-        with own_write_reads():  # this pass's applies may have just written a mark
+        # a mark an earlier pass wrote stays as written: a skipped document's ends only
+        # when its file is applied, and this pass applied nothing of these modules
+        with own_write_reads():
             rows -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
     if rows:
         mark = dict.fromkeys(
