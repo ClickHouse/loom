@@ -122,6 +122,17 @@ async def test_backend_failure_retains_checkpoint_and_sanitizes_error(backend, p
 
 
 @pytest.mark.asyncio
+async def test_a_failed_rebuild_batch_logs_its_safe_code(backend, caplog):
+    from server.insights.app.provider_rebuild_batch import RebuildBatchError
+
+    backend.rebuild.side_effect = RebuildBatchError("embedding_provider_failed")
+    failed = await runner.run_rebuild_step(row("rebuild", cursor=20, rows_done=20), backend)
+    assert failed["error_code"] == "rebuild_rebuild_failed"
+    assert "in its rebuild phase (" in caplog.text
+    assert "RebuildBatchError: embedding_provider_failed)" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_lost_checkpoint_repeats_the_same_idempotent_page(backend):
     original = row("rebuild", cursor=20, rows_done=20)
     backend.rebuild.return_value = runner.BatchCheckpoint(30, 10, False)

@@ -14,6 +14,7 @@ from time import time, time_ns
 from typing import Any, Protocol
 from uuid import UUID
 
+from server.insights.app.provider_rebuild_batch import RebuildBatchError
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
 from server.insights.store.provider_configuration import write_configuration
@@ -203,13 +204,15 @@ async def run_rebuild_step(
     except customer.SwitchUnread:
         return row  # the switch could not be read: the step runs again once it is
     except Exception as e:  # noqa: BLE001 — retain the last cursor and expose no provider/source secrets
-        # The type alone: a message can quote a provider's response or stored text.
+        # The type and a batch's own safe code: a message can quote a provider's
+        # response or stored text.
         log.warning(
-            "embedding rebuild %s failed in its %s phase (%s.%s)",
+            "embedding rebuild %s failed in its %s phase (%s.%s%s)",
             row["config_id"],
             phase,
             type(e).__module__,
             type(e).__qualname__,
+            f": {e.code}" if isinstance(e, RebuildBatchError) else "",
         )
         return await _checkpoint(write, row, _progress(row), "failed", f"rebuild_{phase}_failed")
     if not advanced:
