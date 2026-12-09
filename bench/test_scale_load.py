@@ -1055,6 +1055,10 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     assert sample["parts"]["memory_embeddings"] == {"max_in_partition": 1, "active": 1}
     assert sample["parts"]["audit_log"] == {"max_in_partition": 3, "active": 6}
     assert "elsewhere" not in sample["parts"]
+    # the parts counted before and after a run are the memory tables' alone
+    parts = scale_load.active_parts(ch)
+    assert set(parts) == {"memory", "memory_embeddings", "memory_versions"}
+    assert parts["memory"]["parts"] == 1
     # ids from the org and the key number apart: another org's same keys share none, nor do
     # an org's key 10 and key 0 of the org named after it with a 1
     for org, keys_sql in (("u", "numbers(0, 4)"), ("v", "numbers(10, 2)"), ("v1", "numbers(0, 1)")):

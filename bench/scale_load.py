@@ -597,7 +597,8 @@ def active_parts(ch: Any) -> dict[str, Any]:
     rows = ch.query(
         "SELECT table, count(), sum(rows), sum(bytes_on_disk), sum(data_uncompressed_bytes) "
         "FROM system.parts WHERE database = 'loom' AND active "
-        "AND table IN ('memory', 'memory_embeddings', 'memory_versions') GROUP BY table"
+        "AND has({t:Array(String)}, table) GROUP BY table",
+        parameters={"t": list(_MEMORY_TABLES)},
     ).result_rows
     return {r[0]: {"parts": r[1], "rows": r[2], "bytes": r[3], "uncompressed": r[4]} for r in rows}
 
