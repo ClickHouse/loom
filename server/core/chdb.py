@@ -310,6 +310,8 @@ class AsyncChdbClient:
         executor: ThreadPoolExecutor | None = None,
         statement: _Statement | None = None,
     ) -> Any:
+        if self._closed:
+            raise _closed_client()
         await self._gate.acquire()
 
         def run() -> Any:
@@ -596,15 +598,28 @@ class AsyncChdbClient:
         return self._settings.get(key)
 
     async def close(self) -> None:
-        """Close and wait, off the loop, until every connection has closed."""
-        await asyncio.get_running_loop().run_in_executor(None, _close_each, self._shut())
+        """Close and wait until every connection has closed. A cancelled wait leaves the
+        closes running: the connections were already taken from the client."""
+        await asyncio.shield(asyncio.wrap_future(self._close_off_loop()))
 
     def _force_close(self) -> None:
-        """Close without waiting, as `server.core.ch` drops a channel on the event loop:
-        a chDB connection's close waits for the statement running on it, so the
-        connections close on a thread of their own."""
-        if open_ := self._shut():
-            threading.Thread(target=_close_each, args=(open_,), name="chdb-close").start()
+        """Close without waiting, as `server.core.ch` drops a channel on the event loop."""
+        self._close_off_loop()
+
+    def _close_off_loop(self) -> Future[None]:
+        """Take the open connections and close them on a thread of their own, since a
+        chDB connection's close waits for the statement running on it."""
+        open_ = self._shut()
+        done: Future[None] = Future()
+
+        def close_each() -> None:
+            try:
+                _close_each(open_)
+            finally:
+                done.set_result(None)
+
+        threading.Thread(target=close_each, name="chdb-close").start()
+        return done
 
     def _shut(self) -> list[Any]:
         """Refuse every later statement and hand back the open connections to close.
