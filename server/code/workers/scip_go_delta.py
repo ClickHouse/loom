@@ -463,7 +463,7 @@ async def _build(
     held: list[str] = []
     still_failing: dict[str, str] = {}
     unfetched: dict[str, str] = {}
-    # base -> the modules of its run that applied no delta (`_mark_unbuilt`)
+    # base -> the modules its run did not build: failed, unreachable, held (`_mark_unbuilt`)
     unbuilt: dict[str, set[str]] = {}
     applied = 0
     for base, modules in sorted(runs.items()):
@@ -686,4 +686,11 @@ async def _run_harness(
     return printed
 
 
-__all__ = ["PRODUCER", "WATERMARK", "CodeScipGoDeltaResult", "modules_for_window", "run_pass"]
+__all__ = [
+    "PRODUCER",
+    "WATERMARK",
+    "CodeScipGoDeltaResult",
+    "module_files",
+    "modules_for_window",
+    "run_pass",
+]

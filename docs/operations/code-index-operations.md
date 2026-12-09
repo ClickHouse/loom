@@ -1638,7 +1638,9 @@ applies the file, or when a later run from the same base builds the module (a re
 including one whose window reverted the change). An unreachable module that no failed or
 held module keeps owed is not retried, so once its dependency can be fetched, the files
 it left marked stay so until each changes again or a full run of the tier, which a
-cleared `scip_commit_go` starts, applies it.
+cleared `scip_commit_go` starts, applies it. Only the worker writes these marks: a Go
+producer that uploads under `entry-lock --tier go` moves `scip_commit_go` with each
+module's batch, and a module it could not build is not marked.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
