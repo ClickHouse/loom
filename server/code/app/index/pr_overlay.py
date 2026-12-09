@@ -62,7 +62,7 @@ NOT_REACHED = "not reached"
 # host that keeps none (LOOM_GIT_HISTORY=none).
 NO_GIT_MIRROR = "no_git_mirror"
 NO_GIT_HISTORY = "no_git_history"
-# The overlay raised as it loaded (`symbol.edges._pr_overlay`).
+# The overlay could not be read: a mirror or store read failed, or its load raised.
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
@@ -429,10 +429,12 @@ async def load_pr_overlay(
     path_prefixes: tuple[str, ...] = (),
     diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
-    """The overlay of one PR from the mirror. Never raises: a head the
-    mirror lacks, a PR merged after the indexed head (`history_bound.pull_tips`: the
-    same answer), or a range with no merge-base, returns an overlay whose
-    `reason` says so and whose `ok` is False. Cached for
+    """The overlay of one PR from the mirror. A head the mirror lacks, a PR merged after
+    the indexed head (`history_bound.pull_tips`: the same answer), or a range with no
+    merge-base, returns an overlay whose `reason` says so and whose `ok` is False; a
+    failed head, merge-base or diff read returns one whose `reason` is `error`
+    (`LOAD_FAILED`), noted and not cached. A failed read of a changed file raises, and
+    the caller answers `error` for it (`edges._pr_overlay`). Cached for
     `code_pr_overlay_cache_ttl_s` under everything the result depends on (`_CACHE`), so
     the brief's impact read parses once, unless it left changed files unreached. The
     branches of one repository share the mirror, so the key carries the namespace the
@@ -450,9 +452,14 @@ async def load_pr_overlay(
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
         logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
         degradations.partial("code_index", "pr_head_unread", e)
-        head, tip, index_head = "", "", ""
+        ov.reason = LOAD_FAILED
+        return ov
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
+        return ov
+    ov.head_sha = head
+    if not tip:  # the mirror lacks the branch
+        ov.reason = NO_MERGE_BASE
         return ov
     generation = await _state_generation(repo, org, ns)
     key = (
@@ -472,8 +479,13 @@ async def load_pr_overlay(
     hit = _CACHE.get(key) if key else None
     if hit is not None:
         return hit
-    ov.head_sha = head
-    base = await gitrepo.merge_base(git_dir, head, tip or f"refs/heads/{branch}")
+    try:
+        base = await gitrepo.merge_base(git_dir, head, tip)
+    except gitrepo.GitError as e:
+        logger.info("pr_overlay: merge base of PR %s not read: %s", pr_number, e)
+        degradations.partial("git_mirror", "merge_base_unread", e)
+        ov.reason = LOAD_FAILED
+        return ov
     if not base:
         ov.reason = NO_MERGE_BASE
         return ov
@@ -483,14 +495,11 @@ async def load_pr_overlay(
     except gitrepo.GitError as e:
         # no diff is no empty PR: off and not cached, so a later read reads it
         logger.info("pr_overlay: diff of PR %s failed: %s", pr_number, e)
+        degradations.partial("git_mirror", "overlay_diff_unread", e)
         ov.reason = LOAD_FAILED
         return ov
     ov.diff, _ = cut_diff(raw, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
-    try:
-        ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
-    except gitrepo.GitError:
-        ov.changed_paths = list(ov.hunks)
 
     async def from_mirror(path: str) -> bytes | None:
         # a file over the cap raises BlobTooLarge, which `_capped_read` catches
@@ -499,6 +508,12 @@ async def load_pr_overlay(
         )
 
     with degradations.unit():
+        try:
+            ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
+        except gitrepo.GitError as e:
+            # the hunks miss deleted, binary and cut files: noted, so the overlay is not cached
+            degradations.partial("git_mirror", "overlay_paths_unread", e)
+            ov.changed_paths = list(ov.hunks)
         await _parse_post_image(
             repo,
             org,

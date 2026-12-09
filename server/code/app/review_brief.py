@@ -227,6 +227,10 @@ async def handle_code_review_brief(input: Any) -> Any:
             and store
             and payload.get("stored", True)
         ),
+        # the brief its build would keep, and nothing in `degraded`
+        complete=payload is not None
+        and not payload.get(rb.HELD_BACK)
+        and not degradations.current(),
         trace_run_id=trace_run_id,
         **overlay_fields,
     )
@@ -626,14 +630,14 @@ async def _pr_diff(
     """(diff, cut) of the briefed PR, cut at MAX_DIFF_CHARS: the diff the caller posted,
     else the diff of the open head against its merge-base or of the merge commit against
     its first parent, from a mirror already on this host (a read here never starts a
-    clone); (None, False) when it cannot be read here."""
+    clone); (None, False), noted as `diff_unread`, when there is none to read."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.mirrors import present_dir
     from server.code.domain.index.repos import repo_for_namespace
 
     img = po.posted(pr_number) if is_open else None
     if img is not None:
         if not img.diff:
+            degradations.partial("code.review_brief", "diff_unread", rb.NO_DIFF_POSTED)
             return None, False
         return img.diff[: rb.MAX_DIFF_CHARS], len(img.diff) > rb.MAX_DIFF_CHARS
     if payload.get("overlay"):
@@ -642,8 +646,9 @@ async def _pr_diff(
         head = str(payload.get("merge_sha") or "")
         base = f"{head}^1" if head else ""
     try:
-        git_dir = await present_dir(repo_for_namespace(org, ns))
+        git_dir, gap = await history_dir(repo_for_namespace(org, ns), clone=False)
         if not (git_dir and base and head):
+            degradations.partial("git_mirror", "diff_unread", gap or "no revision to diff")
             return None, False
         return await gitrepo.run_bounded(
             git_dir, "diff", "--no-renames", base, head, max_bytes=rb.MAX_DIFF_CHARS, check=True
@@ -678,7 +683,7 @@ async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
         logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
         degradations.partial("git_mirror", "open_head_unread", e)
-        head = ""
+        return "", po.LOAD_FAILED
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
 
@@ -708,9 +713,18 @@ async def _build_open(
     if img is not None:
         base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
     else:
-        branch = f"refs/heads/{cfg.git_branch}"
-        base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
-        # a failed git call or unrelated histories: noted, so a rebuild is held, not marked
+        # every miss below is noted, so a rebuild is held, not marked
+        try:
+            tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if git_dir else ""
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "branch_tip_unread", e)
+            return _Served(None, "missing", po.LOAD_FAILED)
+        try:
+            # a mirror without the branch has no base to read, which is no failed read
+            base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "merge_base_unread", e)
+            return _Served(None, "missing", po.LOAD_FAILED)
         if not base:
             degradations.partial("git_mirror", "brief_missing", po.NO_MERGE_BASE)
             return _Served(None, "missing", po.NO_MERGE_BASE)
