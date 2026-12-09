@@ -1767,8 +1767,8 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass waits on mutations after it read the fingerprints, stops at a
-    deferred scope, or records the part sets a deferred scope's older fingerprints
-    would then be skipped at."""
+    deferred scope, records the part sets a deferred scope's older fingerprints
+    would then be skipped at, or takes its session lock on a pooled connection."""
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30)
     from contextlib import asynccontextmanager
 
@@ -1781,8 +1781,9 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
         async def execute(self, sql: str, *args: Any) -> None:
             calls.append("unlock")
 
+    # The pass lock is a session lock, so it is taken on a dedicated connection.
     @asynccontextmanager
-    async def connection() -> Any:
+    async def dedicated() -> Any:
         yield _Lock()
 
     async def wait(*_: Any) -> None:
@@ -1805,7 +1806,8 @@ async def test_a_pass_leaves_a_deferred_scope_and_records_no_part_set(
     async def settle(*_: Any) -> None:
         calls.append("settle")
 
-    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "connection", None)
     monkeypatch.setattr(mover, "wait_for_mutations", wait)
     monkeypatch.setattr(mover, "fingerprints", fingerprints)
     monkeypatch.setattr(mover, "_copy_verified", copy)

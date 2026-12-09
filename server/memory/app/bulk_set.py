@@ -401,8 +401,11 @@ async def _bulk_verdicts(
     # on the rows.
     # A definition's verdict reads no peer, so a batch of definitions waits for no search.
     if pg.enabled() and any(not is_definition(state.memory_rows[i]) for i, *_ in state.pending):
+        # Read now, not at capture: commits during the ClickHouse lookups since then
+        # widen the gap.
+        current = await pg_memory.generation(input.org, input.namespace)
         state.generations = await pg_admission.catch_up(
-            input.org, input.namespace, state.generations
+            input.org, input.namespace, state.generations, current
         )
     verdicts = await _bulk_conflict_verdicts(
         input,
@@ -1472,7 +1475,7 @@ async def _bulk_set_once(
     )
     if pg.enabled():
         # The verdicts below must see every commit through these generations (`catch_up`, below).
-        state.generations = await pg_memory.capture(input.org, input.namespace)
+        state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     await _bulk_existing_lookup(ch, input, state)
     await _bulk_suite_holds(ch, input, state)
 

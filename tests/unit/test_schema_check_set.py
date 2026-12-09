@@ -111,6 +111,11 @@ class _World:
         )
         return [{"target_kind": k, "target_key": key, "agent": a} for k, key, a in targets][:cap]
 
+    async def results(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        """No target of this file was run."""
+        self.calls.append("result")
+        return []
+
     async def find(self, org: str, ns: str, name: str, **_: Any) -> dict[str, Any] | None:
         self.calls.append("registration")
         return self.sources.get(name) if (org, ns) == (ORG, NS) else None
@@ -152,7 +157,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.askers.append(set(askers))
         return w.erasure
 
-    for name in ("insert_event", "newest_definition_event", "attached"):
+    for name in ("insert_event", "newest_definition_event", "attached", "results"):
         monkeypatch.setattr(app.store, name, getattr(w, name))
     monkeypatch.setattr(app.registrations, "find", w.find)
     monkeypatch.setattr(app, "stewardship_heads", w.stewardship_heads)
@@ -426,6 +431,7 @@ async def test_the_row_carries_the_callers_label_and_asserted(world: _World) -> 
         "defined_at": row["at"].replace(tzinfo=out.item.defined_at.tzinfo),
         "of_current_content": True,
         "state": "never_run",
+        "last_result": None,
     }
     assert world.calls == [
         "fleet",
@@ -434,6 +440,7 @@ async def test_the_row_carries_the_callers_label_and_asserted(world: _World) -> 
         "registration",
         "head",
         "newest",
+        "result",
         "attached",
         "erasure",
         "insert",

@@ -1139,7 +1139,9 @@ async def precopy(
     """One pre-copy pass: fingerprint every table, then copy and verify each scope that
     changed, then record the part sets read."""
     started = time.monotonic()
-    async with pg.connection() as lock:
+    # The session lock is held through the whole ClickHouse copy, so it is taken on a
+    # connection of its own: closing it frees the lock even if the unlock never runs.
+    async with pg.dedicated() as lock:
         if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
             raise Refused(_PASS_HELD)
         try:
