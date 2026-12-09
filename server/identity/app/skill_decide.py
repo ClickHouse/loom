@@ -147,9 +147,9 @@ async def _evidence_rule(org: str, target: Revision) -> None:
     contributors = [str(name) for name in target.row["contributors"]]
     raise PreconditionFailedError(
         "This revision names evidence that no longer exists (entry "
-        f"{', '.join(str(n) for n in gone)}). Its contributors ({', '.join(contributors)}) "
-        "could read every entry when they saved it. Save the revision again without that "
-        "evidence, then publish the new revision.",
+        f"{', '.join(str(n) for n in gone)}). Whoever saved it could read every entry then. "
+        f"Ask a contributor ({', '.join(contributors)}) to save the revision again without "
+        "that evidence, then publish the new revision.",
         reason="evidence_unavailable",
         positions=gone,
         contributors=contributors,

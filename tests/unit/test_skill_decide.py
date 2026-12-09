@@ -382,9 +382,9 @@ async def test_refusal_names_positions_and_contributors_and_no_namespace(store: 
         await _decide(BOB, "publish", 1, approved_sha256=sha)
     error = refused.value
     assert error.message == (
-        "This revision names evidence that no longer exists (entry 1, 2). Its contributors "
-        "(cy@example.com) could read every entry when they saved it. Save the revision "
-        "again without that evidence, then publish the new revision."
+        "This revision names evidence that no longer exists (entry 1, 2). Whoever saved it "
+        "could read every entry then. Ask a contributor (cy@example.com) to save the "
+        "revision again without that evidence, then publish the new revision."
     )
     detail = error.to_detail()
     assert detail["reason"] == "evidence_unavailable"

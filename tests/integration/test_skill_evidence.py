@@ -187,9 +187,9 @@ async def test_publish_is_refused_after_a_cited_memory_is_deleted(
     detail = await bench.refused(saved, [1])
     assert memory_id not in json.dumps(detail)
     assert detail["message"] == (
-        "This revision names evidence that no longer exists (entry 1). Its contributors "
-        "(sa:skill-author) could read every entry when they saved it. Save the revision "
-        "again without that evidence, then publish the new revision."
+        "This revision names evidence that no longer exists (entry 1). Whoever saved it "
+        "could read every entry then. Ask a contributor (sa:skill-author) to save the "
+        "revision again without that evidence, then publish the new revision."
     )
     assert bench.acts(ch_client) == [("save", 1)]
     assert bench.decisions(ch_client) == []

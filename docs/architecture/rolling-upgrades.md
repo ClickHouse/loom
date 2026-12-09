@@ -2925,8 +2925,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      publish a revision N saved with evidence: its `origin` holds a key N-1 does not
      know, which N-1 answers with 409 "saved by a newer build; retry", and a retry
      reaches N, which reads the rows the revision names. N-1 rejects, archives, reads and
-     deletes such a revision as any other. A rollback needs no step: the revisions stay,
-     and N-1 publishes none of them until they are saved again without evidence.
+     deletes such a revision as any other. N-1 answers files equal to the latest
+     revision's as unchanged, so a save that only drops or changes evidence writes
+     nothing there: during the rollout a retry reaches N, and after a rollback such a
+     revision is replaced only by a save with other files. A rollback needs no step: the
+     revisions stay, and N-1 publishes none of them.
      `tests/unit/test_skill_evidence.py` checks that the key is no close match and
      `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
      the mixed-version gate does not check this rule.

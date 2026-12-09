@@ -6591,7 +6591,9 @@ def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
             token, "skill.save", {"namespace": namespace, "files": files, "evidence": [entry]}
         )
 
-    # The rows exist: their own namespace's writer cites them and the save lands.
+    # The rows exist and their own namespace's writer may cite them: no entry is refused.
+    # The second save holds the first's files with other evidence and no
+    # `expected_revision`, so it is a conflict.
     for kind, id in (("memory", memory_id), ("run", run_id)):
         landed = cited(ann, theirs, kind, theirs, id)
         assert landed["revision"] >= 1 and not landed["refusals"], landed

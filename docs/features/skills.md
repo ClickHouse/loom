@@ -344,7 +344,7 @@ loom skill save skills/deploy-notes --namespace team \
   --evidence memory:team-journal:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11 --apply
 ```
 
-A draft distilled from a run or from stored memories can name them, so a reviewer sees what it rests on and the draft is not published after a row behind it was deleted. `evidence` on `skill.save` is a list of at most 50 entries:
+A draft distilled from a run or from stored memories can name them, so the draft is not published after a row behind it was deleted. No read answers the entries: `skill.get` and the dashboard show none. `evidence` on `skill.save` is a list of at most 50 entries:
 
 | Field       | Meaning                                        |
 | ----------- | ---------------------------------------------- |
@@ -361,7 +361,7 @@ Evidence belongs to one revision. A later save states its own list, a save witho
 A publish reads every entry again. A run exists while the run ledger holds it. A memory exists while it is not deleted, rejected or redacted, also when it was superseded or has expired, and a memory that a consolidation merged into a summary exists while that summary does. When an entry is gone, `skill.decide` answers 409 `PRECONDITION_FAILED` and publishes nothing:
 
 ```text
-This revision names evidence that no longer exists (entry 2). Its contributors (ann@example.com) could read every entry when they saved it. Save the revision again without that evidence, then publish the new revision.
+This revision names evidence that no longer exists (entry 2). Whoever saved it could read every entry then. Ask a contributor (ann@example.com) to save the revision again without that evidence, then publish the new revision.
 ```
 
 The error's detail holds `reason: "evidence_unavailable"`, `positions` and `contributors`, and neither it nor the message names a namespace or an id: the reviewer needs no grant on a cited namespace and learns nothing about it. The way out is a save on top of the blocked revision, with `--expected-revision` its number and without the gone entry or with its replacement; the text need not change. Erasing a cited namespace, or a user whose memory is cited, blocks the draft the same way and deletes no skill row.
