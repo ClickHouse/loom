@@ -844,6 +844,24 @@ def test_with_auth_off_stale_token_state_raises_the_assistant_problem(
     assert "signing_keyring_unready once it reads loom.signing_keys" in found.fix
 
 
+@pytest.mark.parametrize(
+    ("reason", "named"),
+    [
+        ("budget_required", "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required)"),
+        ("bedrock_requires_direct_route", "LOOM_INFERENCE_GATEWAY_REQUIRED"),
+        ("vertex_requires_direct_route", "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer"),
+    ],
+)
+def test_the_assistant_fix_names_the_ceiling_and_the_gateway_route(
+    monkeypatch: pytest.MonkeyPatch, reason: str, named: str
+) -> None:
+    state = HealthState(env={}, assistant_ok=False, assistant_error=reason)
+    found = _by_code(collect_problems(_settings(monkeypatch), state), "assistant_service_failing")
+    assert found.message.endswith(reason)
+    assert reason in found.fix and named in found.fix
+    assert "LOOM_INFERENCE_TOKEN_URL" in found.fix
+
+
 @pytest.mark.parametrize(("live", "shown"), [(True, None), (False, "warn")])
 def test_health_and_its_gauge_show_the_lease_the_beat_read(
     monkeypatch: pytest.MonkeyPatch, live: bool, shown: str | None

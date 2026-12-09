@@ -255,7 +255,7 @@ HTTP 403, raised as `server.core.errors.AssistantSelfCallError`. An assistant an
 
 #### `ASSISTANT_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing. Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native assistant cannot answer: it is disabled, lacks a provider, model, model price or credentials, has a zero answer ceiling, or sends Bedrock or Vertex through the gateway. Category `configuration`, retryable: no.
 
 #### `ASSISTANT_UPSTREAM_FAILED`
 
