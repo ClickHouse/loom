@@ -493,6 +493,35 @@ describe("the schema check panel", () => {
     );
   });
 
+  // Fails when a page of older results that fails after its list was read again shows its
+  // failure on the list that replaced it, or keeps that list's Load older busy.
+  it("an older page that fails after its list was read again leaves the new list as it is", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      found("passed", [result("r-9"), result("r-8", { outcome: "drift" })], { next_before: "2026-03-01T09:00:00Z" }),
+    );
+    const { rerender } = show();
+    await screen.findByText("Passed");
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    let fail: (error: unknown) => void = () => {};
+    vi.mocked(getSchemaCheck).mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      found("drift", [result("r-10", { outcome: "drift" }), result("r-9")], { next_before: "2026-03-02T09:00:00Z" }),
+    );
+    rerender(<SchemaCheckPanel place={PLACE} target={TARGET} read={{ ...READ, sha: "b".repeat(64) }} />);
+    await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(3));
+    const earlier = () => within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
+    await waitFor(() => expect(earlier()[0]).toHaveTextContent("Passed"));
+    // The earlier list's request is still out: the new list's button does not wait for it.
+    expect(screen.getByRole("button", { name: "Load older" })).not.toHaveAttribute("aria-busy");
+    await act(async () => {
+      fail(refusal(500, "INTERNAL", "the read failed"));
+    });
+    expect(screen.queryByText(/Couldn't load older results/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Load older" })).not.toHaveAttribute("aria-busy");
+    expect(earlier()).toHaveLength(1);
+  });
+
   // Fails when a result that a read and a run both answered is listed twice.
   it("a run's result that the panel already holds is shown once", async () => {
     vi.mocked(getSchemaCheck).mockResolvedValue(found("passed", [result("r-2"), result("r-1", { outcome: "drift" })]));

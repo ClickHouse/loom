@@ -188,6 +188,8 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
         if (!live()) return;
         reading.current = false;
         firstPages.current += 1;
+        // A page of older results asked from the list this one replaces is not waited for.
+        setOlderBusy(false);
         setOlderFailure(null);
         setView(
           got.found && got.item
@@ -269,9 +271,10 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
           : cur,
       );
     } catch (e) {
-      if (mounted.current) setOlderFailure(`Couldn't load older results: ${errorLine(e, { read: true })}`);
+      if (mounted.current && asked === firstPages.current)
+        setOlderFailure(`Couldn't load older results: ${errorLine(e, { read: true })}`);
     } finally {
-      if (mounted.current) setOlderBusy(false);
+      if (mounted.current && asked === firstPages.current) setOlderBusy(false);
     }
   };
 
