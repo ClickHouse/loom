@@ -79,6 +79,10 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["make build || make clean", ["make build", "make clean"]],
     ["swift build -c release", ["swift build"]],
     ["dart test", ["dart test"]],
+    // `run` is a program's own subcommand where no runner stands before it.
+    ["npx vitest run --coverage", ["npx vitest run"]],
+    ["cargo nextest run --workspace", ["cargo nextest run"]],
+    ["pre-commit run --all-files", ["pre-commit run"]],
     // A bare runner before a redirect to a file is still the runner.
     ["make > build.log 2>&1", ["make"]],
     // A builtin or a reader beside the program adds nothing, whatever its operands.
@@ -133,6 +137,8 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "npx tsx build.ts",
     "go run ./cmd/server",
     "swift scripts/build.swift",
+    "uv run python <<'EOF'\nimport build\nEOF",
+    "uv run bash < deploy.sh",
     // A name the secret redaction would change.
     `mytool login ${TOKEN}`,
     // A program that acts outside the checkout, a git command that does, a wait.
@@ -609,9 +615,16 @@ test("a pytest run of one test file is the test cost row's where the session has
     call(["mypy", "pytest"], 220),
     call(["mypy", "pytest"], 230),
   ]);
+});
+
+test("the row's entities are its programs, the module for an interpreter's", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  await afterCall(box, "python -m pytest tests/", 210);
+  await afterCall(box, "mypy . && pytest tests/ -q", 230);
   await endSession(box);
   await arrived(server, box, "memory.set");
-  // The row's entities are the programs, the module for an interpreter's.
   assert.deepEqual(server.sent("memory.set")[0].entities, ["pytest", "mypy"]);
 });
 

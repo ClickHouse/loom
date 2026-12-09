@@ -39,12 +39,14 @@
 //   written as a plain path is named by the path's last part (`./gradlew
 //   test` is `gradlew test`). Flags, paths and every later word are left
 //   out: two calls that differ in them are one. A name whose last word only
-//   carries another command, a runner, `run`, an interpreter or a word of
-//   `OTHER_COMMAND`, with more than a redirect after it (`make -j8 check`,
-//   `npm --prefix web run build`, `uv run --extra dev pytest`,
-//   `uv run python scripts/build.py`, `npx tsx build.ts`) is no name: it
-//   would say nothing of what ran. One with nothing or a redirect after it
-//   is the runner (`make`, `make > build.log`).
+//   carries another command, with a word after it, is no name: it would say
+//   nothing of what ran. Such a word is a runner (`make -j8 check`,
+//   `npm --prefix web run build`), a runner's `run`
+//   (`uv run --extra dev pytest`; `vitest run` is that program's own), an
+//   interpreter or a word of `OTHER_COMMAND`
+//   (`uv run python scripts/build.py`, `npx tsx build.ts`). A runner with a
+//   redirect after it is the runner (`make > build.log`), as one with
+//   nothing after it (`make`).
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
 //   may be that command's, so the call is not noted.
@@ -174,10 +176,13 @@ function lead(words) {
   } else if (!PROGRAM.test(program) || !timed(program)) return null;
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
-  // A last word that only carries another command, with more than a redirect after it.
+  // A last word that only carries another command, with a word after it: a
+  // runner's redirect is none.
   const last = named.at(-1);
-  const carries = last === "run" || RUNNERS.has(last) || OTHER_COMMAND.has(last) || INTERPRETER.test(last);
-  if (carries && rest.length && !REDIRECT.test(rest[0])) return null;
+  const runner = RUNNERS.has(last);
+  const carries =
+    runner || (last === "run" && RUNNERS.has(named.at(-2))) || OTHER_COMMAND.has(last) || INTERPRETER.test(last);
+  if (carries && rest.length && !(runner && REDIRECT.test(rest[0]))) return null;
   const name = named.join(" ");
   const plain = name.length <= MAX_LEAD && !named.some((word) => KEYWORDS.has(word)) && redactSecrets(name) === name;
   return plain ? name : null;
