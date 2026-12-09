@@ -1582,8 +1582,8 @@ head's expression would delete a short-lived version alone and split a key; `cre
 is the key's first write on every version of one life (`preserved_created_at` in
 `server/memory/app/write.py`), so the versions share one expiry and one partition. The
 reads of history apply the same expression (`aged_out` in
-`server/memory/domain/past_time.py`): a version stops being served when the window
-passes, and its row leaves at a later merge. Setting the TTL is a metadata change, and no
+`server/memory/app/past_time.py`): a version stops being served when the window passes,
+and its row leaves at a later merge. Setting the TTL is a metadata change, and no
 statement is added to a write. The history has no warm tier: a move would fail the
 `ALTER` where the warm volume is absent. Under the Postgres authority no window applies
 to memory, so the history gets no TTL there.

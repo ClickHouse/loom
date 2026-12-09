@@ -17,7 +17,7 @@ the audit setting. Namespace tiering may still move them to warm storage.
 
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
-time stops serving them (`server/memory/domain/past_time.py::aged_out`). The
+time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier.
 """
 
