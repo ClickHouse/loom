@@ -190,7 +190,7 @@ async def test_an_idle_watcher_reads_the_schema_once_per_acknowledgement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every process runs the watcher: idle, a round is one schema stamp and one
-    acknowledgement renewal, not a stamp every boot poll."""
+    acknowledgement renewal, not a stamp every tick."""
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
     monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.05)
 

@@ -737,7 +737,8 @@ async def _watch(ch: Any) -> None:
     seen: tuple[Any, ...] | None = None
     while True:
         await asyncio.sleep(_POLL_S)
-        # Read the stamp only with the renewal published below, not every tick.
+        # Read the stamp with the renewal published below, or every tick while the last
+        # column read failed.
         if not _read_ok or _renewal_due():
             stamp = await _schema_stamp(ch)
             if stamp is not None and (stamp != seen or not _read_ok):
