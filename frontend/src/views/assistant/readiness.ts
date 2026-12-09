@@ -1,7 +1,17 @@
 import type { AssistantReason } from "../../lib/assistantLayout";
 import { isRecord } from "../../lib/guards";
 
-export type AssistantCheck = "ready" | "not_configured" | "failing";
+/** `token_state`: with auth off, the server has not read its token revocation list or
+ *  signing keys recently (server/assistant/app/service.py `TOKEN_STATE_REASONS`), which the next
+ *  read that succeeds clears; `failing`: any other reason, a configuration to fix. */
+export type AssistantCheck = "ready" | "not_configured" | "failing" | "token_state";
+
+const TOKEN_STATE_REASONS = new Set(["revocation_list_unready", "signing_keyring_unready"]);
+
+/** The kind a failing assistant check's, or the chat route's refusal's, `reason` is. */
+export function failingKind(reason: unknown): "failing" | "token_state" {
+  return typeof reason === "string" && TOKEN_STATE_REASONS.has(reason) ? "token_state" : "failing";
+}
 
 /** How long a readiness read may take before it counts as failed. */
 export const READINESS_TIMEOUT_MS = 10_000;
@@ -25,7 +35,7 @@ export async function readAssistantCheck(signal?: AbortSignal): Promise<Assistan
     if (a === undefined) return "not_configured";
     if (!isRecord(a)) return null;
     if (a.ok === true) return "ready";
-    return "failing";
+    return failingKind(a.reason);
   } catch {
     return null;
   } finally {
