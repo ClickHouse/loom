@@ -2618,7 +2618,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
-143. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
+143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
+     whoami lists, beside `roles` as minted, the flat roles the checks count, where a
+     `platform_admin` the token does not wield counts as `writer`
+     ([who wields platform_admin](security.md#who-wields-platform_admin)), and N's
+     dashboard decides its role checks on them. N-1 answers without the field, and N's
+     dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
+     whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
+     admin who wields the role keeps Health › Workers and every platform page through
+     the rollout. A token that holds `platform_admin` without wielding it (a scoped or
+     delegated token, or a third-party client's session) is offered those pages there,
+     and each of their requests answers 403, as before N. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. It lasts until the tab reads whoami again from an N replica (a
+     reload), and after a rollback for every tab still on N's bundle. The command line
+     and the SDKs read `roles` on both builds. N-1's dashboard ignores the field. No
+     gate holds the rollout. `tests/unit/test_auth_routes.py`,
+     `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
+     N's side, and the mixed-version gate does not check this rule.
+
+144. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
      `loom.skills` row, and `forked` and `forked_from` on `skill.get`; no migration):
      N-1 serves no `skill.fork` and answers an unknown operation. It serves a fork to
      the writers of its namespace as a draft, answers neither field on `skill.get`, and

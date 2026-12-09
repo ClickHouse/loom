@@ -403,6 +403,41 @@ async def test_code_repo_add_is_refused_without_the_sandbox(plane, monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_an_ssh_remote_is_refused_before_any_job_where_the_macos_sandbox_runs(
+    plane, monkeypatch
+) -> None:
+    """Under the macOS profile ssh cannot look its own user up, so an add, a branch of an
+    ssh entry and the branch list are refused with the reason, before a remote job and
+    with nothing registered."""
+    from server.code.app.index import sandbox
+
+    ssh = "git@github.com:acme/widgets.git"
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # registered where bwrap runs
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=ssh, branch="main"))
+    registered = list(plane.ch.inserted)
+    monkeypatch.setattr(sandbox, "_SEATBELT", True)
+
+    async def no_remote_job(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("an unreachable remote runs no job")
+
+    monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
+    monkeypatch.setattr(reg, "remote_branches", no_remote_job)
+    for call in (
+        admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=f"{ssh[:-4]}2", branch="main")),
+        admin.handle_code_repo_remote_branches(CodeRepoRemoteBranchesInput(org=ORG, repo=ssh)),
+        admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+        ),
+    ):
+        with pytest.raises(ValidationError) as ei:
+            await call
+        detail = ei.value.to_detail()
+        assert detail["code"] == "REMOTE_REFUSED"
+        assert detail["message"] == sandbox.SEATBELT_SSH_REFUSAL
+    assert plane.ch.inserted == registered
+
+
+@pytest.mark.asyncio
 async def test_the_sandbox_probe_runs_off_the_event_loop(plane, monkeypatch) -> None:
     """The first probe runs bwrap for up to 20 s; on the loop it would stall every
     request the process serves."""
@@ -1452,6 +1487,7 @@ async def test_a_remote_check_runs_in_the_sandbox_without_the_servers_ssh_identi
 
     monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/agent.sock")
     monkeypatch.setattr(sandbox, "sandbox_available", lambda: True)
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # bwrap's mounts, on any host
     monkeypatch.setattr(sandbox, "_seccomp_fd", lambda: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
     monkeypatch.setattr(sandbox, "_result", _result)

@@ -466,7 +466,7 @@ So the report says "fetched", gives every count as a lower bound, and never says
 - **Belief revision.** Expand in the target namespace: a draft, served to nobody until it is reviewed. A fork revises nothing in the original.
 - **Loom deletes only what its writer asked to delete.** A fork deletes nothing, in either namespace.
 - **Fail closed.** A role that cannot be verified refuses, a served revision that cannot be read whole is missing, and bytes that do not give their hash are an error with nothing written.
-- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 143.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 144.
 
 ## Invariants
 

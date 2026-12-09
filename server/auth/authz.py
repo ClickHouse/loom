@@ -102,8 +102,8 @@ def _refusal(message: str, noted: bool) -> PermissionError:
 
 def _holds_unwielded(auth: AuthorizationClaims | None) -> bool:
     """Whether `auth` holds a `platform_admin` it does not wield
-    (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists as minted. With no
-    token (auth off) there is no role to explain."""
+    (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists in `roles` and not in
+    `wielded_roles`. With no token (auth off) there is no role to explain."""
     return auth is not None and auth.wielded_roles != auth.roles
 
 
