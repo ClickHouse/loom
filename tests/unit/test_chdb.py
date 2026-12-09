@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import clickhouse_connect
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
@@ -135,8 +136,6 @@ def test_a_failed_start_of_another_kind_is_left_to_its_own_error(tmp_path: Path)
 def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import clickhouse_connect
-
     said = "Code: 241. Memory limit exceeded"
 
     def refuse(**_: Any) -> Any:
