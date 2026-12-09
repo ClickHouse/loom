@@ -863,6 +863,42 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
 
+## `knowledge.schema_checks.get`
+
+The schema check attached to a shared memory or a document, with its state.
+
+`POST /v1/knowledge.schema_checks.get` · MCP `loom_knowledge_schema_checks_get` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
+| `target_key` | `str` | required | The memory key, or the document's `source_uri`. |
+| `agent` | `str` | `'-'` | The agent of the memory row; not read for a document. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False for a target with no attached check, a detached one included. |
+| `item` | `SchemaCheckItem \| None` | The attached check with its declared objects and its state; null when `found` is false. |
+
+## `knowledge.schema_checks.list`
+
+Every schema check attached in the namespace, ordered by target, each with its state.
+
+`POST /v1/knowledge.schema_checks.list` · MCP `loom_knowledge_schema_checks_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `state` | `list[Literal['missing', 'out_of_date', 'never_run']]` | *(computed)* | Only checks in one of these states; empty lists every state. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[SchemaCheckSummary]` | The attached checks whose state is in `state`, ordered by target kind, key and agent. |
+| `counts` | `SchemaCheckCounts` | How many checks are attached and how many are in each state, whatever `state` keeps. |
+
 ## `knowledge.schema_checks.set`
 
 Attach a schema check to a shared memory or a document: the tables and columns of a registered source its content depends on.

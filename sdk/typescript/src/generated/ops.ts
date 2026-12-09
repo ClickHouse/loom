@@ -5533,22 +5533,12 @@ export interface KnowledgeRestoreOutput {
   original?: "kept" | "gone" | "none";
 }
 
-export interface SchemaCheckObject {
-  database: string;
-  table: string;
-  column: string;
-  type?: string;
-}
-
-export interface KnowledgeSchemaChecksSetInput {
+export interface KnowledgeSchemaChecksGetInput {
   org: string;
   namespace: string;
   target_kind: "memory" | "document";
   target_key: string;
   agent?: string;
-  if_match_sha256?: string | null;
-  source?: string;
-  objects: SchemaCheckObject[];
 }
 
 export interface SchemaCheckItem {
@@ -5561,6 +5551,57 @@ export interface SchemaCheckItem {
   defined_by: string;
   defined_at: string; // date-time
   of_current_content: boolean;
+  state: "missing" | "out_of_date" | "never_run";
+}
+
+export interface SchemaCheckObject {
+  database: string;
+  table: string;
+  column: string;
+  type?: string;
+}
+
+export interface KnowledgeSchemaChecksGetOutput {
+  found: boolean;
+  item?: SchemaCheckItem | null;
+}
+
+export interface KnowledgeSchemaChecksListInput {
+  org: string;
+  namespace: string;
+  state?: Array<"missing" | "out_of_date" | "never_run">;
+}
+
+export interface SchemaCheckSummary {
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  source: string;
+  definition_id: string;
+  defined_at: string; // date-time
+  of_current_content: boolean;
+  state: "missing" | "out_of_date" | "never_run";
+}
+
+export interface SchemaCheckCounts {
+  total?: number;
+  by_state?: Record<string, number>;
+}
+
+export interface KnowledgeSchemaChecksListOutput {
+  items?: SchemaCheckSummary[];
+  counts?: SchemaCheckCounts;
+}
+
+export interface KnowledgeSchemaChecksSetInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  if_match_sha256?: string | null;
+  source?: string;
+  objects: SchemaCheckObject[];
 }
 
 export interface KnowledgeSchemaChecksSetOutput {
@@ -13960,6 +14001,8 @@ export type OpName =
   | "knowledge.reports.submit"
   | "knowledge.reports.update"
   | "knowledge.restore"
+  | "knowledge.schema_checks.get"
+  | "knowledge.schema_checks.list"
   | "knowledge.schema_checks.set"
   | "knowledge.search"
   | "knowledge.source.add"
@@ -14413,6 +14456,8 @@ export interface OpMap {
   "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
   "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
+  "knowledge.schema_checks.get": { input: KnowledgeSchemaChecksGetInput; output: KnowledgeSchemaChecksGetOutput };
+  "knowledge.schema_checks.list": { input: KnowledgeSchemaChecksListInput; output: KnowledgeSchemaChecksListOutput };
   "knowledge.schema_checks.set": { input: KnowledgeSchemaChecksSetInput; output: KnowledgeSchemaChecksSetOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
@@ -14866,6 +14911,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "knowledge.schema_checks.get", group: "knowledge", method: "schemaChecksGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
@@ -15142,4 +15189,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 450;
+export const GENERATED_OP_COUNT = 452;
