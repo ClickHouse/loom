@@ -179,7 +179,7 @@ USING btree (cell COLLATE "C", org COLLATE "C");
 
 The declaration and statement must name the same schema, table, index and
 ordered keys. A key is an ordinary identifier or one text field of a jsonb column,
-written `(row->>'updated_at')` (`020_memory_current_newest_live.sql`). Only a
+written `(row->>'updated_at')` (`021_memory_current_newest_live.sql`). Only a
 non-unique btree is accepted, and a key names no collation other than
 `COLLATE "C"`. A partial index ends the declaration and the statement with the
 same `WHERE` predicate on one line (`019_memory_deliveries_owed.sql`), made of
