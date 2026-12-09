@@ -1405,7 +1405,7 @@ def set_authority(args: argparse.Namespace) -> None:
     print(f"recorded {args.to} for deployment {deployment}")
 
 
-def _number[T: (int, float)](kind: Callable[[str], T], zero: bool = False) -> Callable[[str], T]:
+def _number[T: (int, float)](kind: type[T], zero: bool = False) -> Callable[[str], T]:
     """An argparse type: a finite `kind` above 0, or from 0 with `zero` (a 0 pace or batch
     size would send unpaced or empty inserts, a negative wait fails the run after its
     writes)."""
@@ -1416,7 +1416,7 @@ def _number[T: (int, float)](kind: Callable[[str], T], zero: bool = False) -> Ca
             raise argparse.ArgumentTypeError(f"{text} is out of range")
         return value
 
-    parse.__name__ = getattr(kind, "__name__", "number")  # argparse names a bad type by it
+    parse.__name__ = kind.__name__  # argparse names a bad value by its type
     return parse
 
 

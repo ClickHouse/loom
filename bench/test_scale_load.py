@@ -994,7 +994,11 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     assert shared == [{"n": 0}]
     # `published` counts the org's keys alone, a key published twice (a flush and then the
     # delivery worker) once
-    ch.command(batch[0])
+    ch.command(batch[0].replace("numbers(0, 4)", "numbers(0, 1)"))  # a block of its own
+    again = clickhouse_local.run(
+        [], "SELECT count() AS n FROM loom.memory WHERE org = 'scale-parts-t'", path=ch.path
+    )
+    assert int(again[0]["n"]) == 5  # landed, not deduplicated
     orgs = ("t", "u", "v", "v1")
     assert [published(ch, f"scale-parts-{o}") for o in orgs] == [4, 4, 2, 1]
 
@@ -1025,12 +1029,15 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
     events: list[Any] = []
     refused: list[bool] = []
     clients: list[Any] = []
+    made: list[_Stores] = []
+    inserted_by: set[int] = set()
 
     went_on = threading.Event()  # a batch sent after the refused one
 
     class _RefusesOnce(_Stores):
         def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
             if sql.lstrip().startswith("INSERT INTO loom.memory ("):
+                inserted_by.add(id(self))
                 if not refused:
                     refused.append(True)
                     raise TimeoutError("refused")
@@ -1045,7 +1052,8 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
         clients.append(env)
         if len(clients) == 3:
             raise ConnectionError("down")
-        return _RefusesOnce(events)
+        made.append(_RefusesOnce(events))
+        return made[-1]
 
     monkeypatch.setattr(scale_load, "_env", lambda path: {})
     monkeypatch.setattr(scale_load, "ch_client", client)
@@ -1070,6 +1078,8 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
     assert set(sent) == {"batches"} and sent["batches"] >= 1
     # a batch counts once its inserts land, so never the refused one
     assert sent["batches"] == events.count("INSERT INTO loom.memory")
+    # only the publisher that connected inserted: the other sent nothing, on no client
+    assert inserted_by == {id(made[2])}
 
 
 def test_the_sampler_counts_a_failed_sample_and_waits_a_second_between_samples(
