@@ -315,6 +315,35 @@ def test_the_op_s_audit_row_names_the_single_user(
     assert _AUDITED == [actor]
 
 
+@pytest.mark.parametrize(
+    ("posture", "actor"), [("local", "you"), ("bound beyond loopback", "anonymous")]
+)
+async def test_the_mcp_op_s_audit_row_names_the_single_user(
+    monkeypatch: pytest.MonkeyPatch, posture: str, actor: str
+) -> None:
+    """Fails when the audit row the MCP transport writes for a call without a token
+    (`mcp_outcome._success_response`) names someone else than the single user's subject
+    `you` on a local single-user server, or anyone but `anonymous` on any other server
+    without sign-in: the same actor the HTTP op transport records."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, mcp_call, mcp_outcome, post_rows
+
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    actors: list[str] = []
+
+    async def rows(op: Any, **kw: Any) -> None:
+        actors.append(kw["actor"])
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", rows)
+    op = OPERATIONS_BY_NAME["code.reindex"]
+    inp = op.input_model(org="dev", namespace="local", git_head="a" * 40)
+    target = gates.authz_target(op, org=inp.org, namespace=inp.namespace, auth=None)
+    call = mcp_call._AdmittedCall(1, op, inp, {}, None, "r", "", "local", "dev", target)
+    out = op.output_model(previous_head="", new_head="a" * 40)
+    await mcp_outcome._success_response(call, out, 0, ("", None), None)
+    assert actors == [actor]
+
+
 _SUBJECT: list[str] = []
 
 
