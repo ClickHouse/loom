@@ -4298,7 +4298,9 @@
                 "remove_link",
                 "remove_item_json",
                 "mining",
-                "mining"
+                "mining",
+                "paused",
+                "paused"
                ]
               }
              ],
@@ -4308,6 +4310,13 @@
                "dests": [
                 "mining",
                 "mining"
+               ]
+              },
+              {
+               "required": false,
+               "dests": [
+                "paused",
+                "paused"
                ]
               }
              ],
@@ -4506,6 +4515,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--pause"
+               ],
+               "dest": "paused",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Pause a worker source: it is not synced until it is resumed. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--resume"
+               ],
+               "dest": "paused",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Resume a paused worker source. Given alone.",
                "metavar": null
               }
              ]
@@ -6566,7 +6605,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential (knowledge.source.update).",
+             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source (knowledge.source.update).",
              "metavar": "update"
             },
             {

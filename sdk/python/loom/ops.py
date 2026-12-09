@@ -15217,6 +15217,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
+    paused: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -15236,6 +15237,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+    assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -15284,9 +15286,23 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     profile_digest: NotRequired[str]
     connection_id: NotRequired[Optional[str]]
     connection_generation: NotRequired[str]
+    status: NotRequired[Optional[str]]
+    last_synced_at: NotRequired[Optional[str]]
+    requested_at: NotRequired[Optional[str]]
+    resources: NotRequired[Optional[list[str]]]
 
 
 WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
+class KnowledgeSourceAssignment(TypedDict, total=False):
+    "What the subject that assigned a source to a worker subject wrote for it, answered"
+
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: Required[bool]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -15316,6 +15332,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
+    paused: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -15509,6 +15526,7 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
     documents_pending: NotRequired[int]
+    copies: NotRequired[str]
 
 
 class KnowledgeSourceRotateInput(TypedDict, total=False):
@@ -15558,6 +15576,7 @@ class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
     name: Required[str]
     enabled: NotRequired[bool]
     starts_after: NotRequired[str]
+    copies: NotRequired[str]
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
@@ -15573,6 +15592,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
+    paused: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -15588,6 +15608,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
+    paused: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -15599,6 +15620,9 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     probe: NotRequired["KnowledgeSourceProbe"]
+    copies: NotRequired[str]
+    copies_withheld_at: NotRequired[str]
+    copies_delete_at: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

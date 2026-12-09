@@ -514,6 +514,14 @@ class SourceRetiringError(LoomServerError):
     status_code = 409
 
 
+class SourcePausedError(LoomServerError):
+    """409 — the worker source is paused, so it takes no refresh request. Resume it with
+    `knowledge.source.update` (`paused: false`), then ask again."""
+
+    code = "SOURCE_PAUSED"
+    status_code = 409
+
+
 class SourceAddressTakenError(LoomServerError):
     """409 — a document that a worker subject uploads for its source has an address
     another writer's live document already holds. Nothing was written, and that

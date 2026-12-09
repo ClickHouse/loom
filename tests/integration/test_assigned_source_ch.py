@@ -427,7 +427,7 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
 
         removed = _post(control_plane_url, host, "knowledge.source.remove", remove)
         assert removed.status_code == 200, removed.text[:300]
-        assert removed.json() == {"name": "notes", "documents_pending": 0}
+        assert removed.json() == {"name": "notes", "documents_pending": 0, "copies": "retiring"}
         # No read answers a copy once the call returned; the member's document stays.
         assert not set(copies) & hits() and not any(held(uri) for uri in copies)
         assert held(members_own) and members_own in hits()

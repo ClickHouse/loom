@@ -7073,6 +7073,15 @@ type KnowledgeSourceAssignedItem struct {
 	ID string `json:"id"`
 }
 
+// KnowledgeSourceAssignment is a model used by Loom operations.
+type KnowledgeSourceAssignment struct {
+	Ref           string `json:"ref"`
+	Generation    int64  `json:"generation"`
+	ProfileDigest string `json:"profile_digest"`
+	Selection     string `json:"selection"`
+	ChangedSince  bool   `json:"changed_since"`
+}
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput struct {
 	Org       string `json:"org"`
@@ -7138,6 +7147,7 @@ type KnowledgeSourceEntry struct {
 	Kind           string                              `json:"kind"`
 	CredentialMode *string                             `json:"credential_mode,omitempty"`
 	OwnedByCaller  *bool                               `json:"owned_by_caller,omitempty"`
+	Paused         *bool                               `json:"paused,omitempty"`
 	Access         *string                             `json:"access,omitempty"`
 	CrawlOptions   *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
 	OwnerSubject   *string                             `json:"owner_subject,omitempty"`
@@ -7174,6 +7184,7 @@ type KnowledgeSourceInspectOutput struct {
 	Kind               string                              `json:"kind"`
 	CredentialMode     *string                             `json:"credential_mode,omitempty"`
 	OwnedByCaller      *bool                               `json:"owned_by_caller,omitempty"`
+	Paused             *bool                               `json:"paused,omitempty"`
 	Access             *string                             `json:"access,omitempty"`
 	CrawlOptions       *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
 	OwnerSubject       *string                             `json:"owner_subject,omitempty"`
@@ -7193,6 +7204,7 @@ type KnowledgeSourceInspectOutput struct {
 	URIPrefix          *string                             `json:"uri_prefix,omitempty"`
 	MineDecisions      *bool                               `json:"mine_decisions,omitempty"`
 	Worker             Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
+	Assignment         Optional[KnowledgeSourceAssignment] `json:"assignment,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -7312,6 +7324,7 @@ type KnowledgeSourceRemoveOutput struct {
 	Degraded         *[]string          `json:"degraded,omitempty"`
 	Name             string             `json:"name"`
 	DocumentsPending *int64             `json:"documents_pending,omitempty"`
+	Copies           *string            `json:"copies,omitempty"`
 }
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
@@ -7379,6 +7392,7 @@ type KnowledgeSourceSyncNowOutput struct {
 	Name        string             `json:"name"`
 	Enabled     *bool              `json:"enabled,omitempty"`
 	StartsAfter *string            `json:"starts_after,omitempty"`
+	Copies      *string            `json:"copies,omitempty"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
@@ -7393,33 +7407,41 @@ type KnowledgeSourceUpdateInput struct {
 	CrawlOptions  Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
 	Include       Optional[[]string]                    `json:"include,omitempty"`
 	MineDecisions Optional[bool]                        `json:"mine_decisions,omitempty"`
+	Paused        Optional[bool]                        `json:"paused,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput struct {
-	IgnoredArgs *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                               `json:"mirrored,omitempty"`
-	Degraded    *[]string                           `json:"degraded,omitempty"`
-	CrawlProof  Optional[KnowledgeSourceCrawlProof] `json:"crawl_proof,omitempty"`
-	Name        string                              `json:"name"`
-	Items       *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include     *[]string                           `json:"include,omitempty"`
-	Config      *map[string]json.RawMessage         `json:"config,omitempty"`
-	Added       *[]map[string]json.RawMessage       `json:"added,omitempty"`
-	Removed     *[]map[string]json.RawMessage       `json:"removed,omitempty"`
-	Probe       *KnowledgeSourceProbe               `json:"probe,omitempty"`
+	IgnoredArgs      *[]string                           `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string                  `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                               `json:"mirrored,omitempty"`
+	Degraded         *[]string                           `json:"degraded,omitempty"`
+	CrawlProof       Optional[KnowledgeSourceCrawlProof] `json:"crawl_proof,omitempty"`
+	Name             string                              `json:"name"`
+	Items            *[]map[string]json.RawMessage       `json:"items,omitempty"`
+	Include          *[]string                           `json:"include,omitempty"`
+	Config           *map[string]json.RawMessage         `json:"config,omitempty"`
+	Added            *[]map[string]json.RawMessage       `json:"added,omitempty"`
+	Removed          *[]map[string]json.RawMessage       `json:"removed,omitempty"`
+	Probe            *KnowledgeSourceProbe               `json:"probe,omitempty"`
+	Copies           *string                             `json:"copies,omitempty"`
+	CopiesWithheldAt *string                             `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
 type KnowledgeSourceWorker struct {
-	Mode                 WorkerMode       `json:"mode"`
-	IntervalSeconds      Optional[int64]  `json:"interval_seconds,omitempty"`
-	ResourceCount        *int64           `json:"resource_count,omitempty"`
-	WorkerID             Optional[string] `json:"worker_id,omitempty"`
-	ProfileDigest        *string          `json:"profile_digest,omitempty"`
-	ConnectionID         Optional[string] `json:"connection_id,omitempty"`
-	ConnectionGeneration *string          `json:"connection_generation,omitempty"`
+	Mode                 WorkerMode         `json:"mode"`
+	IntervalSeconds      Optional[int64]    `json:"interval_seconds,omitempty"`
+	ResourceCount        *int64             `json:"resource_count,omitempty"`
+	WorkerID             Optional[string]   `json:"worker_id,omitempty"`
+	ProfileDigest        *string            `json:"profile_digest,omitempty"`
+	ConnectionID         Optional[string]   `json:"connection_id,omitempty"`
+	ConnectionGeneration *string            `json:"connection_generation,omitempty"`
+	Status               Optional[string]   `json:"status,omitempty"`
+	LastSyncedAt         Optional[string]   `json:"last_synced_at,omitempty"`
+	RequestedAt          Optional[string]   `json:"requested_at,omitempty"`
+	Resources            Optional[[]string] `json:"resources,omitempty"`
 }
 
 // KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.

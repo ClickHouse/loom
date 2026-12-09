@@ -14,7 +14,8 @@ refuses the other way round). Any other subject, a service account that runs a w
 for a team, syncs only a namespace no workload trust made for an agent and that takes a
 shared source: its readers are the audience, as for a source added to the namespace.
 Add and change are one op, since a host applies its wanted state repeatedly: a call
-that changes nothing writes nothing.
+that changes nothing writes nothing. `knowledge.source.update` pauses and resumes an
+assignment through `set_paused`, under the rule a re-sent assignment has.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from server.auth import agents, claim_codes, machines
 from server.auth.context import current_caller
 from server.core import ch
 from server.core.ch import sequential_reads
+from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -38,6 +40,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignOutput,
 )
@@ -252,6 +255,62 @@ async def handle_knowledge_source_worker_assign(
     )
 
 
+async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdateOutput:
+    """Pause or resume the assigned source `src`, for `knowledge.source.update`: the stored
+    assignment with the flag changed, under the checks and the rule a re-sent assignment
+    has (`_change`), so only the subject that assigned it changes it and a value it
+    already holds writes nothing. A pause answers what becomes of the copies: nothing
+    verifies a paused source, so the copies it holds are withheld and then deleted at
+    the two times its list entry shows (`expiring`), and `none` when it holds no copy.
+    A resume keeps them."""
+    registrant, _org = current_caller()
+    trust = _trust_of(src.namespace, src.worker_subject)
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            await _require_place(src.org, src.namespace, src.worker_subject, trust)
+            await _require_fleet()
+            held = await source_ops._source_or_404(src.org, src.namespace, src.name)
+        if held.source_id != src.source_id:
+            raise SourceReplacedError(
+                f"source {src.name!r} was removed and added again; call "
+                "knowledge.source.update again for the current source"
+            )
+        try:
+            config, items = decode_assigned_source(held)
+        except AssignedSourceRefused:
+            # A worker row this build does not read as an assignment is not changed.
+            source_ops._require_native(held)
+            raise
+        row = encode_assigned_source(
+            org=held.org,
+            namespace=held.namespace,
+            name=held.name,
+            source_id=held.source_id,
+            worker_subject=held.worker_subject,
+            registrant=held.registrant_subject,
+            config=config.model_copy(update={"paused": paused}),
+            items=items,
+        )
+        changed = _change(held, row, registrant)
+        if changed is not None:
+            await store.insert_assigned_source(changed)
+        if not paused:
+            return KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
+        with sequential_reads():
+            copies = await store.count_assigned_copies(held.org, held.namespace, held.source_id)
+        state = await source_ops._read_state(held) if copies else {}
+    if not copies:
+        return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
+    # The times of the source's list entry, which a pause does not move.
+    sync = source_ops._assigned_sync(held, state, utc_now())
+    return KnowledgeSourceUpdateOutput(
+        name=held.name,
+        copies="expiring",
+        copies_withheld_at=sync.copies_withheld_at,
+        copies_delete_at=sync.copies_delete_at,
+    )
+
+
 async def holds_assigned_source(org: str, namespace: str) -> bool:
     """Whether the namespace holds an active source assigned to a worker subject, read
     so that one written on another replica is found."""
@@ -278,5 +337,6 @@ def worker_assign_audit_subject(
 __all__ = [
     "handle_knowledge_source_worker_assign",
     "holds_assigned_source",
+    "set_paused",
     "worker_assign_audit_subject",
 ]

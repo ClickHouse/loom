@@ -54,9 +54,12 @@ owner, with the writer role, or the namespace's administrator writes it inactive
 credentials cleared, its stored registration kept and its copies queued for retirement,
 and answers `documents_pending` 0, as for any mirrored source. An assigned source has
 its own rule for who removes it and what the answer counts.
-`knowledge.source.check`, `update`, `rotate`, `push_configure`, `push_status` and
-`push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, as `sync_now` refuses
-one that is not assigned to a worker subject. The refusal
+`knowledge.source.check`, `rotate`, `push_configure`, `push_status` and
+`push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, and so does `update`
+for any change but `paused`, which pauses or resumes it. `sync_now` records a refresh
+request for a registration that keeps copies
+([pause, resume and refresh on request](mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request))
+and for an assigned source. The refusal
 does not clear on retry, and `add` refuses the name of a removed one the same way,
 except a removed assignment's, which is free once its retirement entry is cleared.
 `knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
@@ -460,8 +463,19 @@ counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
 `sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
 request under the namespace's source lease; a turn clears the request it started with,
 when its listing completed or it failed, and leaves one made during the turn for the
-next. A paused source is not claimed and answers `sync_now` as a source that does not
-exist.
+next. A paused source is not claimed and refuses `sync_now` by name: `SOURCE_PAUSED`
+(409), with a message that names the resume.
+
+The subject that assigned the source pauses and resumes it with
+`knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
+else, a platform admin included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value
+the assignment already holds writes nothing. Nothing verifies a paused source, so the
+copies it holds [expire](#copies-of-a-connection-nobody-verified): the pause answers
+`copies: expiring` with `copies_withheld_at` and `copies_delete_at`, the two times the
+source's list entry shows, or `copies: none` when it holds no copy. A resume answers
+`copies: kept`. `inspect` answers the assignment's `ref`, `generation`,
+`profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
+`assignment`.
 
 The four ops have their own rate classes, apart from the knowledge buckets a reader
 draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per

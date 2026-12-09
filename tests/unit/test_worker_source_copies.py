@@ -261,12 +261,14 @@ class _World:
         self.listings.append(started)
 
     async def turn(
-        self, detail: dict[str, Any] | None = None, *, left: int = 40
+        self, detail: dict[str, Any] | None = None, *, left: int = 40, requested: str = ""
     ) -> tuple[source_sync.TurnResult, source_sync.Pass]:
         started = time.monotonic()
         run = source_sync.Pass(PassBudget(started, started + 60), left)
         result = source_sync.TurnResult(mirror=_MIRROR)
-        await source_sync_worker._sync_copies(self.src, detail or {}, run, result)
+        await source_sync_worker._sync_copies(
+            self.src, detail or {}, run, result, requested=requested
+        )
         return result, run
 
 
@@ -1788,3 +1790,90 @@ async def test_a_cancelled_turn_cancels_its_requests_in_flight(world, monkeypatc
     with pytest.raises(asyncio.CancelledError):
         await turn
     assert worker.cancelled == 2 and worker.inflight == 0 and not world.written
+
+
+# A refresh on request.
+
+_ASKED = "2000-01-02T03:04:05.000006+00:00"
+
+
+def _next(result: source_sync.TurnResult) -> dict[str, Any]:
+    """The mirror state the next turn reads: what `result` recorded."""
+    return dict(result.kind_state)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_request_makes_every_selected_resource_due_once(world) -> None:
+    """Fails when a request leaves a snapshot copy unread (no interval refreshes one),
+    when a later turn of the same request reads a resource again, or when another
+    request does not read it once more."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    listed = now.isoformat()
+    result, _ = await world.turn(_detail(now, listed=listed))
+    assert world.worker.calls == []  # a snapshot's copies, confirmed lately: nothing is due
+    result, _ = await world.turn(_detail(now, listed=listed), requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert result.complete and result.status == "ok"
+    copies = result.kind_state[WORKER_COPIES]
+    assert {entry["refreshed_for"] for entry in copies.values()} == {_ASKED}
+    world.worker.calls.clear()
+    again, _ = await world.turn(_next(result), requested=_ASKED)
+    assert world.worker.calls == [] and again.complete
+    await world.turn(_next(again), requested="2000-01-02T03:04:06.000000+00:00")
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_refresh_goes_on_with_the_resources_it_did_not_reach(world) -> None:
+    """Fails when a turn the document bound cuts reads as complete (its end would clear
+    the request), or when the next turn reads the resource the first one already read."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    first, _ = await world.turn(_detail(now, listed=now.isoformat()), left=1, requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:one")]
+    assert not first.complete and first.cut
+    world.worker.calls.clear()
+    second, _ = await world.turn(_next(first), left=1, requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:two")]
+    assert second.complete
+    stamps = {entry["refreshed_for"] for entry in second.kind_state[WORKER_COPIES].values()}
+    assert stamps == {_ASKED}
+
+
+@pytest.mark.asyncio
+async def test_a_resource_without_a_copy_keeps_the_request_it_was_read_for(world) -> None:
+    """Fails when a resource that waits to be tried again is held back from the
+    request's one read, or when the stamp of a resource left without a copy is dropped
+    from the state, so the next turn of the same request reads it again."""
+    now = datetime.now(UTC)
+    world.worker.refusals = {"doc:one": "unsupported"}
+    world.stored = {_uri("doc:two")}
+    waiting = {
+        resource_digest("doc:one"): {"retry_at": (now + timedelta(hours=1)).isoformat()},
+        resource_digest("doc:two"): _detail(now)[WORKER_COPIES][resource_digest("doc:two")],
+    }
+    detail = {WORKER_COPIES: waiting, source_sync_worker._LISTED: now.isoformat()}
+    result, _ = await world.turn(detail, requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert set(entry) == {"retry_at", "refreshed_for"} and entry["refreshed_for"] == _ASKED
+    world.worker.calls.clear()
+    await world.turn(_next(result), requested=_ASKED)
+    assert world.worker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_resource_denied_during_a_refresh_is_not_read_again_for_it(world) -> None:
+    """Fails when the denial that retires a copy also drops the request's stamp: the
+    next turn of the same request would ask the upstream for the resource again."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {"doc:one": "denied"}
+    result, _ = await world.turn(_detail(now, listed=now.isoformat()), requested=_ASKED)
+    assert world.retired == [_uri("doc:one")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert entry["refreshed_for"] == _ASKED and "sha" not in entry
+    world.worker.calls.clear()
+    await world.turn(_next(result), requested=_ASKED)
+    assert world.worker.calls == []
