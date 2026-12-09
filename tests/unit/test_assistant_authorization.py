@@ -741,6 +741,23 @@ def test_with_auth_off_an_ask_in_another_org_is_admitted_and_answers_there(
     assert world.delegated == {} and runtime._running == {}
 
 
+def test_with_auth_off_the_answer_token_stays_a_viewer_where_the_user_holds_admin(
+    auth_off: SimpleNamespace,
+) -> None:
+    """The answer token is its own ceiling: a flat token would be raised to the single
+    user's admin grant (`authz._grant_role`) and admitted for writes."""
+    from server.auth import authz
+    from server.auth.jwt import verify_token
+
+    auth_off.grants = {NS: "admin"}
+    you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+    token = asyncio.run(runtime.answer_token(you, ORG, NS))
+    answer = verify_token(token)
+    asyncio.run(authz.check_authorized(answer, Role.VIEWER, ORG, NS))
+    with pytest.raises(PermissionError):
+        asyncio.run(authz.check_authorized(answer, Role.WRITER, ORG, NS))
+
+
 def test_with_auth_off_the_chat_route_answers_in_a_restricted_namespace_the_user_holds(
     client: Any, auth_off: SimpleNamespace, native_model: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

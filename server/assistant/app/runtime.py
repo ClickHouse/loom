@@ -163,8 +163,14 @@ def single_user(auth: AuthInfo) -> bool:
 
 def _answer_claims(auth: AuthInfo, org: str, namespace: str) -> AuthInfo:
     """The single user's answer token as the gate reads it: `viewer` on the namespace
-    alone, in `org`."""
-    return replace(auth, org=org, namespaces=(namespace,), roles=(Role.VIEWER,))
+    alone, in `org`, scoped so a grant above viewer never raises it (`authz`)."""
+    return replace(
+        auth,
+        org=org,
+        namespaces=(namespace,),
+        roles=(Role.VIEWER,),
+        ns_roles=((namespace, Role.VIEWER.name.lower()),),
+    )
 
 
 def refuse_org_wide(auth: AuthInfo) -> None:
@@ -318,6 +324,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
             claims.org,
             list(claims.namespaces),
             [r.name.lower() for r in claims.roles],
+            ns_roles=dict(claims.ns_roles),
             ttl_seconds=int(settings.assistant_answer_ttl_s),
             is_service_account=auth.is_service_account,
             consumer=ASSISTANT_CONSUMER,
