@@ -14,13 +14,15 @@ export interface OverTimeRow {
   /** The count on the newest stored day; null when the code did not run that day. */
   newest: number | null;
   /** The count on the first stored day of the window; null when the code did not run that
-   *  day, or when the rule changed inside the window. */
+   *  day, or when the rule changed after it. */
   first: number | null;
   /** `newest - first`; null when either is null, one day is stored, or the rule changed. */
   change: number | null;
   /** The newest day the count rose against the stored day before it. */
   lastRose: string | null;
-  /** The newest day the code was counted under another rule version than the day before. */
+  /** The newest day, after the first stored day, the code was counted under another rule
+   *  version than the stored day before it: the window's counts before it do not compare
+   *  with those from it on. */
   ruleChanged: string | null;
   /** The check's sentence, kept for a validation row only: its label shows it. */
   meaning?: string;
@@ -72,7 +74,9 @@ export function overTime(history: NamespaceFindingsHistory): OverTime {
     for (const c of history.codes) {
       // Above zero on a stored day of the window.
       if (!days.some((d) => Object.hasOwn(d.counts, c.key))) continue;
-      const ruleChanged = days.find((d) => d.rule_changed.includes(c.key))?.day ?? null;
+      // The first stored day is compared with a day before the window: a change named
+      // there precedes every count of the window, which all compare.
+      const ruleChanged = days.find((d) => d !== first && d.rule_changed.includes(c.key))?.day ?? null;
       const rose = days.find((d) => d.rose.includes(c.key))?.day ?? null;
       const newestCount = countOn(newest, c.key);
       // A count before a rule change is not compared with one after it.

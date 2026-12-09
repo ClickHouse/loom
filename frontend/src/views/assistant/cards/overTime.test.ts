@@ -149,6 +149,33 @@ describe("overTime", () => {
     });
   });
 
+  it("compares the counts when the rule changed on the first stored day", () => {
+    // The first stored day is compared with a day before the window: every count of the
+    // window is under the rule's version of that day.
+    const model = overTime(
+      history(
+        [code("audit", "hash_keys")],
+        [
+          day("2026-03-05", { "audit.hash_keys": 6 }, { rose: ["audit.hash_keys"] }),
+          day("2026-03-04", { "audit.hash_keys": 4 }),
+          day("2026-03-02", { "audit.hash_keys": 1 }, { rule_changed: ["audit.hash_keys"] }),
+        ],
+      ),
+    );
+    expect(model.rows).toEqual([
+      {
+        key: "audit.hash_keys",
+        source: "audit",
+        code: "hash_keys",
+        newest: 6,
+        first: 1,
+        change: 5,
+        lastRose: "2026-03-05",
+        ruleChanged: null,
+      },
+    ]);
+  });
+
   it("keeps a meaning only for validation rows", () => {
     const model = overTime(
       history(

@@ -761,8 +761,9 @@ day of the window, the change between the two ("+3", "-2", "no change") and the 
 count last rose. A day with no stored count is a gap, never a zero: the line under the
 table says "3 of 30 days stored", and no row or cell stands for a missing day. A code
 whose rule did not run on a day reads "not counted" there. A code whose rule changed
-inside the window says "Rule changed on <day>; earlier counts are not comparable." and
-leaves its first count and its change blank. Further lines name the days a report did
+after the first stored day says "Rule changed on <day>; earlier counts are not
+comparable." and leaves its first count and its change blank; a change on the first
+stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
 not finish and the worklist kinds the caller's role may not list, which show as names
 with no count, and say that the weekly reminder speaks for critical audit findings and
 validation errors. A row of a finding the audit lists opens that finding in the card; a
