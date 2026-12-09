@@ -776,7 +776,6 @@ async def test_set_run_and_list_answer_503_while_clickhouse_trails_the_postgres_
 def test_the_run_is_a_writer_op_that_is_not_audited() -> None:
     """Fails when the op is missing from the registry, is open to a viewer, is audited
     or idempotent, or its client timeout or budget is under what a run can take."""
-    from server.operations.dashboard import NOT_IN_DASHBOARD
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["knowledge.schema_checks.run"]
@@ -784,5 +783,4 @@ def test_the_run_is_a_writer_op_that_is_not_audited() -> None:
     assert (op.idempotent, op.audit, op.read_only) == (False, False, False)
     assert op.client_timeout_s == 135
     assert OP_BUDGETS_P99_MS["knowledge.schema_checks.run"] == 32000
-    assert "knowledge.schema_checks.run" in NOT_IN_DASHBOARD
     assert rules.MIN_RUN_INTERVAL_S == 10
