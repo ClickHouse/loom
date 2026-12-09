@@ -154,7 +154,9 @@ export function SchemaChecksPanel() {
 
   const total = list.counts?.total ?? 0;
   const byState = list.counts?.by_state ?? {};
-  if (total === 0 || (items.length === 0 && states.length === 0))
+  // While a read is out, the rows held answer the read before it, under another filter.
+  const reading = answered !== asked;
+  if (total === 0 || (items.length === 0 && states.length === 0 && !reading))
     return (
       <ListState
         kind="empty"
@@ -214,7 +216,10 @@ export function SchemaChecksPanel() {
           ))}
         </span>
       </div>
-      {items.length === 0 ? (
+      {items.length === 0 && reading ? (
+        // No row is held, and what the read that is out matches is not known yet.
+        <TableSkeleton label="Loading schema checks" />
+      ) : items.length === 0 ? (
         <ListState kind="filtered" things="schema checks" onClear={() => setStates([])} />
       ) : (
         <>
@@ -222,7 +227,7 @@ export function SchemaChecksPanel() {
             <div ref={box}>
               <Table
                 aria-label="Schema checks"
-                aria-busy={answered !== asked || undefined}
+                aria-busy={reading || undefined}
                 size="sm"
                 headers={HEADERS}
                 rows={shown.map((item) => {

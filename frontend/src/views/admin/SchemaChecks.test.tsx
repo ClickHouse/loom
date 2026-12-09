@@ -363,6 +363,42 @@ describe("the Schema checks tab", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  // Fails when a filter that matched nothing is cleared or changed and the empty answer of
+  // the read before is shown as the answer of the read that is out: a namespace with
+  // checks would say it has none, or that the next filter matches none.
+  it("an empty filtered list waits for the next read", async () => {
+    const land: Array<(list: SchemaCheckList) => void> = [];
+    const pending = () => new Promise<SchemaCheckList>((resolve) => land.push(resolve));
+    const none = "No schema check is attached in this namespace.";
+    const unmatched = "No schema checks match the filters in force";
+    window.history.replaceState(null, "", `${TAB}&check_state=never_run`);
+    vi.mocked(listSchemaChecks).mockResolvedValueOnce({ items: [], counts: COUNTS });
+    seed("viewer");
+    render(<SchemaChecksPanel />);
+    expect(await screen.findByText(unmatched)).toBeVisible();
+
+    // Another state: nothing says that it matches none until its read answers.
+    vi.mocked(listSchemaChecks).mockReturnValueOnce(pending());
+    await userEvent.click(chip("out_of_date", 0));
+    await waitFor(() => expect(asked()).toHaveLength(2));
+    expect(screen.queryByText(unmatched)).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading schema checks" })).toBeInTheDocument();
+    expect(screen.getByText("In this namespace: 4 schema checks")).toBeVisible();
+    await act(async () => land[0]({ items: [], counts: COUNTS }));
+    expect(await screen.findByText(unmatched)).toBeVisible();
+
+    // Cleared: the namespace's checks are still counted, and none is said to be missing.
+    vi.mocked(listSchemaChecks).mockReturnValueOnce(pending());
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(asked()).toHaveLength(3));
+    expect(screen.queryByText(none)).toBeNull();
+    expect(screen.queryByText(unmatched)).toBeNull();
+    expect(screen.getByText("In this namespace: 4 schema checks")).toBeVisible();
+    expect(screen.getByRole("status", { name: "Loading schema checks" })).toBeInTheDocument();
+    await act(async () => land[1](LIST));
+    expect(within(await table()).getAllByRole("row")).toHaveLength(5);
+  });
+
   // Fails when the list is read for a role the dashboard does not know yet.
   it("an unknown role reads nothing and says why", async () => {
     seed();
