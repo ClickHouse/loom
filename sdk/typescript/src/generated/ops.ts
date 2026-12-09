@@ -10969,6 +10969,7 @@ export interface MineEntry {
   joined_at?: string | null;
   is_new?: boolean;
   inherited?: boolean;
+  in_sessions?: boolean | null;
 }
 
 export interface NamespaceListMineOutput {

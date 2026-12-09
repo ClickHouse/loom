@@ -11262,6 +11262,7 @@ type MineEntry struct {
 	JoinedAt      Optional[string] `json:"joined_at,omitempty"`
 	IsNew         *bool            `json:"is_new,omitempty"`
 	Inherited     *bool            `json:"inherited,omitempty"`
+	InSessions    Optional[bool]   `json:"in_sessions,omitempty"`
 }
 
 // ModelMemoryGetOutput is a model used by Loom operations.

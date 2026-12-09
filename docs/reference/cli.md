@@ -403,6 +403,7 @@ python scripts/codegen/docs_reference.py
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
 | `loom memory` | Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`). |  |
+| `loom namespace` | List the namespaces you reach and whether each is in your sessions (`loom namespace --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

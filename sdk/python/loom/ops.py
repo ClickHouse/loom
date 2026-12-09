@@ -22221,6 +22221,7 @@ class MineEntry(TypedDict, total=False):
     joined_at: NotRequired[Optional[str]]
     is_new: NotRequired[bool]
     inherited: NotRequired[bool]
+    in_sessions: NotRequired[Optional[bool]]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):
