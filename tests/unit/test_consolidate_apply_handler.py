@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core.ch_params import FIELD_BYTES, fits
 from server.core.errors import OverloadedError
 from server.core.hashing import sha256_value
 from server.memory.api.models_admin import (
@@ -456,6 +458,26 @@ async def test_a_member_that_is_an_earlier_summary_holding_the_previewed_text_is
     assert _outcomes(out) == [("already_applied", "")]
     assert out.clusters[0].canonical_key == "dog_food"
     assert len(world.ch.inserts) == sent and world.embedder.calls == 1
+
+
+@pytest.mark.parametrize("width", [8, 900], ids=["keys that fit", "keys past one field"])
+@pytest.mark.asyncio
+async def test_the_member_read_binds_the_keys_only_while_they_fit_one_field(width: int) -> None:
+    # Fails when keys wider than one form field are bound whole: ClickHouse refuses the
+    # parameter ("Field value too long") and the call fails, where the ids select the
+    # same rows on their own.
+    ids = [f"00000000-0000-0000-0000-{i:012d}" for i in range(150)]
+    keys = [f"{i:03d}".ljust(width, "k") for i in range(150)]
+    narrows = width * len(keys) < FIELD_BYTES
+    assert fits(keys) is narrows
+    ch = _CH([])
+    await consolidate.candidates(
+        ch, _input(), age_cutoff=datetime(2024, 1, 1), limit=len(ids), model="m", ids=ids, keys=keys
+    )
+    ((_, bound),) = ch.reads
+    assert bound["ids"] == ids
+    assert bound["keys"] == (keys if narrows else [])
+    assert fits(bound["keys"]) and fits(bound["ids"])
 
 
 @pytest.mark.asyncio

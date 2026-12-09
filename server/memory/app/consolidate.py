@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import pg
+from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
@@ -441,6 +442,7 @@ async def candidates(
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
     is naive UTC."""
+    named = sorted(set(keys))
     rows = await ch.query_all(
         _CONSOLIDATION_CANDIDATES_SQL,
         params={
@@ -450,7 +452,9 @@ async def candidates(
             "uid": identity.user_id,
             "age_cutoff": age_cutoff,
             "ids": list(ids),
-            "keys": sorted(set(keys)),
+            # The keys only narrow the read; `ids` selects the rows. Past one form field,
+            # read by id.
+            "keys": named if fits(named) else [],
             "limit": int(limit),
             "model": model,
             "definition": DEFINITION,
