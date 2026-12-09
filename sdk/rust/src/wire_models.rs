@@ -15627,6 +15627,12 @@ pub struct CodeReviewBriefInput {
         deserialize_with = "present_value"
     )]
     pub open: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub history_at_merge: Option<bool>,
 }
 impl Default for CodeReviewBriefInput {
     fn default() -> Self {
@@ -15652,6 +15658,7 @@ impl CodeReviewBriefInput {
             token_budget: None,
             store: None,
             open: None,
+            history_at_merge: None,
         }
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -15716,6 +15723,10 @@ impl CodeReviewBriefInput {
     }
     pub fn open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+    pub fn history_at_merge(mut self, history_at_merge: bool) -> Self {
+        self.history_at_merge = Some(history_at_merge);
         self
     }
     pub async fn send(
@@ -17098,6 +17109,8 @@ pub struct CodeSymbolHistoryOutput {
     pub tracker_namespace: String,
     #[serde(default = "default_code_symbol_history_output_tracker_unavailable")]
     pub tracker_unavailable: bool,
+    #[serde(default = "default_code_symbol_history_output_before")]
+    pub before: String,
     #[serde(default = "default_code_symbol_history_output_trace_run_id")]
     pub trace_run_id: String,
 }
@@ -17153,6 +17166,12 @@ pub struct CodeSymbolHistoryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub before: Option<String>,
 }
 impl Default for CodeSymbolHistoryInput {
     fn default() -> Self {
@@ -17170,6 +17189,7 @@ impl CodeSymbolHistoryInput {
             name: None,
             symbol_id: None,
             limit: None,
+            before: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17202,6 +17222,10 @@ impl CodeSymbolHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn before(mut self, before: impl Into<String>) -> Self {
+        self.before = Some(before.into());
         self
     }
     pub async fn send(
@@ -77664,6 +77688,9 @@ fn default_code_symbol_history_output_tracker_namespace() -> String {
 }
 fn default_code_symbol_history_output_tracker_unavailable() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_code_symbol_history_output_before() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_symbol_history_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")

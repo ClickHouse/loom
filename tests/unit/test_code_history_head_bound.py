@@ -262,6 +262,17 @@ async def test_a_read_of_the_whole_ledger_lifts_the_bound() -> None:
 
 @local
 @pytest.mark.asyncio
+async def test_a_history_read_before_a_time_keeps_the_prs_merged_before_it() -> None:
+    repo = _repo()
+    naive = _merged_at(3).replace(tzinfo=None)
+    rows = await repo.pr_history_for(
+        ORG, NS, paths=["src/x.py"], limit=10, within_head=False, before=naive
+    )
+    assert _numbers(rows) == [1, 2]
+
+
+@local
+@pytest.mark.asyncio
 async def test_the_newest_merge_among_commits_is_read_in_the_ledgers_clock() -> None:
     repo = _repo()
     merged = int(_merged_at(2).timestamp())

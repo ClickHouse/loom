@@ -49,6 +49,7 @@ from server.code.app.index.review_brief import (
     decisions_of,
     deleted_paths,
     deleted_ranges,
+    failed_of,
     failed_reads,
     failed_section,
     failure_cause,
@@ -213,13 +214,17 @@ async def _assemble(
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in picked))
     # A hub's fixes are mostly its callers': read it last (past the cap it is in not_read).
     defs.sort(key=lambda d: d in hubs)
-    history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
+    history_t = _history_section(
+        call, inp, defs[:MAX_HISTORY_SYMBOLS], touched_failed=_touched_failed(inp, sections)
+    )
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, picked, tracker_rows)
     risk_t = _risk_section(inp, paths, repo, now=now)
     legs: list[Awaitable[dict[str, Any]]] = [tests_t, settings_t, history_t, blame_t, qa_t, risk_t]
     names_built = ["tests", "settings", "history", "blame", "tracker", "risk"]
     sections.update(zip(names_built, await asyncio.gather(*legs), strict=True))
+    if inp.history_before:
+        sections["history"]["before"] = inp.history_before
     _rank_history(sections["history"], sections["blame"], hubs)
     # What the fan-out caps left unchecked, so the verdict cannot settle without it
     claimed = min(len(names), MAX_COVERAGE_SYMBOLS) + min(
@@ -502,7 +507,7 @@ async def _symbols_section(
     count_ids, overload_ids = _tier_ids(fn_rows)
     by_key = _by_key(fn_rows)
     # only the read rows show fan-in and are read for hubs
-    await _read_fan_in(read, inp, repo, overload_ids)
+    await _read_fan_in(read, inp, repo, overload_ids, failed)
     not_read = _not_read_groups(unread, {r["path"] for r in rows})
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
     shown_failed: list[str] = []  # the fold's read: no verdict rests on it
@@ -916,10 +921,13 @@ async def _read_fan_in(
     inp: BriefInputs,
     repo: Any,
     overload_ids: dict[tuple[str, str], list[str]],
+    failed: list[str],
 ) -> None:
     """Set the picked rows' weekly fan-in stats, when they are on, read for every id of
     the key, so a name's count reaches the row through any of its overloads. A row's own
-    counts are its definition's, under the id its callers are counted under."""
+    counts are its definition's, under the id its callers are counted under. A read that
+    raised is named in `failed`: no row is then a hub, so the history section may read
+    other definitions."""
     from server.code.app import fan_in as code_fan_in
 
     keys = [(r["path"], r["qualified_name"]) for r, _ in pairs]
@@ -928,9 +936,10 @@ async def _read_fan_in(
         return
     try:
         stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
-    except Exception as e:  # noqa: BLE001 — no row is a hub; the note keeps it unstored
+    except Exception as e:  # noqa: BLE001 — no row is a hub; the section names it
         degradations.partial("code_index", "fan_in_unread", e)
         logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
+        failed.append(failure_cause("fan_in", e))
         return
     for (r, w), key in zip(pairs, keys, strict=True):
         # A stats row carries `fan_in_calls` / `fan_in_nontest` (the table's columns);
@@ -1221,13 +1230,38 @@ async def _tracker_gate(org: str, ns: str, results: list[Any]) -> str:
     return TRACKER_OPEN
 
 
+# The symbols section's reads that decide which definitions are touched (impact's) and
+# which of them the history reads: the caller counts `_pick` orders by, and the function
+# rows and fan-in that find the hubs it reads last
+_TOUCHED_READS = ("code.impact:", "functions_for_paths:", "caller_counts:", "fan_in:")
+
+
+def _touched_failed(inp: BriefInputs, sections: dict[str, dict[str, Any]]) -> list[str]:
+    """The reads the touched definitions and their order rest on that failed: the impact
+    read (raised or held one back), the caller counts they are picked by, the function
+    rows and fan-in that find the hubs, the drift read (a line may be on another
+    definition) and the PR's diff."""
+    failed = [f for f in sections["symbols"].get("failed") or [] if f.startswith(_TOUCHED_READS)]
+    failed += [inp.drift_failed] if inp.drift_failed else []
+    failed += [inp.diff_failed or "git_diff:unread"] if inp.diff_unread else []
+    # without the mirror the diff and drift reads fail with one cause
+    return list(dict.fromkeys(failed))
+
+
 async def _history_section(
-    call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
+    call: CallOp,
+    inp: BriefInputs,
+    defs: list[tuple[str, str]],
+    touched_failed: list[str] | None = None,
 ) -> dict[str, Any]:
     """The regression record of each touched definition, `defs` as (qualified name, path).
     Read by name only, a name many files define (a C++ registration's) resolves to one of
     their records, so it is read as `path:name` (`_history_name`). A record whose
-    `symbol.path` is another file is `unknown`."""
+    `symbol.path` is another file is `unknown`. `touched_failed` names the reads `defs`
+    rests on that failed (`_touched_failed`): the records read are served with them as
+    failed reads, and with no touched definition the section is failed, not `no_symbols`."""
+    if touched_failed and not defs:
+        return failed_of(touched_failed)
     if not defs:
         return section(EMPTY, verdict="no_symbols", epistemic="lower_bound")
     results = await asyncio.gather(
@@ -1239,6 +1273,7 @@ async def _history_section(
                     "namespace": inp.ns,
                     "name": _history_name(name, path),
                     "limit": 5,
+                    "before": inp.history_before,
                 },
             )
             for name, path in defs
@@ -1248,6 +1283,7 @@ async def _history_section(
     rows: list[dict[str, Any]] = []
     causes: list[str] = []
     unavailable = 0
+    times_unread = 0  # records read with `before` that left out their traced issues
     left = 0  # functions an op refused to read: a cap
     # a name that resolved to another file's definition reads as unknown
     results = [
@@ -1289,6 +1325,7 @@ async def _history_section(
         rows.append(row)
         # the tracker is bound and its read failed: the issues it traces are unread
         unavailable += bool(res.get("tracker_unavailable"))
+        times_unread += "issue_times_unread" in (res.get("causes") or [])
     rows.sort(
         key=lambda r: (
             -(r["named_fix_prs"] + r["reverts"] + r["caused_issues"]),
@@ -1297,15 +1334,21 @@ async def _history_section(
         )
     )
     causes += [f"tracker_unavailable:{unavailable}"] if unavailable else []
+    causes += [f"issue_times_unread:{times_unread}"] if times_unread else []
     out = section(
         SERVED,
         verdict=history_verdict(rows),
         epistemic="lower_bound",
         causes=causes,
         rows=rows,
-        # every cause here is a read that raised; an unread tracker classification decides
-        # no verdict, so it keeps the brief unstored without being a cause
-        failed=[*causes, *(["tracker_classification_unread"] if gate == TRACKER_UNREAD else [])],
+        # every cause here is a read that raised; then the reads the verdict rests on that
+        # are not this section's: a failed touched-set read (the set may be short) and an
+        # unread tracker classification
+        failed=[
+            *causes,
+            *(touched_failed or []),
+            *(["tracker_classification_unread"] if gate == TRACKER_UNREAD else []),
+        ],
         note="touch is file-level unless `qa` is true on the row; every count is a floor",
     )
     _cut(out, NOT_READ, left)
@@ -1585,6 +1628,7 @@ async def build_for_merge(
     author: str = "",
     rows_at: str = "",
     gap: str = "",
+    history_before: str = "",
 ) -> dict[str, Any]:
     """Build the brief of one merged PR from the mirror's diff and store it. Used by the
     ingest step after the pack and by the op on a miss. `provenance` rides the payload
@@ -1595,34 +1639,18 @@ async def build_for_merge(
     ingest step passes the merge it just wrote, before it moves `git_head`; else
     `git_head`. An empty `git_dir` is a host without the mirror, and `gap` says why
     (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
-    is built from the caller's file list, names the gap and is not stored."""
+    is built from the caller's file list, names the gap and is not stored.
+    `history_before` bounds the history section's record (`BriefInputs`)."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
-        from server.code.app.index import gitrepo
-
         if not author:
             author = await _ledger_author(repo, org, ns, pr_number)
 
-        parent = parent_sha
-        if not git_dir and changed_paths:
-            _no_mirror("git_diff", "diff_unread", gap)
-        if not parent and git_dir:
-            try:
-                parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
-            except Exception as e:  # noqa: BLE001 — blame section degrades without it
-                logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
-                if changed_paths:
-                    degradations.partial("git_mirror", "diff_unread", e)
-                parent = ""
-        diff, diff_unread = "", bool(changed_paths)
-        if parent and git_dir:
-            try:
-                diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
-                diff_unread = False  # an empty diff git returned counts as read
-            except Exception as e:  # noqa: BLE001 — the brief still has the file list
-                logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
-                if changed_paths:
-                    degradations.partial("git_mirror", "diff_unread", e)
+        parent, diff, diff_failed = await _merge_diff(
+            git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
+        )
+        # an empty diff git returned counts as read
+        diff_unread = bool(changed_paths and diff_failed)
         head = await _indexed_head(repo, org, ns)
         drifted, drift_failed = await _drift(
             git_dir,
@@ -1653,6 +1681,8 @@ async def build_for_merge(
             drifted=drifted,
             drift_failed=drift_failed,
             hunks_since_merge=since,
+            history_before=history_before,
+            diff_failed=diff_failed,
         )
         payload = await build_brief(inp, call=call, repo=repo)
         if provenance:
@@ -1684,6 +1714,35 @@ async def build_for_merge(
                 )
                 payload["stored"] = False
         return payload
+
+
+async def _merge_diff(
+    git_dir: str, merge_sha: str, parent: str, *, changed: bool, gap: str
+) -> tuple[str, str, str]:
+    """(parent, diff, why the diff was not read). `parent` is the caller's or the merge's
+    first parent; the third is blank when the diff was read, else `failure_cause` or
+    `_no_mirror`'s. A PR that `changed` files and whose diff was not read is noted, which
+    keeps its brief unstored."""
+    from server.code.app.index import gitrepo
+
+    if not git_dir:
+        return parent, "", _no_mirror("git_diff", "diff_unread", gap) if changed else ""
+    if not parent:
+        try:
+            parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
+        except Exception as e:  # noqa: BLE001 — blame section degrades without it
+            logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
+            if changed:
+                degradations.partial("git_mirror", "diff_unread", e)
+            return "", "", failure_cause("git_rev_parse", e)
+    try:
+        diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
+    except Exception as e:  # noqa: BLE001 — the brief still has the file list
+        logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
+        if changed:
+            degradations.partial("git_mirror", "diff_unread", e)
+        return parent, "", failure_cause("git_diff", e)
+    return parent, diff, ""
 
 
 async def _indexed_head(repo: Any, org: str, ns: str) -> str:
@@ -1916,10 +1975,11 @@ async def build_for_open(
         from server.code.app.index import gitrepo
 
         sent = diff is not None
+        diff_failed = ""  # why the diff was not read
         if not sent and not git_dir:
             diff = ""  # no mirror here to read it from
             if changed_paths:
-                _no_mirror("git_diff", "diff_unread", gap)
+                diff_failed = _no_mirror("git_diff", "diff_unread", gap)
         if diff is None:
             diff = ""
             try:
@@ -1928,6 +1988,7 @@ async def build_for_open(
                 logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
+                diff_failed = failure_cause("git_diff", e)
         head = await _indexed_head(repo, org, ns)
         paths = [*(changed_paths or []), *parse_diff(diff).paths]
         drifted, drift_failed = await (
@@ -1953,6 +2014,7 @@ async def build_for_open(
             head_sha=head_sha,
             drifted=drifted,
             drift_failed=drift_failed,
+            diff_failed=diff_failed,
         )
         payload = await build_brief(inp, call=overlay_call(pr_number, call), repo=repo)
         payload["overlay"] = True

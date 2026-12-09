@@ -732,7 +732,7 @@ async def test_each_overload_shows_its_own_fan_in() -> None:
             return {i: stats[i] for i in ids if i in stats}
 
     overload_ids = {(path, name): ["s-int", "s-str", "t"]}
-    await review_brief_build._read_fan_in(pairs, _inputs(), _Stats(), overload_ids)
+    await review_brief_build._read_fan_in(pairs, _inputs(), _Stats(), overload_ids, [])
     (a, _), (b, _) = pairs
     assert (a["fan_in"], a["fan_in_nontest"], a["fan_in_name"]) == (4, 3, 40)
     assert (b["fan_in"], b["fan_in_nontest"], b["fan_in_name"]) == (40, 30, 40)
