@@ -17,11 +17,7 @@ from fastapi import HTTPException
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.error_summary import error_summary
-from server.core.errors import (
-    ChecksRequiredError,
-    ValidationError,
-    stored_caller_text,
-)
+from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
