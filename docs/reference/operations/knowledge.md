@@ -1069,7 +1069,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified or for a worker source. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
-| `owner_subject` | `str` | Who connected the source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for a source no person owns. |
+| `owner_subject` | `str` | Who connected a connected source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for every other source. |
 | `items` | `list[dict[str, Any]]` | The things the source reads; [] for a recording source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
 | `config` | `dict[str, Any]` | The source's config in the form that names ids per kind, or {} when an item has no place in it; never a credential. |

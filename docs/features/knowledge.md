@@ -941,25 +941,28 @@ source:
   credential, or a crawl): the administrators of its collection. The state says whether
   the collection's copies are current.
 
-| `permission_evidence` | Means                                                                                                                                                                                                                        |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fresh`               | The read check holds a current listing for the source.                                                                                                                                                                       |
-| `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, or the owner's connection not confirmed for the request. |
-| `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                      |
+| `permission_evidence` | Means                                                                                                                                                                                                                                                                                                            |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fresh`               | The read check holds a current listing for the source.                                                                                                                                                                                                                                                           |
+| `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, the owner's connection not confirmed for the request, or a crawl whose approval is not current or whose listing is of an earlier generation. |
+| `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                                                                                                          |
 
 Every other case answers `""`: a collection-wide source, a worker source, a connected
 source to a caller who is not its owner (an administrator of the collection included),
 a token that reads as no person, an owner whose standing lapsed, a source no person
 owns to a reader who is not an administrator of the collection or whose grant could not
-be verified, and a deployment with sign-in or permission-checked sources off. `""` is
-also what a source with no such state answers, so it confirms nothing. An administrator
-of the collection is also answered who connected a source, in `owner_subject` of
-`knowledge.source.list` and `knowledge.source.inspect`: the person to ask to reconnect
-it. Nothing else of a connected source is shown to them. A source that has not
-finished its first sync has no listing yet and reads `stale`; a sync that completes its
-listing makes it current. `knowledge.source.list` does not answer the state.
+be verified, a deployment with sign-in off, and a connected or crawl source on a
+deployment with permission-checked sources off. `""` is also what a source with no such
+state answers, so it confirms nothing. A source that has not finished its first sync
+has no listing yet and reads `stale`; a sync that completes its listing makes it
+current. `knowledge.source.list` does not answer the state.
 `loom call knowledge.source.inspect` prints it, and a source's details in the dashboard
 word it in a **Permissions** row.
+
+On a deployment that requires sign-in, an administrator of the collection is also
+answered who connected a source, in `owner_subject` of `knowledge.source.list` and
+`knowledge.source.inspect`: the person to ask to reconnect it. Nothing else of a
+connected source is shown to them.
 
 When a source's copies cannot be read, the cause is answered by its own field, to the
 callers entitled to it:

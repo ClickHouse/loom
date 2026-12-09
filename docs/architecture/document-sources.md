@@ -1283,7 +1283,8 @@ same code for any cause. The exceptions are these:
    holds a current listing for the source), `stale` (it holds none, so it admits nobody
    to the copies) or `unknown` (the state could not be read). `stale` is defined by its
    effect and is one code for any cause: no complete listing inside the stale bound, no
-   single live mirror, or the owner's connection not confirmed for the request.
+   single live mirror, the owner's connection not confirmed for the request, or a crawl
+   whose approval is not current or whose listing is of an earlier generation.
    `unknown` depends on no row of the mirror, since every failed read answers it alike.
    Without it a failed read would answer `stale`, which claims that a sync brings the
    listing back, or `fresh`, which fails open. The code has two readers. A connected
@@ -2677,10 +2678,11 @@ Each implementing pull request lists its own; these pin the model:
     - A connected source's listing state answered to its owner in standing and to no
       other reader, `unknown` and never `fresh` from a plan that was unread or failed,
       and read with no statement beyond the plan's.
-    - A connected source's owner named to the administrators of its namespace and to no
-      other reader, and the listing state of a source no person owns answered to them
-      alone: neither with sign-in off, on a request that cannot be marked, or under a
-      grant that cannot be verified.
+    - A connected source's owner named to that owner and to the administrators of its
+      namespace, and to no other reader, and the listing state of a source no person
+      owns answered to those administrators alone: neither to an administrator with
+      sign-in off, on a request that cannot be marked, or under a grant that cannot be
+      verified.
     - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
       not naming it, nor a namespace document's address read in the same marked
       request.

@@ -236,9 +236,9 @@ class KnowledgeSourceEntry(BaseModel):
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Who connected the source: answered to its owner whose standing holds and to an
-    # administrator of the namespace; '' to anyone else, with sign-in off, and for a
-    # source no person owns.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
     # databases, projects); [] for a recording source.
@@ -643,9 +643,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Who connected the source: answered to its owner whose standing holds and to an
-    # administrator of the namespace; '' to anyone else, with sign-in off, and for a
-    # source no person owns.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads; [] for a recording source.
     items: list[dict[str, Any]] = Field(default_factory=list)
