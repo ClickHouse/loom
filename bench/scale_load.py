@@ -1166,8 +1166,8 @@ def fleet(args: argparse.Namespace) -> None:
     round-robin over `--base-url`'s servers, for `--seconds`; then each `loom` table's new
     parts, merges and parts merged from a second from `system.part_log` (`part_rates`), and
     its backlog (`backlog`: active parts before and `--settle` seconds after the writes, the
-    most active parts any partition reached and the merges in flight on it, sampled about
-    once a second), against the default `parts_to_delay_insert` and `parts_to_throw_insert`.
+    most in one partition then and at the peak, and the merges running on the table at once,
+    sampled about once a second), against the default `parts_to_delay_insert` and `parts_to_throw_insert`.
     It reports the rate offered (writes sent a second) beside the rate served (successful
     writes a second) and the org's keys published by the end of the settle. The part rates
     cover the parts landed by the last answer: a new key's write answers at its commit, so
