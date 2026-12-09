@@ -1,0 +1,240 @@
+"""Staging of a shipped index: the batches another Loom instance uploads for an entry and
+the parts of each, until the apply worker has merged a batch into the index tables.
+
+A batch row's first version is written when part 0 arrives, with the shipment's header;
+its later versions are the apply's (cursor, paths applied, outcome). The header and a
+stored part never change, so the apply reads a batch that stands still. Every statement
+binds its values and filters on the sort-key prefix (org, namespace, batch_id).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, TypedDict, cast
+
+from server.code.domain.index.blame_range import sha_text
+from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.rows import version_now
+from server.core.datetimes import naive_utc_now as _now
+
+# Every column of loom.code_paths_batches: a version row carries them all.
+BATCH_COLS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "batch_id",
+    "commit_sha",
+    "base_sha",
+    "complete",
+    "total_parts",
+    "header",
+    "status",
+    "error",
+    "cursor",
+    "paths_applied",
+    "applied_at",
+    "created_at",
+    "version",
+)
+# What the apply writes. The rest is what the shipment is, fixed by its first version.
+_APPLY_COLS = frozenset({"status", "error", "cursor", "paths_applied", "applied_at"})
+
+
+class PathsBatch(TypedDict):
+    """One loom.code_paths_batches row. The FixedString shas may come back as bytes."""
+
+    org: str
+    namespace: str
+    batch_id: uuid.UUID
+    commit_sha: str | bytes
+    base_sha: str | bytes
+    complete: bool
+    total_parts: int
+    header: str
+    status: str
+    error: str
+    cursor: str
+    paths_applied: int
+    applied_at: datetime | None
+    created_at: datetime
+    version: int
+
+
+class PathsPart(TypedDict):
+    """One stored part of a batch."""
+
+    seq: int
+    payload: str
+    payload_hash: str | bytes
+
+
+class PathsStagingMixin(CodeRepoBase):
+    """Staged shipments of an index built by another Loom instance."""
+
+    async def insert_paths_batch(
+        self,
+        org: str,
+        ns: str,
+        batch_id: str,
+        *,
+        header: str,
+        commit_sha: str,
+        base_sha: str,
+        complete: bool,
+        total_parts: int,
+        created_at: datetime | None = None,
+    ) -> None:
+        """A batch's first version: pending, nothing applied. `created_at` orders a
+        namespace's batches for the apply."""
+        await self._ch.insert(
+            "loom.code_paths_batches",
+            [
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "batch_id": batch_id,
+                    "commit_sha": commit_sha,
+                    "base_sha": base_sha,
+                    "complete": complete,
+                    "total_parts": total_parts,
+                    "header": header,
+                    "status": "pending",
+                    "error": "",
+                    "cursor": "",
+                    "paths_applied": 0,
+                    "applied_at": None,
+                    "created_at": created_at or _now(),
+                    "version": version_now(),
+                }
+            ],
+        )
+
+    async def write_paths_batch(self, row: PathsBatch, **changes: Any) -> PathsBatch:
+        """A newer version of `row` (as `get_paths_batch` read it) with the apply's
+        `changes`: every column mirrored, the creation time kept, and a version past
+        the one it was read at, whatever this host's clock. Returns the row written."""
+        fixed = set(changes) - _APPLY_COLS
+        if fixed:
+            raise ValueError(f"code_paths_batches: {sorted(fixed)} do not change after part 0")
+        read = cast(dict[str, Any], row)
+        new = {col: read[col] for col in BATCH_COLS}
+        # as text: ClickHouse hands the id back as a UUID and a FixedString as bytes
+        new.update(
+            batch_id=str(read["batch_id"]),
+            commit_sha=sha_text(read["commit_sha"]),
+            base_sha=sha_text(read["base_sha"]),
+        )
+        new.update(changes)
+        new["version"] = max(version_now(), int(row["version"]) + 1)
+        await self._ch.insert("loom.code_paths_batches", [new])
+        return cast(PathsBatch, new)
+
+    async def get_paths_batch(self, org: str, ns: str, batch_id: str) -> PathsBatch | None:
+        row = await self._ch.query_one(
+            """
+            SELECT * FROM loom.code_paths_batches FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND batch_id = {bid:UUID}
+            """,
+            {"org": org, "ns": ns, "bid": batch_id},
+        )
+        return cast(PathsBatch, row) if row is not None else None
+
+    async def newest_paths_batch_at(self, org: str, ns: str) -> datetime | None:
+        """When the namespace's newest batch was created; None when it holds none."""
+        row = await self._ch.query_one(
+            """
+            SELECT max(created_at) AS at, count() AS n FROM loom.code_paths_batches
+            WHERE org = {org:String} AND namespace = {ns:String}
+            """,
+            {"org": org, "ns": ns},
+        )
+        return cast(datetime, row["at"]) if row and int(row["n"]) else None
+
+    async def pending_paths_batches(
+        self, *, per_namespace: int = 3, namespaces: int = 50
+    ) -> list[PathsBatch]:
+        """Pending batches whose every part has arrived, a namespace's oldest first, at
+        most `per_namespace` per (org, namespace) and `namespaces` namespaces' worth in
+        one statement. A batch still missing a part is passed over, so an upload that
+        never finishes holds nothing back."""
+        rows = await self._ch.query_all(
+            """
+            SELECT b.*
+            FROM loom.code_paths_batches AS b FINAL
+            INNER JOIN (
+                SELECT org, namespace, batch_id, toUInt32(countDistinct(seq)) AS received
+                FROM loom.code_paths_parts
+                GROUP BY org, namespace, batch_id
+            ) AS parts ON parts.batch_id = b.batch_id
+                AND parts.org = b.org AND parts.namespace = b.namespace
+            WHERE b.status = 'pending' AND parts.received >= b.total_parts
+            ORDER BY b.created_at, b.batch_id
+            LIMIT {per_ns:UInt32} BY b.org, b.namespace
+            LIMIT {lim:UInt32}
+            """,
+            {"per_ns": int(per_namespace), "lim": int(per_namespace) * int(namespaces)},
+        )
+        return cast(list[PathsBatch], rows)
+
+    async def insert_paths_part(
+        self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str
+    ) -> None:
+        await self._ch.insert(
+            "loom.code_paths_parts",
+            [
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "batch_id": batch_id,
+                    "seq": seq,
+                    "payload": payload,
+                    "payload_hash": payload_hash,
+                    "created_at": _now(),
+                }
+            ],
+        )
+
+    async def paths_part_hash(self, org: str, ns: str, batch_id: str, seq: int) -> str:
+        """The stored hash of one part; '' when the part is not stored."""
+        row = await self._ch.query_one(
+            """
+            SELECT argMax(payload_hash, created_at) AS stored_hash, count() AS n
+            FROM loom.code_paths_parts
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND batch_id = {bid:UUID} AND seq = {seq:UInt32}
+            """,
+            {"org": org, "ns": ns, "bid": batch_id, "seq": int(seq)},
+        )
+        return sha_text(row["stored_hash"]) if row and int(row["n"]) else ""
+
+    async def paths_parts_received(self, org: str, ns: str, batch_id: str) -> list[int]:
+        """The numbers of the batch's stored parts, ascending."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT seq FROM loom.code_paths_parts
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND batch_id = {bid:UUID}
+            ORDER BY seq
+            """,
+            {"org": org, "ns": ns, "bid": batch_id},
+        )
+        return [int(r["seq"]) for r in rows]
+
+    async def paths_parts(
+        self, org: str, ns: str, batch_id: str, first_seq: int, limit: int
+    ) -> list[PathsPart]:
+        """Up to `limit` stored parts of the batch from part `first_seq` on, in order."""
+        rows = await self._ch.query_all(
+            """
+            SELECT seq, argMax(payload, created_at) AS payload,
+                   argMax(payload_hash, created_at) AS payload_hash
+            FROM loom.code_paths_parts
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND batch_id = {bid:UUID} AND seq >= {first:UInt32}
+            GROUP BY seq ORDER BY seq
+            LIMIT {lim:UInt32}
+            """,
+            {"org": org, "ns": ns, "bid": batch_id, "first": int(first_seq), "lim": int(limit)},
+        )
+        return cast(list[PathsPart], rows)

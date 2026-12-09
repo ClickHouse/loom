@@ -1,0 +1,182 @@
+"""The staging store of a shipped index (`loom.code_paths_batches`,
+`loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a
+batch row reads back as written, a later version keeps what part 0 fixed, a namespace's
+pending batches come oldest first once every part arrived, and parts are read in order."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.code.domain.index.blame_range import sha_text
+from server.code.store.index import CodeRepo, paths_staging
+from server.core.datetimes import naive_utc_now
+from tests.unit import clickhouse_local
+
+pytestmark = pytest.mark.skipif(
+    clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary"
+)
+
+ORG, NS = "acme", "code-x"
+# Now, to the second: both tables expire their rows by `created_at`, so a fixed date in the
+# past is a row ClickHouse drops as it is written.
+T0 = naive_utc_now().replace(microsecond=0)
+
+
+def _id(n: int) -> str:
+    return str(uuid.UUID(int=n))
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> CodeRepo:
+    store = tmp_path / "store"
+    store.mkdir()
+    ch = clickhouse_local.KeptCH(
+        store, clickhouse_local.ddl("code_paths_batches"), clickhouse_local.ddl("code_paths_parts")
+    )
+    return CodeRepo(ch)  # type: ignore[arg-type]
+
+
+async def _batch(repo: CodeRepo, n: int, *, ns: str = NS, parts: int = 1, at: int = 0) -> str:
+    """A pending batch of `parts` parts created `at` seconds after T0, with no part yet."""
+    await repo.insert_paths_batch(
+        ORG,
+        ns,
+        _id(n),
+        header=f'{{"n":{n}}}',
+        commit_sha="c" * 40,
+        base_sha="",
+        complete=True,
+        total_parts=parts,
+        created_at=T0 + timedelta(seconds=at),
+    )
+    return _id(n)
+
+
+async def _part(repo: CodeRepo, batch_id: str, seq: int, *, ns: str = NS) -> str:
+    payload = f"payload-{seq}"
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    await repo.insert_paths_part(ORG, ns, batch_id, seq, payload, digest)
+    return digest
+
+
+async def test_a_batch_row_reads_back_as_written(repo: CodeRepo) -> None:
+    assert await repo.get_paths_batch(ORG, NS, _id(1)) is None
+    assert await repo.newest_paths_batch_at(ORG, NS) is None
+    await repo.insert_paths_batch(
+        ORG,
+        NS,
+        _id(1),
+        header='{"commit_sha":"c"}',
+        commit_sha="c" * 40,
+        base_sha="b" * 40,
+        complete=False,
+        total_parts=3,
+        created_at=T0,
+    )
+    row: Any = await repo.get_paths_batch(ORG, NS, _id(1))
+    assert set(row) == set(paths_staging.BATCH_COLS)
+    assert (str(row["org"]), str(row["namespace"]), str(row["batch_id"])) == (ORG, NS, _id(1))
+    assert (sha_text(row["commit_sha"]), sha_text(row["base_sha"])) == ("c" * 40, "b" * 40)
+    assert (row["complete"], row["total_parts"], row["header"]) == (False, 3, '{"commit_sha":"c"}')
+    assert (row["status"], row["error"], row["cursor"]) == ("pending", "", "")
+    assert (row["paths_applied"], row["applied_at"], row["created_at"]) == (0, None, T0)
+    assert int(row["version"]) > 0
+    assert await repo.newest_paths_batch_at(ORG, NS) == T0
+    # another namespace, and another org, do not find it
+    assert await repo.get_paths_batch(ORG, "code-y", _id(1)) is None
+    assert await repo.get_paths_batch("other", NS, _id(1)) is None
+    assert await repo.newest_paths_batch_at("other", NS) is None
+
+
+async def test_a_later_version_keeps_what_part_zero_fixed(
+    repo: CodeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _batch(repo, 1, parts=2)
+    first: Any = await repo.get_paths_batch(ORG, NS, _id(1))
+    # a host whose clock is behind the one that wrote part 0 still replaces the row
+    monkeypatch.setattr(paths_staging, "version_now", lambda: 1)
+    written = await repo.write_paths_batch(first, cursor="1:20", paths_applied=7)
+    second: Any = await repo.get_paths_batch(ORG, NS, _id(1))
+    assert int(second["version"]) == int(written["version"]) == int(first["version"]) + 1
+    assert (second["cursor"], second["paths_applied"], second["status"]) == ("1:20", 7, "pending")
+    fixed = set(paths_staging.BATCH_COLS) - {"cursor", "paths_applied", "version"}
+    assert {c: second[c] for c in fixed} == {c: first[c] for c in fixed}
+
+    done = T0 + timedelta(minutes=5)
+    await repo.write_paths_batch(second, status="applied", applied_at=done)
+    third: Any = await repo.get_paths_batch(ORG, NS, _id(1))
+    assert (third["status"], third["applied_at"], third["created_at"]) == ("applied", done, T0)
+    assert (third["cursor"], third["paths_applied"]) == ("1:20", 7)
+    await repo.write_paths_batch(third, status="failed", error="VALIDATION_FAILED: why")
+    assert (await repo.get_paths_batch(ORG, NS, _id(1)) or {})["error"] == "VALIDATION_FAILED: why"
+
+    for column in ("header", "commit_sha", "base_sha", "complete", "total_parts", "created_at"):
+        with pytest.raises(ValueError, match="do not change after part 0"):
+            await repo.write_paths_batch(third, **{column: "x"})
+    for column in ("org", "namespace", "batch_id", "version"):
+        with pytest.raises(ValueError, match="do not change after part 0"):
+            await repo.write_paths_batch(third, **{column: "x"})
+
+
+async def test_pending_batches_are_a_namespaces_oldest_complete_ones_first(
+    repo: CodeRepo,
+) -> None:
+    waiting = await _batch(repo, 1, parts=2, at=0)  # the oldest, one part short
+    await _part(repo, waiting, 0)
+    older = await _batch(repo, 2, at=10)
+    newer = await _batch(repo, 3, parts=2, at=20)
+    applied = await _batch(repo, 4, at=5)
+    other = await _batch(repo, 5, ns="code-y", at=1)
+    for batch_id, seq, ns in (
+        (newer, 1, NS),
+        (newer, 0, NS),
+        (newer, 0, NS),  # a part stored twice counts once
+        (older, 0, NS),
+        (applied, 0, NS),
+        (other, 0, "code-y"),
+    ):
+        await _part(repo, batch_id, seq, ns=ns)
+    row: Any = await repo.get_paths_batch(ORG, NS, applied)
+    await repo.write_paths_batch(row, status="applied")
+
+    pending = await repo.pending_paths_batches()
+    mine = [str(r["batch_id"]) for r in pending if str(r["namespace"]) == NS]
+    assert mine == [older, newer]  # oldest first; the incomplete and the applied are left out
+    assert [str(r["batch_id"]) for r in pending if str(r["namespace"]) == "code-y"] == [other]
+    assert set(pending[0]) == set(paths_staging.BATCH_COLS)
+    # the cap is per namespace, and takes its oldest
+    capped = await repo.pending_paths_batches(per_namespace=1)
+    assert sorted(str(r["batch_id"]) for r in capped) == sorted([older, other])
+    # the missing part arrives: the oldest batch leads
+    await _part(repo, waiting, 1)
+    led = [r for r in await repo.pending_paths_batches() if str(r["namespace"]) == NS]
+    assert [str(r["batch_id"]) for r in led] == [waiting, older, newer]
+
+
+async def test_parts_are_read_by_number_in_order_with_their_hashes(repo: CodeRepo) -> None:
+    batch = await _batch(repo, 1, parts=3)
+    assert await repo.paths_parts_received(ORG, NS, batch) == []
+    assert await repo.paths_part_hash(ORG, NS, batch, 0) == ""
+    assert await repo.paths_parts(ORG, NS, batch, 0, 4) == []
+    digests = {seq: await _part(repo, batch, seq) for seq in (2, 0, 1)}
+    await _part(repo, _id(9), 5)  # another batch of the namespace
+    await _part(repo, batch, 7, ns="code-y")  # the same id under another namespace
+    assert await repo.paths_parts_received(ORG, NS, batch) == [0, 1, 2]
+    assert await repo.paths_part_hash(ORG, NS, batch, 1) == digests[1]
+    assert await repo.paths_part_hash(ORG, NS, batch, 3) == ""
+    assert await repo.paths_part_hash(ORG, "code-y", batch, 1) == ""
+
+    parts = await repo.paths_parts(ORG, NS, batch, 0, 2)
+    assert [(p["seq"], p["payload"], sha_text(p["payload_hash"])) for p in parts] == [
+        (0, "payload-0", digests[0]),
+        (1, "payload-1", digests[1]),
+    ]
+    rest = await repo.paths_parts(ORG, NS, batch, 2, 4)
+    assert [(p["seq"], p["payload"]) for p in rest] == [(2, "payload-2")]
+    assert await repo.paths_parts(ORG, NS, batch, 3, 4) == []

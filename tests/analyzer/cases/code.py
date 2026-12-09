@@ -481,6 +481,13 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pending_scip_batches()
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
+    # A shipped index's staging: the batch, the order of a namespace's batches, the parts
+    await repo.get_paths_batch(ORG, NS, "b1")
+    await repo.newest_paths_batch_at(ORG, NS)
+    await repo.pending_paths_batches()
+    await repo.paths_part_hash(ORG, NS, "b1", 0)
+    await repo.paths_parts_received(ORG, NS, "b1")
+    await repo.paths_parts(ORG, NS, "b1", 0, 4)
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)
     await repo.chunk_embed_coverage(ORG, NS)
 
