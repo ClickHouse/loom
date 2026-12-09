@@ -407,6 +407,9 @@ WHERE m.org = {org:String}
   AND m.created_at <= {age_cutoff:DateTime}
   -- an apply reads its cluster's members only; a preview names none and reads them all
   AND (empty({ids:Array(UUID)}) OR m.memory_id IN {ids:Array(UUID)})
+  -- the members' keys too: `memory_key` is in both sort keys, `memory_id` in neither
+  AND (empty({keys:Array(String)}) OR m.memory_key IN {keys:Array(String)})
+  AND (empty({keys:Array(String)}) OR e.memory_key IN {keys:Array(String)})
   -- Pinned and locked rows stay out of a cluster; one pinned or locked
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
@@ -433,9 +436,11 @@ async def candidates(
     limit: int,
     model: str,
     ids: Sequence[str] = (),
+    keys: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
-    or those of `ids`. `age_cutoff` is naive UTC."""
+    or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
+    is naive UTC."""
     rows = await ch.query_all(
         _CONSOLIDATION_CANDIDATES_SQL,
         params={
@@ -445,6 +450,7 @@ async def candidates(
             "uid": identity.user_id,
             "age_cutoff": age_cutoff,
             "ids": list(ids),
+            "keys": sorted(set(keys)),
             "limit": int(limit),
             "model": model,
             "definition": DEFINITION,

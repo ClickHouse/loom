@@ -63,12 +63,28 @@ class _World:
     """The stub client with reads that follow what it was sent: the head of a key or an
     id is the newest row inserted there, else the row the test started with."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[dict[str, Any]],
+        *,
+        summaries: frozenset[str] = frozenset(),
+    ) -> None:
+        """`summaries`: the ids of the rows an earlier consolidation wrote."""
         self.ch = _CH(rows)
         self.embedder = _Counted()
-        self.start = {str(r["memory_id"]): str(r["memory_key"]) for r in rows}
+        self.start = {
+            str(r["memory_id"]): _existing(str(r["memory_id"]), str(r["memory_key"])).model_copy(
+                update={
+                    "content_sha256": r["content_sha256"],
+                    "source_trace": "memory.consolidate" if r["memory_id"] in summaries else "",
+                }
+            )
+            for r in rows
+        }
         self.held = True
         self.claims: list[tuple[str, float]] = []
+        self.id_reads: list[list[str]] = []  # the ids of each read of members by id
         self.monkeypatch = monkeypatch
 
     def wire(self, llm: _LLM, *, guard: bool = False) -> None:
@@ -78,7 +94,7 @@ class _World:
         _wire(patch, self.ch, llm, guard=guard)
         patch.setattr(embmod, "get_embedder", lambda: self.embedder)
         patch.setattr("server.memory.store.get_by_key", self._get_by_key)
-        patch.setattr("server.memory.store.get_by_id", self._get_by_id)
+        patch.setattr("server.memory.store.heads_by_ids", self._heads_by_ids)
         patch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_search_rows)
         patch.setattr(consolidate_apply.leases, "holding", self._holding)
 
@@ -128,17 +144,18 @@ class _World:
     ) -> MemoryRow | None:
         head = self._newest(memory_key=memory_key, session_id="-")
         if head is None:
-            mid = next((i for i, k in self.start.items() if k == memory_key), None)
-            head = _existing(mid, memory_key) if mid is not None else None
+            head = next((h for h in self.start.values() if h.memory_key == memory_key), None)
         if head is not None and head.tombstoned_at is not None and not include_tombstoned:
             return None
         return head
 
-    async def _get_by_id(self, memory_id: str, **_: Any) -> MemoryRow | None:
-        head = self._newest(memory_id=memory_id)
-        if head is None and memory_id in self.start:
-            head = _existing(memory_id, self.start[memory_id])
-        return head if head is not None and head.tombstoned_at is None else None
+    async def _heads_by_ids(
+        self, org: str, namespace: str, memory_ids: list[str], *, strong: bool = False
+    ) -> dict[str, MemoryRow]:
+        assert strong  # a member retired a moment ago must not read as live
+        self.id_reads.append(list(memory_ids))
+        heads = {i: self._newest(memory_id=i) or self.start.get(i) for i in memory_ids}
+        return {i: h for i, h in heads.items() if h is not None and h.tombstoned_at is None}
 
     def settle(self) -> None:
         """The candidate read after the writes sent so far: a tombstoned row is gone, and
@@ -325,6 +342,8 @@ async def test_a_replay_says_already_applied_and_writes_nothing(
     assert _outcomes(out) == [("already_applied", "")]
     assert (out.clusters[0].canonical_key, out.clusters[0].retired_keys) == ("dog", [])
     assert len(world.ch.inserts) == sent and world.embedder.calls == 1
+    # The members that are gone are read in one read, not one for each.
+    assert [sorted(ids) for ids in world.id_reads] == [[_NAME_ID, _FOOD_ID]]
 
 
 @pytest.mark.asyncio
@@ -404,6 +423,39 @@ async def test_a_summary_written_over_a_members_key_replays_as_already_applied(
     assert _outcomes(out) == [("already_applied", "")]
     assert out.clusters[0].canonical_key == "dog_food"
     assert len(world.ch.inserts) == sent
+
+
+@pytest.mark.asyncio
+async def test_a_member_that_is_an_earlier_summary_holding_the_previewed_text_is_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A cluster of an earlier summary and a row that repeats it, merged into the
+    # summary's own key and text. Fails when the first apply reads that member as this
+    # cluster's summary already stored: the other row is retired and its tags and its
+    # `derived_from` link never reach the summary.
+    rows = _two_row_cluster()
+    rows[0].update(value=_SUMMARY, content_sha256=sha256_value(_SUMMARY))
+    world = _World(monkeypatch, rows, summaries=frozenset({_FOOD_ID}))
+    answer = json.dumps({"canonical_key": "dog_food", "canonical_value": _SUMMARY})
+    (cluster,) = await _previewed(world, _LLM(answer))
+    first = await _apply([cluster])
+    assert _outcomes(first) == [("applied", "")]
+    assert (first.clusters[0].canonical_key, first.clusters[0].retired_keys) == (
+        "dog_food",
+        ["dog_name"],
+    )
+    (summary,) = world.summaries()
+    assert (summary["memory_id"], summary["memory_key"]) == (_FOOD_ID, "dog_food")
+    assert summary["version"] > 5 and sorted(summary["tags"]) == ["food", "pet"]
+    assert world.tombstoned() == ["dog_name"] and world.embedder.calls == 1
+    (run,) = world.runs()
+    assert (run["source_memory_ids"], run["output_memory_id"]) == ([_NAME_ID], _FOOD_ID)
+    world.settle()
+    sent = len(world.ch.inserts)
+    out = await _apply([cluster])
+    assert _outcomes(out) == [("already_applied", "")]
+    assert out.clusters[0].canonical_key == "dog_food"
+    assert len(world.ch.inserts) == sent and world.embedder.calls == 1
 
 
 @pytest.mark.asyncio

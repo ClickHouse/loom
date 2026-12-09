@@ -30,16 +30,24 @@ _THRESHOLD = 0.85
 
 
 def _row(
-    key: str, age_s: int, vector: str, entities: list[str], memory_id: str | None = None
+    key: str,
+    age_s: int,
+    vector: str,
+    entities: list[str],
+    memory_id: str | None = None,
+    **columns: str,
 ) -> list[str]:
     """A memory `age_s` seconds old and its vector, which carries `entities`; under
-    `memory_id`, or an id the table draws."""
+    `memory_id`, or an id the table draws. `columns`: other columns of the memory, each
+    with its value as an SQL expression."""
     its_id = f"'{memory_id}'" if memory_id else "generateUUIDv4()"
+    names = "".join(f", {name}" for name in columns)
+    values = "".join(f", {value}" for value in columns.values())
     return [
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, status, version, created_at, memory_id) VALUES ('o', 'n', 'a', "
-        f"'-', '-', '{key}', 'semantic', 'value of {key}', 'active', 1, now() - {age_s}, "
-        f"{its_id})",
+        f"memory_type, value, status, version, created_at, memory_id{names}) VALUES ('o', "
+        f"'n', 'a', '-', '-', '{key}', 'semantic', 'value of {key}', 'active', 1, "
+        f"now() - {age_s}, {its_id}{values})",
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
         f"entities) VALUES ('o', 'n', 'a', '-', '-', '{key}', 'm', {_WIDTH}, {vector}, "
@@ -47,7 +55,9 @@ def _row(
     ]
 
 
-def _candidates(*rows: list[str], ids: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+def _candidates(
+    *rows: list[str], ids: tuple[str, ...] = (), keys: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     setup = [*EMBEDDINGS, ddl("memory"), *(statement for row in rows for statement in row)]
     params = {
         "org": "o",
@@ -60,6 +70,7 @@ def _candidates(*rows: list[str], ids: tuple[str, ...] = ()) -> list[dict[str, A
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
         "ids": list(ids),
+        "keys": list(keys),
     }
     return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
 
@@ -152,9 +163,41 @@ def test_a_read_that_names_ids_answers_those_rows_only() -> None:
     ]
     every = _candidates(*rows)
     assert [r["memory_key"] for r in every] == ["dog_name", "dog_food", "cat_food"]
+    both = [("dog_name", _DOG_NAME), ("cat_food", _CAT_FOOD)]
     named = _candidates(*rows, ids=(_CAT_FOOD, _DOG_NAME))
-    assert [(r["memory_key"], r["memory_id"]) for r in named] == [
-        ("dog_name", _DOG_NAME),
-        ("cat_food", _CAT_FOOD),
-    ]
+    assert [(r["memory_key"], r["memory_id"]) for r in named] == both
     assert _candidates(*rows, ids=("11111111-1111-1111-1111-111111111111",)) == []
+    # With the members' keys beside their ids, as an apply sends both.
+    keyed = _candidates(*rows, ids=(_CAT_FOOD, _DOG_NAME), keys=("cat_food", "dog_name"))
+    assert [(r["memory_key"], r["memory_id"]) for r in keyed] == both
+    # An id under another key than the one named is not read: it is not as previewed.
+    other = _candidates(*rows, ids=(_CAT_FOOD, _DOG_NAME), keys=("dog_name",))
+    assert [(r["memory_key"], r["memory_id"]) for r in other] == both[:1]
+
+
+# What takes a row out of the candidates, as a column of `loom.memory` and its value.
+_HELD = {
+    "requires_review": "1",  # put under review
+    "pinned": "1",
+    "lock_mode": "'no_delete'",
+    "sensitivity": "'high'",
+    "tombstoned_at": "now()",  # deleted
+}
+
+
+def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
+    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview.
+    Fails when the read that names such a row's id and key answers it: an apply would
+    take it as a member still as previewed and retire it."""
+    ids = tuple(f"{n}0000000-0000-4000-8000-000000000000" for n in range(1, len(_HELD) + 1))
+    held = [
+        _row(f"k_{column}", 100, _ONES, ["bowie"], memory_id, **{column: value})
+        for memory_id, (column, value) in zip(ids, _HELD.items(), strict=True)
+    ]
+    free = _row("free", 300, _ONES, ["bowie"], _DOG_NAME)
+    keys = tuple(f"k_{column}" for column in _HELD)
+    assert _candidates(*held, free, ids=ids) == []
+    assert _candidates(*held, free, ids=ids, keys=keys) == []
+    # The rows are there to be read: the one beside them that nothing holds is answered.
+    (read,) = _candidates(*held, free, ids=(*ids, _DOG_NAME), keys=(*keys, "free"))
+    assert (read["memory_key"], read["memory_id"]) == ("free", _DOG_NAME)

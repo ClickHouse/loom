@@ -126,9 +126,10 @@ def _verifies(input: MemoryConsolidateApplyInput, sent: ConsolidateApplyCluster)
 async def _summary_there(
     input: MemoryConsolidateApplyInput, sent: ConsolidateApplyCluster
 ) -> memory_repo.MemoryRow | None:
-    """The summary an earlier apply of `sent` stored: the live head at the previewed key,
-    or at the cluster's own key, that holds the previewed text as a consolidation wrote
-    it. None when neither does."""
+    """The row that holds the summary of `sent`: the live head at the previewed key, or at
+    the cluster's own key, that holds the previewed text as a consolidation wrote it. None
+    when neither does. An earlier apply of `sent` stored it, unless it is a member that is
+    still as previewed (`_apply`)."""
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -297,25 +298,12 @@ async def _finish(
     is live and not as previewed makes the cluster `changed`."""
     holder = str(summary.memory_id)  # a member's id when the summary took its key
     canonical_key = str(summary.memory_key)
-    left: list[dict[str, Any]] = []
-    for m in sent.members:
-        if m.memory_id == holder:
-            continue
-        row = previewed.get(m.memory_id)
-        if row is not None:
-            left.append(row)
-        elif (
-            await memory_repo.get_by_id(
-                m.memory_id,
-                scope=WHOLE_NAMESPACE,
-                org=input.org,
-                namespace=input.namespace,
-                fresh=True,
-                strong=True,
-            )
-            is not None
-        ):
-            return _answer(sent, SKIPPED, CHANGED)
+    others = [m for m in sent.members if m.memory_id != holder]
+    left = [previewed[m.memory_id] for m in others if m.memory_id in previewed]
+    absent = [m.memory_id for m in others if m.memory_id not in previewed]
+    # One read for every member not as previewed: one still live makes the cluster `changed`.
+    if absent and await memory_repo.heads_by_ids(input.org, input.namespace, absent, strong=True):
+        return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
     if any(cover.covers(str(r["memory_key"])) for r in left):
@@ -377,7 +365,14 @@ async def _apply(
     ids = [m.memory_id for m in sent.members]
     with sequential_reads():
         rows = await consolidate.candidates(
-            ch, input, age_cutoff=now, limit=len(ids), model=embedder.model_name, ids=ids
+            ch,
+            input,
+            age_cutoff=now,
+            limit=len(ids),
+            model=embedder.model_name,
+            ids=ids,
+            # A member under another key than the one sent is not as previewed anyway.
+            keys=[m.memory_key for m in sent.members],
         )
     read = {str(r["memory_id"]): r for r in rows}
     # A member is as previewed when it is still a candidate with the key and text read.
@@ -389,9 +384,12 @@ async def _apply(
         and hash_text(row.get("content_sha256")) == m.content_sha256
     }
     summary = await _summary_there(input, sent)
-    if summary is not None:
+    whole = len(previewed) == len(sent.members)
+    # A summary row that is itself a member as previewed, beside every other member as
+    # previewed, is a first apply (or a call cut off before the tombstones): written again.
+    if summary is not None and not (whole and str(summary.memory_id) in previewed):
         return await _finish(ch, input, sent, summary, previewed, cover, now=now, started=started)
-    if len(previewed) != len(sent.members):
+    if not whole:
         return _answer(sent, SKIPPED, CHANGED)
     # Oldest first, as the merge read them: the summary takes the newest row's type.
     cluster = sorted(previewed.values(), key=lambda r: r["created_at"])
