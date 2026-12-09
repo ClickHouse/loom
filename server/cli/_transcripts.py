@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -89,12 +90,35 @@ def _has_tool_result(content: Any) -> bool:
     )
 
 
+def _try_parse_iso_ts(raw: str) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _ts_cmp(candidate: str, current: str, *, pick_later: bool) -> bool:
+    cand_dt = _try_parse_iso_ts(candidate)
+    curr_dt = _try_parse_iso_ts(current)
+    if cand_dt is not None and curr_dt is not None:
+        return cand_dt > curr_dt if pick_later else cand_dt < curr_dt
+    if cand_dt is not None:
+        return True
+    if curr_dt is not None:
+        return False
+    return candidate > current if pick_later else candidate < current
+
+
 def _update_ts_bounds(first_ts: str, last_ts: str, ts: str) -> tuple[str, str]:
     if not ts:
         return first_ts, last_ts
-    if not first_ts or ts < first_ts:
+    if not first_ts or _ts_cmp(ts, first_ts, pick_later=False):
         first_ts = ts
-    if not last_ts or ts > last_ts:
+    if not last_ts or _ts_cmp(ts, last_ts, pick_later=True):
         last_ts = ts
     return first_ts, last_ts
 
@@ -278,9 +302,13 @@ def _accumulate_project(grouped: dict[str, dict[str, Any]], sess: SessionInfo) -
     acc["count"] += 1
     acc["bytes"] += sess.size_bytes
     for ts in (sess.first_ts, sess.last_ts):
-        if len(ts) < 10:
+        dt = _try_parse_iso_ts(ts)
+        if dt is not None:
+            day = dt.date().isoformat()
+        elif len(ts) >= 10:
+            day = ts[:10]
+        else:
             continue
-        day = ts[:10]
         if not acc["earliest"] or day < acc["earliest"]:
             acc["earliest"] = day
         if not acc["latest"] or day > acc["latest"]:
@@ -342,3 +370,73 @@ def format_bytes(num_bytes: int) -> str:
     if num_bytes < 1024 * 1024:
         return f"{num_bytes / 1024:.1f} KiB"
     return f"{num_bytes / (1024 * 1024):.1f} MiB"
+
+
+def _session_sort_key(sess: SessionInfo) -> datetime:
+    return _parse_ts(sess.last_ts or sess.first_ts, sess.path)
+
+
+def find_project_sessions(
+    project_filters: list[str],
+    *,
+    claude_dir: Path | None = None,
+    codex_dir: Path | None = None,
+) -> list[SessionInfo]:
+    """Return sessions matching any project name or path, newest first."""
+    c_dir = claude_dir if claude_dir is not None else Path.home() / ".claude" / "projects"
+    x_dir = codex_dir if codex_dir is not None else Path.home() / ".codex" / "sessions"
+    wanted = {p.strip() for p in project_filters if p.strip()}
+    if not wanted:
+        return []
+
+    matches: list[SessionInfo] = []
+    candidates: list[tuple[Path, Any]] = []
+    if c_dir.is_dir():
+        candidates.extend((p, parse_claude_jsonl) for p in sorted(c_dir.glob("*/*.jsonl")))
+    if x_dir.is_dir():
+        candidates.extend((p, parse_codex_jsonl) for p in sorted(x_dir.rglob("*.jsonl")))
+
+    for path, parser in candidates:
+        try:
+            sess = parser(path)
+        except OSError:
+            continue
+        if sess is None:
+            continue
+        if sess.project in wanted or Path(sess.project).name in wanted:
+            matches.append(sess)
+
+    matches.sort(key=_session_sort_key, reverse=True)
+    return matches
+
+
+def _parse_ts(raw: str, fallback_path: Path) -> datetime:
+    dt = _try_parse_iso_ts(raw)
+    if dt is not None:
+        return dt
+    try:
+        return datetime.fromtimestamp(fallback_path.stat().st_mtime, tz=UTC)
+    except OSError:
+        return datetime.now(UTC)
+
+
+def filter_by_retention(
+    sessions: list[SessionInfo],
+    retention_days: int,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[SessionInfo], int]:
+    """Drop sessions whose last timestamp is older than ``retention_days``."""
+    if retention_days <= 0:
+        return list(sessions), 0
+    ref = now or datetime.now(UTC)
+    cutoff = ref - timedelta(days=retention_days)
+    kept: list[SessionInfo] = []
+    skipped = 0
+    for sess in sessions:
+        ts = _parse_ts(sess.last_ts or sess.first_ts, sess.path)
+        if ts < cutoff:
+            skipped += 1
+        else:
+            kept.append(sess)
+    return kept, skipped
