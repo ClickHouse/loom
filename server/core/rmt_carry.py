@@ -489,7 +489,6 @@ def _processes_sql(source: str) -> str:
 
 async def _still_running(ch: Any, ids: list[str]) -> int | None:
     """How many of `ids` run on any replica; None when that cannot be read."""
-    from server.core.ch_errors import error_code
     from server.settings import settings
 
     cluster = settings.ch_cluster
@@ -515,7 +514,6 @@ _WRITERS_SQL = (
 async def _running_writers(ch: Any) -> set[str] | None:
     """The processes with a carried insert running on any replica; None when
     that cannot be read."""
-    from server.core.ch_errors import error_code
     from server.settings import settings
 
     cluster = settings.ch_cluster

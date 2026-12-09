@@ -3,6 +3,9 @@
 The batch is built and its request kept, a column is added and given a value by a
 newer write, then the kept request is delivered: ClickHouse's guard refuses its
 rows, so the value stays. Runs on a private table this test registers as carried.
+
+A column this build carries that is dropped under it: the next write's version lookup
+answers a retry and lands nothing, and the retry lands.
 """
 
 from __future__ import annotations
