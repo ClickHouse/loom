@@ -32,7 +32,7 @@ def _fresh_fold_state(monkeypatch: pytest.MonkeyPatch):
     from server.memory.workers import usage_fold
     from server.workers.status import get_registry
 
-    async def _no_acted(ch, result, **_kw):
+    async def _no_acted(ch, result):
         return None
 
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)

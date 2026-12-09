@@ -92,13 +92,29 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     }
 
 
-@pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
-async def test_each_pair_reads_one_entry_of_the_live_index(
-    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A namespace of 20,000 heads, ten live copies of each key: the read takes one index
-    entry per asked pair, under the custom plan and under the generic one a cached statement
-    may move to."""
+async def _scans(conn: Any, sql: str, plan: str, params: str, args: str) -> list[dict[str, Any]]:
+    """The plan nodes that read `memory_current` when `sql` runs under `plan`, checked to be
+    index scans of `memory_current_newest_live`."""
+    await conn.execute(f"SET plan_cache_mode = {plan}")
+    await conn.execute(f"PREPARE q({params}) AS {sql}")
+    (plan_json,) = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE q({args})")
+    # a generic plan keeps the parameters; a custom one has the values folded in
+    assert ("$1" in json.dumps(plan_json)) == (plan == "force_generic_plan")
+    nodes = []
+    stack = [plan_json["Plan"]]
+    while stack:
+        node = stack.pop()
+        nodes.append(node)
+        stack.extend(node.get("Plans", []))
+    scans = [n for n in nodes if n.get("Relation Name") == "memory_current"]
+    assert scans and not [n for n in scans if n["Node Type"] == "Seq Scan"], scans
+    assert {n["Index Name"] for n in nodes if "Index Name" in n} == {"memory_current_newest_live"}
+    return scans
+
+
+async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A namespace of 20,000 heads, ten live copies of each key, one session each, the newer
+    copy committed later; the statements the picks then send."""
     await conn.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_id, version, seq, content_sha256, row) "
@@ -115,24 +131,44 @@ async def test_each_pair_reads_one_entry_of_the_live_index(
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", _record)
+    return sent
+
+
+@pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+async def test_each_pair_reads_one_entry_of_the_live_index(
+    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read takes one index entry per asked pair, under the custom plan and under the
+    generic one a cached statement may move to."""
+    sent = await _ten_copies_of_each_key(conn, monkeypatch)
     rows = await pg_memory.newest_live_ids("o", [("n", "k1"), ("n", "k2")], scope=WHOLE_NAMESPACE)
     assert {r["memory_key"] for r in rows} == {"k1", "k2"}
     (sql,) = sent
-    await conn.execute(f"SET plan_cache_mode = {plan}")
-    await conn.execute(f"PREPARE q(text, text[], text[]) AS {sql}")
-    (plan_json,) = await conn.fetchval(
-        "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE q('o', ARRAY['n', 'n'], ARRAY['k1', 'k2'])"
+    scans = await _scans(
+        conn, sql, plan, "text, text[], text[]", "'o', ARRAY['n', 'n'], ARRAY['k1', 'k2']"
     )
-    # a generic plan keeps the parameters; a custom one has the values folded in
-    assert ("$1" in json.dumps(plan_json)) == (plan == "force_generic_plan")
-    nodes = []
-    stack = [plan_json["Plan"]]
-    while stack:
-        node = stack.pop()
-        nodes.append(node)
-        stack.extend(node.get("Plans", []))
-    scans = [n for n in nodes if n.get("Relation Name") == "memory_current"]
-    assert scans and not [n for n in scans if n["Node Type"] == "Seq Scan"], scans
-    assert {n["Index Name"] for n in nodes if "Index Name" in n} == {"memory_current_newest_live"}
     # one of the ten copies of each asked key
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 2
+
+
+@pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+async def test_a_scoped_pick_passes_newer_copies_on_the_index_alone(
+    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The oldest session's pick passes the key's nine newer copies, all of its user, on the
+    index entries: it reads one head."""
+    sent = await _ten_copies_of_each_key(conn, monkeypatch)
+    oldest = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    rows = await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest)
+    assert [r["memory_key"] for r in rows] == ["k1"]
+    (sql,) = sent
+    scans = await _scans(
+        conn,
+        sql,
+        plan,
+        "text, text[], text[], text, text",
+        "'o', ARRAY['n'], ARRAY['k1'], 'u1', 's1'",
+    )
+    assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 1
+    # the user and session are checked on the index: no head is read and then dropped
+    assert not [n for n in scans if n.get("Rows Removed by Filter")], scans

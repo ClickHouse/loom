@@ -140,7 +140,9 @@ async def _server_print(conn: Any, index: OnlineIndex) -> tuple[list[str], str |
             await tx.rollback()
 
     try:
-        return await pg.retry_lock_waits(f"online-index {index.qualified} predicate check", _print)
+        return await pg.retry_lock_waits(
+            f"online-index {index.qualified} key and predicate check", _print
+        )
     except asyncpg.exceptions.InsufficientPrivilegeError as e:
         raise ValueError(
             f"online-index {index.qualified}: this role may not create the temporary table "

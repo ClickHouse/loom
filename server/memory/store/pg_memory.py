@@ -2416,22 +2416,24 @@ async def newest_live_ids(
     """`usage.newest_key_ids` from the authority: for each (namespace, memory_key), the live
     head inside `scope` with the newest `updated_at`, the later commit on a tie, through
     `memory_current_newest_live`. A namespace-wide pick reads one entry per pair; a scoped
-    one reads on through the key's copies until one is the reader's (storage-authority.md,
-    usage credit)."""
+    one checks the reader's user and session on the index entries, so the copies it passes
+    cost no head read (storage-authority.md, usage credit)."""
     wanted = sorted({p for p in pairs if not pg.unstorable(p)})
     if not wanted or pg.unstorable(org):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
     # The ORDER BY spells out the index's collation, so the index can serve it.
-    sql = (
-        "SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key "
-        "FROM unnest($2::text[], $3::text[]) AS k(ns, key) "
-        "CROSS JOIN LATERAL (SELECT memory_id FROM loom.memory_current "
-        "WHERE org = $1 AND namespace = k.ns AND memory_key = k.key "
-        "AND row->>'tombstoned_at' IS NULL"
-        f"{_scope_sql(scope, args)} "
-        """ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC LIMIT 1) AS h"""
-    )
+    sql = f"""
+        SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
+        FROM unnest($2::text[], $3::text[]) AS k(ns, key)
+        CROSS JOIN LATERAL (
+            SELECT memory_id FROM loom.memory_current
+            WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
+              AND row->>'tombstoned_at' IS NULL{_scope_sql(scope, args)}
+            ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
+            LIMIT 1
+        ) AS h
+        """
     return [dict(r) for r in await pg.fetch(sql, *args)]
 
 

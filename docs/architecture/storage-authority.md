@@ -752,26 +752,23 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_newest_live`, which holds the live heads by key, then `updated_at` and
-  commit. A served row is picked inside the reader's scope; the recall, cited-used,
-  contradicted and acted credits are picked namespace-wide. A namespace-wide pick reads one
-  index entry and one head per asked key, however many copies the key has. A scoped pick
-  also checks the reader's user and session, which the index does not hold, so it may read
-  more of a key's copies. A failed pick raises as any Postgres read does, and the request's
-  credit is not written. The pick can name a head whose delivery is still owed. The usage
-  fold finds a credited row in `loom.memory`, so a fold pass that runs before the delivery
-  skips the credit; it is folded when the row's usage is next counted, or when a new fold
-  leader starts and folds from the earliest total ahead of its row.
+  commit, then user and session. A served row is picked inside the reader's scope; the
+  recall, cited-used, contradicted and acted credits are picked namespace-wide. A
+  namespace-wide pick reads one index entry and one head per asked key, however many copies
+  the key has. A scoped pick checks the reader's user and session on the index entries, so
+  the newer copies it passes cost index entries, not heads: an old session's pick of a key
+  with 10,000 copies reads about 100 buffers in 0.4 ms. A failed pick raises as any Postgres
+  read does, and the request's credit is not written. The pick can name a head whose
+  delivery is still owed. The usage fold finds a credited row in `loom.memory`, so a fold
+  pass that runs before the delivery skips the credit; it is folded when the row's usage is
+  next counted, or when a new fold leader starts and folds from the earliest total ahead of
+  its row.
 - **The index's cost.** Its key and predicate read `row`, so every write that changes `row`
   is not a heap-only update: a revision of an existing head, the usage fold's counter
   rewrite (`pg_memory.fold_usage`) and a redaction's scrub each write new entries in
   `memory_current`'s indexes. Without the index a pick reads every copy of the key while it
   holds a pool connection, a cost that grows with the key's copies and that commits queue
   behind; with it a pick reads one index entry per key.
-- **Acted credit.** The acted pass looks up each org's keys once, and a failed lookup once
-  more after the others, within a quarter of the pass's time budget. It leaves unmarked the
-  pairs of an org whose lookup failed twice or was not reached in time. The next pass
-  re-reads only the last two minutes of writes (`ACTED_WRITE_LAG_SECONDS`): it credits the
-  pairs inside that window, and the older ones are lost.
 
 ## Delivery
 
