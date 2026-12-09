@@ -14,7 +14,7 @@ from server.core.errors import ValidationError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import set_commit, write
 from server.memory.app.set_commit import _SetWrite
-from server.memory.store.pg_memory import HeadMoved, heads_unchanged, identity_key
+from server.memory.store.pg_memory import HeadMoved, identity_key, write_recheck
 from tests.unit.test_memory_key_write_lock import FakeKeeper, _locks
 
 _NOW = datetime(2030, 1, 1)
@@ -37,6 +37,7 @@ def _state(existing: Any = None, **kwargs: Any) -> _SetWrite:
         retyped_from="",
         existing=existing,
         expires_at=None,
+        head=existing,
     )
 
 
@@ -102,10 +103,10 @@ async def test_absent_set_keeps_expired_physical_head_for_admission(observed: li
     await write._set_check_if_match(w)
     assert w.existing is row
     assert observed == []
-    recheck = heads_unchanged({identity_key(vars(row)): w.existing}, exact=True)
-    recheck(identity_key(vars(row)), vars(row))
+    recheck = write_recheck(w.head, vars(row), compare=True)
+    recheck(vars(row))
     with pytest.raises(HeadMoved):
-        recheck(identity_key(vars(row)), vars(_row(expired=True, version=2)))
+        recheck(vars(_row(expired=True, version=2)))
 
 
 async def test_absent_set_treats_expiry_boundary_as_absent(observed: list[Any]) -> None:
