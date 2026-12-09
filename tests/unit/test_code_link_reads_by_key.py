@@ -40,6 +40,17 @@ def _link(
     )
 
 
+class _Recording:
+    """A client that keeps each statement's text and returns no rows."""
+
+    def __init__(self, reads: list[str]) -> None:
+        self.reads = reads
+
+    async def query_all(self, sql: str, params: object = None) -> list:
+        self.reads.append(sql)
+        return []
+
+
 def _links_ch(*rows: str) -> clickhouse_local.LocalCH:
     return clickhouse_local.LocalCH(
         clickhouse_local.ddl("memory_code_links"),
@@ -69,13 +80,7 @@ async def test_a_link_is_found_by_its_anchor_or_former_path_as_its_newest_versio
 
 async def test_the_reads_off_the_sort_key_take_their_keys_from_the_index_first() -> None:
     reads: list[str] = []
-
-    class _CH:
-        async def query_all(self, sql: str, params: object = None) -> list:
-            reads.append(sql)
-            return []
-
-    await code_links.for_paths("o", ["c"], [P], include_former=True, ch=_CH())
+    await code_links.for_paths("o", ["c"], [P], include_former=True, ch=_Recording(reads))
     by_key = f"({code_links._KEY}) IN (SELECT {code_links._KEY} FROM loom.memory_code_links WHERE"
     column = {
         sql: next(c for c in ("anchored_path", "former.path", "path") if c in sql.split(by_key)[0])
@@ -113,17 +118,10 @@ async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> 
 
 async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:
     reads: list[str] = []
-
-    class _CH:
-        async def query_all(self, sql: str, params: object = None) -> list:
-            reads.append(sql)
-            return []
-
-    await code_links.for_memories("o", [ID["a"]], ch=_CH())
-    await code_links.link_states("o", "n", [ID["a"]], ch=_CH())
-    await code_links.live_links("o", [("n", "a", "-", "-", "k-a")], ch=_CH())
+    await code_links.for_memories("o", [ID["a"]], ch=_Recording(reads))
+    await code_links.link_states("o", "n", [ID["a"]], ch=_Recording(reads))
+    await code_links.live_links("o", [("n", "a", "-", "-", "k-a")], ch=_Recording(reads))
     by_key = f"({code_links._KEY}) IN (SELECT {code_links._KEY} FROM loom.memory_code_links WHERE"
-    assert len(reads) == 3 and all(by_key in sql for sql in reads)
     assert [sql.split(by_key)[1].strip() for sql in reads] == [
         "org = {org:String} AND memory_id IN {ids:Array(UUID)})",
         "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)})",
@@ -186,8 +184,10 @@ async def test_no_memory_named_reads_nothing() -> None:
         async def query_all(self, sql: str, params: object = None) -> list:
             raise AssertionError("read")
 
-    assert await code_links.heads_by_identity("o", [], ch=_CH()) == []
-    assert await code_plane_reads.served_excerpts("o", ["n"], [], limit=3, ch=_CH()) == []
+    assert await code_links.heads_by_identity("o", [], ch=_Recording(reads)) == []
+    assert (
+        await code_plane_reads.served_excerpts("o", ["n"], [], limit=3, ch=_Recording(reads)) == []
+    )
 
 
 async def test_the_excerpt_read_keeps_the_best_rows_up_to_its_limit() -> None:

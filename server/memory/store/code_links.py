@@ -280,7 +280,8 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
 
 
 def _by_index(filters: str) -> str:
-    """` AND <filters>` for a read of the live links by a column off the sort key.
+    """The filter clause of a read of the live links by columns the sort key's prefix
+    does not reach: `filters`, and the keys that match them.
 
     Under FINAL, ClickHouse widens a skip index's granules to every granule of
     every part whose sort-key range overlaps them, most of the table here. The
