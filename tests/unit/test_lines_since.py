@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-import time
 
 from server.code.domain.lines_since import Hunk, HunkIndex, Placed
 
@@ -50,17 +49,28 @@ def test_the_index_places_each_line_as_a_walk_of_the_hunks_does() -> None:
                 assert index.line(old) == p.line, (hunks, old)
 
 
-def test_thousands_of_lines_are_placed_against_thousands_of_hunks_quickly() -> None:
+class _Visited(list):
+    """A list of hunks that counts the hunks its reads hand out."""
+
+    visited = 0
+
+    def __getitem__(self, key):
+        got = super().__getitem__(key)
+        self.visited += len(got) if isinstance(key, slice) else 1
+        return got
+
+
+def test_each_line_is_placed_by_at_most_two_hunks() -> None:
     """A diff can name thousands of lines of a file the head changed in thousands of
-    places: placing them costs a binary search each, not a walk of the hunks above each
-    (about 12 million steps here, seconds on the event loop)."""
+    places: each line looks at the two hunks a binary search finds around it, not at
+    every hunk above it (about 12 million steps here, seconds on the event loop)."""
     rng = random.Random(3)
     hunks, end = _random_hunks(rng, 5000)
     lines = rng.sample(range(1, end), 5000)
-    started = time.monotonic()
     index = HunkIndex(hunks)
+    index.hunks = visited = _Visited(hunks)
     placed = [index.placed(line) for line in lines]
-    assert time.monotonic() - started < 0.5
+    assert visited.visited <= 2 * len(lines)
     assert placed[:50] == [_walked(hunks, line) for line in lines[:50]]
 
 

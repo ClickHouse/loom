@@ -290,10 +290,12 @@ the 256 names a response lists.
 - Taken: every run of the first files the diff names, up to the bound. The call reads
   each such file's definitions once and, under `at_commit`, runs one git diff per file,
   whatever the file's run count.
-- Read: every run taken in the first definitions the runs reach, up to the bound,
-  wherever those runs fall in the diff, since runs in one definition share its read. A
-  run in a nested function, such as a lambda, reads it with the function around it, a
-  read apart from that function's own.
+- Read: the first definitions the runs taken reach, up to the bound, each answered once
+  in `edit_targets` by its first changed line, which stands for all of its runs wherever
+  they fall in the diff. A run in a nested function, such as a lambda, reads it with the
+  function around it, a read apart from that function's own. Under `at_commit`, a file
+  the head no longer holds is answered once too, `not_found`, by its first run; only the
+  runs the answer reads or lists keep an `at_commit.names` entry.
 - Answered without a read: the first runs taken in no definition, up to the bound, such
   as an include or a top-level registration. Each is `not_found` with the definitions
   near its line as `candidates`, as a `names` item is, from the read of its file.

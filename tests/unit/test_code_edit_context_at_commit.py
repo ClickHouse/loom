@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_symbol import (
+    DIFF_NAMES_LISTED,
     EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextInput,
     CodeEditContextTarget,
@@ -327,6 +328,77 @@ def test_a_diff_diffs_only_the_files_it_takes(tmp_path, monkeypatch) -> None:
         assert outside.status == "not_found"
         assert [c["qualified_name"] for c in outside.candidates] == [f"m{n}::f{n}"]
     assert out.names_not_read == [f"m{n}.cc:{line}" for n in range(8, 12) for line in (2, 12)]
+
+
+def test_thousands_of_moved_runs_answer_each_definition_and_gone_file_once(
+    tmp_path, monkeypatch
+) -> None:
+    """2,000 runs in three definitions the head moved down a line, and 1,000 runs of a
+    file the head deleted: each definition and the deleted file are answered once, by
+    their first run, and only those runs keep an `at_commit` entry."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "big.cc").write_text(_lines(6000, "x"))
+    (wt / "gone.cc").write_text(_lines(3000, "g"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "big.cc").write_text("top\n" + _lines(6000, "x"))
+    _git(wt, "rm", "-q", "gone.cc")
+    _git(wt, "commit", "-q", "-am", "later work")
+    mirror = _serve(tmp_path, wt, old, monkeypatch)
+    # old lines 2000n + 1 to 2000n + 2000 are f<n>, one line lower at the head
+    rows = [
+        edit_row(f"f{n}", f"big::f{n}", "big.cc", start_line=2000 * n + 2, end_line=2000 * n + 2001)
+        for n in range(3)
+    ]
+    big, gone = list(range(1, 6000, 3)), list(range(1, 3000, 3))
+    diff = "".join(
+        f"--- a/{path}\n+++ b/{path}\n" + "".join(f"@@ -{n} +{n} @@\n-a\n+b\n" for n in lines)
+        for path, lines in (("big.cc", big), ("gone.cc", gone))
+    )
+    out = run_edit_context(
+        _HeadRepo(rows, mirror["head"]), org="o", namespace="n", diff=diff, at_commit=old
+    )
+    firsts = [f"big.cc:{next(line for line in big if line > 2000 * n)}" for n in range(3)]
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        *[(name, "resolved") for name in firsts],
+        ("gone.cc:1", "not_found"),
+    ]
+    assert [row["name"] for row in out.at_commit["names"]] == [*firsts, "gone.cc:1"]
+    assert not out.names_not_read and not out.names_not_listed
+    assert len(out.model_dump_json()) < 5_000
+
+
+def test_runs_past_the_listed_bound_keep_no_at_commit_entry(tmp_path, monkeypatch) -> None:
+    """Past a bound of eight and the 256 names a response lists, the definitions only
+    counted in `names_not_listed` keep no `at_commit` entry."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    count = 8 + DIFF_NAMES_LISTED + 5
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "big.cc").write_text(_lines(count, "x"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "big.cc").write_text("top\n" + _lines(count, "x"))
+    _git(wt, "commit", "-q", "-am", "later work")
+    mirror = _serve(tmp_path, wt, old, monkeypatch)
+    # old line n is f<n>, one line lower at the head
+    rows = [
+        edit_row(f"f{n}", f"big::f{n}", "big.cc", start_line=n + 1, end_line=n + 1)
+        for n in range(1, count + 1)
+    ]
+    hunks = "".join(f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, count + 1))
+    out = run_edit_context(
+        _HeadRepo(rows, mirror["head"]),
+        org="o",
+        namespace="n",
+        diff=f"--- a/big.cc\n+++ b/big.cc\n{hunks}",
+        at_commit=old,
+    )
+    shown = [f"big.cc:{n}" for n in range(1, 8 + DIFF_NAMES_LISTED + 1)]
+    assert [t.name for t in out.edit_targets] + out.names_not_read == shown
+    assert out.names_not_listed == 5
+    assert [row["name"] for row in out.at_commit["names"]] == shown
 
 
 def test_two_names_that_read_as_one_head_name_are_each_answered(mirror, monkeypatch) -> None:

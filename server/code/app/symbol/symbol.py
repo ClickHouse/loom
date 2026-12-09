@@ -805,7 +805,7 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
     """The answer for a diff: the changed-line names of its first
     `code_edit_context_diff_reads` files (`_runs_in_files`) are read as one batch, which
-    answers the runs in the first `code_edit_context_diff_reads` definitions
+    answers the first `code_edit_context_diff_reads` definitions, each by its first run
     (`_cut_to_reads`). The rest are listed in `names_not_read` (at most
     `DIFF_NAMES_LISTED`) and counted in `names_not_listed`."""
     from server.code.app.symbol.diff import changed_line_names
@@ -846,6 +846,11 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     listed = out.names_not_read + names[len(taken) :]
     out.names_not_read = listed[:DIFF_NAMES_LISTED]
     out.names_not_listed = len(listed) - len(out.names_not_read)
+    if out.at_commit:
+        # only the runs this answer reads or lists keep an entry
+        shown = {target.name for target in out.edit_targets} | set(out.names_not_read)
+        moved = [row for row in out.at_commit["names"] if row["name"] in shown]
+        out.at_commit = {**out.at_commit, "names": moved} if moved else {}
     return out
 
 
@@ -921,25 +926,43 @@ async def _edit_context_at_commit(
     elif kept:
         out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
     if input.names:
-        answered = {target.name: target for target in out.edit_targets}
+        out.edit_targets = _caller_targets(
+            out.edit_targets, asked, at_head, once_each=read_limit is not None
+        )
+        # the first of the caller's names that reads as each head name
         caller_name: dict[str, str] = {}
-        targets: list[CodeEditContextTarget] = []
         for name, head in zip(asked, at_head, strict=True):
-            if not head:
-                targets.append(CodeEditContextTarget(name=name, status="not_found"))
-                continue
-            # the first of the caller's names that reads as this head name
             caller_name.setdefault(head, name)
-            if head in answered:
-                targets.append(answered[head].model_copy(update={"name": name}))
-        out.edit_targets = targets
         out.names_not_read = [caller_name[head] for head in out.names_not_read]
-        # only the names taken that this answer reads or lists keep an entry
-        shown = {target.name for target in targets} | set(out.names_not_read)
-        differs = [row for row in differs if row["name"] in shown]
     if differs:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
     return out
+
+
+def _caller_targets(
+    answered: list[CodeEditContextTarget],
+    asked: list[str],
+    at_head: list[str],
+    *,
+    once_each: bool,
+) -> list[CodeEditContextTarget]:
+    """The head's answers under the caller's names, a name of a file the head no longer
+    holds ('') not found. A caller's batch answers every name; a diff's (`once_each`)
+    answers each head name, and each file gone at the head, by its first run, as its
+    batch answers a definition."""
+    by_head = {target.name: target for target in answered}
+    seen: set[tuple[bool, str]] = set()
+    targets: list[CodeEditContextTarget] = []
+    for name, head in zip(asked, at_head, strict=True):
+        once = (bool(head), head or name.rsplit(":", 1)[0])
+        if once_each and once in seen:
+            continue
+        seen.add(once)
+        if not head:
+            targets.append(CodeEditContextTarget(name=name, status="not_found"))
+        elif head in by_head:
+            targets.append(by_head[head].model_copy(update={"name": name}))
+    return targets
 
 
 async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -1117,12 +1140,13 @@ async def _batched_edit_context(
         lookups = declarations
     else:
         lookups, outside = await _named_edit_targets(input, names)
+    keys = {name: _shared_read_key(lookups[name]) for name in names}
     read: list[str] = names
     unread: list[str] = []
     if read_limit is not None:
-        read, unread = _cut_to_reads(names, lookups, outside, read_limit)
-    by_name = await _answer_edit_targets(input, read, lookups, outside)
-    definitions, targets = _placed_definitions(requested, lookups, by_name)
+        read, unread = _cut_to_reads(names, keys, outside, read_limit)
+    by_name = await _answer_edit_targets(input, read, lookups, keys, outside)
+    definitions, targets = _placed_definitions(requested, by_name)
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
@@ -1185,7 +1209,7 @@ async def _batched_edit_context(
 
 
 def _placed_definitions(
-    requested: list[str], lookups: dict[str, EditTarget], by_name: dict[str, CodeSymbolOutput]
+    requested: list[str], by_name: dict[str, CodeSymbolOutput]
 ) -> tuple[list[CodeUnit], list[CodeEditContextTarget]]:
     """A batch's definitions, each once, and an `edit_targets` entry for each answered
     name pointing at its definitions."""
@@ -1194,22 +1218,15 @@ def _placed_definitions(
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
-    # a diff's runs in one definition share one read (`_shared_read_key`): its definitions
-    # are placed once, not once per run
-    placed: dict[str, list[int]] = {}
     for name in requested:
         if name not in by_name:
             continue
         result = by_name[name]
-        key = _shared_read_key(lookups[name])
-        if key in placed:
-            targets.append(_edit_target_entry(name, result, list(placed[key])))
-            continue
-        indices = placed[key] = []
+        indices: list[int] = []
         for unit in result.definitions:
             # Optional enrichment and calls can complete for one spelling of the same
             # definition: the key leaves them out and the merge keeps either's.
-            key = unit.model_dump_json(
+            unit_key = unit.model_dump_json(
                 exclude={
                     "examples": {"__all__": {"via": {"context"}}},
                     "callers": True,
@@ -1217,7 +1234,7 @@ def _placed_definitions(
                     "callees_truncated": True,
                 }
             )
-            index = positions.setdefault(key, len(definitions))
+            index = positions.setdefault(unit_key, len(definitions))
             if index == len(definitions):
                 definitions.append(unit)
             else:
@@ -1255,32 +1272,24 @@ def _edit_target_entry(
 
 
 def _cut_to_reads(
-    names: list[str], lookups: dict[str, EditTarget], outside: dict[str, _Outside], limit: int
+    names: list[str], keys: dict[str, str], outside: dict[str, _Outside], limit: int
 ) -> tuple[list[str], list[str]]:
-    """The names answered and the first name of each read left out, in diff order. Names
-    with one `_shared_read_key` share a read. A run in no definition (`outside`) takes no
-    read; the first `limit` such runs are answered from their candidates and the rest are
-    listed."""
-    admitted: set[str] = set()
+    """The names answered and the names left unread, in diff order. Names with one read
+    key (`_shared_read_key`) share a read, and its first name stands for them all: the
+    first `limit` reads are answered by it and the rest are listed by it. A run in no
+    definition (`outside`) takes no read; the first `limit` such runs are answered from
+    their candidates and the rest are listed."""
+    reads: set[str] = set()
     outside_answered = 0
     read: list[str] = []
     unread: list[str] = []
-    unread_keys: set[str] = set()
     for name in names:
         if name in outside:
-            if outside_answered < limit:
-                outside_answered += 1
-                read.append(name)
-            else:
-                unread.append(name)
-            continue
-        key = _shared_read_key(lookups[name])
-        if key in admitted or len(admitted) < limit:
-            admitted.add(key)
-            read.append(name)
-        elif key not in unread_keys:
-            unread_keys.add(key)
-            unread.append(name)
+            outside_answered += 1
+            (read if outside_answered <= limit else unread).append(name)
+        elif keys[name] not in reads:
+            reads.add(keys[name])
+            (read if len(reads) <= limit else unread).append(name)
     return read, unread
 
 
@@ -1288,6 +1297,7 @@ async def _answer_edit_targets(
     input: CodeEditContextInput,
     names: list[str],
     lookups: dict[str, EditTarget],
+    keys: dict[str, str],
     outside: dict[str, _Outside],
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's answer: a `path:line` in no definition (`outside`) from the definitions
@@ -1298,14 +1308,17 @@ async def _answer_edit_targets(
         if (spot := outside.get(name))
     }
     rest = [name for name in names if name not in near]
-    return near | await _read_edit_targets(input, rest, lookups)
+    return near | await _read_edit_targets(input, rest, lookups, keys)
 
 
 async def _read_edit_targets(
-    input: CodeEditContextInput, names: list[str], lookups: dict[str, EditTarget]
+    input: CodeEditContextInput,
+    names: list[str],
+    lookups: dict[str, EditTarget],
+    keys: dict[str, str],
 ) -> dict[str, CodeSymbolOutput]:
-    """Each name's read, at most eight at a time; names that resolved to the same
-    definitions read them once (`_shared_read_key`). A failed read cancels the others
+    """Each name's read, at most eight at a time; names with one read key
+    (`_shared_read_key`) read their definitions once. A failed read cancels the others
     (their shared example reads are shielded) and fails the batch."""
     from server.code.app.enrich import share_edit_example_reads
 
@@ -1317,7 +1330,6 @@ async def _read_edit_targets(
                 input, lookups[name], in_batch=True, related_test_names=related
             )
 
-    keys = {name: _shared_read_key(lookups[name]) for name in names}
     first: dict[str, str] = {}
     for name in names:
         first.setdefault(keys[name], name)

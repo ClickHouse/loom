@@ -83,8 +83,6 @@ async def names_at_head(
         # a refused or failed file cancels the other files' diffs, which kill their git;
         # a refusal already raised is answered before a retry raised beside it
         diffs = await gather_edit_reads(lined, diff_file, first_raised=ValidationError)
-    # a diff names thousands of lines of a file with thousands of hunks: each is placed
-    # by binary search, not by walking the hunks above it
     index_by_path = {path: HunkIndex(diff) for path, diff in zip(lined, diffs, strict=True)}
     out: list[str] = []
     differs: list[dict[str, Any]] = []

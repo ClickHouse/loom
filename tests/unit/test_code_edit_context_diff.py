@@ -1,7 +1,7 @@
 """code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
-diff's old side and read as one batch of `names`, eight at a time; every run in the first
-`code_edit_context_diff_reads` definitions is read, and one name per definition past them
-is listed, not read."""
+diff's old side and read as one batch of `names`, eight at a time; the first
+`code_edit_context_diff_reads` definitions are answered and the ones past them listed, each
+by its first run."""
 
 from __future__ import annotations
 
@@ -269,14 +269,14 @@ def _runs(lines: list[int]) -> str:
 
 
 def test_definitions_past_the_read_bound_are_listed_one_name_each(monkeypatch) -> None:
-    """The bound counts definitions, not runs: a run in a definition already read is read
-    wherever it falls, and a definition past the bound is listed once, by its first run."""
+    """The bound counts definitions, not runs: a definition is answered, or past the bound
+    listed, once, by its first run, wherever its other runs fall."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     first = [10 * n + 1 for n in range(1, 13)]  # one run in each of twelve definitions
     late = [12, 122, 13]  # f1 again, f12 again, f1 a third time
     repo = EditRepo(_definitions(12))
     out = run_edit_context(repo, diff=_runs(first + late))
-    read = [f"pkg/a/x.py:{n}" for n in first[:8] + [12, 13]]
+    read = [f"pkg/a/x.py:{n}" for n in first[:8]]
     assert [t.name for t in out.edit_targets] == read
     assert all(t.status == "resolved" for t in out.edit_targets)
     assert [d.unit_id for d in out.definitions] == [f"f{n}" for n in range(1, 9)]
@@ -286,7 +286,7 @@ def test_definitions_past_the_read_bound_are_listed_one_name_each(monkeypatch) -
     # the batch's trace names only the runs it answered
     (trace,) = [t for t in repo.traces if t["route"] == "edit_context_diff_batch"]
     assert trace["query"] == "\n".join(read)
-    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (10, 4)
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (8, 4)
 
 
 def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> None:
@@ -310,32 +310,30 @@ def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> Non
     assert out.names_not_read == names[8:] == ["pkg/a/x.py:171"]
 
 
-def test_runs_past_the_listed_bound_in_definitions_read_are_read(monkeypatch) -> None:
-    """Three hundred runs in three definitions, more than the bound plus the names a
-    response lists: one call reads every run and lists none."""
+def test_thousands_of_runs_in_a_few_definitions_answer_each_once(monkeypatch) -> None:
+    """A reformat: 6,000 one-line runs in three definitions. One call reads the three and
+    answers each by its first run, so the answer's size follows the definitions, not the
+    runs, and no run is listed."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     rows = [
         edit_row(
-            f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=200 * n + 1, end_line=200 * n + 200
+            f"f{n}",
+            f"pkg.a.x::f{n}",
+            "pkg/a/x.py",
+            start_line=6000 * n + 1,
+            end_line=6000 * n + 6000,
         )
         for n in range(3)
     ]
-    lines = list(range(1, 600, 2))
-    out = run_edit_context(EditRepo(rows), diff=_runs(lines))
-    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in lines]
+    lines = list(range(1, 18000, 3))
+    hunks = "".join(f"@@ -{n} +{n} @@\n-a\n+b\n" for n in lines)
+    out = run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    firsts = [next(line for line in lines if line > 6000 * n) for n in range(3)]
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in firsts]
     assert all(t.status == "resolved" for t in out.edit_targets)
     assert [d.unit_id for d in out.definitions] == ["f0", "f1", "f2"]
     assert not out.names_not_read and not out.names_not_listed
-
-
-def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> None:
-    """Fifteen runs in three definitions, past a bound of eight: one call reads them all."""
-    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
-    lines = [10 * d + k for d in (1, 2, 3) for k in range(5)]
-    out = run_edit_context(EditRepo(_definitions(3)), diff=_runs(lines))
-    assert all(t.status == "resolved" for t in out.edit_targets)
-    assert len(out.edit_targets) == 15 and len(out.definitions) == 3
-    assert not out.names_not_read
+    assert len(out.model_dump_json()) < 5_000
 
 
 @pytest.mark.parametrize("seed", range(20))
