@@ -352,12 +352,12 @@ async def _mark_stale(
     refreshed: set[str],
     marked: set[str],
 ) -> None:
-    """One write of `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped file marked at
-    `commit`, and the mark of each file this delta applied or deleted emptied, as is the
-    mark of a file the commit holds no file at (one the previous build deleted, which no
-    apply of this build names again). `marked` is the tier's marks read once by the caller
-    (`apply_delta`), before the rounds ran. Another tier's marks are never read or written,
-    so tiers applying side by side keep both."""
+    """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
+    file marked at `commit`, and the mark of each file this delta applied or deleted
+    emptied, as is the mark of a file the commit holds no file at (one the previous build
+    deleted, which no apply of this build names again). `marked` is the tier's marks read
+    once by the caller (`apply_delta`), before the rounds ran. Another tier's marks are
+    never read or written, so tiers applying side by side keep both."""
     refreshed -= skipped
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped)

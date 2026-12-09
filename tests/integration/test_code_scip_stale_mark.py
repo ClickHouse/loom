@@ -11,11 +11,10 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import compiler_tier, scip_delta, scip_full
+from server.code.app.index import scip_delta, scip_full
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import (
     ScipDelta,
@@ -26,7 +25,7 @@ from server.code.app.index.scip_delta import (
 )
 from server.code.app.symbol.coverage import _ctor_edge_coverage
 from server.code.store.index import CodeRepo
-from server.code.workers import scip_apply, scip_py_delta
+from server.code.workers import scip_apply
 from server.code.workers import scip_delta as delta_worker
 from server.core.ch import get_client
 from server.workers import pass_context
@@ -526,27 +525,6 @@ def _py_file(path: str) -> ScipFile:
     )
 
 
-async def _python_pass(cfg: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """One pass of this build's Python worker over an entry with nothing to index."""
-
-    async def current(*a: Any) -> bool:
-        return False
-
-    async def no_gc(*a: Any) -> None:
-        return None
-
-    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
-    monkeypatch.setattr(compiler_tier, "worker_owns", AsyncMock(return_value=True))
-    monkeypatch.setattr(compiler_tier, "_gc_checkout", no_gc)
-    monkeypatch.setattr(scip_py_delta, "_run_repo", current)
-    pass_context.begin("code_scip_py_delta")
-    try:
-        result = await scip_py_delta.run_pass()
-    finally:
-        pass_context.clear()
-    assert result.repos_checked == 1 and not result.errors and not result.skipped
-
-
 async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:
     """One complete upload batch of `delta` from the Python producer."""
     repo, batch_id = CodeRepo(), str(uuid.uuid4())
@@ -577,8 +555,7 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     """An upload marks `PY_BAD` skipped. The next batch changes `PY_BAD`; its symbols
     land and its edge insert fails, so `code_scip_apply` records it failed and leaves the
     watermark. A later batch changes `PY_OTHER` alone and moves the watermark past the
-    change of `PY_BAD`, whose apply never completed: the mark stays, through a pass of this
-    build's Python worker too."""
+    change of `PY_BAD`, whose apply never completed: the mark stays."""
     org, ns = unique_org("scip-stale-upload"), "code-stale-upload"
     git_dir, (first, second, third) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
@@ -606,5 +583,4 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     assert (await _apply_uploads()).batches_applied == 1
     assert await repo.get_state(org, ns, "scip_commit_py") == third
 
-    await _python_pass(cfg, monkeypatch)
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}

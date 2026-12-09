@@ -103,3 +103,44 @@ async def test_a_covered_paths_round_never_renders_a_field_past_the_bound() -> N
             assert len(format_bind_value(value).encode()) <= FIELD_BUDGET, name
         seen |= {str(p) for p in params["paths"]}
     assert seen == set(paths)
+
+
+class _MarkWriteCH:
+    """A ClickHouse that refuses a bound parameter past its field limit and answers a
+    version read with a version past the newest row of the keys it binds."""
+
+    def __init__(self) -> None:
+        self.reads: list[dict[str, Any]] = []
+        self.inserts: list[list[dict[str, Any]]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = dict(params or {})
+        for name, value in params.items():
+            size = len(format_bind_value(value).encode())
+            if size > SERVER_FIELD_LIMIT:
+                raise RuntimeError(f"Field value too long: {name} renders {size} bytes")
+        self.reads.append(params)
+        return {"v": 1000 + len(self.reads)}
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self.inserts.append([dict(row) for row in rows])
+
+
+@pytest.mark.asyncio
+async def test_a_whole_tree_of_marks_is_a_read_and_an_insert_a_group() -> None:
+    """A converter bug can skip a whole tree: 2000 marks of 192-byte paths render 400 KB,
+    so they go in groups that each fit one field, one version read and one insert a
+    group, not one read a key. Every key is written once, at its group's version."""
+    values = {f"scip_stale:clang:{_path(i)}": "c" * 40 for i in range(2000)}
+    ch = _MarkWriteCH()
+
+    await CodeRepo(ch).set_states("o", "n", values)  # type: ignore[arg-type]
+
+    assert 1 < len(ch.reads) == len(ch.inserts) < len(values) // 100
+    for read, rows in zip(ch.reads, ch.inserts, strict=True):
+        assert len(format_bind_value(read["keys"]).encode()) <= FIELD_BUDGET
+        assert [row["state_key"] for row in rows] == read["keys"]
+    versions = [{row["version"] for row in rows} for rows in ch.inserts]
+    assert versions == [{1000 + i} for i in range(1, len(ch.reads) + 1)]
+    written = {row["state_key"]: row["state_value"] for rows in ch.inserts for row in rows}
+    assert written == values

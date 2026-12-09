@@ -45,9 +45,10 @@ own, or any in a full run). The rest of the index converts. The constructor
 scan reads every document, so after it skips one, a converted file with a factory
 call (`std::make_shared<T>`) is skipped too: the skipped document may declare
 `T`'s only constructor, and without it the call would have no edge. A path that
-is not UTF-8 is listed under its `replace` spelling, the key the store holds; in
-a run over every document (no `--changed-files`), a failed document with no path
-at all fails the run, since the server would read its file as gone. The server
+is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
+document whose records end before its own name can be read fails any run, and in
+a run over every document (no `--changed-files`) so does a failed document with
+no path field, since the server would read its file as gone. The server
 keeps that file's compiler rows and marks them stale until a later delta converts
 it. A delta that lists skipped files is `delta_version` 2, which a server that
 applies version 1 only refuses. With

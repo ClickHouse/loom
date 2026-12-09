@@ -2731,7 +2731,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
      Only N's apply of a file empties its mark, once every round of that apply has landed
      (`_mark_stale` in `server/code/app/index/scip_delta.py`). N-1 neither reads nor empties
-     a mark, so a file N marked and N-1 then applied reads stale, and constructor coverage
+     a mark, and its whole-namespace state reads (`code.index_status`'s `state`, the as-of
+     block, `code.repos`) list every mark N wrote, emptied ones too, while it serves beside
+     N and after a rollback; a converter bug that marks a whole tree puts one entry a file
+     there. A file N marked and N-1 then applied reads stale, and constructor coverage
      incomplete, until N applies the file again: its next change, or a full run of the tier.
      The file's rows cannot end the mark instead: an apply is two inserts, and an apply that
      rewrites no row of an unchanged file leaves the same rows as one whose edge insert

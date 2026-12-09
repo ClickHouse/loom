@@ -199,10 +199,10 @@ class CodeRepoBase:
     async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
         """Several state rows of one namespace, one version read and one insert for each
         group of keys one bound parameter carries (`chunks`), at a version past every
-        key's newest row in the group, on ClickHouse's clock. The floor is the group's
-        highest key, which `set_state` avoids for keys a previous build writes on its own
-        clock; this is for the stale marks, which no other build writes, so a full tree of
-        them costs a few reads instead of one a key."""
+        key's newest row in the group, on ClickHouse's clock. The floor is the newest
+        version among the group's keys, which `set_state` avoids for keys a previous
+        build writes on its own clock; this is for the stale marks, which no other build
+        writes, so a full tree of them costs a few reads instead of one a key."""
         for keys in chunks(sorted(values)):
             with own_write_reads():  # the newest row may have landed a moment ago elsewhere
                 row = await self._ch.query_one(
