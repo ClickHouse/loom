@@ -406,8 +406,11 @@ entries from the queue's list statement, with the three open states, ordered by 
 time, oldest first (`list_reports` with `oldest_first`), bounded by the call's limit
 (`server/knowledge/app/worklist.py`). It then reads which of the listed reports'
 documents the namespace itself holds, deleted ones included, and names the address of
-those alone: it prepares no mirror plan, serves no proof and names no mirrored copy. An
-entry holds the report's id, kind, state and filing time and no word of the report.
+those alone: it prepares no mirror plan, serves no proof and names no mirrored copy. A
+copy of an assigned source nobody verified within the bound is left out before the read
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+so its report lists with no address. An entry holds the report's id, kind, state and
+filing time and no word of the report.
 
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a

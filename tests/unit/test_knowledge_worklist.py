@@ -22,6 +22,7 @@ from server.memory.app import worklist as worklist_app
 from server.memory.domain.worklist import KINDS, Caller, Entry
 from server.observability import degradations
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.withheld_copies import withhold
 
 FILED = datetime(2026, 1, 5, 9, 30)
 ADMIN = Caller("admin", "ann")
@@ -151,6 +152,26 @@ def test_a_document_report_names_its_address_only_when_the_namespace_still_knows
     # Only the namespace's own documents are looked up.
     assert reads.checked == [["wiki:held", "wiki:gone"]]
     assert "drive:plan" not in str(entries) and "mirror/" not in str(entries)
+
+
+def test_a_report_about_a_withheld_copy_names_no_address_and_the_copy_is_not_looked_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the address of an assigned source's copy that nobody verified within
+    the bound is served, or when the store is asked for it."""
+    withheld = withhold("o", "n")
+    own = {"target_kind": "document", "target_copy": ""}
+    reads = _Reads(
+        monkeypatch,
+        [_report(0, **own, target_key="wiki:held"), _report(1, **own, target_key=withheld)],
+    )
+    reads.known = {"wiki:held", withheld}
+    _, _, entries = _read()
+    assert [(e.target_kind, e.target_key) for e in entries] == [
+        ("document", "wiki:held"),
+        ("document", ""),
+    ]
+    assert reads.checked == [["wiki:held"]]
 
 
 def test_a_report_with_no_target_is_an_entry_with_no_address(

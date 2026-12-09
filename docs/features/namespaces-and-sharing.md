@@ -805,11 +805,12 @@ What an entry names as its target depends on the report:
 - a report about a memory: `target_kind` `memory` and the memory's key;
 - a report about a document of the namespace itself that the namespace still holds, a
   deleted one included: `target_kind` `document` and the document's address;
-- a report about any other document, which is a mirrored copy or a document the
-  namespace no longer holds: `target_kind` `document` and an empty `target_key`. A
-  mirrored copy's address belongs to the readers its source admits, and the worklist
-  never names one, to an admin its source admits included: the report's own page shows
-  it;
+- a report about any other document, which is a mirrored copy, a document the
+  namespace no longer holds, or a copy of a worker's source that nobody verified
+  [within the bound](knowledge.md#how-long-an-unverified-sources-copies-are-served):
+  `target_kind` `document` and an empty `target_key`. A mirrored copy's address belongs
+  to the readers its source admits, and the worklist never names one, to an admin its
+  source admits included: the report's own page shows it;
 - a report that names no target (missing knowledge): `target_kind` `report` and an empty
   `target_key`.
 

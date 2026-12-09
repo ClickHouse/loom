@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.knowledge.app import copy_freshness
 from server.knowledge.app.report_counts import open_report_counts
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.store import documents as documents_repo
@@ -34,9 +35,11 @@ async def open_reports(
     filing time, and no word of the report, its reporter or its assignee.
 
     A document's address is named only for a document of the namespace itself that the
-    namespace still holds, deleted ones included. A mirrored copy's address belongs to
-    the readers its source admits and is served with a proof of that access; this answer
-    carries none, so it names no mirrored copy, and the read prepares no mirror plan."""
+    namespace still holds, deleted ones included, and that a read of the namespace
+    serves: not for an assigned source's copy nobody verified within the bound. A
+    mirrored copy's address belongs to the readers its source admits and is served with
+    a proof of that access; this answer carries none, so it names no mirrored copy, and
+    the read prepares no mirror plan."""
     total = (await open_report_counts(org, namespace)).total
     if limit == 0:
         return total, False, []
@@ -57,6 +60,9 @@ async def open_reports(
         for r in rows
         if r["target_kind"] == "document" and not r["target_copy"]
     ]
+    # A copy nobody verified within the bound is read by no one: its report lists
+    # without an address, as one about a document the namespace does not hold.
+    own = await copy_freshness.served(org, namespace, own)
     known = await documents_repo.known_uris(org, namespace, own) if own else set()
     entries = []
     for row in rows:
