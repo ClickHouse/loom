@@ -104,7 +104,7 @@ WHERE n.nspname = $1 AND c.relname = $2
 
 async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
     """The declared predicate as this server prints it, from an index on an empty copy of
-    the table, so the comparison holds across Postgres versions. The copy goes at commit.
+    the table in a transaction rolled back, so the comparison holds across Postgres versions.
 
     The copy needs ACCESS SHARE on the table, which waits behind another replica's ALTER
     (ACCESS EXCLUSIVE); a wait past `lock_timeout` is retried as an ordinary file's is."""
@@ -114,10 +114,11 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
         return None
 
     async def _print() -> str:
-        async with conn.transaction():
+        tx = conn.transaction()
+        await tx.start()
+        try:
             await conn.execute(
-                "CREATE TEMP TABLE online_index_predicate "
-                f'(LIKE "{index.schema}"."{index.table}") ON COMMIT DROP'
+                f'CREATE TEMP TABLE online_index_predicate (LIKE "{index.schema}"."{index.table}")'
             )
             await conn.execute(
                 f"CREATE INDEX ON online_index_predicate ({', '.join(index.columns)}) "
@@ -127,10 +128,12 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
                 "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
                 "WHERE indrelid = 'pg_temp.online_index_predicate'::regclass"
             )
-        return printed
+            return printed
+        finally:
+            await tx.rollback()
 
     try:
-        return await pg.retry_lock_waits(f"online-index {index.qualified}", _print)
+        return await pg.retry_lock_waits(f"online-index {index.qualified} predicate check", _print)
     except asyncpg.exceptions.InsufficientPrivilegeError as e:
         raise ValueError(
             f"online-index {index.qualified}: this role may not create the temporary table "
@@ -180,6 +183,6 @@ async def build(conn: Any, index: OnlineIndex, *, recorded: bool) -> None:
         await conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {index.qualified}")
         await conn.execute(index.sql)
 
-    await pg.retry_lock_waits(f"online-index {index.qualified}", _create)
+    await pg.retry_lock_waits(f"online-index {index.qualified} build", _create)
     if await ready(conn, index) is not True:
         raise ValueError(f"online-index {index.qualified} did not become valid and ready")

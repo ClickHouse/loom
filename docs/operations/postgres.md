@@ -118,10 +118,12 @@ synchronous_standby_names = 'FIRST 1 (loom_standby)'
 | Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated)) |
 
 A migration file, the check of a partial index's predicate, and a concurrent index build
-each wait at most 5 s for a lock and are tried five times. A build also waits for every
+each wait at most 5 s for a lock and are tried five times. The check waits only for a
+session holding its table's ACCESS EXCLUSIVE lock. A build also waits for every
 transaction that writes its table or is older than the build, whatever table that
 transaction reads. A boot that logs `... waited too long for a lock` four times for one
-of them and then fails with `LockNotAvailableError` found a long transaction: end it
+of them (the line names the file, or the index with `predicate check` or `build`) and
+then fails with `LockNotAvailableError` found a long transaction: end it
 (`pg_stat_activity` names it) and start again. A boot that finds another boot migrating
 waits for it, without a limit, and starts once its migrations are done.
 

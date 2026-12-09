@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
+from functools import partial
 
 import pytest
 
@@ -105,7 +105,13 @@ class _BusyTable:
         self.prints = 0
 
     def transaction(self):
-        return contextlib.nullcontext()
+        return self
+
+    async def start(self):
+        return None
+
+    async def rollback(self):
+        return None
 
     async def fetchrow(self, sql, *args):
         return self.row
@@ -154,7 +160,7 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg, "sleep", _no_sleep)
+    monkeypatch.setattr(pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_no_sleep))
     index = pg_online_index.parse(_partial("NOT settled"))
     assert index is not None
     conn = _BusyTable(busy, _catalog_row())
@@ -205,7 +211,7 @@ async def test_a_build_waiting_on_a_lock_drops_its_invalid_index_and_is_tried_ag
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg, "sleep", _no_sleep)
+    monkeypatch.setattr(pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_no_sleep))
     index = pg_online_index.parse(SQL)
     assert index is not None
     conn = _BusyBuild(1)

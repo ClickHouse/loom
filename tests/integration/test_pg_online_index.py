@@ -7,6 +7,7 @@ import contextlib
 import os
 import time
 from collections.abc import AsyncIterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -248,7 +249,9 @@ async def test_a_build_waiting_past_lock_timeout_on_an_old_snapshot_is_retried(
             if len(backoffs) == 1:
                 await tx.rollback()
 
-        monkeypatch.setattr(pg, "sleep", _end_snapshot)
+        monkeypatch.setattr(
+            pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_end_snapshot)
+        )
         try:
             assert await asyncio.wait_for(_migrate(connect), 20) == _after_prefix()
         finally:

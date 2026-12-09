@@ -24,7 +24,6 @@ import logging
 import os
 import time
 import weakref
-from asyncio import sleep  # the patch point tests use to skip retry_lock_waits' backoff
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Any
@@ -980,7 +979,12 @@ async def wait_out(leases_left_s: list[float]) -> None:
         await asyncio.sleep(wait)
 
 
-async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
+async def retry_lock_waits[T](
+    what: str,
+    attempt: Callable[[], Awaitable[T]],
+    *,
+    backoff: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> T:
     """Await `attempt`, trying again after a lock wait past `lock_timeout`, five tries in
     all; the last one's error is raised."""
     import asyncpg
@@ -991,7 +995,7 @@ async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) ->
             return await attempt()
         except asyncpg.exceptions.LockNotAvailableError:
             log.warning("%s waited too long for a lock; retrying", what)
-            await sleep(n)
+            await backoff(n)
     return await attempt()
 
 
