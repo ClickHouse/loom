@@ -1007,6 +1007,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.schema_checks.get",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.schema_checks.list",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
     ("help.search", true, true, &["org"], &[]),
     ("help.get", true, true, &["org"], &[]),
     (
@@ -32373,6 +32387,17 @@ pub struct SchemaCheckObject {
     pub r#type: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckItemState {
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "out_of_date")]
+    OutOfDate,
+    #[serde(rename = "never_run")]
+    NeverRun,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SchemaCheckItem {
@@ -32386,6 +32411,202 @@ pub struct SchemaCheckItem {
     pub defined_by: String,
     pub defined_at: String,
     pub of_current_content: bool,
+    pub state: SchemaCheckItemState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckGetOutput {
+    pub found: bool,
+    #[serde(default = "default_schema_check_get_output_item")]
+    pub item: Option<SchemaCheckItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckGetInputTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub target_kind: SchemaCheckGetInputTargetKind,
+    pub target_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+}
+impl SchemaCheckGetInput {
+    pub fn new(target_kind: SchemaCheckGetInputTargetKind, target_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            target_kind,
+            target_key: target_key.into(),
+            agent: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SchemaCheckGetOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.schema_checks.get", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckSummaryTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckSummaryState {
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "out_of_date")]
+    OutOfDate,
+    #[serde(rename = "never_run")]
+    NeverRun,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckSummary {
+    pub target_kind: SchemaCheckSummaryTargetKind,
+    pub target_key: String,
+    #[serde(default = "default_schema_check_summary_agent")]
+    pub agent: String,
+    pub source: String,
+    pub definition_id: String,
+    pub defined_at: String,
+    pub of_current_content: bool,
+    pub state: SchemaCheckSummaryState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckCounts {
+    #[serde(default = "default_schema_check_counts_total")]
+    pub total: Integer,
+    #[serde(default = "default_schema_check_counts_by_state")]
+    pub by_state: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckListOutput {
+    #[serde(default = "default_schema_check_list_output_items")]
+    pub items: Vec<SchemaCheckSummary>,
+    #[serde(default = "default_schema_check_list_output_counts")]
+    pub counts: SchemaCheckCounts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SchemaCheckListInputStateItem {
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "out_of_date")]
+    OutOfDate,
+    #[serde(rename = "never_run")]
+    NeverRun,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SchemaCheckListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub state: Option<Vec<SchemaCheckListInputStateItem>>,
+}
+impl Default for SchemaCheckListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SchemaCheckListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            state: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn state(mut self, state: Vec<SchemaCheckListInputStateItem>) -> Self {
+        self.state = Some(state);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SchemaCheckListOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.schema_checks.list", &self, options)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78316,6 +78537,24 @@ fn default_schema_check_item_agent() -> String {
 }
 fn default_schema_check_object_type() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_schema_check_get_output_item() -> Option<SchemaCheckItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_schema_check_summary_agent() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_schema_check_list_output_items() -> Vec<SchemaCheckSummary> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_schema_check_counts_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_schema_check_counts_by_state() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_schema_check_list_output_counts() -> SchemaCheckCounts {
+    serde_json::from_str("{\"total\":0,\"by_state\":{}}").expect("schema default")
 }
 fn default_schema_check_set_output_item() -> Option<SchemaCheckItem> {
     serde_json::from_str("null").expect("schema default")

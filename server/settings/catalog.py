@@ -6854,6 +6854,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # target's newest row, the namespace's attached checks for a new target, the erasure
     # ledger and one waited insert under the writer lease: about twelve statements.
     "knowledge.schema_checks.set": 800,
+    # The target's newest definition row and one head.
+    "knowledge.schema_checks.get": 300,
+    # One aggregate over the namespace's rows and the heads of up to 500 targets.
+    "knowledge.schema_checks.list": 1500,
     # server/knowledge/app/vector_search_option.py: the namespace's state, its live
     # chunk count, the declared index, the fleet, the replicas' versions, the org's
     # state rows, the other graphs and the index cache; for an indexed namespace also

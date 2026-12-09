@@ -343,6 +343,8 @@ class _Seed:
         self.ns_c = ""  # the throwaway namespace the erasure canary targets
         # Canaries in the conversation, run, working-memory and policy planes.
         self.thread_id = ""
+        # The declared column and the source name of the canary schema check.
+        self.schema_check_nonces: tuple[str, str] = ("", "")
         self.run_id = ""
         # A correction opened on a run whose id holds a nonce, and that run.
         self.correction_run = ""
@@ -608,7 +610,7 @@ _SEED_CACHE: dict[str, _Seed] = {}
 
 
 @pytest.fixture
-def seed(control_plane_url: str, mint_test_token) -> _Seed:
+def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     # mint_test_token is function-scoped; seed once per server and reuse.
     if control_plane_url in _SEED_CACHE:
         return _SEED_CACHE[control_plane_url]
@@ -772,6 +774,54 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
         },
     )
     assert r.status_code == 200, r.text
+    # Schema checks plane: the first canary memory holds a check whose declared column
+    # and whose source name are nonces. The row is inserted, because attaching a check
+    # needs a registered source and this server dials none. knowledge.schema_checks.get
+    # and knowledge.schema_checks.list as B on namespace A must show neither.
+    n_column, n_source = _canary(), _canary()
+    s.nonces.extend([n_column, n_source])
+    definition_id = str(uuid.uuid4())
+    ch_client.insert(
+        "loom.knowledge_schema_checks",
+        [
+            [
+                org,
+                s.ns_a,
+                "a",
+                "memory",
+                s.keys[0],
+                datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+                "define",
+                definition_id,
+                definition_id,
+                "a" * 64,
+                n_source,
+                json.dumps(
+                    [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
+                    separators=(",", ":"),
+                ),
+                "process:alice",
+                "asserted",
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "target_kind",
+            "target_key",
+            "at",
+            "event",
+            "event_id",
+            "definition_id",
+            "target_sha256",
+            "source_name",
+            "objects",
+            "actor",
+            "source_class",
+        ],
+    )
+    s.schema_check_nonces = (n_column, n_source)
     # The worklist names an item whose review needs a person by its key: a second
     # memory, whose key holds a nonce, is put under stewardship and never reviewed.
     n_rv = _canary()
@@ -1396,6 +1446,21 @@ def test_positive_control_tenant_a_finds_its_own_canary(control_plane_url, seed,
         )
         assert r.status_code == 200, r.text
         assert seed.leaked(r.text), f"tenant A cannot see its own steward through {op}"
+    # The schema check reads serve tenant A its declared column through get and its
+    # source name through list, which carries no declared object.
+    n_column, n_source = seed.schema_check_nonces
+    for op, body, nonce in (
+        ("knowledge.schema_checks.get", target, n_column),
+        ("knowledge.schema_checks.list", {}, n_source),
+    ):
+        r = _past_own_pace(
+            control_plane_url,
+            tokens["a_writer"],
+            op,
+            {"org": seed.org, "namespace": seed.ns_a, **body},
+        )
+        assert r.status_code == 200, r.text
+        assert nonce in r.text.lower(), f"tenant A cannot see its own schema check through {op}"
 
 
 @pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org"])

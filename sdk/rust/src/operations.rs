@@ -2887,6 +2887,44 @@ impl crate::Client {
         self.call("knowledge.schema_checks.set", &request, options)
             .await
     }
+    /// Call `knowledge.schema_checks.get`.
+    pub async fn knowledge_schema_checks_get(
+        &self,
+        request: crate::SchemaCheckGetInput,
+    ) -> Result<crate::SchemaCheckGetOutput, crate::Error> {
+        self.knowledge_schema_checks_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.get` with per-request options and metadata.
+    pub async fn knowledge_schema_checks_get_with_options(
+        &self,
+        request: crate::SchemaCheckGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckGetOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.get", &request, options)
+            .await
+    }
+    /// Call `knowledge.schema_checks.list`.
+    pub async fn knowledge_schema_checks_list(
+        &self,
+        request: crate::SchemaCheckListInput,
+    ) -> Result<crate::SchemaCheckListOutput, crate::Error> {
+        self.knowledge_schema_checks_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.list` with per-request options and metadata.
+    pub async fn knowledge_schema_checks_list_with_options(
+        &self,
+        request: crate::SchemaCheckListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckListOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.list", &request, options)
+            .await
+    }
     /// Call `help.search`.
     pub async fn help_search(
         &self,

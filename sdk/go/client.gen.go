@@ -1730,6 +1730,18 @@ type KnowledgeRestoreInput = wire.KnowledgeRestoreInput
 // KnowledgeRestoreOutput is the response from knowledge.restore.
 type KnowledgeRestoreOutput = wire.KnowledgeRestoreOutput
 
+// KnowledgeSchemaChecksGetInput is the request to knowledge.schema_checks.get.
+type KnowledgeSchemaChecksGetInput = wire.KnowledgeSchemaChecksGetInput
+
+// KnowledgeSchemaChecksGetOutput is the response from knowledge.schema_checks.get.
+type KnowledgeSchemaChecksGetOutput = wire.KnowledgeSchemaChecksGetOutput
+
+// KnowledgeSchemaChecksListInput is the request to knowledge.schema_checks.list.
+type KnowledgeSchemaChecksListInput = wire.KnowledgeSchemaChecksListInput
+
+// KnowledgeSchemaChecksListOutput is the response from knowledge.schema_checks.list.
+type KnowledgeSchemaChecksListOutput = wire.KnowledgeSchemaChecksListOutput
+
 // KnowledgeSchemaChecksSetInput is the request to knowledge.schema_checks.set.
 type KnowledgeSchemaChecksSetInput = wire.KnowledgeSchemaChecksSetInput
 
@@ -3431,8 +3443,23 @@ type RunRow = wire.RunRow
 // SavedMessageHit is a model used by Loom operations.
 type SavedMessageHit = wire.SavedMessageHit
 
+// SchemaCheckCounts is a model used by Loom operations.
+type SchemaCheckCounts = wire.SchemaCheckCounts
+
+// SchemaCheckGetInput is a model used by Loom operations.
+type SchemaCheckGetInput = wire.SchemaCheckGetInput
+
+// SchemaCheckGetOutput is a model used by Loom operations.
+type SchemaCheckGetOutput = wire.SchemaCheckGetOutput
+
 // SchemaCheckItem is a model used by Loom operations.
 type SchemaCheckItem = wire.SchemaCheckItem
+
+// SchemaCheckListInput is a model used by Loom operations.
+type SchemaCheckListInput = wire.SchemaCheckListInput
+
+// SchemaCheckListOutput is a model used by Loom operations.
+type SchemaCheckListOutput = wire.SchemaCheckListOutput
 
 // SchemaCheckObject is a model used by Loom operations.
 type SchemaCheckObject = wire.SchemaCheckObject
@@ -3442,6 +3469,9 @@ type SchemaCheckSetInput = wire.SchemaCheckSetInput
 
 // SchemaCheckSetOutput is a model used by Loom operations.
 type SchemaCheckSetOutput = wire.SchemaCheckSetOutput
+
+// SchemaCheckSummary is a model used by Loom operations.
+type SchemaCheckSummary = wire.SchemaCheckSummary
 
 // SchemaFieldInput is a model used by Loom operations.
 type SchemaFieldInput = wire.SchemaFieldInput
@@ -6898,6 +6928,33 @@ func (s KnowledgeService) Restore(ctx context.Context, sourceURI string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeRestoreOutput](s.client, ctx, "knowledge.restore", in)
+}
+
+// SchemaChecksGet calls knowledge.schema_checks.get.
+func (s KnowledgeService) SchemaChecksGet(ctx context.Context, in KnowledgeSchemaChecksGetInput) (*KnowledgeSchemaChecksGetOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksGetOutput](s.client, ctx, "knowledge.schema_checks.get", in)
+}
+
+// SchemaChecksList calls knowledge.schema_checks.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SchemaChecksList(ctx context.Context, opts ...Option[KnowledgeSchemaChecksListInput]) (*KnowledgeSchemaChecksListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksListOutput](s.client, ctx, "knowledge.schema_checks.list", in)
 }
 
 // SchemaChecksSet calls knowledge.schema_checks.set.
@@ -10815,6 +10872,8 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reports.submit":           {idempotent: true, readOnly: false},
 	"knowledge.reports.update":           {idempotent: false, readOnly: false},
 	"knowledge.restore":                  {idempotent: true, readOnly: false},
+	"knowledge.schema_checks.get":        {idempotent: true, readOnly: true},
+	"knowledge.schema_checks.list":       {idempotent: true, readOnly: true},
 	"knowledge.schema_checks.set":        {idempotent: true, readOnly: false},
 	"knowledge.search":                   {idempotent: true, readOnly: true},
 	"knowledge.source.add":               {idempotent: false, readOnly: false},

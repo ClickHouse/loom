@@ -6860,6 +6860,18 @@ type KnowledgeRestoreOutput struct {
 	Original       *string            `json:"original,omitempty"`
 }
 
+// KnowledgeSchemaChecksGetInput is the request to knowledge.schema_checks.get.
+type KnowledgeSchemaChecksGetInput = SchemaCheckGetInput
+
+// KnowledgeSchemaChecksGetOutput is the response from knowledge.schema_checks.get.
+type KnowledgeSchemaChecksGetOutput = SchemaCheckGetOutput
+
+// KnowledgeSchemaChecksListInput is the request to knowledge.schema_checks.list.
+type KnowledgeSchemaChecksListInput = SchemaCheckListInput
+
+// KnowledgeSchemaChecksListOutput is the response from knowledge.schema_checks.list.
+type KnowledgeSchemaChecksListOutput = SchemaCheckListOutput
+
 // KnowledgeSchemaChecksSetInput is the request to knowledge.schema_checks.set.
 type KnowledgeSchemaChecksSetInput = SchemaCheckSetInput
 
@@ -13807,6 +13819,31 @@ type SavedMessageHit struct {
 	Ts             *string `json:"ts,omitempty"`
 }
 
+// SchemaCheckCounts is a model used by Loom operations.
+type SchemaCheckCounts struct {
+	Total   *int64            `json:"total,omitempty"`
+	ByState *map[string]int64 `json:"by_state,omitempty"`
+}
+
+// SchemaCheckGetInput is a model used by Loom operations.
+type SchemaCheckGetInput struct {
+	Org        string  `json:"org"`
+	Namespace  string  `json:"namespace"`
+	TargetKind string  `json:"target_kind"`
+	TargetKey  string  `json:"target_key"`
+	Agent      *string `json:"agent,omitempty"`
+}
+
+// SchemaCheckGetOutput is a model used by Loom operations.
+type SchemaCheckGetOutput struct {
+	IgnoredArgs *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                     `json:"mirrored,omitempty"`
+	Degraded    *[]string                 `json:"degraded,omitempty"`
+	Found       bool                      `json:"found"`
+	Item        Optional[SchemaCheckItem] `json:"item,omitempty"`
+}
+
 // SchemaCheckItem is a model used by Loom operations.
 type SchemaCheckItem struct {
 	TargetKind       string              `json:"target_kind"`
@@ -13818,6 +13855,24 @@ type SchemaCheckItem struct {
 	DefinedBy        string              `json:"defined_by"`
 	DefinedAt        string              `json:"defined_at"`
 	OfCurrentContent bool                `json:"of_current_content"`
+	State            string              `json:"state"`
+}
+
+// SchemaCheckListInput is a model used by Loom operations.
+type SchemaCheckListInput struct {
+	Org       string    `json:"org"`
+	Namespace string    `json:"namespace"`
+	State     *[]string `json:"state,omitempty"`
+}
+
+// SchemaCheckListOutput is a model used by Loom operations.
+type SchemaCheckListOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Items       *[]SchemaCheckSummary `json:"items,omitempty"`
+	Counts      *SchemaCheckCounts    `json:"counts,omitempty"`
 }
 
 // SchemaCheckObject is a model used by Loom operations.
@@ -13848,6 +13903,18 @@ type SchemaCheckSetOutput struct {
 	Degraded    *[]string                 `json:"degraded,omitempty"`
 	Changed     bool                      `json:"changed"`
 	Item        Optional[SchemaCheckItem] `json:"item,omitempty"`
+}
+
+// SchemaCheckSummary is a model used by Loom operations.
+type SchemaCheckSummary struct {
+	TargetKind       string  `json:"target_kind"`
+	TargetKey        string  `json:"target_key"`
+	Agent            *string `json:"agent,omitempty"`
+	Source           string  `json:"source"`
+	DefinitionID     string  `json:"definition_id"`
+	DefinedAt        string  `json:"defined_at"`
+	OfCurrentContent bool    `json:"of_current_content"`
+	State            string  `json:"state"`
 }
 
 // SchemaFieldInput is a model used by Loom operations.

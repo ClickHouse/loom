@@ -14,7 +14,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from server.knowledge.domain.schema_checks import MAX_OBJECTS, TargetKind
+from server.knowledge.domain.schema_checks import MAX_OBJECTS, State, TargetKind
 
 
 class SchemaCheckObject(BaseModel):
@@ -67,8 +67,28 @@ class SchemaCheckItem(BaseModel):
     # The principal that wrote the definition; '<erased>' after its user was erased.
     defined_by: str
     defined_at: datetime
-    # Whether the definition was written for the content the target holds now.
+    # Whether the definition was written for the content the target holds now; false
+    # for a `missing` target.
     of_current_content: bool
+    # 'missing': the target holds no content a check can bind (it was deleted or
+    # superseded, it is one user's, it is a document stored without a content hash, or
+    # it is a memory whose hash is withheld). 'out_of_date': the content changed since
+    # the definition was written. 'never_run': neither.
+    state: State
+
+
+class SchemaCheckSummary(BaseModel):
+    """An attached check as the list serves it: the item without `objects` and
+    `defined_by`, which knowledge.schema_checks.get serves."""
+
+    target_kind: TargetKind
+    target_key: str
+    agent: str = "-"
+    source: str
+    definition_id: str
+    defined_at: datetime
+    of_current_content: bool
+    state: State
 
 
 class SchemaCheckSetOutput(BaseModel):
@@ -77,3 +97,52 @@ class SchemaCheckSetOutput(BaseModel):
     changed: bool
     # The attached check; null after a detach.
     item: SchemaCheckItem | None = None
+
+
+class SchemaCheckGetInput(BaseModel):
+    """The schema check attached to a shared memory or a document, with its state."""
+
+    org: str
+    namespace: str
+    # 'memory': a shared memory of the namespace. 'document': a document of the
+    # namespace that belongs to no one user.
+    target_kind: TargetKind
+    # The memory key, or the document's `source_uri`.
+    target_key: str
+    # The agent of the memory row; not read for a document.
+    agent: str = "-"
+
+
+class SchemaCheckGetOutput(BaseModel):
+    # False for a target with no attached check, a detached one included.
+    found: bool
+    # The attached check with its declared objects and its state; null when `found`
+    # is false.
+    item: SchemaCheckItem | None = None
+
+
+class SchemaCheckListInput(BaseModel):
+    """Every schema check attached in the namespace, ordered by target, each with its
+    state. The list is whole: a namespace holds at most 500 checks."""
+
+    org: str
+    namespace: str
+    # Only checks in one of these states; empty lists every state.
+    state: list[State] = Field(default_factory=list)
+
+
+class SchemaCheckCounts(BaseModel):
+    """Counts over every attached check of the namespace, whatever the `state` filter."""
+
+    total: int = 0
+    # Checks per state; a state with no check is left out.
+    by_state: dict[str, int] = Field(default_factory=dict)
+
+
+class SchemaCheckListOutput(BaseModel):
+    # The attached checks whose state is in `state`, ordered by target kind, key and
+    # agent.
+    items: list[SchemaCheckSummary] = Field(default_factory=list)
+    # How many checks are attached and how many are in each state, whatever `state`
+    # keeps.
+    counts: SchemaCheckCounts = Field(default_factory=SchemaCheckCounts)

@@ -2,9 +2,18 @@
 
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
-list; no model reads or extends it. `knowledge.schema_checks.set` attaches, changes and
-detaches a check, and is the group's one operation: it is experimental, needs the admin
-role, is audited and is absent from the dashboard.
+list; no model reads or extends it. The group has three experimental operations, all
+absent from the dashboard:
+
+| Operation                      | Role   | What it does                                                    |
+| ------------------------------ | ------ | --------------------------------------------------------------- |
+| `knowledge.schema_checks.set`  | admin  | Attaches, changes and detaches a check; audited.                |
+| `knowledge.schema_checks.get`  | viewer | Reads one target's check, its declared objects and its state.   |
+| `knowledge.schema_checks.list` | viewer | Reads every attached check of the namespace, each with a state. |
+
+The two reads are on every SDK and print whole through `loom call`, as in
+`loom call knowledge.schema_checks.get target_kind=document target_key=<source_uri>`
+and `loom call knowledge.schema_checks.list`.
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
@@ -56,6 +65,47 @@ Both forms pass the same host checks and the same read-only grant review, and bo
 count toward the namespace's ceiling of registrations. A check may name either form.
 Every declared database must be in the registration's database allowlist.
 
+## States
+
+A read derives the state of an attached check from the target's live head and the
+content hash the definition was written for:
+
+| State         | Meaning                                                                 |
+| ------------- | ----------------------------------------------------------------------- |
+| `missing`     | The target holds no content a check can bind.                           |
+| `out_of_date` | The target's content changed after the definition was written.          |
+| `never_run`   | The definition was written for the content the target holds, unchanged. |
+
+A target is `missing` when it was deleted or superseded, when it is one user's memory or
+document, when it is a document stored without a content hash, and when it is a memory
+whose hash is withheld (a sensitive memory, or one over 16,384 bytes). Those are the
+targets `set` refuses a definition for, and the remedy is the same for each: detach the
+check, or restore the content. `of_current_content` is false for a `missing` and an
+`out_of_date` check.
+
+The state is derived on every read and stored nowhere, and it changes no read, rank,
+approval or review of the target. A memory revised while its head is read, or one
+ClickHouse does not hold yet under the Postgres memory authority, answers 503 with a
+one-second retry, never a state.
+
+`get` answers `found: false` for a target with no check and for a detached one, and
+reads no head for either. `list` answers the attached checks ordered by target kind,
+key and agent. Its `state` filter takes a list of states and keeps the checks in any of
+them; `counts.total` and `counts.by_state` cover every attached check whatever the
+filter. A list item carries no `objects` and no `defined_by`: `get` serves them.
+
+## Who reads a check
+
+Whoever holds the viewer role on the namespace reads its checks: the target, the
+declared objects, who declared them and the registration's name. Neither read touches
+the registration row, so its host, port, account, database allowlist, credential and id
+reach no answer. No answer carries a content hash: the stored hash is compared with
+the live one on the server and is never served.
+
+A token narrowed to one user or one session reads no check: a check is the namespace's
+record about content the namespace shares. A caller without the viewer role on the
+namespace gets the refusal every operation gives.
+
 ## Bounds
 
 | Bound                                   | Value |
@@ -71,6 +121,20 @@ declared name needs no quoting and is never read as two. A refusal names the ent
 the field, as in `objects[3].database`. The ceiling is checked only for a target that
 has no check: changing an attached check is always admitted. None of the bounds is a
 setting.
+
+## The size the list is designed for
+
+The list is designed for a namespace at the ceiling whose checks run hourly for a year:
+500 attached checks over 4,380,000 rows. It is one statement over the namespace's range
+of the sort key, grouped by target, that keeps the targets whose newest `define` or
+`remove` row is a `define`. The statement reads neither `objects` nor `evidence`, the
+two wide columns, and returns at most 501 rows; the heads of the listed targets are two
+more reads, one for the memories and one for the documents. The list is whole: it has
+no page and no cursor, and a result that reaches the statement's bound fails the call
+instead of being served as the whole list.
+
+Past the designed size the list slows in proportion to the namespace's rows. No row is
+deleted to keep it fast.
 
 ## The row
 
@@ -126,7 +190,9 @@ registration stays attached until an admin changes or detaches it.
 - A live replica whose schema version is below the table's migration, or a fleet whose
   heartbeats cannot be read, refuses the write with 503 and a 30-second retry. The fleet
   is read before the lease and again under it.
-- A token narrowed to read scopes cannot call the operation.
+- A token narrowed to read scopes cannot call any of the three operations.
+- A head that cannot be read refuses the read with 503; a list that reaches its bound
+  fails.
 - A registration that is missing or removed, a database outside its allowlist, a
   malformed or repeated entry and a declaration over a bound are refused with 422 and
   store nothing.
@@ -147,6 +213,9 @@ older build runs leaves the rows; the
 A build without the `query_log` column registers every source for drafting, so a
 registration for schema checks only waits for the fleet in the same way (rule 136).
 
+The two reads write nothing and have no fleet gate: a replica that serves them has the
+table, and a build without them answers them as unknown operations.
+
 ## Alternatives considered
 
 - **A tracker source.** A tracker source is an entry of the organization's source map,
@@ -165,12 +234,13 @@ registration for schema checks only waits for the fleet in the same way (rule 13
 
 ## Source entry points
 
-- `server/knowledge/domain/schema_checks.py` — the vocabulary, the bounds and the
-  canonical form of a declaration.
-- `server/knowledge/app/schema_checks.py` — the handler, `require_fleet`.
+- `server/knowledge/domain/schema_checks.py` — the vocabulary, the bounds, the
+  canonical form of a declaration and `state_of`.
+- `server/knowledge/app/schema_checks.py` — the three handlers, `require_fleet`.
 - `server/knowledge/store/schema_checks.py` — every statement on the table.
 - `server/knowledge/api/ops_schema_checks.py`,
-  `server/knowledge/api/models_schema_checks.py` — the operation and its wire models.
+  `server/knowledge/api/models_schema_checks.py` — the operations and their wire
+  models.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.
@@ -184,6 +254,8 @@ registration for schema checks only waits for the fleet in the same way (rule 13
 - A check stores the registration's name and no credential, host or account.
 - No model writes or extends a declaration.
 - Every write waits for a fleet whose erasure covers the table.
+- A state is derived from the live head on the read and is stored nowhere.
+- A read serves the registration's name and no content hash.
 
 ## Related
 
