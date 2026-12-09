@@ -739,11 +739,24 @@ The source stays in the namespace with its name and status, and `sync.copies_exp
 says when its copies went. The dashboard's row says "Copies removed" with how long the
 connection went unchecked, until a turn ends after it.
 
-Search and the list of documents stop serving the copies earlier, and delete nothing:
-after `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at
-the default and never under one hour, or after the bound above when that is the smaller.
-They are served again when a turn ends without an error, and a document a member stored
-under the source's address prefix is withheld with them.
+Loom stops serving the copies earlier, and deletes nothing: after
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at the
+default and never under one hour, or after the bound above when that is the smaller.
+From then on a copy answers as a document that does not exist:
+
+- `knowledge.search`, `knowledge.list` and every answer built from the chunks leave it
+  out.
+- `knowledge.get`, `knowledge.outline`, `knowledge.chunk.read` and the download routes
+  answer "not found".
+- A citation check answers `missing` for it, `knowledge.dataset_get` and
+  `knowledge.dataset_approve` answer `found: false`, and `knowledge.query` does not read
+  it.
+- `knowledge.dedup_list`, `knowledge.reads` and the documents `knowledge.inspect` names
+  leave it out. The totals of `knowledge.inspect` still count it, because it is stored.
+
+The copies are served again when a turn ends without an error, with nothing uploaded or
+embedded again. A document a member stored under the source's address prefix is withheld
+with them. An erasure still covers a withheld copy.
 
 The bound covers three cases:
 

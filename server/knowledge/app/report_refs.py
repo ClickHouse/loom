@@ -22,7 +22,7 @@ import asyncio
 from typing import Any, NamedTuple
 
 from server.core.background import gather_or_cancel
-from server.knowledge.app import gaps
+from server.knowledge.app import copy_freshness, gaps
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import gaps as gaps_store
@@ -122,6 +122,12 @@ async def revisions_now(
         return {f"memory:{ident}": version for ident, version in found.items()}
 
     async def documents(addresses: list[str]) -> dict[str, int]:
+        # A withheld copy is not read: its reference answers as one that finds nothing.
+        addresses = [
+            address
+            for address in addresses
+            if not await copy_freshness.hidden(org, namespace, address)
+        ]
         heads = await documents_store.revision_heads(org, namespace, addresses)
         return {f"document:{address}": head.revision for address, head in heads.items()}
 

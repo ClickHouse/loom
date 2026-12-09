@@ -12,6 +12,7 @@ stamp of the namespace yet.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import timedelta
@@ -578,3 +579,501 @@ async def test_the_smaller_of_the_two_bounds_applies(
             await overrides_adopted()
     # Under the default bound again the same copy is withheld, with no new stamp.
     assert await within_cache_life(lambda: not _found(control_plane_url, reader, org))
+
+
+# ---- every read of one document, and the reads of many that hold a statement ----
+
+ABSENT = "source-doc:00000000-0000-4000-8000-000000000000:" + "0" * 64
+QUOTE = "Stack the shelves before dusk."
+
+
+def _op(base: str, token: str, op: str, org: str, **body: Any) -> tuple[int, Any]:
+    answer = _post(base, token, op, {"org": org, "namespace": HOME, **body})
+    return answer.status_code, answer.json()
+
+
+def _download(base: str, token: str, org: str, uri: str) -> tuple[int, Any]:
+    answer = httpx.get(
+        f"{base}/v1/knowledge.download",
+        params={"org": org, "namespace": HOME, "source_uri": uri},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    return answer.status_code, answer.json() if answer.status_code != 200 else answer.text
+
+
+def _cited(base: str, token: str, org: str, uri: str, revision: int) -> tuple[int, Any]:
+    ref = {"kind": "document", "key": uri, "version": revision}
+    code, out = _op(
+        base, token, "knowledge.citations.check", org, citations=[{"ref": ref, "quote": QUOTE}]
+    )
+    return code, out["citations"] if code == 200 else out
+
+
+def _point_reads(base: str, token: str, org: str, uri: str, revision: int) -> dict[str, Any]:
+    """Each read of one document at `uri`: its status and its answer."""
+    at = {"source_uri": uri}
+    section = {"section_path": ["Page page-1"], "include_children": True}
+    return {
+        "get": _op(base, token, "knowledge.get", org, **at),
+        "outline": _op(base, token, "knowledge.outline", org, **at),
+        "section": _op(base, token, "knowledge.outline", org, **at, **section),
+        "download": _download(base, token, org, uri),
+        "citation": _cited(base, token, org, uri, revision),
+        "dataset_get": _op(base, token, "knowledge.dataset_get", org, **at, sample_rows=0),
+    }
+
+
+def _as(answers: dict[str, Any], uri: str, other: str) -> dict[str, Any]:
+    """`answers` with every mention of `uri` replaced by `other`: two answers that
+    differ only in the address asked compare equal."""
+    return dict(json.loads(json.dumps(answers).replace(uri, other)))
+
+
+def _plain(answers: dict[str, Any]) -> dict[str, Any]:
+    """`answers` as JSON holds them, for a comparison with `_as`."""
+    return _as(answers, ABSENT, ABSENT)
+
+
+def _revision(base: str, token: str, org: str, uri: str) -> int:
+    code, got = _op(base, token, "knowledge.get", org, source_uri=uri)
+    assert code == 200 and got["found"], got
+    return int(got["revision"])
+
+
+def _withheld_copy(
+    base: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, label: str
+) -> tuple[str, str, str, str]:
+    """An org whose home holds one copy of the source `notes`, served: the org, the
+    worker subject's token, the copy's address and the source's id."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, label)
+    source_id = _imported(base, worker, org, {"notes"})["notes"]
+    return org, worker, assigned_uri(source_id, "page-1"), source_id
+
+
+async def _withhold(ch_client: Any, base: str, reader: str, org: str, uri: str) -> None:
+    """Leave the source `notes` two days unverified and wait until the server withholds
+    its copies: at once when no process holds a stamp of the namespace."""
+    _left(ch_client, org, "notes", "ok", TWO_DAYS)
+
+    def withheld() -> bool:
+        return not _op(base, reader, "knowledge.get", org, source_uri=uri)[1]["found"]
+
+    assert await within_cache_life(withheld)
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_copy_is_missing_from_get_outline_chunk_read_and_download(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when `knowledge.get`, `knowledge.outline`, its read of one section or
+    `GET /v1/knowledge.download` answers a withheld copy with a status or a field that
+    differs from its answer for an address that never held a document, or when the
+    copy was not served by each of them before its source passed the bound."""
+    base = control_plane_url
+    org, _worker, uri, _source = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-point"
+    )
+    reader = _reader(mint_test_token, org)
+    revision = _revision(base, reader, org, uri)
+    absent = _point_reads(base, reader, org, ABSENT, revision)
+    served = _point_reads(base, reader, org, uri, revision)
+    assert served["get"][1]["found"] and QUOTE in served["get"][1]["content"]
+    assert served["outline"][1]["found"] and served["outline"][1]["chunk_count"] >= 1
+    assert served["download"][0] == 200 and QUOTE in served["download"][1]
+    assert absent["download"][0] == 404 and absent["download"][1]["detail"]["code"] == "NOT_FOUND"
+
+    await _withhold(ch_client, base, reader, org, uri)
+    withheld = _point_reads(base, reader, org, uri, revision)
+    for read in ("get", "outline", "section", "download"):
+        assert _as({read: withheld[read]}, uri, ABSENT) == _plain({read: absent[read]}), read
+
+
+@pytest.mark.asyncio
+async def test_a_citation_check_of_a_withheld_copy_answers_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a quote that is in a withheld copy's text is answered `found`, or
+    anything but the `missing` of an address that holds nothing."""
+    base = control_plane_url
+    org, _worker, uri, _source = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-cited"
+    )
+    reader = _reader(mint_test_token, org)
+    revision = _revision(base, reader, org, uri)
+    code, (answer,) = _cited(base, reader, org, uri, revision)
+    assert (code, answer["verdict"]) == (200, "found")
+    absent = _cited(base, reader, org, ABSENT, revision)
+    assert absent[1] == [{**absent[1][0], "verdict": "unchecked", "reason": "missing"}]
+
+    await _withhold(ch_client, base, reader, org, uri)
+    assert _cited(base, reader, org, uri, revision) == absent
+
+
+def _dataset_of(ch_client: Any, org: str, uri: str) -> str:
+    """Give the document at `uri` one published dataset with no column and no row, as
+    the store's row builder writes a catalog row: its id."""
+    from server.knowledge.store import datasets as datasets_repo
+
+    ((version, revision),) = ch_client.query(
+        "SELECT version, revision FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    row = datasets_repo.dataset_row(
+        org=org,
+        namespace=HOME,
+        source_uri=uri,
+        dataset_id="kiln-log",
+        doc_version=int(version),
+        snapshot_id=int(version),
+        revision=int(revision),
+        table_id="t1",
+        position=0,
+        name="kiln log",
+        sheet="",
+        row_start=1,
+        row_end=1,
+        schema="[]",
+        schema_state="inferred",
+        clarifications="[]",
+        row_count=0,
+        rejected_rows=0,
+        rejected="[]",
+        complete=True,
+        artifact_sha256="",
+        agent="-",
+        user_id="-",
+        session_id="-",
+        actor="user:wes",
+        source_class="imported",
+    )
+    ch_client.insert("loom.datasets", [list(row.values())], column_names=list(row))
+    return str(row["dataset_id"])
+
+
+@pytest.mark.asyncio
+async def test_dataset_get_query_and_dedup_list_leave_it_out(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when `knowledge.dataset_get` or `knowledge.query` reads the dataset a
+    withheld copy carries, or `knowledge.dedup_list` puts two withheld copies of one
+    text in a cluster or a count. Each served them before the source passed the bound."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    base = control_plane_url
+    org, _worker, uri, source_id = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-many"
+    )
+    twin = assigned_uri(source_id, "a-members-twin")
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    code, got = _op(base, writer, "knowledge.get", org, source_uri=uri)
+    assert code == 200 and got["found"]
+    same = {"source_uri": twin, "title": got["title"], "content": got["content"]}
+    assert _op(base, writer, "knowledge.add", org, **same)[0] == 200
+    dataset = {"alias": "k", "source_uri": uri, "dataset_id": _dataset_of(ch_client, org, uri)}
+    reader, host = _reader(mint_test_token, org), _host(mint_test_token, org)
+
+    def reads(source_uri: str) -> dict[str, Any]:
+        plan = {"datasets": [{**dataset, "source_uri": source_uri}]}
+        count = {"aggregates": [{"fn": "count", "name": "n"}]}
+        return {
+            "dataset_get": _op(
+                base, reader, "knowledge.dataset_get", org, source_uri=source_uri, sample_rows=0
+            ),
+            "query": _op(base, reader, "knowledge.query", org, **plan, **count),
+        }
+
+    def clustered() -> set[str]:
+        code, out = _op(base, host, "knowledge.dedup_list", org, include_chunk_clusters=True)
+        assert code == 200, out
+        return {doc["source_uri"] for c in out["doc_clusters"] for doc in c["docs"]} | {
+            sample["source_uri"] for c in out["chunk_clusters"] for sample in c["samples"]
+        }
+
+    served, absent = reads(uri), reads(ABSENT)
+    assert served["dataset_get"][1]["found"] and len(served["dataset_get"][1]["datasets"]) == 1
+    assert served["query"][0] == 200 and served["query"][1]["rows"] == [[0]], served["query"]
+    assert absent["query"][0] == 404 and not absent["dataset_get"][1]["found"]
+    assert clustered() == {uri, twin}
+
+    await _withhold(ch_client, base, reader, org, uri)
+    assert _as(reads(uri), uri, ABSENT) == _plain(absent)
+    assert clustered() == set()
+
+
+@pytest.mark.asyncio
+async def test_reads_and_the_inspection_name_no_withheld_copy(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when `knowledge.reads` reports the reads of a withheld copy or
+    `knowledge.inspect` names it among its listed documents or its samples, or when
+    the inspection's totals stop counting the copy, which is still stored."""
+    from tests.integration._eventually import eventually
+
+    base = control_plane_url
+    org, _worker, uri, _source = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-named"
+    )
+    reader = _reader(mint_test_token, org)
+
+    async def opened() -> bool:
+        assert _op(base, reader, "knowledge.get", org, source_uri=uri)[1]["found"]
+        code, out = _op(base, reader, "knowledge.reads", org, days=1)
+        assert code == 200, out
+        return uri in {row["source_uri"] for row in out["reads"]}
+
+    assert await eventually(opened)
+    code, before = _op(base, reader, "knowledge.inspect", org, sample_limit=10)
+    assert code == 200 and uri in {doc["source_uri"] for doc in before["listed"]}, before
+
+    await _withhold(ch_client, base, reader, org, uri)
+    code, out = _op(base, reader, "knowledge.reads", org, days=1)
+    assert code == 200 and uri not in json.dumps(out), out
+    code, after = _op(base, reader, "knowledge.inspect", org, sample_limit=10)
+    assert code == 200 and uri not in json.dumps(after), after
+    assert after["documents"] == before["documents"] and after["documents"]["live"] == 1
+    assert after["chunks"] == before["chunks"]
+
+
+def _packed(base: str, token: str, org: str) -> str:
+    """The context pack an agent is handed for the kiln question, document chunks
+    included: the op's whole answer as text."""
+    code, answer = _op(
+        base,
+        token,
+        "context.pack",
+        org,
+        query=QUERY,
+        agent="reader",
+        include_knowledge=True,
+        include_chunks=True,
+    )
+    assert code == 200, answer
+    return json.dumps(answer)
+
+
+@pytest.mark.asyncio
+async def test_synthesis_the_context_pack_the_stack_and_the_documentation_leg_leave_it_out(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    connected: Any,  # noqa: F811
+) -> None:
+    """Fails when a withheld copy reaches the passages of `knowledge.synthesize` over
+    named documents, `context.pack`, `memory.stack` or the documentation leg of a code
+    scope. Each is given the copy of a source verified an hour ago in the same
+    namespace, so the reader ran and reads a copy of that form."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import copy_freshness, repo_docs
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    base = control_plane_url
+    org, stale, fresh = _stale_and_fresh(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-passages"
+    )
+    reader = _reader(mint_test_token, org)
+    # Synthesis over named documents: the passes read the fresh copy's chunks alone.
+    named = [assigned_uri(prefix.split(":")[1], "page-1") for prefix in (stale, fresh)]
+    code, one = _op(base, reader, "knowledge.synthesize", org, task=QUERY, source_uris=named[1:])
+    assert code == 200 and one["documents"] == 1 and one["chunks_read"] >= 1, one
+    code, both = _op(base, reader, "knowledge.synthesize", org, task=QUERY, source_uris=named)
+    assert code == 200, both
+    assert (both["documents"], both["chunks_read"]) == (1, one["chunks_read"]), both
+    code, none = _op(base, reader, "knowledge.synthesize", org, task=QUERY, source_uris=named[:1])
+    assert code == 200 and (none["documents"], none["chunks_read"]) == (0, 0), none
+
+    packed = _packed(base, reader, org)
+    assert fresh in packed and stale not in packed, packed[:600]
+    assert _stack(base, reader, org) and not any(
+        uri.startswith(stale) for uri in _stack(base, reader, org)
+    )
+
+    # The documentation leg of a code scope, run here over the home as its repository
+    # namespace: an ordinary search of that namespace merged into the caller's.
+    copy_freshness.reset()
+    try:
+        docs = await repo_docs.knowledge_with_repo_docs(
+            KnowledgeSearchInput(org=org, namespace="annex", query=QUERY, top_k=20),
+            repo_namespace=HOME,
+        )
+    finally:
+        copy_freshness.reset()
+    uris = {hit.source_uri for hit in docs.results}
+    assert any(uri.startswith(fresh) for uri in uris), uris
+    assert not any(uri.startswith(stale) for uri in uris), uris
+
+
+@pytest.mark.asyncio
+async def test_the_workers_own_stored_page_and_its_turn_still_see_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the worker subject's page of stored copies leaves out a withheld copy,
+    or its upload of the unchanged document is stored again: a worker that verifies
+    again would upload and embed every copy."""
+    from tests.integration.test_source_worker_turn_ch import _upload
+
+    base = control_plane_url
+    org, worker, uri, source_id = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-worker"
+    )
+    reader = _reader(mint_test_token, org)
+    await _withhold(ch_client, base, reader, org, uri)
+    before = _stored(ch_client, org, f"source-doc:{source_id}:")
+
+    turn = _claimed(base, worker, org)
+    mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+    page = _post(base, worker, "knowledge.source.worker.stored", mine)
+    assert page.status_code == 200, page.text[:300]
+    assert [item["document_id"] for item in page.json()["items"]] == ["page-1"]
+    text = "Kiln firing log of notes. " + "Stack the shelves before dusk. " * 6
+    put = _post(base, worker, "knowledge.source.worker.put", {**mine, **_upload("page-1", text)})
+    assert put.status_code == 200, put.text[:300]
+    assert put.json() == {"status": "unchanged", "source_uri": uri}
+    done = _post(
+        base,
+        worker,
+        "knowledge.source.worker.commit",
+        {**mine, "seq": 1, "done": True, "listing": "complete"},
+    )
+    assert done.status_code == 200 and done.json()["retired"] == 0, done.text[:300]
+    assert _stored(ch_client, org, f"source-doc:{source_id}:") == before
+
+
+@pytest.mark.asyncio
+async def test_a_write_at_a_withheld_address_sees_the_stored_head(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a member's write of the same text at a withheld address is answered
+    otherwise than the same write at a served address, or leaves two live documents
+    there: a write that did not see the stored head would not retire it and its
+    chunks."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    base = control_plane_url
+    org, _worker, uri, source_id = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-write"
+    )
+    own = assigned_uri(source_id, "a-members-own")
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    body = {"source_uri": own, "content": "My own kiln firing log: shelves at dusk."}
+    first = _op(base, writer, "knowledge.upsert", org, **body)
+    assert first[0] == 200, first
+    served = _op(base, writer, "knowledge.upsert", org, **body)
+    assert served[1]["chunks_superseded"] == 1, served
+    # The newest version the address's chunks were written as.
+    newest = _stored(ch_client, org, own)[2]
+    reader = _reader(mint_test_token, org)
+
+    await _withhold(ch_client, base, reader, org, uri)
+    assert not _op(base, reader, "knowledge.get", org, source_uri=own)[1]["found"]
+    again = _op(base, writer, "knowledge.upsert", org, **body)
+    # A fresh id a write; every other field as over the served head.
+    assert again[0] == 200 and again[1].pop("doc_id") != served[1].pop("doc_id")
+    assert again == served
+    after = _stored(ch_client, org, own)
+    assert after[0] == 1 and after[2] > newest, (after, newest)
+
+
+@pytest.mark.asyncio
+async def test_erasing_the_namespace_removes_withheld_copies(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an erasure of the namespace leaves a withheld copy's document or one
+    of its chunks live: the saga retires them as it retires any other document's."""
+    base = control_plane_url
+    org, _worker, uri, source_id = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-erased"
+    )
+    prefix = f"source-doc:{source_id}:"
+    reader = _reader(mint_test_token, org)
+    await _withhold(ch_client, base, reader, org, uri)
+    code, before = _op(base, reader, "knowledge.inspect", org, sample_limit=0)
+    assert code == 200 and before["documents"]["live"] == 1, before["documents"]
+    assert before["chunks"]["live"] >= 1, before["chunks"]
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="olga")
+    asked = {
+        "org": org,
+        "scope_type": "namespace",
+        "scope_value": HOME,
+        "requester": "ops@example.com",
+    }
+    async with httpx.AsyncClient(base_url=base, timeout=180) as client:
+        erased = await client.post(
+            "/v1/erasure.request", json=asked, headers={"Authorization": f"Bearer {admin}"}
+        )
+    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text[:400]
+
+    steps = {step["step"]: step["rows_affected"] for step in erased.json()["steps"]}
+    assert steps["documents.tombstone"] == 1 and steps["chunks.supersede"] >= 1, steps
+    # The inspection's totals count stored rows whatever is withheld: before the
+    # erasure they counted the copy and its chunks, and now nothing is live.
+    assert _stored(ch_client, org, prefix)[0] == 0
+    code, after = _op(base, reader, "knowledge.inspect", org, sample_limit=0)
+    assert code == 200 and after["documents"]["live"] == 0, after["documents"]
+    assert after["chunks"]["live"] == 0, after["chunks"]
+
+
+@pytest.mark.asyncio
+async def test_the_point_reads_follow_the_address_rule(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a document a member stored under a withheld source's address prefix
+    is served by a read of one document while the source is withheld, or is not served
+    by each of them again once the worker verifies."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    base = control_plane_url
+    org, worker, uri, source_id = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-rule"
+    )
+    own = assigned_uri(source_id, "a-members-own")
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    text = "# Page page-1\n\nMy own kiln firing log. Stack the shelves before dusk. Then rest."
+    assert _op(base, writer, "knowledge.add", org, source_uri=own, content=text)[0] == 200
+    reader = _reader(mint_test_token, org)
+    revision = _revision(base, reader, org, own)
+    served = _point_reads(base, reader, org, own, revision)
+    absent = _point_reads(base, reader, org, ABSENT, revision)
+    assert served["get"][1]["found"] and served["citation"][1][0]["verdict"] == "found"
+
+    await _withhold(ch_client, base, reader, org, uri)
+    assert _as(_point_reads(base, reader, org, own, revision), own, ABSENT) == _plain(absent)
+
+    _verified_again(base, worker, org)
+
+    def served_again() -> bool:
+        return _point_reads(base, reader, org, own, revision) == served
+
+    assert await within_cache_life(served_again)
+
+
+@pytest.mark.asyncio
+async def test_verified_again_every_reader_serves_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a read of one document does not answer a copy as it did before its
+    source was withheld, once a turn of the worker ended without an error, or when
+    serving it again moved a chunk row."""
+    base = control_plane_url
+    org, worker, uri, source_id = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-again"
+    )
+    reader = _reader(mint_test_token, org)
+    revision = _revision(base, reader, org, uri)
+    served = _point_reads(base, reader, org, uri, revision)
+    assert served["get"][1]["found"] and served["citation"][1][0]["verdict"] == "found"
+    before = _stored(ch_client, org, f"source-doc:{source_id}:")
+
+    await _withhold(ch_client, base, reader, org, uri)
+    assert not _point_reads(base, reader, org, uri, revision)["outline"][1]["found"]
+    assert _verified_again(base, worker, org)["status"] == "ok"
+
+    def served_again() -> bool:
+        return _point_reads(base, reader, org, uri, revision) == served
+
+    assert await within_cache_life(served_again)
+    assert _stored(ch_client, org, f"source-doc:{source_id}:") == before

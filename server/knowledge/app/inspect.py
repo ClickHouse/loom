@@ -68,7 +68,13 @@ from server.knowledge.api.models_inspect import (
     MemoryFindingRef,
     SourceJobs,
 )
-from server.knowledge.app import ingest_jobs, source_access, source_publication, source_titles
+from server.knowledge.app import (
+    copy_freshness,
+    ingest_jobs,
+    source_access,
+    source_publication,
+    source_titles,
+)
 from server.knowledge.app.ingest_run import JOB_LEASE_S
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import documents as documents_repo
@@ -500,6 +506,20 @@ class _Inspect:
         # listing that could not be checked.
         self.documents_whole = True
         self.authority_down = False
+        self._withheld: copy_freshness.Withheld | None = None
+
+    async def hides(self, source_uri: str) -> bool:
+        """Whether the inspection names no document at the address: a copy of an
+        assigned source nobody verified within the bound. The sources past the bound
+        are read once for the inspection. Its totals count what is stored, so they
+        count such a copy."""
+        if self._withheld is None:
+            self._withheld = await copy_freshness.withheld(self.inp.org, [self.inp.namespace])
+        return self._withheld.hides(self.inp.namespace, source_uri)
+
+    async def named(self, uris: list[str]) -> list[str]:
+        """`uris` in order, without the addresses `hides` leaves out."""
+        return [uri for uri in uris if not await self.hides(uri)]
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands. A
@@ -652,9 +672,11 @@ class _Inspect:
         out: list[DocumentFinding] = []
         for code, (contract, column, detail, remedy, refs) in _CHECKS.items():
             count = int(health[column])
-            uris = [str(u) for u in health[f"{column}_uris"]]
-            samples = uris[: i.sample_limit]
+            samples = (await self.named([str(u) for u in health[f"{column}_uris"]]))[
+                : i.sample_limit
+            ]
             ingested = int(health[f"{column}_ingested"])
+            ingested_uris = await self.named([str(u) for u in health[f"{column}_ingested_uris"]])
             out.append(
                 DocumentFinding(
                     code=code,
@@ -669,9 +691,7 @@ class _Inspect:
                     samples=samples,
                     samples_complete=len(samples) >= count,
                     ingested=ingested,
-                    ingested_samples=[
-                        str(u) for u in health[f"{column}_ingested_uris"][: i.sample_limit]
-                    ],
+                    ingested_samples=ingested_uris[: i.sample_limit],
                     detail=detail,
                     remedy=remedy,
                     refs=refs,
@@ -749,7 +769,11 @@ class _Inspect:
                         code,
                         int(health[code]),
                         out.sources,
-                        [(str(u), str(j)) for u, j in health[f"{code}_samples"]],
+                        [
+                            (str(u), str(j))
+                            for u, j in health[f"{code}_samples"]
+                            if not await self.hides(str(u))
+                        ],
                         int(health[f"{code}_without_document"]),
                     )
                 )
@@ -761,7 +785,9 @@ class _Inspect:
                 ),
                 None,
             )
-            out.without_document_listed = [_source_jobs(r) for r in rows or []]
+            out.without_document_listed = [
+                _source_jobs(r) for r in rows or [] if not await self.hides(str(r["source_uri"]))
+            ]
         return out, findings
 
     async def extraction(self) -> tuple[ExtractionTotals, IngestFinding | None]:
@@ -786,7 +812,7 @@ class _Inspect:
             DocumentCount(name=str(n), live=int(c), deleted=0)
             for n, c in zip(names, counts, strict=True)
         ]
-        uris = [(str(u), "") for u in health["incomplete_uris"]]
+        uris = [(u, "") for u in await self.named([str(u) for u in health["incomplete_uris"]])]
         return out, self._finding(code, out.incomplete, out.documents, uris)
 
     async def listed(self, model: str) -> list[InspectDocument]:
@@ -798,6 +824,8 @@ class _Inspect:
             lambda: store.newest_documents(i.org, i.namespace, limit=i.sample_limit),
             None,
         )
+        # A withheld copy is dropped before its chunks and jobs are read.
+        rows = [r for r in rows or [] if not await self.hides(str(r["source_uri"]))]
         if not rows:
             return []
         rows = await self.served(rows)

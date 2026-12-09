@@ -14,6 +14,7 @@ the window.
 from __future__ import annotations
 
 from server.knowledge.api.models_knowledge import KnowledgeReadsInput, KnowledgeReadsOutput
+from server.knowledge.app import copy_freshness
 from server.observability.consumer import INSPECTOR_CONSUMERS
 
 
@@ -25,6 +26,10 @@ async def handle_knowledge_reads(input: KnowledgeReadsInput) -> KnowledgeReadsOu
     rows = await documents_repo.agent_opens(
         input.org, input.namespace, days=days, skip_consumers=INSPECTOR_CONSUMERS, source_uris=uris
     )
+    # The reads of a copy made before its source passed the bound are not reported: the
+    # address answers as one that holds nothing.
+    withheld = await copy_freshness.withheld(input.org, [input.namespace])
+    rows = [r for r in rows if not withheld.hides(input.namespace, str(r.get("source_uri") or ""))]
     return KnowledgeReadsOutput(
         window_days=days,
         reads=[

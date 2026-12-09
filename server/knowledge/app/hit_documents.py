@@ -12,7 +12,7 @@ whose caller serves no hit turns the read off (`SearchRequest.document_fields`).
 from __future__ import annotations
 
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import synced_from
+from server.knowledge.app import copy_freshness, synced_from
 from server.knowledge.domain import source_fields
 from server.knowledge.store import documents
 
@@ -30,7 +30,13 @@ async def fill(org: str, hits: list[_SearchHit]) -> None:
     no time, is None."""
     if not hits:
         return
-    rows = await documents.page_documents(org, [_stored_at(h) for h in hits])
+    # A copy whose source passed the bound since the legs ranked it is not read.
+    at = [
+        (namespace, uri)
+        for namespace, uri in dict.fromkeys(_stored_at(h) for h in hits)
+        if not await copy_freshness.hidden(org, namespace, uri)
+    ]
+    rows = await documents.page_documents(org, at)
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
     for hit in hits:
         row = found.get(_stored_at(hit))

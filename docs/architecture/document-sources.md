@@ -529,21 +529,50 @@ turn ever ended so or the source has no state. Past the bound the
 `knowledge_source_retire` worker queues a retirement entry with `reason` `expired`, and
 the queue retires the copies as it does for a removal.
 
-A second, shorter bound withholds the copies and deletes nothing:
+A second bound withholds the copies and deletes nothing:
 `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 129,600 s (36 hours) at its default
 and never under 3,600 s, counted from the same time. The smaller of the two bounds
-applies. Past it `knowledge.search`, every answer ranked from its chunks and
-`knowledge.list` leave the source's copies out, as documents that do not exist. The rows
-are not changed, so the copies are served again once a turn ends without an error: by the
-next request on the process that took the worker's commit, and within 30 s on every
-other. The address decides: a document a member stored under the source's address prefix
+withholds. The default is 36 hours and not a day because a container listed in full once
+a day renews `verified_at` once a day: at a bound of a day, one missed turn would
+withhold every copy of a source whose worker is healthy.
+
+Past the bound every served read answers as for a document that does not exist. A search,
+a list and every answer ranked from the chunks leave the copy out. A read of one document
+(`knowledge.get`, `knowledge.outline`, `knowledge.chunk.read`, the download routes, a
+citation check, `knowledge.dataset_get`, `knowledge.dataset_approve` and
+`knowledge.query`) answers what it answers at an address that holds nothing.
+`knowledge.dedup_list`, `knowledge.reads` and the documents `knowledge.inspect` names
+leave it out. The rows are not changed, so the copies are served again once a turn ends
+without an error, with no upload and no embedding: by the next request on the process
+that took the worker's commit, and within 30 s on every other.
+
+The address decides: a document a member stored under the source's address prefix
 (`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
-stays stored. A process reads a namespace's assigned sources and their `verified_at` at
-most once in 30 s and compares them with the bound on every request, so a changed bound
-applies to the next request. A request that cannot read them, or whose namespaces not
-yet kept hold more than 10,000 assigned sources, leaves out every address under
-`source-doc:` in the namespaces it reads, and its `degraded` notes say
-`knowledge: copy_stamps_unread`.
+stays stored. An address of any other form is never withheld, and a read of one costs no
+statement.
+
+A withheld copy is still seen by the readers that do not serve it, each for one reason:
+
+| Reader                                                   | Why it sees a withheld copy                                         |
+| -------------------------------------------------------- | ------------------------------------------------------------------- |
+| The worker subject's page of stored copies and its turn  | A turn that verifies again uploads only what changed.               |
+| Erasure, and the erasure export                          | A withheld copy is stored content, so an erasure covers it.         |
+| The retirement worker and the sync passes                | They retire and reconcile the stored rows.                          |
+| A write at the address, a move, a restore                | A write goes over the stored head, as at a served address.          |
+| The CLI's offline commands                               | They run on the operator's host and serve no request.               |
+| Totals (`knowledge.inspect`, health, tuning, the limits) | A count of stored rows names no document.                           |
+| The mirrors of a source's permissions and documents      | They hold what the upstream said, not what a reader is served.      |
+| A store read inside a reader that applies the bound      | Its caller dropped the address or the row before or after the read. |
+
+`tests/unit/test_document_store_readers.py` lists every function that reads the document
+tables as applying the bound or as one of these. A statement an analyst runs against the
+tables is not covered: the bound is applied by the served operations, not by the tables.
+
+A process reads a namespace's assigned sources and their `verified_at` at most once in
+30 s and compares them with the bound on every request, so a changed bound applies to the
+next request. A request that cannot read them, or whose namespaces not yet kept hold more
+than 10,000 assigned sources, leaves out every address under `source-doc:` in the
+namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
 
 This is the one exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this

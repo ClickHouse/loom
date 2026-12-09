@@ -1334,3 +1334,34 @@ def test_the_text_hash_is_not_the_stored_content_hash() -> None:
 
     assert text_sha256(compared_text(TEXT)) == sha256_text(CANONICAL)
     assert sha256_document_text(f"Retention\n{TEXT}") != TEXT_SHA
+
+
+async def test_a_withheld_copy_answers_as_a_missing_document(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a citation of a copy of a source nobody verified within the bound is
+    answered from the stored document: at the identifier read, or at the text read for
+    a source that passes the bound between the two. Neither statement may name the
+    address."""
+    from server.knowledge.app import copy_freshness
+    from tests.unit.withheld_copies import withhold
+
+    uri = withhold(ORG, NS)
+    docs.put(uri)
+    ch = docs.install(monkeypatch)
+    assert await _check(_cite(uri)) == await _check(_cite("absent")) == [_unchecked("missing")]
+    assert not ch.statements(TEXT_SQL)
+    assert all(uri not in call.params["uris"] for call in ch.statements(HEADS_SQL))
+
+    # Served at the identifier read, withheld at the text read.
+    answers = iter([False, True])
+
+    async def passes_the_bound(org: str, namespace: str, source_uri: str, **_: Any) -> bool:
+        assert (org, namespace, source_uri) == (ORG, NS, uri)
+        return next(answers)
+
+    monkeypatch.setattr(copy_freshness, "hidden", passes_the_bound)
+    ch = docs.install(monkeypatch)
+    assert await _check(_cite(uri)) == [_unchecked("missing")]
+    assert [call.params["uris"] for call in ch.statements(HEADS_SQL)] == [[uri]]
+    assert all(uri not in call.params["uris"] for call in ch.statements(TEXT_SQL))

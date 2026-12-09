@@ -2565,6 +2565,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_authority_copy.py` checks the erasure step and
      `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
 
+141. **A withheld copy of an assigned source** (setting
+     `knowledge_source_worker_copy_withhold_seconds`, no migration): N leaves the copies
+     of an assigned source nobody verified within the bound out of every served read
+     ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified));
+     N-1 does not know the setting and serves them, and ignores an override of it.
+     Nothing is written by withholding, so nothing is carried and nothing is undone on a
+     rollback. The bound holds once every replica runs N.
+     `tests/integration/test_worker_copy_withhold.py` checks the reads of N and
+     `tests/unit/test_document_store_readers.py` that every reader of the document
+     tables applies the bound or is exempt; the mixed-version gate does not check this
+     rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

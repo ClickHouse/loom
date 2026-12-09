@@ -38,6 +38,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
+from server.knowledge.app import copy_freshness
 from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import (
@@ -261,7 +262,7 @@ async def _identified(
             continue
         listed = _keys_that_fit(pending)
         with own_write_reads():
-            heads = await documents_repo.revision_heads(org, ns, list(listed))
+            heads = await documents_repo.revision_heads(org, ns, await _served(org, ns, listed))
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -307,8 +308,10 @@ async def _compared(
     the bytes that were read."""
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
+        # Asked again: a source may pass the bound between the two reads.
+        served = await _served(org, ns, [d.key for d in documents])
         with own_write_reads():
-            read = await documents_repo.get_many_by_uris(org, ns, [d.key for d in documents])
+            read = await documents_repo.get_many_by_uris(org, ns, served)
         rows = {row.source_uri: row for row in read}
         for document in documents:
             row = rows.pop(document.key, None)
@@ -339,6 +342,13 @@ async def _compared(
                         answer._doc_source_class = row.source_class
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
+
+
+async def _served(org: str, namespace: str, keys: Iterable[str]) -> list[str]:
+    """`keys` in order, without the copies of an assigned source nobody verified
+    within the bound: such a copy is not read, so its citation is answered `missing`
+    as one of an address that holds nothing is."""
+    return [key for key in keys if not await copy_freshness.hidden(org, namespace, key)]
 
 
 async def _readable(org: str, namespace: str) -> bool:
