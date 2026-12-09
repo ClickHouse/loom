@@ -124,10 +124,10 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
 
 
 async def _creator_grants(org: str) -> GrantMap | None:
-    """The live grants of the creator an inheriting service account reads through
-    (`service_accounts.inheriting_creator`; a delegated token's own account row says it
-    inherits too); None for any other caller or a failed read, which reads as no
-    inheritance, as the gate's own does."""
+    """The live grants of the creator the caller reads through: a delegated token's
+    `creator`, whose grant its gate checks (`authz._check_delegated`), else an inheriting
+    service account's (`service_accounts.inheriting_creator`); None for any other caller or
+    a failed read, which reads as no inheritance, as the gate's own does."""
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
 
@@ -135,8 +135,8 @@ async def _creator_grants(org: str) -> GrantMap | None:
     if auth is None:
         return None
     try:
-        creator = await inheriting_creator(org, auth.subject)
-        return None if creator is None else await grant_cache.grant_map(org, creator)
+        creator = auth.creator or await inheriting_creator(org, auth.subject)
+        return await grant_cache.grant_map(org, creator) if creator else None
     except Exception as e:  # noqa: BLE001 — the listing must not fail on the creator's grants
         degradations.partial("tracker", "inherited_roles_unread", e)
         return None
@@ -325,8 +325,8 @@ def _namespace_view(
         "registered": registered,
         "member_role": (grant or {}).get("role", ""),
         "pending_role": (grant or {}).get("pending_role", ""),
-        # The creator's role an inheriting service account reads the namespace with, where
-        # it holds no grant of its own, off a restricted one (`authz._lookup_grant`).
+        # The creator's role the caller reads the namespace with, where it holds no grant
+        # of its own, off a restricted one (`authz._lookup_grant`, `_check_delegated`).
         "inherited_role": _inherited(org, entry.namespace, classification, grant, creator_grants),
     }
 
@@ -338,8 +338,10 @@ def _inherited(
     grant: dict[str, str] | None,
     creator_grants: GrantMap | None,
 ) -> str:
-    """`_namespace_view`'s `inherited_role`: "" without an inheriting creator, beside an
-    active grant of the account's own, or on a restricted namespace."""
+    """`_namespace_view`'s `inherited_role`: "" without a creator, beside an active grant
+    of the caller's own, or on a restricted namespace. A delegated token's own claim caps
+    it, as its gate does (`delegation.ceiling_role`)."""
+    from server.auth.delegation import ceiling_role
     from server.identity.app.namespace_classification import is_restricted_cached
 
     if creator_grants is None or (grant or {}).get("role"):
@@ -347,6 +349,10 @@ def _inherited(
     if classification == "restricted" or is_restricted_cached(org, namespace):
         return ""
     role = rank_role(creator_grants.rank(namespace) or 0)
+    auth = current_auth()
+    if role is not None and auth is not None and auth.creator:
+        ceiling = ceiling_role(auth, org, namespace)
+        role = None if ceiling is None else min(role, ceiling)
     return "" if role is None else role.name.lower()
 
 

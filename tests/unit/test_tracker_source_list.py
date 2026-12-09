@@ -168,16 +168,17 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
 
 
 async def _listed_as_inheriting_account(
-    monkeypatch, own: list[dict[str, Any]], creator_map: Any, *, creator_claim: str = ""
+    monkeypatch, own: list[dict[str, Any]], creator_map: Any, auth: AuthInfo | None = None
 ) -> dict[str, dict[str, Any]]:
-    """Each namespace's view as `sa:bot` sees it: an account that inherits `ann`'s grants,
-    holding `own` rows itself; `creator_map` is ann's grant map, or an exception it raises;
-    `creator_claim` the token's `creator`, as on a dashboard-minted (delegated) token."""
+    """Each namespace's view as `auth` sees it, by default `sa:bot`, an account that
+    inherits `ann`'s grants; `sa:child` was minted from sa:bot's token, so its row names
+    sa:bot. It holds `own` rows itself; `creator_map` is ann's grant map, or an exception
+    it raises."""
     from server.auth import service_accounts
     from server.core import grant_cache
 
     async def _creator(org: str, subject: str, **_k: Any) -> str | None:
-        return "ann" if subject == "sa:bot" else None
+        return {"sa:bot": "ann", "sa:child": "sa:bot"}.get(subject)
 
     async def _grants(org: str, subject: str) -> Any:
         assert subject == "ann"
@@ -189,7 +190,7 @@ async def _listed_as_inheriting_account(
     monkeypatch.setattr(qi, "query_rows", _upstream)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _creator)
     monkeypatch.setattr(grant_cache, "grant_map", _grants)
-    token = current_auth_var.set(dataclasses.replace(_auth("sa:bot"), creator=creator_claim))
+    token = current_auth_var.set(auth or _auth("sa:bot"))
     try:
         out = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
     finally:
@@ -216,10 +217,28 @@ async def test_an_inheriting_account_reads_each_namespace_with_its_creators_role
     ns = await _listed_as_inheriting_account(monkeypatch, own, creator)
     assert ns[PUB]["member_role"] == "viewer" and ns[PUB]["inherited_role"] == ""
 
-    # A dashboard-minted token carries its creator and its account row inherits: the gate
-    # reads it as ann (`authz._check_delegated`), so the listing names ann's role too.
-    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, creator_claim="ann")
-    assert ns[PUB]["inherited_role"] == "admin" and ns[PRIV]["inherited_role"] == ""
+
+@pytest.mark.asyncio
+async def test_a_delegated_token_reads_its_creators_role_capped_at_its_own_claim(
+    monkeypatch,
+) -> None:
+    """A delegated token's gate reads the creator its claim names, whatever its account row
+    names, and admits at most the token's own claim (`authz._check_delegated`)."""
+    from server.core.grant_cache import GrantMap
+
+    creator = GrantMap(ranks={PUB: 3, PRIV: 3, "tracker-clickstack": 1})
+    # A list token naming PUB alone, at viewer: nothing where its claim does not reach.
+    scoped = dataclasses.replace(_auth("sa:child"), creator="ann")
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, scoped)
+    assert ns[PUB]["inherited_role"] == "viewer"
+    assert ns["tracker-clickstack"]["inherited_role"] == "" and ns[PRIV]["inherited_role"] == ""
+    # A `*` token minted from a writer session: writer at most, the creator's role below it.
+    flat = dataclasses.replace(scoped, namespaces=("*",), roles=(Role.WRITER,))
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, flat)
+    assert ns[PUB]["inherited_role"] == "writer"
+    assert (
+        ns["tracker-clickstack"]["inherited_role"] == "viewer" and ns[PRIV]["inherited_role"] == ""
+    )
 
 
 @pytest.mark.asyncio
