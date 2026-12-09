@@ -150,7 +150,11 @@ class World:
                 )
             if self.admin:
                 return CallerPolicy(self.policy, "", "")
-            return CallerPolicy(None, "only an org admin reads the operator extraction policy", "")
+            return CallerPolicy(
+                None,
+                "only the org's admin or an admin of the namespace reads the extraction rules",
+                "",
+            )
 
         monkeypatch.setattr(tune.extraction_policy, "for_caller", for_caller)
         monkeypatch.setattr(
@@ -272,7 +276,8 @@ async def test_a_writer_gets_per_request_instructions(world: World) -> None:
     assert p.affected_agents == ["bot"] and p.affected_agents_total == 1
     assert p.effect == "future" and p.apply.args_complete is False
     assert "turns off the recovery passes" in p.limits
-    assert out.extraction_policy is None and "org admin" in out.extraction_policy_unavailable
+    assert out.extraction_policy is None
+    assert "an admin of the namespace" in out.extraction_policy_unavailable
 
 
 @pytest.mark.asyncio

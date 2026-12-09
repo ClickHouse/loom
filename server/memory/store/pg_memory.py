@@ -47,7 +47,9 @@ from server.memory.domain.redaction_lineage import (
 from server.memory.store import suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
+    LIVE_HEADS_IDS_MAX,
     IdentityKey,
+    IdHead,
     KeyInNamespace,
     MemoryRow,
     _hydrate,
@@ -2014,6 +2016,59 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+# The head fields a graph fence tests (`graph_holders`).
+_FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
+# Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.
+_FENCE_HEAD_SQL = (
+    "jsonb_strip_nulls(jsonb_build_object("
+    + ", ".join(f"'{f}', c.row->'{f}'" for f in _FENCE_FIELDS)
+    + "))"
+)
+
+
+def fence_head(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored head as a graph fence reads it: only `_FENCE_FIELDS`, a field left out at
+    its default."""
+    decoded = decode_row(stored)
+    return {f: decoded[f] for f in _FENCE_FIELDS}
+
+
+async def heads_at_values(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[str, str]],
+    *,
+    key: tuple[str, str, str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The heads of (`org`, `namespace`) whose current value is one of `versions`
+    ((memory_id, content_sha256) pairs), deleted ones included, each with only the
+    fields a graph fence tests (`_FENCE_FIELDS`). `key` (agent, user_id, session_id,
+    memory_key) narrows the read to that one row. A plain read (storage-authority.md,
+    "Only durable revisions are published")."""
+    if not versions or pg.unstorable((org, namespace, *(key or ()))):
+        return []
+    args: list[Any] = [org, namespace, [UUID(m) for m, _ in versions], [s for _, s in versions]]
+    keyed = ""
+    if key is not None:
+        args += list(key)
+        keyed = " AND c.agent = $5 AND c.user_id = $6 AND c.session_id = $7 AND c.memory_key = $8"
+    rows = await pg.fetch(
+        f"SELECT c.memory_id, c.content_sha256, {_FENCE_HEAD_SQL} AS head "
+        "FROM loom.memory_current c "
+        "JOIN unnest($3::uuid[], $4::text[]) AS v(memory_id, content_sha256) "
+        "ON c.memory_id = v.memory_id AND c.content_sha256 = v.content_sha256 "
+        f"WHERE c.org = $1 AND c.namespace = $2{keyed}",
+        *args,
+    )
+    heads = []
+    for r in rows:
+        head = fence_head(r["head"])
+        head["memory_id"] = str(r["memory_id"])
+        head["content_sha256"] = r["content_sha256"]
+        heads.append(head)
+    return heads
+
+
 async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set[str]:
     """Which of these memories (canonical ids) an erasure removed from (org, namespace)
     while their deletion evidence is kept."""
@@ -2203,22 +2258,54 @@ def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
     )
 
 
+async def live_heads(
+    org: str, ids: Sequence[str], namespaces: Sequence[str] | None = None
+) -> list[IdHead]:
+    """`reads.live_heads` from the authority: the head of each key of `org` that carries
+    one of `ids`, deleted, rejected and redacted heads included, in `namespaces` when
+    given (an empty list reads none). An id that is no UUID and a name Postgres cannot
+    store hold no row."""
+    if len(ids) > LIVE_HEADS_IDS_MAX:
+        raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
+    uuids: set[UUID] = set()
+    for memory_id in ids:
+        try:
+            uuids.add(UUID(memory_id))
+        except ValueError:
+            continue
+    if not uuids or pg.unstorable(org):
+        return []
+    args: list[Any] = [org, sorted(uuids)]
+    sql = (
+        "SELECT namespace, memory_id, row->>'tombstoned_at' AS deleted_at, "
+        "coalesce(row->>'status', 'active') AS head_status, "
+        "row->>'redacted_at' IS NOT NULL AS redacted "
+        "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])"
+    )
+    if namespaces is not None:
+        storable = sorted({ns for ns in namespaces if not pg.unstorable(ns)})
+        if not storable:
+            return []
+        args.append(storable)
+        sql += " AND namespace = ANY($3::text[])"
+    rows = await pg.fetch(sql + " ORDER BY namespace, memory_id", *args)
+    return [
+        IdHead(
+            namespace=str(r["namespace"]),
+            memory_id=str(r["memory_id"]),
+            # the ISO text the row holds, to the second (`encode_row`)
+            tombstoned_at=datetime.fromisoformat(r["deleted_at"]) if r["deleted_at"] else None,
+            status=str(r["head_status"]),
+            redacted=bool(r["redacted"]),
+        )
+        for r in rows
+    ]
+
+
 async def namespaces_of_id(org: str, memory_id: str) -> list[str]:
     """The namespaces of `org` whose live head carries `memory_id`."""
-    try:
-        mid = UUID(memory_id)
-    except ValueError:
-        return []
-    if pg.unstorable(org):
-        return []
-    rows = await pg.fetch(
-        "SELECT namespace FROM loom.memory_current WHERE org = $1 AND memory_id = $2"
-        + _live_sql(include_tombstoned=False, include_expired=True)
-        + " GROUP BY namespace ORDER BY namespace",
-        org,
-        mid,
-    )
-    return [str(r["namespace"]) for r in rows]
+    heads = await live_heads(org, [memory_id])
+    return sorted({h.namespace for h in heads if h.tombstoned_at is None})
 
 
 # A head search may show: not rejected, and not labelled 'high' (no document of it is

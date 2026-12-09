@@ -126,17 +126,24 @@ type ApplyProtected struct {
 
 // ApplyRow is a model used by Loom operations.
 type ApplyRow struct {
+	MemoryKey   string          `json:"memory_key"`
+	MemoryID    *string         `json:"memory_id,omitempty"`
+	Agent       *string         `json:"agent,omitempty"`
+	UserID      *string         `json:"user_id,omitempty"`
+	SessionID   *string         `json:"session_id,omitempty"`
+	Status      string          `json:"status"`
+	Version     Optional[int64] `json:"version,omitempty"`
+	VersionText *string         `json:"version_text,omitempty"`
+	Detail      *string         `json:"detail,omitempty"`
+	Pinned      *bool           `json:"pinned,omitempty"`
+	Verified    *bool           `json:"verified,omitempty"`
+	HasFiles    *bool           `json:"has_files,omitempty"`
+}
+
+// ApplyRowRef is a model used by Loom operations.
+type ApplyRowRef struct {
 	MemoryKey string          `json:"memory_key"`
-	MemoryID  *string         `json:"memory_id,omitempty"`
-	Agent     *string         `json:"agent,omitempty"`
-	UserID    *string         `json:"user_id,omitempty"`
-	SessionID *string         `json:"session_id,omitempty"`
-	Status    string          `json:"status"`
-	Version   Optional[int64] `json:"version,omitempty"`
-	Detail    *string         `json:"detail,omitempty"`
-	Pinned    *bool           `json:"pinned,omitempty"`
-	Verified  *bool           `json:"verified,omitempty"`
-	HasFiles  *bool           `json:"has_files,omitempty"`
+	Version   json.RawMessage `json:"version"`
 }
 
 // ApplySearch is a model used by Loom operations.
@@ -147,9 +154,10 @@ type ApplySearch struct {
 
 // ApplyTarget is a model used by Loom operations.
 type ApplyTarget struct {
-	Keys   Optional[[]string]    `json:"keys,omitempty"`
-	Filter Optional[ApplyFilter] `json:"filter,omitempty"`
-	Search Optional[ApplySearch] `json:"search,omitempty"`
+	Keys   Optional[[]string]      `json:"keys,omitempty"`
+	Filter Optional[ApplyFilter]   `json:"filter,omitempty"`
+	Search Optional[ApplySearch]   `json:"search,omitempty"`
+	Rows   Optional[[]ApplyRowRef] `json:"rows,omitempty"`
 }
 
 // AssistantAskInput is the request to assistant.ask.
@@ -1648,39 +1656,41 @@ type CodeImpactInput struct {
 	Offset           *int64             `json:"offset,omitempty"`
 	PrNumber         *int64             `json:"pr_number,omitempty"`
 	NewSideSHA       *string            `json:"new_side_sha,omitempty"`
+	TouchedIds       *bool              `json:"touched_ids,omitempty"`
 }
 
 // CodeImpactOutput is the response from code.impact.
 type CodeImpactOutput struct {
-	IgnoredArgs      *[]string                     `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string            `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                         `json:"mirrored,omitempty"`
-	Degraded         *[]string                     `json:"degraded,omitempty"`
-	Lessons          *[]map[string]json.RawMessage `json:"lessons,omitempty"`
-	LessonsLeftOut   *int64                        `json:"lessons_left_out,omitempty"`
-	ImpactedSymbols  []map[string]json.RawMessage  `json:"impacted_symbols"`
-	ImpactedTests    []map[string]json.RawMessage  `json:"impacted_tests"`
-	CoChangeFiles    []map[string]json.RawMessage  `json:"co_change_files"`
-	BlastRadiusScore *float64                      `json:"blast_radius_score,omitempty"`
-	TouchedSymbols   *[]map[string]json.RawMessage `json:"touched_symbols,omitempty"`
-	CoChangeMissing  *[]map[string]json.RawMessage `json:"co_change_missing,omitempty"`
-	Owners           *[]map[string]json.RawMessage `json:"owners,omitempty"`
-	Reverts          *[]map[string]json.RawMessage `json:"reverts,omitempty"`
-	CountsFloor      *bool                         `json:"counts_floor,omitempty"`
-	UnresolvedCalls  *int64                        `json:"unresolved_calls,omitempty"`
-	AmbiguousCalls   *int64                        `json:"ambiguous_calls,omitempty"`
-	Epistemic        *string                       `json:"epistemic,omitempty"`
-	Causes           *[]string                     `json:"causes,omitempty"`
-	ByHopCounts      *map[string]int64             `json:"by_hop_counts,omitempty"`
-	Truncated        *bool                         `json:"truncated,omitempty"`
-	ResolvedBy       *string                       `json:"resolved_by,omitempty"`
-	Verdict          *string                       `json:"verdict,omitempty"`
-	PathsSeen        *[]map[string]string          `json:"paths_seen,omitempty"`
-	Overlay          *bool                         `json:"overlay,omitempty"`
-	OverlayHeadSHA   *string                       `json:"overlay_head_sha,omitempty"`
-	OverlayAdded     *int64                        `json:"overlay_added,omitempty"`
-	OverlayNote      *string                       `json:"overlay_note,omitempty"`
-	TraceRunID       *string                       `json:"trace_run_id,omitempty"`
+	IgnoredArgs          *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                         `json:"mirrored,omitempty"`
+	Degraded             *[]string                     `json:"degraded,omitempty"`
+	Lessons              *[]map[string]json.RawMessage `json:"lessons,omitempty"`
+	LessonsLeftOut       *int64                        `json:"lessons_left_out,omitempty"`
+	ImpactedSymbols      []map[string]json.RawMessage  `json:"impacted_symbols"`
+	ImpactedTests        []map[string]json.RawMessage  `json:"impacted_tests"`
+	CoChangeFiles        []map[string]json.RawMessage  `json:"co_change_files"`
+	BlastRadiusScore     *float64                      `json:"blast_radius_score,omitempty"`
+	TouchedSymbols       *[]map[string]json.RawMessage `json:"touched_symbols,omitempty"`
+	TouchedSourceLeftOut *int64                        `json:"touched_source_left_out,omitempty"`
+	CoChangeMissing      *[]map[string]json.RawMessage `json:"co_change_missing,omitempty"`
+	Owners               *[]map[string]json.RawMessage `json:"owners,omitempty"`
+	Reverts              *[]map[string]json.RawMessage `json:"reverts,omitempty"`
+	CountsFloor          *bool                         `json:"counts_floor,omitempty"`
+	UnresolvedCalls      *int64                        `json:"unresolved_calls,omitempty"`
+	AmbiguousCalls       *int64                        `json:"ambiguous_calls,omitempty"`
+	Epistemic            *string                       `json:"epistemic,omitempty"`
+	Causes               *[]string                     `json:"causes,omitempty"`
+	ByHopCounts          *map[string]int64             `json:"by_hop_counts,omitempty"`
+	Truncated            *bool                         `json:"truncated,omitempty"`
+	ResolvedBy           *string                       `json:"resolved_by,omitempty"`
+	Verdict              *string                       `json:"verdict,omitempty"`
+	PathsSeen            *[]map[string]string          `json:"paths_seen,omitempty"`
+	Overlay              *bool                         `json:"overlay,omitempty"`
+	OverlayHeadSHA       *string                       `json:"overlay_head_sha,omitempty"`
+	OverlayAdded         *int64                        `json:"overlay_added,omitempty"`
+	OverlayNote          *string                       `json:"overlay_note,omitempty"`
+	TraceRunID           *string                       `json:"trace_run_id,omitempty"`
 }
 
 // CodeIndexErrorRow is a model used by Loom operations.
@@ -4993,6 +5003,7 @@ type ExtractionPolicyOutput struct {
 	Policy            *string            `json:"policy,omitempty"`
 	UpdatedBy         *string            `json:"updated_by,omitempty"`
 	UpdatedAt         Optional[string]   `json:"updated_at,omitempty"`
+	OrgPolicy         *string            `json:"org_policy,omitempty"`
 	Effective         *string            `json:"effective,omitempty"`
 	NamespacePolicies *[]NamespacePolicy `json:"namespace_policies,omitempty"`
 }
@@ -7043,6 +7054,7 @@ type KnowledgeSourceCheckOutput struct {
 type KnowledgeSourceCopyCounts struct {
 	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
 	SilentSources      *int64 `json:"silent_sources,omitempty"`
+	WithheldSources    *int64 `json:"withheld_sources,omitempty"`
 }
 
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
@@ -7284,6 +7296,9 @@ type KnowledgeSourceSync struct {
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	Silent             *bool             `json:"silent,omitempty"`
+	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
+	CopiesWithheld     Optional[int64]   `json:"copies_withheld,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
@@ -14449,6 +14464,7 @@ type SkillDecideOutput struct {
 	State             string             `json:"state"`
 	RevisionState     *string            `json:"revision_state,omitempty"`
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
+	Operations        *[]SkillOperation  `json:"operations,omitempty"`
 }
 
 // SkillDeleteInput is the request to skill.delete.

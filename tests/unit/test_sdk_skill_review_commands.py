@@ -406,6 +406,142 @@ def test_diff_exits_without_a_diff_when_a_side_is_missing(
     assert cli.main(["skill", "diff", "deploy-notes"]) == 2
 
 
+# A text that names an operation the server serves, one it does not, and a tool no
+# listing holds.
+UNSERVED = "Save with `memory.set`, then call `tracker.no_such` or the tool `loom_missing_tool`."
+UNSERVED_LINES = (
+    "Names 2 operations this server does not serve:\n  tracker.no_such\n  loom_missing_tool\n"
+)
+
+
+def test_publish_plan_names_unknown_operations(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plan of a publish leaves out the operations the revision names
+    that the server does not serve, prints them after the lines that say nothing was
+    decided, exits other than 0 over them, or names them for another decision."""
+    sha = _saved(server, folder, UNSERVED, 0)
+    capsys.readouterr()
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]
+    assert cli.main(publish) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1\n"
+        f"  content_sha256  {sha}\n"
+        "  author          human:alice@example.com\n"
+        "  state now       draft\n"
+        "  state after     published\n"
+        f"{UNSERVED_LINES}"
+        "nothing was decided. To publish:\n"
+        f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
+    )
+    assert cli.main([*publish, "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["unknown_operations"] == ["tracker.no_such", "loom_missing_tool"]
+    # One name reads as one.
+    one = cli_skill.render_decision_plan(SKILL, {**plan, "unknown_operations": ["a.b"]}, "run")
+    assert (
+        "  state after     published\nNames 1 operation this server does not serve:\n  a.b\n" in one
+    )
+
+    # A reject stops the revision: its plan names none.
+    reject = ["skill", "reject", SKILL, "--revision", "1", "--note", "Not yet."]
+    assert cli.main([*reject, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["unknown_operations"] == []
+    assert cli.main(reject) == 0
+    assert "does not serve" not in capsys.readouterr().out
+    assert _acts(server) == [("save", 1)] and "skill.decide" not in server.ops()
+
+
+def test_publish_result_names_them(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the result of a publish leaves out the operations its answer says the
+    server does not serve, or a repeat of the publish prints another list."""
+    sha = _saved(server, folder, UNSERVED, 0)
+    capsys.readouterr()
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha, "--apply"]
+    result = (
+        f"{SKILL} revision 1 is published; the skill is published: revision 1 is served\n"
+        f"{UNSERVED_LINES}"
+    )
+    assert cli.main(publish) == 0
+    assert capsys.readouterr().out == result
+    assert cli.main(publish) == 0
+    assert capsys.readouterr().out == result
+    assert _acts(server) == [("save", 1), ("publish", 1)]
+    # An archive answers no operations and prints none.
+    assert cli.main(["skill", "archive", SKILL, "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1 is withdrawn; the skill is archived: no revision is served\n"
+    )
+
+
+def test_a_plan_with_no_unknown_operation_prints_no_line(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a revision that names only operations the server serves gets the
+    sentence in its plan or in its result."""
+    sha = _saved(server, folder, "Save with `memory.set`.", 0)
+    assert server.store.rows[-1]["op_names"] == ["memory.set"]
+    capsys.readouterr()
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]
+    assert cli.main(publish) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1\n"
+        f"  content_sha256  {sha}\n"
+        "  author          human:alice@example.com\n"
+        "  state now       draft\n"
+        "  state after     published\n"
+        "nothing was decided. To publish:\n"
+        f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
+    )
+    assert cli.main([*publish, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["unknown_operations"] == []
+    assert cli.main([*publish, "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1 is published; the skill is published: revision 1 is served\n"
+    )
+
+
+class _WithoutOperations:
+    """An answer as a server one release behind sends it: with no `operations`."""
+
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+
+    def model_dump_json(self) -> str:
+        return str(self.answer.model_dump_json(exclude={"operations"}))
+
+
+def test_an_answer_without_the_field_prints_no_line(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read or a publish answer that holds no `operations` breaks the plan
+    or the result, or prints the sentence."""
+    sha = _saved(server, folder, UNSERVED, 0)
+    capsys.readouterr()
+    for op in ("skill.get", "skill.decide"):
+        model, handler = HANDLERS[op]
+
+        async def behind(body: Any, handler: Any = handler) -> _WithoutOperations:
+            return _WithoutOperations(await handler(body))
+
+        monkeypatch.setitem(HANDLERS, op, (model, behind))
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]
+    assert cli.main(publish) == 0
+    out = capsys.readouterr().out
+    assert "does not serve" not in out and out.endswith("--apply\n")
+    assert cli.main([*publish, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["unknown_operations"] == []
+    assert cli.main([*publish, "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"{SKILL} revision 1 is published; the skill is published: revision 1 is served\n"
+    )
+
+
 def test_show_is_an_inspection(server: _Server, folder: Path) -> None:
     _saved(server, folder, "First.", 0)
     assert cli.main(["skill", "show", SKILL, "--revision", "1"]) == 0

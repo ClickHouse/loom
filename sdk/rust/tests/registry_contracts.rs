@@ -4415,7 +4415,7 @@ fn knowledge_source_list() {
     assert_eq!(
         encoded["copy_counts"],
         serde_json::from_str::<serde_json::Value>(
-            "{\"expired_sources_week\":0,\"silent_sources\":0}"
+            "{\"expired_sources_week\":0,\"silent_sources\":0,\"withheld_sources\":0}"
         )
         .unwrap(),
         "knowledge.source.list:copy_counts"
@@ -4497,7 +4497,7 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:created_at"
     );
-    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
+    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
     assert_eq!(
         encoded["documents"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -6364,6 +6364,11 @@ fn extraction_policy_set() {
         "extraction_policy.set:updated_at"
     );
     assert_eq!(
+        encoded["org_policy"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "extraction_policy.set:org_policy"
+    );
+    assert_eq!(
         encoded["effective"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "extraction_policy.set:effective"
@@ -6405,6 +6410,11 @@ fn extraction_policy_get() {
         "extraction_policy.get:updated_at"
     );
     assert_eq!(
+        encoded["org_policy"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "extraction_policy.get:org_policy"
+    );
+    assert_eq!(
         encoded["effective"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "extraction_policy.get:effective"
@@ -6444,6 +6454,11 @@ fn extraction_policy_clear() {
         encoded["updated_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "extraction_policy.clear:updated_at"
+    );
+    assert_eq!(
+        encoded["org_policy"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "extraction_policy.clear:org_policy"
     );
     assert_eq!(
         encoded["effective"],
@@ -10621,6 +10636,11 @@ fn code_impact() {
         encoded["touched_symbols"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.impact:touched_symbols"
+    );
+    assert_eq!(
+        encoded["touched_source_left_out"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.impact:touched_source_left_out"
     );
     assert_eq!(
         encoded["co_change_missing"],
@@ -15025,6 +15045,11 @@ fn skill_decide() {
         encoded["published_revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "skill.decide:published_revision"
+    );
+    assert_eq!(
+        encoded["operations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.decide:operations"
     );
 }
 #[test]

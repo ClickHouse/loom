@@ -139,8 +139,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays.
   memories: ["memory"],
-  // The Library also carries the place it shows (`?collection=`, or `?place=all`).
-  knowledge: ["doc", "collection", "place"],
+  // The Library also carries the place it shows (`?collection=`, or `?place=all`) and
+  // whether its Sources section is open (`?sources=open`).
+  knowledge: ["doc", "collection", "place", "sources"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs.
@@ -315,6 +316,8 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
+  // The Library's open Sources section lists one namespace's sources.
+  "sources",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,

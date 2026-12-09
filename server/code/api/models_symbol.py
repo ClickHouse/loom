@@ -706,6 +706,10 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # PR's overlay is its new side), so a line the diff adds sits in the function of the
     # index that spans it there; '' with no `pr_number` places no added line.
     new_side_sha: str = Field(default="", max_length=64, json_schema_extra=MCP_HIDDEN)
+    # Adds each `touched_symbols` row's extent end (`end_line`) and ids: `symbol_id`, and
+    # on a row both tiers hold `tier_ids`, the ids its callers are read under. The review
+    # brief sets it; other callers have no use for them.
+    touched_ids: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class CodeImpactOutput(_LessonsOut):
@@ -737,12 +741,18 @@ class CodeImpactOutput(_LessonsOut):
     # predictor of a revert or fix PR it is weak (within noise in a
     # calibration replay).
     blast_radius_score: float = 0.0
-    # Diff shape only: the symbols the change touches (the functions its changed lines
-    # sit in when a diff was given, and the class or function a C++ or Python member
-    # line or a C++ prototype outside every function is placed on; else every function
-    # in the files), and the files that historically co-change with the touched set but
-    # are absent from it — the "did you forget to update X?" list.
+    # Diff shape only: the symbols the change touches, at most 200 index rows and 200
+    # added functions (the functions its changed lines sit in when a diff was given, and
+    # the class or function a C++ or Python member line or a C++ prototype outside every
+    # function is placed on; else every function in the files). A list past its cap keeps
+    # source rows before test rows, each picked one per file before a second and listed in
+    # impact's order. A row is {qualified_name, path, start_line, tier, via}, and with
+    # `touched_ids` `end_line`, `symbol_id` and, on a row both tiers hold, `tier_ids`, the
+    # definition's ids in the two tiers, the row's own first.
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)
+    # How many source (non-test) definitions `touched_symbols` leaves out past its cap;
+    # test rows left out are not counted.
+    touched_source_left_out: int = 0
     # Diff shape: co-change files absent from the change ({path, prs, of}, at most 5,
     # support at least 4 PRs and 15%); empty for the symbol shape.
     co_change_missing: list[dict[str, Any]] = Field(default_factory=list)

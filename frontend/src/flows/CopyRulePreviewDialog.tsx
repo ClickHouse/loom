@@ -1,18 +1,23 @@
 // The copy rule preview: what a run of the rule would propose, memory by memory, who can
 // read a proposal and who decides it, and for the rule's owner the run itself. The preview
-// is the confirmation: the Run button names how many memories it proposes. The dialog shows
-// the keys, agents and hash prefixes the answer carries, and no memory text.
+// is the confirmation: the Run button names how many memories it proposes. Opened by the
+// Schedule switch, the same preview is the owner's consent to a daily schedule: its button
+// stores the schedule for the revision previewed and runs nothing. The dialog shows the
+// keys, agents and hash prefixes the answer carries, and no memory text.
 import { Suspense, lazy, useState, type MouseEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
-import { listCopyRules, runCopyRule, type CopyRule, type CopyRuleRun } from "../api/copyRules";
+import { listCopyRules, runCopyRule, setCopyRule, type CopyRule, type CopyRuleRun } from "../api/copyRules";
 import { AgentBadge } from "../components/AgentBadge";
 import { Alert, Loading, Unavailable } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import {
+  DAILY_HOURS,
   ONLY_PREVIEWS,
   RUN_REFUSED,
+  SCHEDULE_IGNORED,
+  SCHEDULE_LABEL,
   TRUNCATED,
   outcomeWords,
   previewSummary,
@@ -20,11 +25,13 @@ import {
   runRefusal,
   runSummary,
   runUnavailable,
+  scheduleUnavailable,
   shownOf,
   whoDecides,
   whoReads,
 } from "../lib/copyRules";
 import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect } from "../lib/hooks";
@@ -104,13 +111,18 @@ function Rows({ answer }: { answer: CopyRuleRun }) {
 
 export function CopyRulePreviewDialog({
   rule,
+  consent = false,
   onClose,
   onRule,
 }: {
   /** The rule as the page lists it: its owner and its state decide who runs it. */
   rule: CopyRule;
+  /** The owner's consent to a schedule: the primary button stores a daily schedule for the
+   *  revision previewed, in place of the run, and the dialog closes. */
+  consent?: boolean;
   onClose: () => void;
-  /** The rule as the server stores it now, read again for a preview after the first. */
+  /** The rule as the server stores it now: read again for a preview after the first, or
+   *  answered by the save that scheduled it. */
   onRule: (rule: CopyRule) => void;
 }) {
   const identity = useIdentity();
@@ -176,8 +188,45 @@ export function CopyRulePreviewDialog({
     }
   };
 
+  const schedule = async () => {
+    if (busy || answer === null) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      // The rule as stored, with the consent: daily, for the revision the preview answered.
+      const saved = await setCopyRule(identity, {
+        rule_id: rule.rule_id,
+        from_namespace: rule.from_namespace,
+        conditions: rule.conditions,
+        enabled: rule.enabled,
+        schedule_hours: DAILY_HOURS,
+        schedule_revision: answer.revision,
+      });
+      // A server one build behind stores no schedule, and names the field it did not read.
+      if (saved.ignored_args?.includes("schedule_hours")) {
+        setRefusal({ text: SCHEDULE_IGNORED, state: "warning", again: false });
+        return;
+      }
+      onRule(saved.rule);
+      onClose();
+    } catch (e) {
+      // Who may consent, and to what, is the server's to say: its words, whole. A rule that
+      // changed since the preview is previewed again before it is scheduled. A deployment
+      // that does not require sign-in answers 409 too, and no preview changes that.
+      const again = e instanceof ApiError && e.status === 409 && e.detail.reason !== "unverified";
+      setRefusal({ text: humanizeError(e), state: "danger", again });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const shown = ran ?? answer;
   const summary = answer !== null && ran === null ? previewSummary(answer, identity.namespace) : null;
+  const previewAgain = (
+    <Button type={refusal?.again ? "primary" : "secondary"} htmlType="button" onClick={again}>
+      Preview again
+    </Button>
+  );
 
   return (
     <>
@@ -258,7 +307,26 @@ export function CopyRulePreviewDialog({
           <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
             Close
           </Button>
-          {answer !== null && ran === null && !refusal?.again ? (
+          {consent ? (
+            <>
+              {/* A refused preview, or a refusal only a new preview leads on from. */}
+              {read !== null && (answer === null || refusal?.again) && previewAgain}
+              {/* Off until the preview answers, and for a rule wider than a run covers. */}
+              {!refusal?.again && (
+                <Unavailable reason={answer && scheduleUnavailable(answer)}>
+                  <Button
+                    type="primary"
+                    htmlType="button"
+                    loading={busy}
+                    disabled={answer === null}
+                    onClick={() => void schedule()}
+                  >
+                    {SCHEDULE_LABEL}
+                  </Button>
+                </Unavailable>
+              )}
+            </>
+          ) : answer !== null && ran === null && !refusal?.again ? (
             <Unavailable reason={runUnavailable(rule, subject, answer)}>
               <Button type="primary" htmlType="button" loading={busy} onClick={() => void run()}>
                 {proposeLabel(answer.would_apply)}
@@ -266,11 +334,7 @@ export function CopyRulePreviewDialog({
             </Unavailable>
           ) : (
             // After a run, a refused preview, or a refusal only a new preview leads on from.
-            read !== null && (
-              <Button type={refusal?.again ? "primary" : "secondary"} htmlType="button" onClick={again}>
-                Preview again
-              </Button>
-            )
+            read !== null && previewAgain
           )}
         </ModalFooter>
       </Modal>

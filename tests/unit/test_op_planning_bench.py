@@ -293,6 +293,15 @@ def test_text2mem_converter_maps_and_gaps() -> None:
     assert json.dumps(tasks[0])  # serialisable
 
 
+# The enforcing call a preview is followed by: the previewed rows, each at its version.
+_ENFORCE_ROWS = {
+    "action": "delete",
+    "reason": "r",
+    "dry_run": False,
+    "target": {"rows": [{"memory_key": "k0", "version": "1765000000000000001"}]},
+}
+
+
 def test_lenient_view_collapses_preview_and_drops_reads() -> None:
     gold = [
         {
@@ -310,13 +319,23 @@ def test_lenient_view_collapses_preview_and_drops_reads() -> None:
             "target": {"filter": {"tags_any": ["q3"]}},
         },
     }
-    enforce = {"name": "loom_memory_apply", "input": {**preview["input"], "dry_run": False}}
+    enforce = {"name": "loom_memory_apply", "input": _ENFORCE_ROWS}
     read = {"name": "loom_memory_get", "input": {"memory_key": "k"}}
     out = B.lenient_calls(gold, [read, preview, enforce])
-    assert out == [enforce]
-    # a different scope does not collapse
-    other = {"name": "loom_memory_apply", "input": {**enforce["input"], "target": {"keys": ["a"]}}}
-    assert B.lenient_calls(gold, [preview, other]) == [preview, other]
+    # The pair reads as the call the gold describes: the preview's arguments, enforced.
+    assert out == [{"name": "loom_memory_apply", "input": {**preview["input"], "dry_run": False}}]
+    schemas = {
+        "loom_memory_apply": {"properties": dict.fromkeys((*preview["input"], "dry_run"), {})}
+    }
+    assert B.score_task({"id": "x", "class": {}, "gold": gold}, out, schemas)["sma"] is True
+    # An enforcing call of another action, or one that names no rows, does not collapse.
+    for other_input in (
+        {**_ENFORCE_ROWS, "action": "expire"},
+        {**preview["input"], "dry_run": False},
+        {**_ENFORCE_ROWS, "target": {"keys": ["a"]}},
+    ):
+        other = {"name": "loom_memory_apply", "input": other_input}
+        assert B.lenient_calls(gold, [preview, other]) == [preview, other]
     # reads stay when the gold asks for a read
     gold_r = [{"tool": "loom_search", "required": ["query"]}]
     assert (
@@ -343,12 +362,97 @@ def test_lenient_view_keeps_a_two_step_apply_when_the_gold_asks_for_it() -> None
             "target": {"filter": {"tags_any": ["tmp"]}},
         },
     }
-    enforce = {"name": "loom_memory_apply", "input": {**preview["input"], "dry_run": False}}
+    enforce = {"name": "loom_memory_apply", "input": _ENFORCE_ROWS}
     two_step_gold = [
         {"tool": "loom_memory_apply", "required": []},
         {"tool": "loom_memory_apply", "required": []},
     ]
     assert B.lenient_calls(two_step_gold, [preview, enforce]) == [preview, enforce]
+    # The retired file's two-step golds score that pair: a preview by filter, then the
+    # enforcing call, whose target is required and not compared.
+    retired = {
+        t["id"]: t for t in B.load_tasks(Path("bench/fixtures/op_planning_tasks_retired.jsonl"))
+    }
+    schemas = {
+        "loom_memory_apply": {
+            "properties": dict.fromkeys(("target", "action", "reason", "limit", "dry_run"), {})
+        }
+    }
+    for task_id in ("wf-preview-then-enforce-indirect-01", "apply-delete-enforce-direct-01"):
+        task = retired[task_id]
+        first = {**preview["input"], "target": task["gold"][0]["args"]["target"], "dry_run": True}
+        calls = [{"name": "loom_memory_apply", "input": first}, enforce]
+        assert B.score_task(task, calls, schemas)["sma"] is True, task_id
+
+
+def test_no_gold_step_enforces_an_apply_by_key_filter_or_search() -> None:
+    """The server refuses an enforcing `memory.apply` that names keys, a filter or a
+    search: a gold step whose `args` describe one would score a refused call as right."""
+    for fixture in (FIXTURE, Path("bench/fixtures/op_planning_tasks_retired.jsonl")):
+        for task in B.load_tasks(fixture):
+            for step in task["gold"]:
+                args = step.get("args") or {}
+                if step["tool"] != "loom_memory_apply" or args.get("dry_run") is not False:
+                    continue
+                named = set(args.get("target") or {}) & {"keys", "filter", "search"}
+                assert not named, (task["id"], named)
+
+
+def test_execute_previews_an_enforcing_apply_and_sends_its_rows(monkeypatch) -> None:
+    """A gold `memory.apply` step that enforces is two calls: its body as a dry run, then
+    the rows that preview answered as `would_apply`, at their versions, with no `limit`.
+    A step sent as one enforcing call by filter is refused by the server."""
+    import httpx
+
+    sent: list[tuple[str, dict]] = []
+    preview_rows = [
+        {"memory_key": "t_1", "status": "would_apply", "version_text": "1765000000000000001"},
+        {"memory_key": "t_2", "status": "refused", "version_text": "1765000000000000002"},
+    ]
+
+    class _Client:
+        def post(self, url: str, json: dict, headers: dict, timeout: int) -> httpx.Response:
+            op = url.rsplit("/", 1)[-1]
+            sent.append((op, json))
+            if op == "memory.apply" and json.get("dry_run", True):
+                return httpx.Response(200, json={"dry_run": True, "rows": preview_rows})
+            if op == "memory.get":
+                return httpx.Response(200, json={"found": False})
+            return httpx.Response(200, json={})
+
+    monkeypatch.setattr(B, "remember_bench_namespace", lambda org, ns: None)
+    task = {
+        "id": "x",
+        "gold": [
+            {
+                "tool": "loom_memory_apply",
+                "args": {"action": "delete", "target": {"filter": {"tags_any": ["tmp"]}}},
+                "exec_args": {"dry_run": False, "limit": 100, "reason": "bench"},
+            }
+        ],
+        "assertions": [
+            {"op": "memory.get", "body": {"memory_key": "t_1"}, "expect": {"found": False}}
+        ],
+    }
+    [result] = B._execute_tasks(
+        _Client(), lambda path, body: {}, [task], base_url="http://x", token=""
+    )
+    assert result["passed"] is True
+    preview, enforce = [body for op, body in sent if op == "memory.apply"]
+    assert preview["dry_run"] is True and preview["target"] == {"filter": {"tags_any": ["tmp"]}}
+    assert preview["limit"] == 100
+    assert enforce["dry_run"] is False and "limit" not in enforce
+    assert enforce["target"] == {"rows": [{"memory_key": "t_1", "version": "1765000000000000001"}]}
+    assert (enforce["action"], enforce["reason"]) == ("delete", "bench")
+
+    # A dry-run gold step stays one call, and the stub's preview rows carry versions.
+    sent.clear()
+    task["gold"][0]["exec_args"] = {"limit": 100, "reason": "bench"}
+    B._execute_tasks(_Client(), lambda path, body: {}, [task], base_url="http://x", token="")
+    assert len([op for op, _ in sent if op == "memory.apply"]) == 1
+    stub = json.loads(B._stub_result({"name": "loom_memory_apply", "input": {}}))
+    assert all(row["version_text"] == str(row["version"]) for row in stub["rows"])
+    assert stub["rows"][0]["version"] > 2**53
 
 
 def test_archetype_cohort_is_the_tasks_a_toolset_lists_every_gold_tool_of(

@@ -646,8 +646,8 @@ class EdgesMixin(CodeRepoBase):
         `{definition: {"call_sites": n, "registration": m}}` — `m` of the `n` sites are
         registration functions (the class is reached through a registry;
         `is_registration_caller`'s shape, as one regular expression the statement applies
-        to the caller's name)."""
-        ids = [s for s in definitions if s][:200]
+        to the caller's name). Reads the first 800 ids in one statement."""
+        ids = [s for s in definitions if s][:800]
         if not ids:
             return {}
         rows = await self._ch.query_all(

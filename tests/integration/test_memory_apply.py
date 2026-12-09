@@ -2,7 +2,9 @@
 enforce, a locked row as a refused row, label add / remove, demote,
 search target, truncation; the marks of pinned, verified and file-rule rows, their
 totals, and the three predicates that leave such rows in or out; an enforcing call
-raced by another client's writes."""
+raced by another client's writes; and the enforcing call bound to its preview: it names
+the rows a preview answered, each at its version, and a row that changed, is gone or
+is held by another identity is refused while the rest apply."""
 
 from __future__ import annotations
 
@@ -50,6 +52,33 @@ def _set(c: httpx.Client, ns: str, key: str, value: str, tags: list[str]) -> dic
     return r.json()
 
 
+def _rows_of(preview: dict) -> list[dict]:
+    """The rows a preview answered as `would_apply`, as `target.rows` takes them."""
+    return [
+        {"memory_key": row["memory_key"], "version": row["version_text"]}
+        for row in preview["rows"]
+        if row["status"] == "would_apply"
+    ]
+
+
+def _enforcing(body: dict, rows: list[dict]) -> dict:
+    """`body`'s action, block and reason as an enforcing call over `rows`."""
+    kept = {k: v for k, v in body.items() if k not in ("limit", "dry_run")}
+    return {**kept, "target": {"rows": rows}, "dry_run": False}
+
+
+def _apply_reviewed(client: httpx.Client, body: dict) -> dict:
+    """Preview `body`, then send the rows the preview answered as `would_apply`, each at
+    the version it showed: the enforcing call's answer."""
+    preview = _post(client, "memory.apply", {**body, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    rows = _rows_of(preview.json())
+    assert rows, preview.text
+    r = _post(client, "memory.apply", _enforcing(body, rows))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def test_filter_dry_run_then_enforce_with_a_locked_row(writer: httpx.Client, ns: str) -> None:
     for i in range(4):
         _set(writer, ns, f"mig_{i}", f"q3 migration note {i}", ["q3-migration", "infra"])
@@ -80,10 +109,16 @@ def test_filter_dry_run_then_enforce_with_a_locked_row(writer: httpx.Client, ns:
     r = _post(writer, "memory.apply", {**body, "limit": 2})
     assert r.status_code == 200 and r.json()["truncated"] is True and r.json()["matched"] == 2
 
+    # An enforcing call by filter is refused: it takes the rows of a preview.
     r = _post(writer, "memory.apply", {**body, "dry_run": False})
-    assert r.status_code == 200, r.text
-    d = r.json()
-    assert d["applied"] == 3 and d["refused"] == 1
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "VALIDATION_FAILED", r.text
+    assert "preview first" in r.text
+    assert _post(writer, "memory.get", _ident(ns, memory_key="mig_0")).json()["found"]
+
+    # The three rows the preview would apply are sent; the locked row is not.
+    d = _apply_reviewed(writer, body)
+    assert d["target"] == "rows" and d["matched"] == 3
+    assert d["applied"] == 3 and d["refused"] == 0
     for i in range(3):
         assert not _post(writer, "memory.get", _ident(ns, memory_key=f"mig_{i}")).json()["found"]
     assert _post(writer, "memory.get", _ident(ns, memory_key="mig_3")).json()["found"]
@@ -95,70 +130,59 @@ def test_label_demote_expire_and_search_targets(writer: httpx.Client, ns: str) -
     _set(writer, ns, "rb_2", "runbook: failover steps for the staging service", ["runbook"])
     _set(writer, ns, "note", "a note about lunch", ["misc"])
 
-    r = _post(
+    d = _apply_reviewed(
         writer,
-        "memory.apply",
         _ident(
             ns,
             target={"keys": ["rb_1", "rb_2", "nope"]},
             action="label",
             reason="tag runbooks",
-            dry_run=False,
             label={"tags": ["ops", "runbook"], "mode": "add"},
         ),
     )
-    assert r.status_code == 200, r.text
-    d = r.json()
     assert d["matched"] == 2 and d["applied"] == 2
     got = _post(writer, "memory.get", _ident(ns, memory_key="rb_1")).json()
     assert sorted(got["tags"]) == ["ops", "runbook"]
 
-    r = _post(
+    d = _apply_reviewed(
         writer,
-        "memory.apply",
         _ident(
             ns,
             target={"keys": ["rb_1"]},
             action="label",
             reason="untag",
-            dry_run=False,
             label={"tags": ["ops"], "mode": "remove"},
         ),
     )
-    assert r.json()["applied"] == 1
+    assert d["applied"] == 1
     assert _post(writer, "memory.get", _ident(ns, memory_key="rb_1")).json()["tags"] == ["runbook"]
 
-    r = _post(
+    d = _apply_reviewed(
         writer,
-        "memory.apply",
         _ident(
             ns,
             target={"filter": {"tags_all": ["runbook"]}},
             action="demote",
             reason="aging",
             limit=10,
-            dry_run=False,
             demote={"confidence_factor": 0.5},
         ),
     )
-    assert r.status_code == 200, r.text
-    assert r.json()["applied"] == 2
+    assert d["applied"] == 2
     got = _post(writer, "memory.get", _ident(ns, memory_key="rb_2")).json()
     assert abs(got["confidence"] - 0.5) < 1e-3
 
-    r = _post(
+    d = _apply_reviewed(
         writer,
-        "memory.apply",
         _ident(
             ns,
             target={"keys": ["rb_2"]},
             action="expire",
             reason="review in a day",
-            dry_run=False,
             expire={"ttl_seconds": 86400, "on_expire": "demote"},
         ),
     )
-    assert r.json()["applied"] == 1
+    assert d["applied"] == 1
     got = _post(writer, "memory.get", _ident(ns, memory_key="rb_2")).json()
     assert (
         got["expires_at"]
@@ -327,16 +351,17 @@ def test_applying_expires_seven_and_the_pinned_and_verified_rows_remain(
     before = {
         key: _post(writer, "memory.get", _ident(ns, memory_key=key)).json() for key in _PROTECTED
     }
-    r = _apply(
+    d = _apply_reviewed(
         writer,
-        ns,
-        _OLD_UNPROTECTED,
-        action="expire",
-        expire={"ttl_seconds": 86400},
-        dry_run=False,
+        _ident(
+            ns,
+            target=_OLD_UNPROTECTED,
+            action="expire",
+            expire={"ttl_seconds": 86400},
+            reason="old notes",
+            limit=50,
+        ),
     )
-    assert r.status_code == 200, r.text
-    d = r.json()
     assert d["matched"] == 7 and d["applied"] == 7 and d["failed"] == 0 and d["refused"] == 0
     for key in (*_PLAIN, _FILES):
         got = _post(writer, "memory.get", _ident(ns, memory_key=key)).json()
@@ -397,8 +422,8 @@ def test_keys_and_search_targets_carry_the_marks(writer: httpx.Client, ns: str) 
 def test_a_row_pinned_after_the_preview_is_left_out_by_the_enforcing_call(
     writer: httpx.Client, ns: str
 ) -> None:
-    """The enforcing call selects again: a row pinned since the preview is not written
-    to, and a row unpinned since is."""
+    """The enforcing call names the previewed rows at their versions: a row pinned since
+    the preview has a new head and is refused, and the other rows are written."""
     from tests.integration._eventually import wait_until
 
     for key in ("a", "b", "c"):
@@ -421,10 +446,13 @@ def test_a_row_pinned_after_the_preview_is_left_out_by_the_enforcing_call(
     )
     assert _post(writer, "memory.pin", pin).json()["pinned"] is True
 
-    r = _apply(writer, ns, target, dry_run=False)
+    r = _apply(writer, ns, {"rows": _rows_of(preview)}, dry_run=False, limit=None)
     assert r.status_code == 200, r.text
     d = r.json()
-    assert sorted(_marks(d)) == ["a", "c"] and d["applied"] == 2
+    by_key = {row["memory_key"]: row for row in d["rows"]}
+    assert sorted(by_key) == ["a", "b", "c"] and d["applied"] == 2 and d["refused"] == 1
+    assert (by_key["b"]["status"], by_key["b"]["detail"]) == ("refused", _CHANGED_SINCE_PREVIEW)
+    assert by_key["b"]["pinned"] is True
     assert _post(writer, "memory.get", _ident(ns, memory_key="b")).json()["found"]
     for key in ("a", "c"):
         assert not _post(writer, "memory.get", _ident(ns, memory_key=key)).json()["found"]
@@ -472,6 +500,8 @@ def test_a_dry_run_of_1000_rows_carries_the_marks_inside_the_ops_budget(
 # ---------------------------------------------------------------- writes racing a call
 
 _ROW_CHANGED = "PRECONDITION_FAILED: the row changed during the call"
+_CHANGED_SINCE_PREVIEW = "PRECONDITION_FAILED: the row changed since the preview"
+_NOT_FOUND = "NOT_FOUND: no live memory of this key under this identity"
 # Sends of one update: a 503 names the wait before the next.
 _UPDATE_SENDS = 20
 # An enforcing call writes its rows one at a time: 1,000 of them on a loaded host.
@@ -505,9 +535,10 @@ async def _update(c: httpx.AsyncClient, ns: str, key: str, tag: str) -> str | No
 async def _label_while_updating(
     control_plane_url: str, mint_test_token, ns: str, *, keys: list[str], raced: list[str], target
 ) -> dict:
-    """Seed `keys` under the tag `old`, then label them in one enforcing call while a
-    second client updates the value of each key of `raced`. Asserts what holds under any
-    interleaving: no update that answered 200 is lost, and no row of the call failed."""
+    """Seed `keys` under the tag `old`, preview a label of them by `target`, then send
+    the previewed rows in one enforcing call while a second client updates the value of
+    each key of `raced`. Asserts what holds under any interleaving: no update that
+    answered 200 is lost, and no row of the call failed."""
     headers = {
         "Authorization": "Bearer "
         + mint_test_token(org=ORG, namespaces=["*"], roles=["writer"], subject="w1")
@@ -517,15 +548,18 @@ async def _label_while_updating(
         httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=_CALL_S) as second,
     ):
         await _seed_tagged(first, ns, keys, "old")
-        body = _ident(
+        preview_body = _ident(
             ns,
             target=target,
             action="label",
             reason="reviewed",
-            dry_run=False,
             label={"tags": ["reviewed"]},
             **({} if "keys" in target else {"limit": len(keys)}),
         )
+        preview = await past_rate_limit(lambda: first.post("/v1/memory.apply", json=preview_body))
+        assert preview.status_code == 200, preview.text
+        body = _enforcing(preview_body, _rows_of(preview.json()))
+        assert len(body["target"]["rows"]) == len(keys)
 
         async def updates() -> dict[str, str | None]:
             return {key: await _update(second, ns, key, "old") for key in raced}
@@ -540,7 +574,8 @@ async def _label_while_updating(
         for row in d["rows"]:
             assert row["status"] in ("applied", "refused"), row
             if row["status"] == "refused":
-                assert row["detail"] == _ROW_CHANGED or row["detail"].startswith("locked "), row
+                # An update that landed before the call read the head, or under it.
+                assert row["detail"] in (_ROW_CHANGED, _CHANGED_SINCE_PREVIEW), row
         assert any(value is not None for value in updated.values())
         for key, value in updated.items():
             if value is None:
@@ -582,3 +617,437 @@ async def test_a_thousand_rows_with_writes_racing_apply_nothing_over_a_newer_hea
         raced=keys[::10],
         target={"filter": {"tags_all": ["old"]}},
     )
+
+
+# ---------------------------------------------------------------- bound to its preview
+
+_LABEL = {"action": "label", "reason": "reviewed", "label": {"tags": ["reviewed"]}}
+
+
+def _get(c: httpx.Client, ns: str, key: str, **identity) -> dict:
+    return _post(c, "memory.get", _ident(ns, memory_key=key, **identity)).json()
+
+
+def _preview(c: httpx.Client, ns: str, keys: list[str], **action) -> dict:
+    r = _post(c, "memory.apply", _ident(ns, target={"keys": keys}, **(action or _LABEL)))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _send(c: httpx.Client, ns: str, rows: list[dict], **more) -> dict:
+    """An enforcing call over `rows`: a label, or the action `more` names."""
+    body = {**_LABEL, **more} if "action" not in more else more
+    r = _post(c, "memory.apply", _ident(ns, target={"rows": rows}, dry_run=False, **body))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _by_key(answer: dict) -> dict[str, dict]:
+    return {row["memory_key"]: row for row in answer["rows"]}
+
+
+def test_a_row_changed_since_the_preview_is_refused_and_the_rest_apply(
+    writer: httpx.Client, ns: str
+) -> None:
+    """A row edited between the preview and the enforcing call keeps its edit: it is
+    refused with the version a new preview would show, and the other rows are deleted."""
+    for key in ("a", "b", "c"):
+        _set(writer, ns, key, _text(key), ["old"])
+    preview = _preview(writer, ns, ["a", "b", "c"], action="delete", reason="old notes")
+    edited = _text("b")
+    _set(writer, ns, "b", edited, ["old"])
+
+    d = _send(writer, ns, _rows_of(preview), action="delete", reason="old notes")
+    rows = _by_key(d)
+    assert [row["memory_key"] for row in d["rows"]] == ["a", "b", "c"]  # in the order sent
+    assert (d["target"], d["matched"], d["applied"], d["refused"]) == ("rows", 3, 2, 1)
+    assert not d["truncated"] and d["failed"] == 0
+    assert (rows["b"]["status"], rows["b"]["detail"]) == ("refused", _CHANGED_SINCE_PREVIEW)
+    head = _get(writer, ns, "b")
+    assert head["found"] and head["value"] == edited
+    assert rows["b"]["version_text"] == str(head["version"])
+    assert rows["b"]["version_text"] != _by_key(preview)["b"]["version_text"]
+    for key in ("a", "c"):
+        assert rows[key]["status"] == "applied" and not _get(writer, ns, key)["found"]
+
+
+def test_a_row_pinned_or_verified_since_the_preview_is_refused(
+    writer: httpx.Client, ns: str
+) -> None:
+    """A pin and an attestation each write a new head: the row a person protected after
+    the preview is refused with its mark, and it gets no expiry."""
+    for key in ("pin", "verify", "plain"):
+        _set(writer, ns, key, _text(key), ["old"])
+    expire = {"action": "expire", "reason": "old notes", "expire": {"ttl_seconds": 86400}}
+    preview = _preview(writer, ns, ["pin", "verify", "plain"], **expire)
+    assert preview["would_apply"] == 3 and preview["protected"]["pinned"] == 0
+
+    value = _get(writer, ns, "pin")["value"]
+    pin = _ident(
+        ns, memory_key="pin", value=value, memory_type="semantic", tags=["old"], classify=False
+    )
+    assert _post(writer, "memory.pin", pin).json()["pinned"] is True
+    assert _post(writer, "memory.verify", _ident(ns, memory_key="verify")).json()["changed"]
+
+    d = _send(writer, ns, _rows_of(preview), **expire)
+    rows = _by_key(d)
+    assert (d["applied"], d["refused"]) == (1, 2)
+    for key, mark in (("pin", "pinned"), ("verify", "verified")):
+        assert (rows[key]["status"], rows[key]["detail"]) == ("refused", _CHANGED_SINCE_PREVIEW)
+        assert rows[key][mark] is True
+        assert _get(writer, ns, key)["expires_at"] is None, key
+    assert d["protected"] == {"pinned": 1, "verified": 1, "has_files": 0}
+    assert rows["plain"]["status"] == "applied" and _get(writer, ns, "plain")["expires_at"]
+
+
+def test_a_row_erased_since_the_preview_is_refused_as_not_found(
+    writer: httpx.Client, ns: str
+) -> None:
+    for key in ("gone", "kept"):
+        _set(writer, ns, key, _text(key), ["old"])
+    preview = _preview(writer, ns, ["gone", "kept"])
+    assert _post(writer, "memory.delete", _ident(ns, memory_key="gone")).status_code == 200
+
+    d = _send(writer, ns, _rows_of(preview))
+    rows = _by_key(d)
+    # The row with no live head is listed and refused, and is not matched.
+    assert (d["matched"], d["applied"], d["refused"]) == (1, 1, 1)
+    assert rows["gone"] == {
+        "memory_key": "gone",
+        "memory_id": "",
+        "agent": "t",
+        "user_id": "-",
+        "session_id": "-",
+        "status": "refused",
+        "version": None,
+        "version_text": "",
+        "detail": _NOT_FOUND,
+        "pinned": False,
+        "verified": False,
+        "has_files": False,
+    }
+    assert rows["kept"]["status"] == "applied"
+    assert sorted(_get(writer, ns, "kept")["tags"]) == ["old", "reviewed"]
+
+
+def test_six_hundred_rows_with_long_keys_are_each_read_and_answered(
+    writer: httpx.Client, ns: str
+) -> None:
+    """600 keys of 300 bytes are more than one statement parameter carries: the call
+    reads them in parts, answers every row in the order sent, and finds the one that
+    has a live head."""
+    keys = [f"{i:04d}".ljust(300, "k") for i in range(600)]
+    _set(writer, ns, keys[-1], _text("long"), ["old"])
+
+    d = _send(writer, ns, [{"memory_key": key, "version": "1"} for key in keys])
+    assert (d["matched"], d["refused"], d["would_apply"]) == (1, 600, 0)
+    assert [row["memory_key"] for row in d["rows"]] == keys
+    assert {row["detail"] for row in d["rows"][:-1]} == {_NOT_FOUND}
+    assert d["rows"][-1]["detail"] == _CHANGED_SINCE_PREVIEW
+
+
+def _never_written(c: httpx.Client, ns: str) -> dict:
+    """The row a `rows` call answers for a key nobody wrote, without its key."""
+    d = _send(c, ns, [{"memory_key": "never-written", "version": "1"}])
+    (row,) = d["rows"]
+    assert d["matched"] == 0 and row["detail"] == _NOT_FOUND
+    return {name: value for name, value in row.items() if name != "memory_key"}
+
+
+def test_a_row_of_another_agent_or_user_answers_as_not_found(writer: httpx.Client, ns: str) -> None:
+    """A key held under another agent, user or session is named at its true version by
+    a call of agent `t`: the answer is the one a key nobody wrote gets, and the rows are
+    not written. Read by id, or with an axis open, the call would reach them."""
+    held = {
+        "by-agent": {"agent": "someone-else"},
+        "by-user": {"user_id": "u-2"},
+        "by-session": {"session_id": "s-2"},
+    }
+    before = {}
+    for key, identity in held.items():
+        body = _ident(ns, memory_key=key, value=_text(key), tags=["old"], classify=False)
+        assert _post(writer, "memory.set", {**body, **identity}).status_code == 200
+        before[key] = _get(writer, ns, key, **identity)
+        assert before[key]["found"], key
+    rows = [{"memory_key": key, "version": str(before[key]["version"])} for key in held]
+
+    d = _send(writer, ns, rows)
+    assert (d["matched"], d["applied"], d["refused"]) == (0, 0, 3)
+    unknown = _never_written(writer, ns)
+    for row in d["rows"]:
+        assert {name: value for name, value in row.items() if name != "memory_key"} == unknown
+    for key, identity in held.items():
+        after = _get(writer, ns, key, **identity)
+        assert (after["version"], after["tags"]) == (before[key]["version"], ["old"]), key
+
+    # The same rows under the identity that holds them apply.
+    mine = _post(
+        writer,
+        "memory.apply",
+        _ident(ns, user_id="u-2", target={"rows": [rows[1]]}, dry_run=False, **_LABEL),
+    ).json()
+    assert mine["applied"] == 1
+    # An open user or session axis would read another user's row: refused before any read.
+    for axis in ("user_id", "session_id"):
+        r = _post(
+            writer,
+            "memory.apply",
+            _ident(ns, **{axis: "*"}, target={"rows": rows}, dry_run=False, **_LABEL),
+        )
+        assert r.status_code == 422 and "read under one identity" in r.text, r.text
+
+
+def test_a_key_of_another_namespace_answers_as_not_found(writer: httpx.Client, ns: str) -> None:
+    """A key that lives in another namespace of the org, named at its true version: the
+    answer is the one a key nobody wrote gets, never a 403, and the row is not written."""
+    elsewhere = f"{ns}-other"
+    _set(writer, elsewhere, "theirs", _text("theirs"), ["old"])
+    before = _get(writer, elsewhere, "theirs")
+    d = _send(writer, ns, [{"memory_key": "theirs", "version": str(before["version"])}])
+    (row,) = d["rows"]
+    assert (d["matched"], d["refused"]) == (0, 1)
+    assert {name: value for name, value in row.items() if name != "memory_key"} == (
+        _never_written(writer, ns)
+    )
+    after = _get(writer, elsewhere, "theirs")
+    assert (after["version"], after["tags"]) == (before["version"], ["old"])
+
+
+def test_a_version_above_two_to_the_fifty_third_sent_as_text_applies(
+    writer: httpx.Client, ns: str
+) -> None:
+    """A version is a nanosecond integer above 2^53: its decimal text names the head
+    exactly, and so does the integer; the number a double rounds it to does not."""
+    for key in ("as-text", "as-number", "rounded"):
+        _set(writer, ns, key, _text(key), ["old"])
+    preview = _by_key(_preview(writer, ns, ["as-text", "as-number", "rounded"]))
+    for row in preview.values():
+        assert int(row["version_text"]) == row["version"] > 2**53
+    exact = int(preview["rounded"]["version_text"])
+    rounded = int(float(exact))
+    rows = [
+        {"memory_key": "as-text", "version": preview["as-text"]["version_text"]},
+        {"memory_key": "as-number", "version": int(preview["as-number"]["version_text"])},
+        {"memory_key": "rounded", "version": rounded},
+    ]
+    d = _by_key(_send(writer, ns, rows))
+    assert d["as-text"]["status"] == "applied" and d["as-number"]["status"] == "applied"
+    assert int(d["as-text"]["version_text"]) == d["as-text"]["version"]
+    assert d["as-text"]["version_text"] == str(_get(writer, ns, "as-text")["version"])
+    if rounded != exact:  # one version in 256 is a double
+        assert (d["rounded"]["status"], d["rounded"]["detail"]) == (
+            "refused",
+            _CHANGED_SINCE_PREVIEW,
+        )
+    # Anything but a version number is refused before a read.
+    r = _post(
+        writer,
+        "memory.apply",
+        _ident(ns, target={"rows": [{"memory_key": "as-text", "version": "1e3"}]}, **_LABEL),
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_the_same_call_again_writes_nothing(writer: httpx.Client, ns: str) -> None:
+    """The enforcing call sent a second time, with no idempotency key: each row has
+    moved, is gone or is already as asked, and no version is written."""
+    for key in ("a", "b"):
+        _set(writer, ns, key, _text(key), ["old"])
+    _set(writer, ns, "tagged", _text("tagged"), ["old", "reviewed"])
+    rows = _rows_of(_preview(writer, ns, ["a", "b", "tagged"]))
+    first = _by_key(_send(writer, ns, rows))
+    assert [first[key]["status"] for key in ("a", "b", "tagged")] == ["applied", "applied", "noop"]
+    versions = {key: _get(writer, ns, key)["version"] for key in ("a", "b", "tagged")}
+
+    again = _send(writer, ns, rows)
+    by_key = _by_key(again)
+    assert (again["applied"], again["refused"], again["noop"]) == (0, 2, 1)
+    for key in ("a", "b"):
+        assert (by_key[key]["status"], by_key[key]["detail"]) == ("refused", _CHANGED_SINCE_PREVIEW)
+    assert by_key["tagged"]["status"] == "noop"
+    assert {key: _get(writer, ns, key)["version"] for key in versions} == versions
+
+    # A delete sent again finds its rows gone.
+    delete = {"action": "delete", "reason": "old notes"}
+    rows = _rows_of(_preview(writer, ns, ["a", "b"], **delete))
+    assert _send(writer, ns, rows, **delete)["applied"] == 2
+    gone = _send(writer, ns, rows, **delete)
+    assert (gone["matched"], gone["applied"], gone["refused"]) == (0, 0, 2)
+    assert {row["detail"] for row in gone["rows"]} == {_NOT_FOUND}
+
+
+def test_the_same_idempotency_key_returns_the_stored_answer(writer: httpx.Client, ns: str) -> None:
+    """`memory.apply` is idempotent: the enforcing call repeated under one
+    Idempotency-Key answers what the first one answered, `applied` rows included, and
+    runs nothing; the key with another body is refused."""
+    for key in ("a", "b"):
+        _set(writer, ns, key, _text(key), ["old"])
+    rows = _rows_of(_preview(writer, ns, ["a", "b"]))
+    body = _ident(ns, target={"rows": rows}, dry_run=False, **_LABEL)
+    headers = {"Idempotency-Key": f"apply-{uuid.uuid4().hex}"}
+
+    first = writer.post("/v1/memory.apply", json=body, headers=headers)
+    assert first.status_code == 200 and first.json()["applied"] == 2, first.text
+    versions = {key: _get(writer, ns, key)["version"] for key in ("a", "b")}
+
+    second = writer.post("/v1/memory.apply", json=body, headers=headers)
+    assert second.status_code == 200, second.text
+    assert second.json()["rows"] == first.json()["rows"] and second.json()["applied"] == 2
+    assert {key: _get(writer, ns, key)["version"] for key in versions} == versions
+
+    other = writer.post("/v1/memory.apply", json={**body, "reason": "another"}, headers=headers)
+    assert other.status_code == 409, other.text
+    assert other.json()["detail"]["code"] == "IDEMPOTENT_CONFLICT"
+
+
+def test_one_failing_row_leaves_the_others_applied_and_reported(
+    writer: httpx.Client, ns: str
+) -> None:
+    """Rows that cannot be written sit between rows that can: a locked row, a row that
+    changed, a key with no row. Each is reported in the order sent with its own reason,
+    the rows around them are deleted, and nothing is rolled back."""
+    keys = ["first", "locked", "second", "changed", "third"]
+    for key in keys:
+        _set(writer, ns, key, _text(key), ["old"])
+    delete = {"action": "delete", "reason": "old notes"}
+    rows = _rows_of(_preview(writer, ns, keys, **delete))
+    rows.insert(3, {"memory_key": "absent", "version": "1"})
+    lock = _ident(ns, memory_key="locked", mode="no_delete", reason="audit")
+    assert _post(writer, "memory.lock", lock).json()["locked"]
+    locked_at = str(_get(writer, ns, "locked")["version"])
+    rows[1] = {"memory_key": "locked", "version": locked_at}  # named at its locked head
+    _set(writer, ns, "changed", _text("changed"), ["old"])
+
+    d = _send(writer, ns, rows, **delete)
+    assert [(row["memory_key"], row["status"]) for row in d["rows"]] == [
+        ("first", "applied"),
+        ("locked", "refused"),
+        ("second", "applied"),
+        ("absent", "refused"),
+        ("changed", "refused"),
+        ("third", "applied"),
+    ]
+    details = {row["memory_key"]: row["detail"] for row in d["rows"]}
+    assert details["locked"].startswith("locked no_delete: audit")
+    assert (details["absent"], details["changed"]) == (_NOT_FOUND, _CHANGED_SINCE_PREVIEW)
+    assert (d["matched"], d["applied"], d["refused"], d["failed"]) == (5, 3, 3, 0)
+    for key in ("first", "second", "third"):
+        assert not _get(writer, ns, key)["found"], key
+    for key in ("locked", "changed"):
+        assert _get(writer, ns, key)["found"], key
+
+
+async def test_one_set_of_rows_applied_by_two_callers_at_once_applies_each_row_once(
+    control_plane_url: str, mint_test_token, ns: str
+) -> None:
+    """Two clients send one set of previewed rows at the same moment. Each row is
+    `applied` in exactly one answer and `refused` or `noop` in the other, and holds one
+    version above the previewed one: a label written twice would hold two."""
+    keys = [f"both_{i:02d}" for i in range(8)]
+    headers = {
+        "Authorization": "Bearer "
+        + mint_test_token(org=ORG, namespaces=["*"], roles=["writer"], subject="w1")
+    }
+    async with (
+        httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=_CALL_S) as first,
+        httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=_CALL_S) as second,
+    ):
+        await _seed_tagged(first, ns, keys, "old")
+        preview_body = _ident(ns, target={"keys": keys}, **_LABEL)
+        preview = (await first.post("/v1/memory.apply", json=preview_body)).json()
+        body = _enforcing(preview_body, _rows_of(preview))
+        assert len(body["target"]["rows"]) == len(keys)
+
+        answers = await asyncio.gather(
+            *(
+                past_rate_limit(lambda c=client: c.post("/v1/memory.apply", json=body))
+                for client in (first, second)
+            )
+        )
+        assert [r.status_code for r in answers] == [200, 200], [r.text for r in answers]
+        one, two = (_by_key(r.json()) for r in answers)
+        for key in keys:
+            statuses = sorted((one[key]["status"], two[key]["status"]))
+            assert statuses[0] == "applied" and statuses[1] in ("noop", "refused"), (key, statuses)
+            written = one[key] if one[key]["status"] == "applied" else two[key]
+            history = (
+                await first.post("/v1/memory.history", json=_ident(ns, memory_key=key))
+            ).json()
+            versions = [v["version_text"] for v in history["rows"]]
+            # the seeded version and the one label, which is the head
+            assert len(versions) == 2 and written["version_text"] in versions, (key, versions)
+            got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=key))).json()
+            assert str(got["version"]) == written["version_text"]
+            assert sorted(got["tags"]) == ["old", "reviewed"]
+
+
+def test_an_apply_interrupted_after_half_its_rows_finishes_on_the_same_call(
+    writer: httpx.Client, ns: str
+) -> None:
+    """An enforcing call writes its rows in the order sent, one at a time, and rolls
+    nothing back, so a call cut after its first half leaves what a call of that half
+    leaves. The whole body sent again reports the first half as refused or `noop`,
+    applies the second half, and writes no row twice."""
+    keys = [f"half_{i:02d}" for i in range(8)]
+    for key in keys:
+        _set(writer, ns, key, _text(key), ["old"])
+    rows = _rows_of(_preview(writer, ns, keys))
+    assert _send(writer, ns, rows[:4])["applied"] == 4  # what the cut call wrote
+    after_cut = {key: _get(writer, ns, key)["version"] for key in keys[:4]}
+
+    whole = _send(writer, ns, rows)
+    statuses = [row["status"] for row in whole["rows"]]
+    assert all(status in ("refused", "noop") for status in statuses[:4]), statuses
+    assert statuses[4:] == ["applied"] * 4 and whole["failed"] == 0
+    assert {key: _get(writer, ns, key)["version"] for key in keys[:4]} == after_cut
+    for key in keys:
+        assert sorted(_get(writer, ns, key)["tags"]) == ["old", "reviewed"], key
+
+
+@pytest.mark.slow
+async def test_a_thousand_rows_are_applied_once_and_their_heads_are_read_in_two_statements(
+    control_plane_url: str, mint_test_token, ns: str
+) -> None:
+    """1,000 rows previewed by filter, then sent: a dry run that names them reads their
+    heads in one bulk read (a locate and a fetch) and answers inside the op's budget,
+    the enforcing call applies every row, and the same call again writes no version."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    keys = [f"bulk_{i:04d}" for i in range(1000)]
+    headers = {
+        "Authorization": "Bearer "
+        + mint_test_token(org=ORG, namespaces=["*"], roles=["writer"], subject="w1")
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=_CALL_S) as c:
+        await _seed_tagged(c, ns, keys, "old")
+        preview_body = _ident(ns, target={"filter": {"tags_all": ["old"]}}, limit=1000, **_LABEL)
+
+        async def call(body: dict) -> dict:
+            r = await past_rate_limit(lambda: c.post("/v1/memory.apply", json=body))
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        preview = await call(preview_body)
+        rows = _rows_of(preview)
+        assert len(rows) == 1000 and not preview["truncated"]
+        named = _enforcing(preview_body, rows)
+
+        await call({**named, "dry_run": True})  # warm the caches
+        started = time.perf_counter()
+        dry = await call({**named, "dry_run": True})
+        took_ms = (time.perf_counter() - started) * 1000
+        assert (dry["target"], dry["matched"], dry["would_apply"]) == ("rows", 1000, 1000)
+        assert [row["memory_key"] for row in dry["rows"]] == [row["memory_key"] for row in rows]
+        assert took_ms < OP_BUDGETS_P99_MS["memory.apply"], took_ms
+
+        started = time.perf_counter()
+        applied = await call(named)
+        print(f"enforcing call of 1000 rows: {time.perf_counter() - started:.1f} s")
+        assert (applied["applied"], applied["refused"], applied["failed"]) == (1000, 0, 0)
+        written = {row["memory_key"]: row["version_text"] for row in applied["rows"]}
+
+        again = await call(named)
+        assert (again["applied"], again["refused"], again["failed"]) == (0, 1000, 0)
+        assert {row["detail"] for row in again["rows"]} == {_CHANGED_SINCE_PREVIEW}
+        # Every head is still the version the first call wrote.
+        assert {row["memory_key"]: row["version_text"] for row in again["rows"]} == written

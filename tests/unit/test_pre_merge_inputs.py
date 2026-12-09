@@ -859,9 +859,21 @@ def test_touched_wire_keeps_every_added_seed_behind_the_index_rows() -> None:
         {"qualified_name": f"a{i}", "path": "q", "start_line": i, "tier": "overlay", "via": "added"}
         for i in range(3)
     ]
-    wire = h._touched_wire(rows)
+    wire, left_out = h._touched_wire(rows)
     assert len(wire) == 203 and [r["qualified_name"] for r in wire[-3:]] == ["a0", "a1", "a2"]
-    assert h._touched_wire(rows[:250]) == wire[:200]  # a merged input: the first 200, as before
+    assert left_out == 50
+    # a merged input of one file: its first 200 rows
+    assert h._touched_wire(rows[:250]) == (wire[:200], 50)
+    # the extent and ids ride only for a caller that asks for them (the review brief)
+    assert not any("end_line" in r or "symbol_id" in r for r in wire)
+    # `tier_ids` only on a row the store joined, as it served them
+    one, joined = [
+        {**rows[0], "symbol_id": "f0"},
+        {**rows[1], "symbol_id": "f1", "tier_ids": ["f1"]},
+    ]
+    (row, row_joined), _ = h._touched_wire([one, joined], ids=True)
+    assert row == {**one, "end_line": 0}
+    assert row_joined == {**joined, "end_line": 0}
 
 
 def test_overlay_call_puts_the_pr_on_the_impact_read_only() -> None:
@@ -916,13 +928,12 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
         "causes": [],
         "by_hop_counts": {},
     }
-    sec, _ = asyncio.run(
+    sec, _, _ = asyncio.run(
         review_brief_build._symbols_section(
             impact,
             impact["touched_symbols"],
             inp,
             None,
-            [],
             facts=rb.DiffFacts(),
             diff="",
             failed=[],
