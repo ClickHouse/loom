@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from server.code.app import paths_ingest as h
 from server.code.app.index import erasing
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
-from server.core import instances
+from server.core import instances, rmt_carry
 from server.core.errors import ErasureRunningError, NotFoundError, OverloadedError, ValidationError
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
@@ -613,3 +614,94 @@ def test_a_part_is_stored_under_its_own_lease(repo: _Repo, locks: FakeLockTable)
     locks.down = False
     assert _ingest(1, payloads[1]).complete is True
     assert repo.part_inserts == 3 and locks.keys == {}
+
+
+async def _cancelled_before_the_store_answers(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, insert: str, part: CodePathsIngestInput
+) -> Callable[[], Awaitable[None]]:
+    """Send `part` and cancel its request once the repository's `insert` statement is
+    sent and not answered. Returns the call that lands that statement: one sent before
+    the cancellation still reaches the store."""
+    stored = getattr(repo, insert)
+    sent = asyncio.Event()
+    in_flight: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    async def sent_and_not_answered(*args: Any, **kw: Any) -> None:
+        rmt_carry.note_send(f"{insert} of a cancelled request")  # as the client notes it
+        in_flight.append((args, kw))
+        sent.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(repo, insert, sent_and_not_answered)
+        request = asyncio.create_task(h.handle_code_paths_ingest(part))
+        async with asyncio.timeout(30):
+            await sent.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    ((args, kw),) = in_flight
+
+    async def land() -> None:
+        await stored(*args, **kw)
+
+    return land
+
+
+async def test_a_start_cancelled_before_its_insert_answers_holds_the_next_start_back(
+    repo: _Repo, locks: FakeLockTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request of a part 0 is cancelled after its batch row was sent and before the
+    store answered: the row may still land. A lease released then would let the next
+    start read the newest time without that row and take the same second. The lease
+    stands until it expires, by when the row has landed or can no longer land."""
+    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)
+    first, second = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    lease = h.start_lease_name(ORG, NS)
+    land = await _cancelled_before_the_store_answers(
+        repo, monkeypatch, "insert_paths_batch", _part(0, batch_id=first)
+    )
+    assert locks.holder(lease) is not None and not repo.stored()
+
+    with pytest.raises(OverloadedError) as busy:
+        await h.handle_code_paths_ingest(_part(0, batch_id=second))
+    assert busy.value.status_code == 503 and busy.value.extra == {"retry_after_s": 1}
+    assert busy.value.message == "another shipment of this namespace is being started; retry"
+    assert not repo.stored()
+
+    await land()  # the first batch's row lands after all
+    locks.advance(h._START_LEASE_TTL_S + 1)  # and its lease expires on the store's clock
+    assert (await h.handle_code_paths_ingest(_part(0, batch_id=second))).parts_received == 1
+    start = NOW.replace(microsecond=0)
+    created = [repo.batches[(ORG, NS, batch_id)]["created_at"] for batch_id in (first, second)]
+    assert created == [start, start + timedelta(seconds=1)]
+    assert locks.holder(lease) is None
+
+
+async def test_a_part_upload_cancelled_before_its_insert_answers_keeps_the_parts_lease(
+    repo: _Repo, locks: FakeLockTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same for a part: other content for it is not stored beside an insert that
+    may still land. Once that insert has landed, the part is found stored before any
+    lease is asked for."""
+    first, last = _payloads()
+    await h.handle_code_paths_ingest(_part(0, first))
+    lease = h.part_lease_name(ORG, NS, BATCH, 1)
+    land = await _cancelled_before_the_store_answers(
+        repo, monkeypatch, "insert_paths_part", _part(1, last)
+    )
+    assert locks.holder(lease) is not None and repo.part_inserts == 1
+
+    with pytest.raises(OverloadedError) as busy:
+        await h.handle_code_paths_ingest(_part(1, first))  # other content for part 1
+    assert busy.value.extra == {"retry_after_s": 1} and repo.part_inserts == 1
+    assert busy.value.message == "another upload of this part is being stored; retry"
+
+    await land()
+    assert locks.holder(lease) is not None  # the lease still stands
+    assert (await h.handle_code_paths_ingest(_part(1, last))).complete is True  # a replay
+    with pytest.raises(ValidationError) as conflict:
+        await h.handle_code_paths_ingest(_part(1, first))
+    assert conflict.value.to_detail()["code"] == "BATCH_CONFLICT"
+    assert repo.part_inserts == 2
+    assert repo.parts[(ORG, NS, BATCH)][1] == (last, hashlib.sha256(last.encode()).hexdigest())

@@ -1119,6 +1119,9 @@ What `code.paths_ingest` refuses, and what the uploader does:
 | 422 `BATCH_NOT_STARTED`              | a part arrived before part 0                                                                                                                        | send part 0 first                                                                                               |
 | 422 `BATCH_CONFLICT`                 | another header for the batch, other content for a stored part, or a part for a batch that is applied or failed                                      | start another batch under another id                                                                            |
 
+The one-second retry can repeat for up to a minute after an upload was cut off while
+its row was being written: the lease it held stands until it expires.
+
 A batch that fails in the apply keeps the reason in `error`, and the entry's `ingest`
 tier reports it
 ([when a tier fails](../../operations/code-index-operations.md#when-a-tier-fails)). A

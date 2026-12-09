@@ -608,6 +608,14 @@ reads the newer row of a part, could read another body than the one its saved cu
 counts in. Other parts of the batch are stored beside it. A held lease and a lease store
 that does not answer store nothing and get the same one-second retry.
 
+Neither lease fences a write: an insert sent before a request was cancelled, or lost its
+reply, still lands. Both leases are therefore claims that settle their writes
+(`leases.holding`, `settle_writes`): one whose insert has not answered is not released
+and stands until it expires, 30 seconds for a start and 60 for a part, so the next
+upload reads after that insert has landed or can no longer land. A batch found started
+and a part found stored need no lease, so the same upload sent again is taken as soon as
+its row shows.
+
 The org and the namespace of every stored row are the ones the transport authorized
 the caller for. The header has no org field, and the namespace in its `shape` is only
 compared with the entry's. A part is refused before anything is stored when the

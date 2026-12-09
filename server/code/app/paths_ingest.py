@@ -55,7 +55,9 @@ logger = logging.getLogger(__name__)
 PATHS_MIGRATION = 165
 # How many missing part numbers `code.paths_status` lists.
 MISSING_PARTS_SHOWN = 1000
-# The lease a batch is started under. A dead holder's lease expires.
+# The lease a batch is started under. A dead holder's lease expires, and so does one
+# kept after a request whose insert was not answered (`_leased`): starts of the
+# namespace wait that long.
 _START_LEASE_TTL_S = 30  # not a setting: the lease protocol between replicas
 # The lease a part is stored under. A statement under a lease is bounded by a share of
 # the lease's time, and a part is megabytes.
@@ -77,9 +79,14 @@ def part_lease_name(org: str, ns: str, batch_id: str, seq: int) -> str:
 async def _leased(name: str, ttl_s: float, *, busy: str, unavailable: str) -> AsyncIterator[None]:
     """Run the block under the lease `name`. A lease another upload holds answers
     `busy`, and one the lease store cannot give answers `unavailable`, each with a
-    one-second retry: the block writes nothing without its lease."""
+    one-second retry: the block writes nothing without its lease.
+
+    A lease has no fencing: an insert the block sent still lands after the request is
+    cancelled or loses the reply. Released then, the lease would let the next upload
+    read before that insert and write beside it. `settle_writes` keeps the lease until
+    it expires in that case, by when the insert has landed or can no longer land."""
     try:
-        async with leases.holding(name, ttl_s=ttl_s) as held:
+        async with leases.holding(name, ttl_s=ttl_s, settle_writes=True) as held:
             if not held:
                 raise OverloadedError(busy, retry_after_s=1)
             yield
