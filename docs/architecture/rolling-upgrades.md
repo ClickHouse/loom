@@ -2547,8 +2547,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      writer of the table first checks that every live replica, in every deployment on
      the store, runs that migration (`COPY_RULE_RUNS_MIGRATION`), and writes no row
      otherwise: no run row exists while N-1 can run an erasure. `memory.copy_rule.list`
-     is not gated, since it writes nothing. After a rollback the rows stay, counts and
-     codes with no memory value, unread until their namespace is erased on N
+     is not gated, since it writes nothing. A service account's `memory.copy_rule.run`
+     with `dry_run: false` is that writer: N answers it 503 `OVERLOADED` with
+     `retry_after_s: 30` until every live replica has the table, and a replica of a
+     build without it refuses the call with 403 and writes nothing, so a scheduler
+     retries until the rollout is done. The answer of `memory.copy_rule.run` gains
+     `source_counts`, `outcome` and `reason`, and its seven counts over the source can
+     be `null`, only for such a run by an account that does not read the source: a
+     preview and the owner's run answer every count as before. After a rollback the
+     rows stay, counts and codes with no memory value, unread until their namespace is
+     erased on N
      ([copy rules](copy-rules.md#rolling-upgrades)). `tests/unit/test_copy_rule_ops.py`
      ties the constant to the migration file, and the mixed-version gate does not
      check this rule.
@@ -2609,6 +2617,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N erases the namespace, and a snapshot restore that brings one of those ids back serves
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
+
+143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
+     whoami lists, beside `roles` as minted, the flat roles the checks count, where a
+     `platform_admin` the token does not wield counts as `writer`
+     ([who wields platform_admin](security.md#who-wields-platform_admin)), and N's
+     dashboard decides its role checks on them. N-1 answers without the field, and N's
+     dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
+     whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
+     admin who wields the role keeps Health › Workers and every platform page through
+     the rollout. A token that holds `platform_admin` without wielding it (a scoped or
+     delegated token, or a third-party client's session) is offered those pages there,
+     and each of their requests answers 403, as before N. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. It lasts until the tab reads whoami again from an N replica (a
+     reload), and after a rollback for every tab still on N's bundle. The command line
+     and the SDKs read `roles` on both builds. N-1's dashboard ignores the field. No
+     gate holds the rollout. `tests/unit/test_auth_routes.py`,
+     `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
+     N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

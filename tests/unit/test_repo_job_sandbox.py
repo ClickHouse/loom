@@ -1,5 +1,6 @@
 """The repository-job sandbox's pieces that need no bubblewrap: the seccomp
-program, the mounts a job gets, and the fallback when the host has no sandbox."""
+program, the mounts a job gets, and the fallback when the host has no sandbox.
+Linux's sandbox on any host (macOS's Seatbelt one: test_repo_job_seatbelt.py)."""
 
 from __future__ import annotations
 
@@ -21,6 +22,11 @@ from tests.unit.code_fixtures import ample_disk_space, git_config, repo_config
 EPERM = sandbox.SECCOMP_RET_ERRNO_EPERM
 KILL = sandbox.SECCOMP_RET_KILL_PROCESS
 ALLOW = sandbox.SECCOMP_RET_ALLOW
+
+
+@pytest.fixture(autouse=True)
+def _bwrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)
 
 
 def _run_bpf(program: bytes, arch: int, nr: int, arg0: int = 0) -> int:
@@ -179,7 +185,8 @@ def test_toolchains_on_path_are_mounted_but_nothing_under_the_server_home(
 
 def test_network_jobs_reach_the_relay_only() -> None:
     env = {"YARN_HTTP_PROXY": "", "YARN_HTTPS_PROXY": ""}
-    sandbox._network_env(env)
+    sock = f"{sandbox._EGRESS_INSIDE}/proxy.sock"
+    sandbox._network_env(env, sandbox.RELAY_URL, sandbox._RELAY_INSIDE, sock, "/tmp/home")
     assert env["HTTPS_PROXY"] == env["https_proxy"] == sandbox.RELAY_URL
     assert env["YARN_HTTP_PROXY"] == env["YARN_HTTPS_PROXY"] == sandbox.RELAY_URL
     assert git_config(env)["http.proxy"] == sandbox.RELAY_URL
@@ -563,7 +570,21 @@ def test_a_path_holding_no_loom_data_gets_no_cover(tmp_path: Path, monkeypatch) 
     tools = tmp_path / "tools"
     tools.mkdir()
     monkeypatch.chdir(tmp_path)
-    assert sandbox._hidden([str(tools), "/usr"]) == []
+    assert sandbox._hidden([str(tools), "/usr"], [tools]) == []
+
+
+def test_a_read_only_prefix_is_mounted_without_its_var(tmp_path: Path, monkeypatch) -> None:
+    """A toolchain's prefix (Homebrew's, whose bin/ is on PATH) is mounted whole, and an
+    empty mount after it covers the var/ its services keep their data in."""
+    prefix = tmp_path / "brew"
+    for d in ("bin", "etc", "var/postgresql@17"):
+        (prefix / d).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    argv = sandbox._binds([], sandbox.tool_mounts(prefix / "bin"), "")
+    shown = argv.index(str(prefix))
+    assert argv[shown - 1 : shown + 2] == ["--ro-bind", str(prefix), str(prefix)]
+    assert argv[argv.index("--tmpfs", shown) + 1] == str(prefix / "var")
+    assert str(prefix / "etc") not in argv
 
 
 @pytest.mark.parametrize("where", ["checkouts", "checkouts/py"])
@@ -664,12 +685,13 @@ def test_a_refused_layout_is_a_health_problem(tmp_path: Path, monkeypatch) -> No
     ]
 
 
-def _layout_codes(monkeypatch, tmp_path: Path, probed, bwrap_on_path: bool):
+def _layout_codes(monkeypatch, tmp_path: Path, probed, bwrap_on_path: bool, macos=False):
     from server.observability import problems as problems_mod
     from server.observability.problems import HealthState, collect_problems
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_ingest_enabled", True)
+    monkeypatch.setattr(problems_mod, "_SEATBELT_HOST", macos)
     found = "/usr/bin/bwrap" if bwrap_on_path else None
     monkeypatch.setattr(problems_mod.shutil, "which", lambda name: found)
     state = HealthState(repo_sandbox=probed, repo_sandbox_refusal="sandbox: /x is inside")
@@ -685,6 +707,8 @@ def test_a_refused_layout_before_the_probe_is_an_error_only_with_bwrap(
     # No bwrap: jobs will run unsandboxed and succeed, so health is not degraded.
     assert _layout_codes(monkeypatch, tmp_path, None, bwrap_on_path=False) == warn
     assert _layout_codes(monkeypatch, tmp_path, True, bwrap_on_path=False) == error
+    # macOS has its sandbox without bwrap: there jobs will fail.
+    assert _layout_codes(monkeypatch, tmp_path, None, bwrap_on_path=False, macos=True) == error
 
 
 def test_the_layout_check_and_the_mount_refusal_read_one_list(tmp_path: Path, monkeypatch) -> None:

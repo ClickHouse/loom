@@ -505,6 +505,7 @@ class ProvisioningContracts(unittest.TestCase):
             "Dockerfile",
             "README.md",
             "pyproject.toml",
+            "hatch_build.py",
             "uv.lock",
             "LICENSE",
             "NOTICE",

@@ -626,7 +626,7 @@ async def test_an_org_wide_token_reads_its_account_rows_a_few_at_a_time(monkeypa
 @pytest.mark.asyncio
 async def test_a_failed_account_row_read_reads_as_no_inheritance(monkeypatch) -> None:
     """A failed read of the account row reads as no inheritance
-    (`service_accounts.sa_creator`), as the gate's own read does: the listing keeps the
+    (`service_accounts.inheriting_creator`), as the gate's own read does: the listing keeps the
     grants it read (`maintained` set), and the account's own grants and request stand
     alone."""
     asked = _wire_inheriting_account(monkeypatch, account_fails=True)

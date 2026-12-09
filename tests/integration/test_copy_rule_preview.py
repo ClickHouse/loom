@@ -157,6 +157,9 @@ def test_a_preview_names_each_outcome(control_plane_url: str) -> None:
         "applied": 0,
         "failed": 0,
         "pending": 0,
+        "source_counts": "served",
+        "outcome": None,
+        "reason": None,
     }
     # The copy already there is counted and not listed; the rest are in key order.
     assert list(rows) == ["share/edited", "share/new", "share/removed", "share/taken"]

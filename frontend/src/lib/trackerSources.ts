@@ -1,4 +1,6 @@
+import type { WhoAmI } from "../api";
 import { joinState, type JoinPolicy, type JoinState } from "./joinActions";
+import { wieldedRoles } from "./role";
 
 /**
  * tracker sources on the Repositories page.
@@ -123,8 +125,8 @@ export function canAdminister(source: Pick<TrackerSource, "namespaces" | "origin
   return opsPresent && source.origin === "registry" && source.namespaces.some((n) => n.member_role === "admin");
 }
 
-/** The token claims a tracker source's verbs read: its org and flat roles. */
-export type TrackerToken = { org?: string; roles?: string[] } | null;
+/** The token claims a tracker source's verbs read: its org and the flat roles the server counts. */
+export type TrackerToken = Pick<WhoAmI, "org" | "roles" | "wielded_roles"> | null;
 
 export interface TrackerVerbs {
   /** `tracker.source.set_mapping`, `rotate` and `remove`: each changes what every
@@ -148,7 +150,7 @@ export function trackerVerbs(
   org: string,
   token: TrackerToken,
 ): TrackerVerbs {
-  const adminToken = !!token && token.org === org && (token.roles ?? []).some((r) => ADMIN_ROLES.has(r.toLowerCase()));
+  const adminToken = !!token && token.org === org && wieldedRoles(token).some((r) => ADMIN_ROLES.has(r.toLowerCase()));
   const administers = (n: TrackerSourceNamespace) =>
     n.member_role === "admin" && (n.classification !== "restricted" || adminToken);
   const manage = source.namespaces.length > 0 && source.namespaces.every(administers);
