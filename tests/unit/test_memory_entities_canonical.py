@@ -17,6 +17,7 @@ from server.memory.domain.graph_quality import (
     canonical_entities,
     canonical_entity_text,
     entity_spelling,
+    entity_spellings,
 )
 from server.memory.workers.entity_extractor import _parse_entities
 
@@ -211,6 +212,44 @@ def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
     assert not any(c in name for name in common for c in " ./_-:")
     assert all(entity_spelling(name) == name for name in proper + common)
     assert "WordNet 3.0 Copyright 2006 by Princeton University" in LEXICON_FILE.read_text()
+
+
+@pytest.mark.parametrize(
+    ("raw", "spellings"),
+    [
+        # A plural the lexicon keeps (it does not know the word) and its singular.
+        ("repos", ["repos", "repo"]),
+        ("Repo", ["repo", "repos"]),
+        ("webhook", ["webhook", "webhooks"]),
+        ("api keys", ["api key", "api keys"]),
+        # The node the rule before the lexicon stored, and back.
+        ("Tomas", ["tomas", "toma"]),
+        ("Kubernetes", ["kubernetes", "kubernete"]),
+        ("Las Vegas", ["las vegas", "las vega"]),
+        ("toma", ["toma", "tomas"]),
+        # An abbreviation's plural; a two-letter word with a vowel is no abbreviation.
+        ("pr", ["pr", "prs"]),
+        ("io", ["io"]),
+        # The lexicon stores "kits" as "kit"; "kit" has no other spelling.
+        ("kit", ["kit"]),
+        ("The user", ["user", "the user"]),
+        # A word without a vowel is no plural; a name that keeps its "s" keeps it.
+        ("HTTP", ["http"]),
+        ("HTTPS", ["https"]),
+        ("status", ["status"]),
+        ("news", ["news"]),
+        # A facet row can hold the name lowered; a facet name has no other number.
+        ("error:HTTPError(404)", ["error:httperror 404", "error:httperror(404)"]),
+        ("commit:abc123", ["commit:abc123"]),
+        (" ", []),
+    ],
+)
+def test_entity_spellings_are_the_canonical_form_first_then_the_stored_ones(
+    raw: str, spellings: list[str]
+) -> None:
+    assert entity_spellings(raw) == spellings
+    if spellings:
+        assert spellings[0] == canonical_entity_text(raw)
 
 
 def test_the_lexicon_is_read_on_first_use_not_at_import() -> None:

@@ -476,10 +476,12 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     `top_k_per_hop` entities per parent of the previous hop) as an IN list, aggregates the
     bidirectional edge set per (src, dst) pair, drops anything already visited, and keeps the
     top-K strongest pairs per parent with `LIMIT K BY src`. Only those K children become the
-    next frontier, so a hop-h frontier has at most K^h entities and the whole walk at most
-    `max_nodes` rows. A single WITH RECURSIVE CTE that expands every qualifying neighbour and
-    trims afterwards returns tens of thousands of nodes for a two-hop walk from a hub, and
-    exceeds the ClickHouse memory limit at three hops on a graph of ~1.7M edges.
+    next frontier, so a hop-h frontier has at most K^h entities per spelling of the seed
+    (the first frontier is the seed's spellings, `entity_spellings`: at most three) and the
+    whole walk at most `max_nodes` rows. A single WITH RECURSIVE CTE that expands every
+    qualifying neighbour and trims afterwards returns tens of thousands of nodes for a
+    two-hop walk from a hub, and exceeds the ClickHouse memory limit at three hops on a
+    graph of ~1.7M edges.
 
     entity_edges is plain MergeTree holding one raw row per observation
     (the write path inserts co_occur=1 each time; the engine never
@@ -495,16 +497,16 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     the shortest chain the walk found and a reader can draw the result as
     a tree.
     """
-    from server.memory.domain.graph_quality import canonical_entity_text
+    from server.memory.domain.graph_quality import entity_spellings
 
     ch = get_client()
     # The seed is canonicalised the way the WRITE path stores entities (articles and
     # possessives stripped, head noun singularised, first person -> "user"), exactly as
     # facts.path does: a bare lower() would make "Alice's" and "The user" miss the rows
     # written for "alice" and "user", and memory.ask's expansion step passes seeds in the
-    # question's own words.
+    # question's own words. The walk leaves from every spelling a node can have for it.
     raw = input.seed_entity.strip().lower()
-    seed = canonical_entity_text(input.seed_entity) or raw
+    spellings = entity_spellings(input.seed_entity) or [raw]
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
@@ -546,7 +548,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
         _hop,
-        seed_variants=_seed_variants(seed, raw),
+        seed_spellings=spellings,
         max_hops=int(input.max_hops),
         max_nodes=int(input.max_nodes),
         hub_fn=(
@@ -640,19 +642,6 @@ def _stored_spellings(raw: str) -> list[str]:
     return list(dict.fromkeys((node, raw.strip().lower()))) if node else []
 
 
-def _seed_variants(seed: str, raw: str) -> list[str]:
-    """A graph may hold the entity under its raw or plural/singular spelling; "pr" in the
-    taxonomy is "prs" in the edges. Canonical form first, then the cheap
-    variants; the walk starts from the first that has an edge."""
-    out = [seed]
-    plural = seed + "s" if not seed.endswith("s") else ""
-    singular = seed[:-1] if seed.endswith("s") and len(seed) > 3 else ""
-    for v in (raw, plural, singular):
-        if v and v not in out:
-            out.append(v)
-    return out
-
-
 def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list[dict[str, Any]]:
     """One row per entity a hop reached for the first time: the strongest
     edge that reached it wins, strongest first, name as the tie-break."""
@@ -670,33 +659,30 @@ def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list
 async def _walk(
     hop_fn: Any,
     *,
-    seed_variants: list[str],
+    seed_spellings: list[str],
     max_hops: int,
     max_nodes: int,
     hub_fn: Any = None,
 ) -> tuple[str, list[Any], bool, list[str]]:
-    """The hop loop of facts.traverse: probe the seed spellings, then expand
-    frontier by frontier until max_hops, an empty frontier, or the node
-    ceiling. Returns (seed walked, nodes ordered by hop then weight,
-    truncated, hubs).
+    """The hop loop of facts.traverse: the first hop leaves from every spelling of the
+    seed at once (each one a parent, none of them reported as a node), then the walk
+    expands frontier by frontier until max_hops, an empty frontier, or the node ceiling.
+    Returns (the seed: the first spelling with an edge, else the first; nodes ordered by
+    hop then weight; truncated; hubs). Every path starts at that seed.
 
     `hub_fn`, when given, takes the hop's new (entity, via_co_occur) pairs and names which
     are hubs, with every node's degree; hubs are reported like any other node but leave the
     frontier, so the walk does not continue through them. The seed is never asked about: the
     caller chose it. None = every node expands."""
 
-    seed = seed_variants[0]
-    rows: list[dict[str, Any]] = []
-    for v in seed_variants:
-        rows = await hop_fn([v], [v])
-        if rows:
-            seed = v
-            break
+    rows: list[dict[str, Any]] = await hop_fn(list(seed_spellings), list(seed_spellings))
+    with_edges = {str(r["src"]) for r in rows}
+    seed = next((s for s in seed_spellings if s in with_edges), seed_spellings[0])
     nodes: list[Any] = []
     hubs: list[str] = []
-    visited: list[str] = [seed]
-    weight_of: dict[str, float] = {seed: 1.0}
-    path_of: dict[str, list[str]] = {seed: [seed]}
+    visited: list[str] = list(seed_spellings)
+    weight_of: dict[str, float] = dict.fromkeys(seed_spellings, 1.0)
+    path_of: dict[str, list[str]] = {s: [seed] for s in seed_spellings}
     hop = 1
     capped = False
     while True:

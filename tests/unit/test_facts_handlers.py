@@ -370,7 +370,8 @@ async def test_traverse_seed_is_canonicalised_like_the_write_path(monkeypatch) -
             FactsTraverseInput(org="clickhouse", namespace="ns", seed_entity=raw)
         )
         assert out.seed == want
-        assert ch.query_all_calls and ch.query_all_calls[0][1]["frontier"] == [want]
+        # The canonical form leads the seed's spellings (`entity_spellings`).
+        assert ch.query_all_calls and ch.query_all_calls[0][1]["frontier"][0] == want
 
 
 @pytest.mark.asyncio
@@ -524,7 +525,8 @@ async def test_traverse_seed_falls_back_to_the_spelling_the_edges_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace can write "prs" into entity_edges while the taxonomy
-    lists "pr": the walk tries the canonical seed, then cheap variants."""
+    lists "pr": the first hop leaves from every spelling at once, and the seed
+    is the spelling with edges."""
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
 
@@ -536,7 +538,7 @@ async def test_traverse_seed_falls_back_to_the_spelling_the_edges_hold(
     assert out.seed == "prs"
     assert [n.entity for n in out.nodes] == ["review"]
     frontiers = [p["frontier"] for q, p in ch.query_all_calls if "frontier" in p]
-    assert frontiers[0] == ["pr"] and frontiers[1] == ["prs"]
+    assert frontiers == [["pr", "prs"]]
 
 
 @pytest.mark.asyncio
@@ -552,7 +554,62 @@ async def test_traverse_unknown_seed_returns_no_nodes_after_the_variants(
         FactsTraverseInput(org="o", namespace="n", seed_entity="ghost", max_hops=3)
     )
     assert out.nodes == [] and out.seed == "ghost" and out.truncated is False
-    assert len(ch.query_all_calls) <= 3, "one probe per spelling variant, no further hops"
+    assert len(ch.query_all_calls) == 1, "one hop from every spelling, no further hops"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed_entity", ["repos", "repo"])
+async def test_traverse_walks_from_every_spelling_that_has_edges(
+    monkeypatch: pytest.MonkeyPatch, seed_entity: str
+) -> None:
+    """The noun lexicon keeps "repos" (a word it does not know), so one namespace can
+    hold both "repo" and "repos". A walk from either reaches the neighbours of both in
+    one first hop; no spelling of the seed is a node, and every path starts at the
+    seed."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _HopCH(
+        {
+            "repo": [("ci", 4), ("repos", 9)],
+            "repos": [("fork", 2), ("ci", 1), ("repo", 9)],
+            "fork": [("upstream", 5)],
+        }
+    )
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_traverse(
+        FactsTraverseInput(org="o", namespace="n", seed_entity=seed_entity, max_hops=2)
+    )
+    walks = [p for q, p in ch.query_all_calls if "frontier" in p]
+    other = "repo" if seed_entity == "repos" else "repos"
+    assert walks[0]["frontier"] == walks[0]["visited"] == [seed_entity, other]
+    assert out.seed == seed_entity
+    got = {n.entity: (n.hop, n.via_co_occur, n.path) for n in out.nodes}
+    assert got == {
+        "ci": (1, 4, [seed_entity, "ci"]),
+        "fork": (1, 2, [seed_entity, "fork"]),
+        "upstream": (2, 5, [seed_entity, "fork", "upstream"]),
+    }
+    assert len(walks) == 2, "one query per hop"
+
+
+@pytest.mark.asyncio
+async def test_traverse_from_a_name_reaches_the_node_an_older_rule_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before the noun lexicon "Tomas" was stored as "toma"; a walk from "Tomas" still
+    leaves from that node, and names it as the seed it walked."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _HopCH({"toma": [("acme", 3)]})
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_traverse(
+        FactsTraverseInput(org="o", namespace="n", seed_entity="Tomas", max_hops=1)
+    )
+    assert out.seed == "toma"
+    assert [(n.entity, n.path) for n in out.nodes] == [("acme", ["toma", "acme"])]
+    assert [p["frontier"] for q, p in ch.query_all_calls if "frontier" in p] == [["tomas", "toma"]]
 
 
 @pytest.mark.asyncio

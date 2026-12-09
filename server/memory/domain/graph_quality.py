@@ -299,16 +299,17 @@ def _lead(text: str) -> str:
         i = article.end()
 
 
-def _settle(text: str) -> str:
+def _settle(text: str, *, lexicon: bool = True) -> str:
     """`text` without its trailing dots and spaces and with its last segment singular
     (`api responses` -> `api response`, `system.databases` -> `system.database`); a
-    segment ends at a space or `./_-:`, so `node.js` and `foo.rs` keep their suffix."""
+    segment ends at a space or `./_-:`, so `node.js` and `foo.rs` keep their suffix.
+    Without `lexicon`, the spelling rule alone decides (`tomas` -> `toma`)."""
     end = len(text)
     while end and text[end - 1] in " .":
         end -= 1
     start = max(map(lambda sep: text.rfind(sep, 0, end), _SEGMENT_ENDS)) + 1
     vowel = any(text[i] in _VOWELS for i in range(start, end))
-    cut = _singular_cut(text, start, end, vowel)
+    cut = (_singular_cut if lexicon else _suffix_cut)(text, start, end, vowel)
     if cut is None:
         return text[:end]
     end, suffix = cut
@@ -658,6 +659,44 @@ def identifier_mismatch(a: str, b: str) -> bool:
     if kind:
         return not _same_identifier(a, b, kind)
     return _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b)
+
+
+def entity_spellings(raw: str) -> list[str]:
+    """The spellings a stored node can have for the name `raw`, canonical first: the form
+    every writer stores; `raw` lowered, which a `commit:` or `error:` concept facet row can
+    still hold; and the canonical form in the other number (`_other_number`). The last
+    finds a plural the noun lexicon keeps from its singular and back (`repos`, `repo`),
+    and a node that an older canonical form stored without its final "s" (`toma` for
+    `Tomas`). Empty for a name with no canonical form. Pure: a reader matches them all in
+    the statement it already sends."""
+    node = canonical_entity_text(raw)
+    if not node:
+        return []
+    lowered = str(raw or "").strip().lower()
+    return list(dict.fromkeys(s for s in (node, lowered, _other_number(node)) if s))
+
+
+def _other_number(node: str) -> str:
+    """The canonical form `node` in the other number, as the spelling rule alone pairs
+    them: its singular when the rule reads it as a plural (`repos` -> `repo`, `tomas` ->
+    `toma`); else `node` + "s" when a writer keeps that plural (the noun lexicon does not
+    know the word) and the rule reads it back as `node` (`repo` -> `repos`) or the last
+    segment is an abbreviation of two letters at most and no vowel (`pr` -> `prs`, `vm`
+    -> `vms`; not `io`, whose plural would read `ios`). A longer word without a vowel is
+    no plural, so `http` and `https` are not paired; `kits` is stored as `kit`, so `kit`
+    has no other number. A `commit:` or `error:` name has none either. Empty when there
+    is none."""
+    if _CODE_FACET_NAME.match(node):
+        return ""
+    singular = _settle(node, lexicon=False)
+    if singular != node:
+        return singular
+    plural = node + "s"
+    if node.endswith("s") or canonical_entity_text(plural) != plural:
+        return ""
+    segment = node[max(map(node.rfind, _SEGMENT_ENDS)) + 1 :]
+    abbreviation = len(segment) <= 2 and _VOWELS.isdisjoint(segment)
+    return plural if abbreviation or _settle(plural, lexicon=False) == node else ""
 
 
 def canonical_relation(
