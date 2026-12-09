@@ -284,12 +284,13 @@ async def _stored(
 
 
 async def _require_not_begun(repo: CodeRepo, org: str, ns: str, batch_id: str, seq: int) -> None:
-    """Refuse a part of a batch whose apply has begun: its row has a cursor. A batch
-    begins once every part of it is stored, so a part that is missing after that has
-    expired: a stored part lasts seven days, the batch row and its cursor thirty. No
-    hash is left to hold an upload of that number to, and the cursor was counted in the
-    bytes that are gone. Read under the part's lease, right before the insert; the
-    apply fails such a batch at the part it cannot read."""
+    """Refuse a part of a batch the apply worker has taken: its row has a cursor, which
+    the worker writes before it reads any part of the batch. A batch is taken once
+    every part of it is stored, so a part that is missing after that has expired: a
+    stored part lasts seven days, the batch row and its cursor thirty. No hash is left
+    to hold an upload of that number to, and the worker may have read the bytes that
+    are gone: its cursor is counted in them. Read under the part's lease, right before
+    the insert; the apply fails such a batch at the part it cannot read."""
     with sequential_reads():
         batch = await repo.get_paths_batch(org, ns, batch_id)
     if batch is not None and batch["cursor"]:
@@ -309,8 +310,8 @@ async def _store_part(
     uploads of one part that both found it missing would both insert it, and the apply,
     which reads the newer of two rows, could then read another part than the one its
     saved cursor was counted in. Under that lease, too, no part is stored for a batch
-    whose apply has begun (`_require_not_begun`), nor in a namespace erased since the
-    upload began (`_require_not_erased_since`)."""
+    the apply worker has taken (`_require_not_begun`), nor in a namespace erased since
+    the upload began (`_require_not_erased_since`)."""
     batch_id, seq = input.batch_id, input.seq
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if await _stored(repo, org, ns, input, payload_hash):

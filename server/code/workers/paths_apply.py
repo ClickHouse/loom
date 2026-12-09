@@ -215,10 +215,10 @@ async def _fail_unowned(repo: CodeRepo, org: str, ns: str, result: CodePathsAppl
     namespace's lease, each as it is then (`_next_ready`): a worker that still applies
     one holds the lease, and would write the row it has in memory over the failed one.
 
-    The entry's state is left as it is. It names a batch from the moment its apply
-    begins (`SHIPMENT_UNFINISHED_KEY`), so the rounds that a batch failed here had
-    applied stay under its name, and an entry that takes shipments again takes no delta
-    over them."""
+    The entry's state is left as it is. It names a batch from right before that
+    batch's first write to the index (`SHIPMENT_UNFINISHED_KEY`), so the rounds that a
+    batch failed here had applied stay under its name, and an entry that takes
+    shipments again takes no delta over them."""
     for _ in range(_BATCHES_PER_PASS):
         batch = await _next_ready(repo, org, ns)
         if batch is None:

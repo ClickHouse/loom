@@ -489,6 +489,14 @@ class MemoryStore:
             if seq >= first_seq
         ][:limit]
 
+    async def paths_part_hash(self, org: str, ns: str, batch_id: str, seq: int) -> str:
+        return self.parts.get((org, ns, batch_id), {}).get(seq, ("", ""))[1]
+
+    async def insert_paths_part(
+        self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str
+    ) -> None:
+        self.parts.setdefault((org, ns, batch_id), {})[seq] = (payload, payload_hash)
+
     async def later_paths_batch_begun(self, org: str, ns: str, created_at: datetime) -> bool:
         return any(
             (o, n) == (org, ns)

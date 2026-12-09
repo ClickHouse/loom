@@ -590,7 +590,7 @@ twice fails by the number: its list is a path short of its records.
 as a typed field and starts the batch; each later part carries a slice of the body. A
 stored header and a stored part never change: the same content again is accepted and
 other content is refused, so the apply reads a batch that cannot move under it. A batch
-whose apply has begun takes no part at all: a part of it that is missing by then has
+the worker has taken takes no part at all: a part of it that is missing by then has
 expired, and no hash is left to hold an upload to.
 `code.paths_status` (viewer) reports the parts stored and missing and how far the batch
 is applied. The batch row is in `code_paths_batches` and the parts are in
@@ -735,17 +735,21 @@ longer than a batch row lasts keeps a bound that follows the ledger. A row of an
 commit than `git_head`, or one without a chain, resolves nothing. `code.index_status`
 returns the row without its detail.
 
-An apply says that it begins right before its first write to the index: its first round
-of path records or, in a complete snapshot that holds none, its first round of retired
-paths. `index_shipment_unfinished` takes the batch's id, with its commit in the detail,
-and then the batch row takes the cursor of the start of its body. The apply empties the
-row after it has written `git_head`.
+An apply leaves two marks. The worker takes a batch before it reads any part of it: the
+batch row takes the cursor of the start of its body. From that write on the batch takes
+no part, so the bytes a pass reads are the bytes every later pass reads, and an offset
+counted in them stays true; the batch also counts as begun in the order of its
+namespace's batches. The apply reads a batch's parts sequentially consistent. The second
+mark says that rows of the batch may be in the index. Right before its first write (its
+first round of path records or, in a complete snapshot that holds none, its first round
+of retired paths), `index_shipment_unfinished` takes the batch's id, with its commit in
+the detail. The apply empties the row after it has written `git_head`.
 Whatever else ends an apply leaves the row naming the batch: a failure, an entry that
 is removed or turned local, a batch row or parts that expire. The rounds that batch
 applied stay under a head it did not move, so while the row names a batch every other
 delta is refused, and the batch it names goes on. A complete snapshot takes the row
-over as it begins, and at its end empties it whatever batch it names. While the row
-names a batch, the `as_of` block of the entry's answers says `stale`, with
+over at its first write, and at its end empties it whatever batch it names. While the
+row names a batch, the `as_of` block of the entry's answers says `stale`, with
 `stale_reason: shipment_unfinished`: `index_as_of` reads the row on every call, beside
 the block it caches. The same statement reads `git_head`. The worker that applies a
 shipment is another process than the replicas that answer, and it drops only its own
@@ -763,12 +767,13 @@ gone or is not the content its hash names, the header no longer fits, a delta do
 follow the indexed commit or arrives while the row names another batch, or a complete
 snapshot's list is not the paths of its records. The rounds it applied stay, so the
 index holds rows of two commits until a complete snapshot is applied. A batch that
-writes nothing never begins, and neither the row nor its cursor is written: one refused
-before its first round (a delta off its base, a header that no longer fits, an overtaken
-batch, a first record that is refused), one that the pass's budget stops before that
-round, and a delta that holds no record. A batch waits at its cursor while its namespace
-is being erased, while its org's model calls are held, and over a ClickHouse error that
-clears on its own.
+writes nothing is never named in the row. One that is refused before its body is read (a
+delta off its base, a header that no longer fits, an overtaken batch), and one that the
+pass's budget stops there, is not taken either, and its row has no cursor. One whose
+first record is refused, and a delta that holds no record, was read: its row has the
+start cursor, and the row names no batch. A batch waits at its cursor while its
+namespace is being erased, while its org's model calls are held, and over a ClickHouse
+error that clears on its own.
 
 ## The extractor stamp
 

@@ -134,7 +134,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         read_registry=repo_registry.refresh_db_repos,
     )
 
-    async def being_erased(org: str, ns: str) -> bool:
+    async def being_erased(org: str, ns: str, since: int | None = None) -> bool:
         return (org, ns) in env.erased
 
     async def switched_off(org: str) -> bool:
@@ -1256,9 +1256,10 @@ async def test_the_state_names_a_batch_and_its_row_has_a_cursor_before_its_first
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A round writes what it buffered even when it raises, so a batch that fails in its
-    first round can have left rows. Before that round the entry's state names the batch,
-    and then the batch row takes the cursor of the start of its body. Both are there
-    however the round ends, and the row says that the apply began."""
+    first round can have left rows. The batch row takes the cursor of the start of its
+    body before the batch's parts are read, when the state names no batch yet, and the
+    entry's state names the batch before that round. Both are there however the round
+    ends, and the row says that the apply began."""
     assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
     delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
     seen: list[tuple[str, Any, Any]] = []
@@ -1276,8 +1277,8 @@ async def test_the_state_names_a_batch_and_its_row_has_a_cursor_before_its_first
         broken.setattr(env.store, "write_paths_batch", written)
         broken.setattr(apply, "apply_snapshot", a_defect)
         assert await _apply(env, delta) == "failed"
-    # the state named the batch when its row took the cursor, and the round found both
-    assert seen[:2] == [("row", START, (delta, B)), ("round", START, (delta, B))]
+    # the row took the cursor before the state named the batch, and the round found both
+    assert seen[:2] == [("row", START, ("", "")), ("round", START, (delta, B))]
     batch = env.store.batch(delta)
     assert (batch["error"], batch["cursor"], batch["paths_applied"]) == ("KeyError", START, 0)
     assert _mark(env) == (delta, B)
@@ -1317,14 +1318,15 @@ async def test_a_batch_cut_by_the_budget_goes_on_under_its_own_name(
     assert len(env.store.live("code_files", ORG, NS)) == 5
 
 
-async def test_a_batch_that_writes_no_row_of_the_index_never_begins(
+async def test_a_batch_that_writes_no_row_of_the_index_is_never_named(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The apply begins right before its first write to the index. A batch the pass's
-    budget stops before its first round, a batch whose first record is refused and a
-    delta that holds no record write none: the entry's state names none of them and
-    their rows take no cursor. So the refused one blocks no later delta, and the one
-    that waits overtakes no older batch."""
+    """The entry's state names a batch right before its first write to the index. A
+    batch the pass's budget stops before its first round, a batch whose first record is
+    refused and a delta that holds no record write none, and the state names none of
+    them: the refused one blocks no later delta. The one the budget stops has not been
+    read, so its row takes no cursor and it overtakes no older batch. The other two
+    were read: their rows have the start cursor, and they count as begun."""
     assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
     first_at = env.store.batch(_id(1))["created_at"]
     names = _named(env, monkeypatch)
@@ -1346,7 +1348,8 @@ async def test_a_batch_that_writes_no_row_of_the_index_never_begins(
     assert await _apply(env, bad) == "failed"
     failed = env.store.batch(bad)
     assert failed["error"].startswith("VALIDATION_FAILED: path record 1 of the batch: ")
-    assert (failed["cursor"], names[2:], _mark(env)) == ("", [], ("", ""))
+    assert (failed["cursor"], names[2:], _mark(env)) == (START, [], ("", ""))
+    assert await env.store.later_paths_batch_begun(ORG, NS, env.store.batch(late)["created_at"])
     good = _ship(env, 4, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B)
     assert await _apply(env, good) == "applied"
     assert names[2:] == [(good, B), ("", C)]
@@ -1354,16 +1357,17 @@ async def test_a_batch_that_writes_no_row_of_the_index_never_begins(
     # a delta with no record applies and is never named; applied, it counts as begun
     quiet = _ship(env, 5, [], commit_sha=C, base_sha=C)
     assert await _apply(env, quiet) == "applied"
-    assert names[4:] == [] and env.store.batch(quiet)["cursor"] == ""
+    assert names[4:] == [] and env.store.batch(quiet)["cursor"] == START
     assert await env.store.later_paths_batch_begun(ORG, NS, env.store.batch(good)["created_at"])
 
 
-async def test_a_snapshot_with_no_record_begins_before_it_retires_its_first_path(
+async def test_a_snapshot_with_no_record_is_named_before_it_retires_its_first_path(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A complete snapshot that holds no record writes its first rows when it retires
-    the paths it does not list. The entry's state names it, and its row takes the start
-    cursor, before the first of those rounds writes; its finish empties the row."""
+    the paths it does not list. Its row takes the start cursor before its list is read,
+    and the entry's state names it before the first of those rounds writes; its finish
+    empties the row."""
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
     first = [_file("src/a.py", "f", commit=A), _file("src/b.py", "h", commit=A)]
     assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
@@ -1379,23 +1383,87 @@ async def test_a_snapshot_with_no_record_begins_before_it_retires_its_first_path
     with monkeypatch.context() as retiring:
         retiring.setattr(env.store, "insert_rows", inserted)
         assert await _apply(env, empty) == "applied"
-    # two rounds of one path each, and every insert of both came after the begin
+    # two rounds of one path each, and every insert of both came after the two marks
     assert len(seen) >= 2 and set(seen) == {((empty, B), START)}
     assert names == [(empty, A), ("", B)]
     assert env.store.live("code_files", ORG, NS) == []
     assert env.store.state_of(ORG, NS)["git_head"] == (B, "snapshot")
-    # a snapshot with no record and nothing to retire writes nothing and never begins
+    # a snapshot with no record and nothing to retire writes nothing and is never named
     again = _ship(env, 3, [], commit_sha=C)
     assert await _apply(env, again) == "applied"
-    assert names[2:] == [] and env.store.batch(again)["cursor"] == ""
+    assert names[2:] == [] and env.store.batch(again)["cursor"] == START
     # it never takes the row over, and empties it at its end all the same: the index is
     # whole after a complete snapshot, and a delta after it applies
     await env.store.set_state(ORG, NS, "index_shipment_unfinished", _id(9), detail=A)
     whole = _ship(env, 4, [], commit_sha=C)
     assert await _apply(env, whole) == "applied"
-    assert names[2:] == [(_id(9), C), ("", C)] and env.store.batch(whole)["cursor"] == ""
+    assert names[2:] == [(_id(9), C), ("", C)] and env.store.batch(whole)["cursor"] == START
     delta = _ship(env, 5, [_file("src/c.py", "k", commit=A)], commit_sha=A, base_sha=C)
     assert await _apply(env, delta) == "applied"
+
+
+def _upload(env: Any, batch_id: str, seq: int, payload: str) -> Any:
+    """An upload of one part at the point where it stores the part (`_store_part`):
+    under the part's lease, after the checks made there."""
+    from server.code.api.models_paths import CodePathsIngestInput
+    from server.code.app import paths_ingest
+
+    part = CodePathsIngestInput(org=ORG, namespace=NS, batch_id=batch_id, seq=seq, payload=payload)
+    return paths_ingest._store_part(env.store, ORG, NS, part, "pending", int(time.time()))
+
+
+async def test_a_batch_the_worker_has_read_takes_no_part_in_place_of_one_that_is_gone(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker takes a batch before it reads any part of it: by its first read the
+    batch row has the start cursor, and the read is sequentially consistent. A part
+    whose row is gone after that read is not stored again with other content: the
+    offsets the worker goes on from are counted in the bytes it read. Written only
+    before the first round's write, the cursor would let that upload in."""
+    from server.core.ch import sequential_reads_active
+    from server.core.errors import ValidationError
+
+    batch_id = _ship(env, 1, [_file(f"src/f{i}.py", f"f{i}") for i in range(3)])
+    key = (ORG, NS, batch_id)
+    _, other = kit.parts([_file("src/other.py", "k")], cfg=_cfg())
+    read, at_the_read = env.store.paths_parts, []
+
+    async def read_then_gone(org: str, ns: str, bid: str, first: int, limit: int) -> Any:
+        rows = await read(org, ns, bid, first, limit)
+        if not at_the_read:
+            at_the_read.extend([sequential_reads_active(), env.store.batch(batch_id)["cursor"]])
+            del env.store.parts[key][0]  # the part's row expires
+            with pytest.raises(ValidationError) as refused:
+                await _upload(env, batch_id, 0, other[0])
+            at_the_read.append(refused.value.to_detail()["code"])
+        return rows
+
+    monkeypatch.setattr(env.store, "paths_parts", read_then_gone)
+    assert await _apply(env, batch_id) == "applied"  # from the bytes it read
+    assert at_the_read == [True, START, "BATCH_CONFLICT"] and 0 not in env.store.parts[key]
+    assert _mark(env) == ("", "")
+    assert sorted(r["path"] for r in env.store.live("code_files", ORG, NS)) == [
+        "src/f0.py",
+        "src/f1.py",
+        "src/f2.py",
+    ]
+
+
+async def test_a_part_stored_again_before_the_take_is_the_part_the_worker_reads(
+    env: Any,
+) -> None:
+    """A part expires while its batch waits for the worker, and an upload stores that
+    number again with other content: the batch is not taken, so it takes the part. The
+    worker then takes the batch and reads the part that is stored, from its start."""
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    del env.store.parts[(ORG, NS, batch_id)][0]  # the part's row expires
+    result = await worker.run_pass()  # a part short: not ready, and not taken
+    assert result.batches_applied == 0 and env.store.batch(batch_id)["cursor"] == ""
+    _, again = kit.parts([_file("src/a.py", "g")], cfg=_cfg())
+    await _upload(env, batch_id, 0, again[0])
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (1, 0)
+    assert [r["name"] for r in env.store.live("code_symbols", ORG, NS)] == ["g"]
 
 
 async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applied(

@@ -175,8 +175,10 @@ class PathsStagingMixin(CodeRepoBase):
 
     async def later_paths_batch_begun(self, org: str, ns: str, created_at: datetime) -> bool:
         """Whether the apply of a batch the namespace created after `created_at` has
-        begun: one that is applied, or one whose row has a cursor, which the apply
-        writes when it begins. A namespace's creation times are distinct, a second or
+        begun: one that is applied, or one whose row has a cursor, which the worker
+        writes when it takes the batch, before it reads a part of it. A batch that
+        was taken and then failed counts too, whether or not it wrote a row of the
+        index. A namespace's creation times are distinct, a second or
         more apart (`code.paths_ingest` starts its batches one at a time), so the
         strict comparison leaves out exactly the batch asked about and the ones before
         it."""
@@ -216,9 +218,9 @@ class PathsStagingMixin(CodeRepoBase):
 
         A pending batch is ready once every part of it has arrived: one still missing a
         part is passed over, so an upload that never finishes holds nothing back. A
-        pending batch whose apply has begun (its row has a cursor) is ready whatever
-        parts are stored: one whose parts expired is then taken, fails in the apply and
-        is settled, where it would stay pending and never be read."""
+        pending batch the worker has taken (its row has a cursor) is ready whatever
+        parts are stored: one whose parts expired is then read again, fails in the
+        apply and is settled, where it would stay pending and never be read."""
         rows = await self._ch.query_all(
             """
             SELECT *
