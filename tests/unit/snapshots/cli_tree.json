@@ -20288,6 +20288,9 @@
         "thread_id",
         "file",
         "discover",
+        "project",
+        "newest",
+        "retention_days",
         "list",
         "title",
         "since",
@@ -20433,6 +20436,51 @@
        "type": null,
        "required": false,
        "help": "List local Claude Code and Codex sessions by project without writing anything.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Project name or path from --discover to batch-import (repeatable).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--newest"
+       ],
+       "dest": "newest",
+       "action": "_StoreAction",
+       "default": 0,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.shell:_newest_arg",
+       "required": false,
+       "help": "Import at most the N newest sessions per run (0 = all).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--retention-days"
+       ],
+       "dest": "retention_days",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.shell:_retention_days_arg",
+       "required": false,
+       "help": "Skip sessions older than N days (0 = use namespace setting or no limit).",
        "metavar": null
       },
       {
@@ -21199,6 +21247,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "namespace": {
+     "prog": "loom namespace",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -21282,7 +21354,8 @@
     "history": "loom history",
     "corrections": "loom corrections",
     "worklist": "loom worklist",
-    "memory": "loom memory"
+    "memory": "loom memory",
+    "namespace": "loom namespace"
    },
    "choices_help": [
     {
@@ -21689,6 +21762,11 @@
      "dest": "memory",
      "help": "Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`).",
      "metavar": "memory"
+    },
+    {
+     "dest": "namespace",
+     "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
+     "metavar": "namespace"
     }
    ]
   }

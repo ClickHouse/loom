@@ -1146,6 +1146,59 @@ async def test_verified_again_every_reader_serves_it(
     assert _stored(ch_client, org, f"source-doc:{source_id}:") == before
 
 
+def _reported(base: str, admin: str, org: str, report_id: str) -> tuple[tuple[str, str], str]:
+    """What `namespace.worklist` names as the target of the open report `report_id`, and
+    the whole response as text."""
+    code, out = _op(base, admin, "namespace.worklist", org, kinds=["report"])
+    assert code == 200, out
+    (entry,) = [e for e in out["entries"] if e["ref"] == report_id]
+    return (entry["target_kind"], entry["target_key"]), json.dumps(out)
+
+
+@pytest.mark.asyncio
+async def test_the_worklist_names_no_address_of_a_withheld_copy_with_an_open_report(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when `namespace.worklist` names a withheld copy's address anywhere in its
+    answer while a report about the copy is open, when the report leaves the list with
+    the address, when the address was not named before the source passed the bound, or
+    when it is not named again once a turn of the worker ended without an error."""
+    base = control_plane_url
+    org, worker, uri, _source = _withheld_copy(
+        base, mint_test_token, ch_client, worker_source_org, "withhold-worklist"
+    )
+    reader = _reader(mint_test_token, org)
+    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="ada")
+    code, got = _op(base, admin, "knowledge.get", org, source_uri=uri)
+    assert code == 200 and got["found"], got
+    code, filed = _op(
+        base,
+        admin,
+        "knowledge.reports.submit",
+        org,
+        kind="incorrect",
+        target_kind="document",
+        target_key=uri,
+        target_version=got["revision"],
+        target_doc_id=got["doc_id"],
+        problem="The shelves are stacked at dawn.",
+    )
+    assert code == 200, filed
+    report_id = filed["report_id"]
+    assert _reported(base, admin, org, report_id)[0] == ("document", uri)
+
+    await _withhold(ch_client, base, reader, org, uri)
+    target, answer = _reported(base, admin, org, report_id)
+    assert target == ("document", "") and uri not in answer
+
+    assert _verified_again(base, worker, org)["status"] == "ok"
+
+    def named_again() -> bool:
+        return _reported(base, admin, org, report_id)[0] == ("document", uri)
+
+    assert await within_cache_life(named_again)
+
+
 STAMP_NAMESPACES = 20
 # The `knowledge.get` calls of each namespace's copy: many within one life of a process's
 # kept stamps, so a build that reads a stamp for each call is told from one that keeps it.
