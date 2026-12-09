@@ -475,16 +475,19 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 async def _set_check_if_match(w: _SetWrite) -> None:
     """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED).
 
-    A hash re-reads strongly. Absence uses the strong head already guarded under the
-    key lock, keeping an expired physical row for exact commit admission.
+    Under Postgres a hash is checked against the strong head the guards checked, which the
+    commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
+    the key lock. Absence uses the head the guards checked, keeping an expired physical row
+    for exact commit admission.
     """
     input, existing = w.input, w.existing
-
+    if not input.if_match_sha256:
+        return
     if input.if_match_sha256 == "absent":
         expires_at = getattr(existing, "expires_at", None)
         if existing is None or (expires_at is not None and expires_at <= naive_utc_now()):
             return
-    elif input.if_match_sha256:
+    elif not pg.enabled():
         import server.memory.store as memory_repo
 
         existing = await memory_repo.get_by_key(
@@ -503,8 +506,6 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
-    else:
-        return
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise HTTPException(
@@ -749,6 +750,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         existing=existing,
         expires_at=expires_at,
         restated=_restated,
+        head=head,
     )
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.
@@ -758,8 +760,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         await _refuse_proposal_over_fact(input)
     await _set_check_if_match(w)
     if input.if_match_sha256:
-        # The precondition was read under the key lock just now: the version is drawn
-        # after it, so only a delete that lands after the check is above it (write_fence).
+        # The precondition's head was read under the key lock: the version is drawn after
+        # it, so only a delete that lands after the read is above it (write_fence).
         w.version = next_version()
     # Above the head it writes over, one from a replica whose clock is ahead included:
     # under Postgres the commit keeps the newer head, a delete's tombstone too.

@@ -2781,6 +2781,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      build that wrote it, during a rollout or a rollback. N's reader refuses a version it
      does not apply. No gate holds the rollout.
 
+151. **A conditional write, a pin and a `memory.delete_version` commit only over the head
+     they read under the Postgres authority** (no migration, no setting): N holds a
+     `memory.set` with `if_match_sha256`, and a pin that changes the value or adds the pin,
+     to the very head they read, checks the hash against the head its guards read, and
+     copies a row back above a delete's tombstone only over that tombstone. N still takes
+     the key's lease for each, as N-1 does, so while both serve the lease orders them and no
+     N-1 write runs inside one of N's. Without it, three N-1 paths would each write over a
+     write that already answered success: its pin, held only to the head's protection; its
+     conditional `memory.set`, which reads the head again for the hash and commits over that
+     second read; and its `memory.delete_version`, which copies a row back with no head
+     check. The release after N takes no lease for them under Postgres: N and that release
+     both compare-and-set at commit, and both send back a `memory.set` whose key a tombstone
+     covered after its read (an `if_match_sha256='absent'` creator and a pin of a key with
+     no live row among them), so in either order the write whose head moved starts over. An
+     N-1 plain `memory.set` or `memory.bulk_set` that found no live row can still land under
+     such a tombstone, as before N. After a rollback every replica takes the lease.
+     `tests/integration/test_pg_authority.py` checks the orders with the lease off,
+     `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

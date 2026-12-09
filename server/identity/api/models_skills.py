@@ -646,8 +646,12 @@ class SkillUsage(BaseModel):
     # What needs attention, each proven by rows the skill holds: `draft_waiting` (the
     # open draft has waited more than 14 days; answered to a caller who may write to
     # the namespace) and `unknown_operation` (the published revision names an operation
-    # this build does not serve). A later build may answer a code not named here. A
-    # skill nobody fetched has no code for that.
+    # this build does not serve). For a fork: `fork_original_changed` (the skill it was
+    # forked from serves a text that is neither the one forked nor this skill's) and
+    # `fork_original_gone` (that skill serves nothing), answered only to a caller who
+    # may read the original's namespace; the report's `statement` counts the forks it
+    # did not compare. A later build may answer a code not named here. A skill nobody
+    # fetched has no code for that.
     stale: list[str] = Field(default_factory=list)
     # The counts in words: a sentence for each fetched revision, or that the skill was
     # not fetched in the window (when the ledger read was cut, for a skill with a

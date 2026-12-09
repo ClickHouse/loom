@@ -128,8 +128,8 @@ async def write_versions_by_ids(
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:
-        # Under Postgres the commit is over each head read (`heads_unchanged(exact=True)`)
-        # and keeps the newer version: a row is the head unless it is older than its read.
+        # Under Postgres the commit is over each head read (`heads_unchanged`) and keeps
+        # the newer version: a row is the head unless it is older than its read.
         heads = (
             {
                 _key_in_org(r): max(int(r["version"]), s.version)
@@ -363,7 +363,7 @@ async def insert_versions_over_heads(
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
     the head is overtaken by it. Under Postgres only over that very version, else 503
-    (`heads_unchanged(exact=True)`): a copy never overwrites a write, a relabel or a
+    (`heads_unchanged`): a copy never overwrites a write, a relabel or a
     redaction it did not see; a key with no head read (None) is held to having no live
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
@@ -400,7 +400,7 @@ async def insert_versions_over_heads(
     heads.update(guard_heads or {})
     admission = pg_memory.Admission(
         generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads, exact=True),
+        recheck=pg_memory.heads_unchanged(heads),
         head_keys=tuple(heads),
         sources=sources,
         live_sources=live_sources,
@@ -1189,9 +1189,7 @@ async def _tombstone_heads(
                 committed = await pg_publish.commit(
                     rows,
                     refuse_values=True,
-                    admission=pg_memory.Admission(
-                        recheck=pg_memory.heads_unchanged(heads, exact=True)
-                    ),
+                    admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
                 )
             except pg_memory.HeadMoved:
                 rereads += 1
