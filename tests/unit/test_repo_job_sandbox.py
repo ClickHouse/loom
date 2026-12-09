@@ -12,10 +12,11 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from server.code.app.index import sandbox
+from server.code.app.index import bootstrap, gitrepo, sandbox
 from server.code.app.index.output_mask import Unmasked
 from tests.unit.code_fixtures import ample_disk_space, git_config, repo_config
 
@@ -1120,3 +1121,49 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     checkout = (tmp_path / "checkout").resolve()
     assert move.await_args.args[0] == checkout
     assert harness.await_args.args[1] == checkout
+
+
+@pytest.mark.parametrize(
+    ("remote", "named"),
+    [
+        ("mirror.git", "{cwd}/mirror.git"),
+        ("../up/x.git", "{parent}/up/x.git"),
+        ("file:///abs/x.git", "file:///abs/x.git"),
+        ("/abs/x.git", "/abs/x.git"),
+        ("https://github.com/o/r.git", "https://github.com/o/r.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+    ],
+)
+def test_a_job_names_a_local_remote_by_its_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote: str, named: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    expected = named.format(cwd=tmp_path, parent=tmp_path.parent)
+    assert gitrepo.job_remote(remote) == expected
+    if gitrepo.is_local_remote(remote):
+        assert gitrepo.remote_access(remote)["readonly"] == [Path(expected.removeprefix("file://"))]
+
+
+async def test_relative_mirror_and_remote_reach_the_job_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A macOS job runs in its scratch directory: every path it is given is absolute,
+    as the paths it may read and write are."""
+    jobs: list[tuple[list[str], dict[str, Any]]] = []
+
+    async def run_job(argv: list[str], **kw: Any) -> sandbox.JobResult:
+        jobs.append((argv, kw))
+        return sandbox.JobResult(0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "run_job", run_job)
+    monkeypatch.chdir(tmp_path)
+    await gitrepo.fetch("mirror.git", "source", "main")
+    cfg = repo_config(git_dir="clone.git", git_remote="source")
+    assert await bootstrap.clone_mirror(cfg) == ""
+    (fetch_argv, fetch_kw), (clone_argv, clone_kw) = jobs
+    assert fetch_argv[fetch_argv.index("--git-dir") + 1] == str(tmp_path / "mirror.git")
+    assert str(tmp_path / "source") in fetch_argv and "source" not in fetch_argv
+    assert fetch_kw["writable"] == [tmp_path / "mirror.git"]
+    assert str(tmp_path / "source") in clone_argv
+    assert Path(clone_argv[-1]).is_absolute() and clone_kw["writable"] == [Path(clone_argv[-1])]
+    assert fetch_kw["readonly"] == clone_kw["readonly"] == [tmp_path / "source"]

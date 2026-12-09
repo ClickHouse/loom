@@ -281,8 +281,9 @@ async def _git(
     if remote:
         # A repository job runs in its scratch directory on macOS: a relative path
         # would name a directory there.
-        git_dir = await asyncio.to_thread(os.path.abspath, git_dir)
-        named = job_remote(remote)
+        git_dir, named = await asyncio.to_thread(
+            lambda: (os.path.abspath(git_dir), job_remote(remote))
+        )
         args = tuple(named if a == remote else a for a in args)
     extra = upload_pack_args(remote)
     argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
