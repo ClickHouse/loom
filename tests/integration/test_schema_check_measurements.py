@@ -1,9 +1,10 @@
 """What a schema check reads on a live source, measured against the account's own
 select: what `system.columns` shows by grant, how each way of granting reads, and how
 a view's computed column types read under the type-family comparison. The source is
-the test's ClickHouse; each case has its own read-only account, registered as a source
-for schema checks only, and its own shared memory with one check, run once through the
-handlers in the pytest process.
+the test's ClickHouse; each account is read-only and registered as a source for schema
+checks only, and each check is attached to a shared memory of its own and run once
+through the handlers in the pytest process: one for each account and grant case, and
+one for each of the two views.
 
 `MEASURED` holds what the fixtures returned on the build it names, and
 `docs/architecture/schema-checks.md` states the same under "Measured". A build that
@@ -38,6 +39,8 @@ BY_GRANT = {
     "select_column": ("GRANT SELECT(a) ON {db}.t TO {account}",),
     "show_columns": ("GRANT SHOW COLUMNS ON {db}.t TO {account}",),
 }
+# What the check of each of those accounts declares of `t`, column to type.
+BY_GRANT_DECLARED = {"a": "UInt", "b": "String"}
 
 # Fixture 2: the grants of each case on `t (a UInt64, b String)` and on the view
 # `v AS SELECT a, b FROM t`.
@@ -281,7 +284,7 @@ async def test_what_system_columns_shows_by_grant(measurement: _Measurement) -> 
     `MEASURED`."""
     source = measurement.source
     source.table("t", "a UInt64, b String, c DateTime")
-    declared = {"a": "UInt", "b": "String"}
+    declared = BY_GRANT_DECLARED
     accounts: dict[str, dict[str, Any]] = {}
     hidden_read_as_drift = 0
     for case, grants in BY_GRANT.items():
@@ -373,6 +376,8 @@ async def test_view_column_types_under_the_family_comparison(
     for view in views:
         declared = {column: type_ for v, column, _, type_ in VIEW_COLUMNS if v == view}
         result = await measurement.check(view, view, declared, source="views")
+        # A run that could not judge lists no finding either: it measures no column.
+        assert result.outcome != "unable", result.reason
         assert source.can_select("views", view, list(declared))
         findings |= {f.column: f.finding for f in result.findings}
     live = dict(
@@ -451,7 +456,7 @@ def test_the_page_states_what_was_measured() -> None:
         for _, column, expression, declared in VIEW_COLUMNS
     }
     wrong = MEASURED["grant_cases"]["wrong"]
-    declared_by_grant = 2 * len(MEASURED["by_grant"]["accounts"])
+    declared_by_grant = len(BY_GRANT_DECLARED) * len(MEASURED["by_grant"]["accounts"])
     of_cases = f"of {len(MEASURED['grant_cases']['cases'])}"
     assert counts == {
         "Declared columns hidden by grant and read as drift": [

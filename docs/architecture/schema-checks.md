@@ -418,10 +418,11 @@ and compares each result with what the account itself meets: its own
 `SELECT <declared columns> FROM <table> LIMIT 0`, in a session of its own, succeeds or
 is refused with access denied. Only the test selects from a data table; the check never
 does. The tables below are what the test read on ClickHouse 26.11.14.9, one node. Each
-case is a read-only account (`readonly = 2`) registered as a source for schema checks
-only, with its own shared memory and one check, run once. The test fails on a build
-that reads a case differently. To measure another build, run that test file against a
-ClickHouse of that build.
+account is read-only (`readonly = 2`) and registered as a source for schema checks only.
+Each check is attached to a shared memory of its own and run once: one for each account
+and grant case, and one for each of the two views. The test fails on a build that reads
+a case differently. To measure another build, run that test file against a ClickHouse of
+that build.
 
 A result is wrong in one of three ways:
 
