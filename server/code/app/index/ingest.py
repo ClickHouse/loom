@@ -25,8 +25,10 @@ from server.code.app.index.describe import _describe_new_chunks
 from server.code.app.index.ingest_chunks import (
     _callee_outline,
     _chunks_for,
-    _moved_chunk_spans,
     chunk_context_texts,
+    chunk_row,
+    diff_chunks,
+    rewritten_chunks,
 )
 from server.code.app.index.ingest_headers import forget_header
 from server.code.app.index.ingest_parse import (
@@ -497,7 +499,7 @@ async def _chunk_stage(
     source: bytes,
     commit_sha: str,
     embedding_model: str,
-    chunks: list[Any],
+    chunks: list[Chunk],
     structural_prefixes: dict[int, str],
     stats: FileIngestStats,
     embedder: Any,
@@ -519,38 +521,13 @@ async def _chunk_stage(
     # a mirrored version must carry every column — are fetched afterwards for just the chunks it
     # rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
-    existing_by_id = {str(r["chunk_id"]): r for r in existing}
-    new_ids = {c.chunk_id(ns) for c in chunks}
-
-    to_insert = [c for c in chunks if c.chunk_id(ns) not in existing_by_id]
-    moved_spans = _moved_chunk_spans(chunks, existing_by_id, ns)
-    gone_ids = [cid for cid in existing_by_id if cid not in new_ids]
-    full_rows: dict[str, dict[str, Any]] = {}
-    if moved_spans or gone_ids:
-        full_rows = {
-            str(r["chunk_id"]): r
-            for r in await repo.chunks_full_by_ids(
-                org, ns, path, embedding_model, [*moved_spans, *gone_ids]
-            )
-        }
-    moved_rows: list[dict[str, Any]] = [
-        CodeRepo.moved_of(
-            "code_chunks",
-            full_rows[cid],
-            start_line=span[0],
-            end_line=span[1],
-            kind=span[2],
-            indexed_commit=commit_sha,
-        )
-        for cid, span in moved_spans.items()
-        if cid in full_rows
-    ]
+    diff = diff_chunks(
+        existing, [(c.chunk_id(ns), c.start_line, c.end_line, c.kind) for c in chunks], commit_sha
+    )
+    to_insert = [chunks[i] for i in diff.new]
+    moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
     stats.chunks_moved = len(moved_rows)
     stats.chunks_kept = len(chunks) - len(to_insert) - len(moved_rows)
-
-    tombstones = [
-        CodeRepo.tombstone_of("code_chunks", full_rows[cid]) for cid in gone_ids if cid in full_rows
-    ]
     stats.chunks_tombstoned = len(tombstones)
 
     llm_descriptions = await _describe_new_chunks(
@@ -600,41 +577,36 @@ async def _chunk_stage(
             embedding_model=embedding_model,
             embedder=embedder,
             embed_reuse_from=embed_reuse_from,
-            to_insert=to_insert,
+            content_hashes=[c.content_hash for c in to_insert],
             context_texts=context_texts,
         )
 
     marker = UNEMBEDDED_BY_DESIGN if is_reference else UNEMBEDDED_EMBED_EXCLUDE
-    chunk_rows = []
-    for i, c in enumerate(to_insert):
-        vec = embed_res.vectors.get(i, [])
-        err = marker if unembedded else embed_res.failures.get(i, "")
-        chunk_rows.append(
-            build_row(
-                "code_chunks",
-                org=org,
-                namespace=ns,
-                embedding_model=embedding_model,
-                path=path,
-                chunk_id=c.chunk_id(ns),
-                scope=c.scope,
-                kind=c.kind,
-                start_line=c.start_line,
-                end_line=c.end_line,
-                content=c.content,
-                content_hash=c.content_hash,
-                context_text=context_texts[i],
-                context_description=descriptions.get(i, ""),
-                context_source="llm" if i in llm_described and not is_reference else "structural",
-                lexemes=c.lexemes,
-                symbol_ids=list(c.symbol_ids),
-                embedding=vec,
-                embedding_dim=len(vec),
-                embed_attempts=1 if err and not unembedded else 0,
-                embed_last_error=err,
-                indexed_commit=commit_sha,
-            )
+    chunk_rows = [
+        chunk_row(
+            org,
+            ns,
+            embedding_model,
+            path,
+            chunk_id=c.chunk_id(ns),
+            scope=c.scope,
+            kind=c.kind,
+            start_line=c.start_line,
+            end_line=c.end_line,
+            content=c.content,
+            content_hash=c.content_hash,
+            context_text=context_texts[i],
+            context_description=descriptions.get(i, ""),
+            context_source="llm" if i in llm_described and not is_reference else "structural",
+            lexemes=c.lexemes,
+            symbol_ids=c.symbol_ids,
+            vector=embed_res.vectors.get(i, []),
+            embed_error=marker if unembedded else embed_res.failures.get(i, ""),
+            unembedded=unembedded,
+            indexed_commit=commit_sha,
         )
+        for i, c in enumerate(to_insert)
+    ]
     stats.chunks_new = len(chunk_rows)
     stats.embedded = len(embed_res.vectors)
     stats.embed_stubs = (
@@ -729,7 +701,7 @@ async def _embed_new_chunks(
     embedding_model: str,
     embedder: Any,
     embed_reuse_from: str,
-    to_insert: list[Chunk],
+    content_hashes: list[str],
     context_texts: list[str],
 ) -> tuple[EmbedResult, int]:
     """Vectors for the chunks a file ingest is about to insert: copied from
@@ -747,7 +719,7 @@ async def _embed_new_chunks(
             embed_reuse_from,
             embedding_model=embedding_model,
             path=path,
-            content_hashes=[c.content_hash for c in to_insert],
+            content_hashes=content_hashes,
             context_texts=context_texts,
         )
     todo = [i for i in range(len(context_texts)) if i not in reused]

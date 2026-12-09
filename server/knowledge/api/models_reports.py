@@ -17,7 +17,10 @@ ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "di
 # namespace's shared copy of a key, or the namespace's own document; empty for none.
 ResolutionKindWire = Literal["", "memory", "shared", "document"]
 
-_EVIDENCE_HELP = "References only, never copied text: gap:<id>, reflection:<id> or run:<id>."
+_EVIDENCE_HELP = (
+    "References only, never copied text: gap:<id>, reflection:<id>, run:<id> or"
+    " schema_check:<result id>."
+)
 
 
 class KnowledgeReportsSubmitInput(BaseModel):

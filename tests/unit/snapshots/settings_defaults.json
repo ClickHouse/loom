@@ -1377,6 +1377,7 @@
  "tracker_test_signal_smell_chunks": 6,
  "tracker_test_signal_window_days": 30,
  "traffic_class_registry_ttl_seconds": 300,
+ "transcript_export_max_content_chars": 8000,
  "trusted_callers": "",
  "trusted_proxies": "127.0.0.1",
  "usage_fold_enabled": true,

@@ -2661,6 +2661,62 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration's file name and the read a build one release behind makes; the
      mixed-version gate does not check this rule.
 
+145. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
+     `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
+     migration): the reference is a value in the `evidence` array of
+     `loom.knowledge_reports`. N-1 does not know the reference kind: it refuses a
+     submit that cites one with a 422, serves a report that holds one without it, and
+     refuses `knowledge.reports.evidence` on such a report with a 422, since it checks
+     the stored list together with the added one. The refusal lasts while that replica
+     serves, and a retry that reaches a replica of N is served. N holds no write for
+     the fleet: nothing N-1 stores or erases depends on the value, and its erasure of a
+     report removes the reference with the row. A rollback needs nothing: N-1 serves
+     such a report without the reference
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). The mixed-version
+     gate checks it (`check_evidence_across`).
+
+146. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
+     `loom.skills` row, and `forked` and `forked_from` on `skill.get`; no migration):
+     N-1 serves no `skill.fork` and answers an unknown operation. It serves a fork to
+     the writers of its namespace as a draft, answers neither field on `skill.get`, and
+     refuses to publish a fork with 409, "this revision was saved by a newer build;
+     retry", because its set of known `origin` keys does not hold `forked_from`; the
+     retry reaches a replica of N. A save made through N-1 over a fork keeps the
+     lineage, which N reads from the fork's own row. A rollback to N-1 leaves the fork
+     rows in place: a draft is read by its namespace's writers and not published until
+     N serves again, and a fork N published stays served.
+     `tests/unit/test_skill_fork.py` checks that the older key set reports
+     `forked_from` as unknown and `tests/unit/test_skill_state_fold.py` the lineage;
+     the mixed-version gate does not check this rule.
+
+147. **A report in the origin of a suite's case** (no migration): N stores a report that
+     an `origin` entry names in the run id's place, as
+     `{"namespace": ..., "run_id": "report:<id>"}`, and serves it under `report_id` to a
+     caller the report's own read answers. N-1 rebuilds each stored entry from its
+     namespace and run id, so it keeps a report entry through its own publish; it finds
+     no run of that id and serves nothing of it. N-1 answers 422 to a publish or a draft
+     whose entry names only a report, and ignores `report_id` beside a `run_id`: a client
+     sends a report entry through a replica of N. A stored run id that starts with
+     `report:` is read as a report entry by N: no report has that id, so the entry is
+     served to nobody, and N refuses a new `run_id` of that form. A served run entry
+     carries an empty `report_id` on N and no such field on N-1. A rollback leaves the
+     stored entries, which no read serves until N serves again.
+     `tests/unit/test_knowledge_suites.py` checks the stored form and the read of an
+     entry N-1 published again, and the mixed-version gate does not check this rule.
+
+148. **A withheld copy of an assigned source** (setting
+     `knowledge_source_worker_copy_withhold_seconds`, no migration): N leaves the copies
+     of an assigned source nobody verified within the bound out of every served read
+     ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified));
+     N-1 does not know the setting and serves them, and ignores an override of it.
+     Nothing is written by withholding, so nothing is carried and nothing is undone on a
+     rollback. The bound holds once every replica runs N.
+     `tests/integration/test_worker_copy_withhold.py` checks the reads of N,
+     `tests/unit/test_document_store_readers.py` that every reader of the document
+     tables applies the bound or is exempt, and the mixed-version gate that N answers
+     `knowledge.get` and `knowledge.search` of the copy as for a missing document while
+     N-1 answers without an error and stays ready under an override of the setting.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2691,9 +2747,20 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- a report filed through this build that cites a schema check's result is served by
+  this build with the reference, and this build takes more evidence on it; a base build
+  that does not know the reference kind serves the report without the reference and
+  refuses more evidence on it with a 422, and a base build that knows the kind serves
+  the reference (rule 145; skipped where the base build has no report table);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
+- this build answers `knowledge.get` of a copy of an assigned source two days unverified
+  as it answers an address that holds nothing, and `knowledge.search` without the copy;
+  the base build answers both without an error, and stays ready after this build set an
+  override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
+  rule 148). The check prints which reads of the base build served the copy and does not
+  judge them: a base build without the bound serves it;
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
