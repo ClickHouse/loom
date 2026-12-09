@@ -118,9 +118,17 @@ def test_past_time_get_across_checks_what_each_build_answers(
 class _Refusing(_Build):
     """A replica that refuses every call, as `Scenario.call` reports a refusal."""
 
+    status = 422
+
     def call(self, _token: str, op: str, body: dict) -> dict:
         self.calls.append((op, body))
-        raise AssertionError(f"{op}: 422 {self.reply}")
+        raise AssertionError(f"{op}: {self.status} {self.reply}")
+
+
+class _Absent(_Refusing):
+    """A replica that has no such op."""
+
+    status = 404
 
 
 @pytest.mark.parametrize(
@@ -136,6 +144,8 @@ class _Refusing(_Build):
         (_Build({"found": True}), 2),
         # A refusal for another reason is not the base build declining a time field.
         (_Refusing({"code": "FORBIDDEN"}), 2),
+        # A base build with neither op answers 404, which a caller reads as no answer.
+        (_Absent({"detail": "Not Found"}), 0),
     ],
 )
 def test_past_time_skills_across_checks_what_each_build_answers(

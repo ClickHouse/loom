@@ -506,7 +506,8 @@ class Scenario:
         `coverage` block, for a skill and a guide that do not exist too. A base build
         that reads neither at a time refuses `known_as_of` or names it in `ignored_args`,
         and returns no `coverage`, which is how a caller tells that the time asked was
-        not answered."""
+        not answered. A base build with no such op answers 404, which a caller reads as
+        no answer."""
         asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         reads = (("skill.get", {"name": "mixed-version-notes"}), ("namespace.guide_get", {}))
@@ -520,9 +521,12 @@ class Scenario:
             try:
                 old = self.call("N-1", op, body)
             except AssertionError as refusal:
+                absent = " 404 " in str(refusal)
                 self.check(
-                    "PAST_TIME_UNSUPPORTED" in str(refusal),
-                    f"N-1 refuses {op} with known_as_of only as a time field it cannot read",
+                    absent or "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 answers a {op} it does not have as 404"
+                    if absent
+                    else f"N-1 refuses {op} with known_as_of only as a time field it cannot read",
                 )
                 continue
             if isinstance(old.get("coverage"), dict):
