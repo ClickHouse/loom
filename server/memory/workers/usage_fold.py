@@ -6,7 +6,8 @@ the denormalized columns that ranking/promotion read:
 (search boost; a keyed side table the fact leg reads after
 its fetch, so the vector table takes no lightweight UPDATE and keeps its
 codes-first lazy read) and `loom.memory.evidence_count` / `recall_count` /
-`last_recalled_at` (list score + auto-promote gate).
+`last_recalled_at` (list score + auto-promote gate), and under the Postgres
+authority the same three in `loom.memory_usage_counters`, beside the heads.
 
 Every target is an *absolute* value recomputed from the full totals,
 never an increment — so re-running the same totals is a fixed point and
@@ -167,8 +168,8 @@ class UsageFoldResult:
     batches: int = 0
     statements: int = 0
     watermark: datetime = UNIX_EPOCH
-    # Unfinished mutations seen on the destination table when the pass was
-    # skipped for backpressure (0 = the pass ran).
+    # Unfinished mutations seen on loom.memory when the pass was skipped for
+    # backpressure (0 = the pass ran).
     skipped_pending_mutations: int = 0
     # The `acted` derivation of this pass — (run, key) pairs
     # the join found, events emitted, the statement's wall clock.
@@ -326,6 +327,17 @@ def _scope_params(keys: list[tuple[str, str, str]]) -> dict[str, Any]:
     }
 
 
+def _counters(row: dict[str, Any]) -> tuple[int, int, datetime | None]:
+    """A totals row's evidence_count, recall_count and last_recalled_at, None when never
+    recalled. Both stores take their counters from here."""
+    last_recalled = _utc(row.get("last_recalled"))
+    return (
+        _u32(1 + int(row.get("evidence_total") or 0)),
+        _u32(int(row.get("recall_total") or 0)),
+        None if last_recalled <= UNIX_EPOCH else last_recalled,
+    )
+
+
 def _targets(
     rows: list[dict[str, Any]], by_id: dict[tuple[str, str, str], list[dict[str, Any]]]
 ) -> list[_Target]:
@@ -338,7 +350,9 @@ def _targets(
         evidence_total = int(row.get("evidence_total") or 0)
         used_total = int(row.get("used_total") or 0)
         harm_total = int(row.get("harm_total") or 0)
-        last_recalled = _utc(row.get("last_recalled"))
+        evidence, recall, recalled_at = _counters(row)
+        # The UPDATE's DateTime array carries no NULL: the epoch stands for never recalled.
+        last_recalled = recalled_at or UNIX_EPOCH
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.
         for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["memory_id"]), []):
@@ -376,8 +390,8 @@ def _targets(
                     agent=str(ident["agent"]),
                     user_id=str(ident["user_id"]),
                     memory_key=str(ident["memory_key"]),
-                    evidence=_u32(1 + evidence_total),
-                    recall=_u32(recall_total),
+                    evidence=evidence,
+                    recall=recall,
                     last_recalled=last_recalled,
                     # Harm subtracts, floored at the write-time base: a memory the
                     # agent relied on in failed runs loses the reinforcement it
@@ -422,8 +436,22 @@ async def _fold_memory_rows(ch: _CHClient, targets: list[_Target], chunk: int) -
     return statements
 
 
+async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> None:
+    """Raise the batch's counters in Postgres's counter rows straight from its totals
+    rows, one statement per chunk. `pg_memory.fold_usage` keys them by (org, namespace,
+    memory_id) and checks the live head itself, so no identity read is needed."""
+    if not pg.enabled():
+        return
+    from server.memory.store import pg_memory
+
+    for part in _chunks(rows, chunk):
+        await pg_memory.fold_usage(
+            [(str(r["org"]), str(r["namespace"]), str(r["memory_id"]), *_counters(r)) for r in part]
+        )
+
+
 async def _update_memory_counters(ch: _CHClient, part: list[_Target]) -> None:
-    """One UPDATE of `part`'s counters, then the same onto the Postgres heads."""
+    """One UPDATE of `part`'s counters."""
     keys = [_fold_key(t.org, t.namespace, t.memory_id) for t in part]
     pick = f"transform({_FOLD_KEY_SQL}, {{keys:Array(Tuple(String, String, String))}}, "
     # last_recalled_at is Nullable: never-recalled rows must stay NULL,
@@ -447,22 +475,6 @@ async def _update_memory_counters(ch: _CHClient, part: list[_Target]) -> None:
             "lras": [t.last_recalled for t in part],
         },
     )
-    if pg.enabled():
-        from server.memory.store import pg_memory
-
-        await pg_memory.fold_usage(
-            [
-                (
-                    t.org,
-                    t.namespace,
-                    t.memory_id,
-                    t.evidence,
-                    t.recall,
-                    None if t.last_recalled == UNIX_EPOCH else t.last_recalled,
-                )
-                for t in part
-            ]
-        )
 
 
 async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
@@ -599,9 +611,9 @@ async def _fold_batch(
 ) -> _Cursor | None:
     """Fold one batch; return its tie-break cursor if more rows may remain."""
     global _watermark
-    # Backpressure: while the destination already carries a
-    # queue of unfinished mutations, folding more only lengthens it. Skip the
-    # pass; the watermark stays, so the next pass folds the same rows.
+    # Backpressure: while loom.memory already carries a queue of unfinished mutations,
+    # folding more only lengthens it. Skip the pass, Postgres included; the watermark
+    # stays, so the first pass after the backlog clears folds the same rows into both.
     pending = await _pending_mutations(ch, "loom.memory")
     if pending > settings.memory_usage_fold_max_pending_mutations:
         result.skipped_pending_mutations = pending
@@ -644,6 +656,10 @@ async def _fold_batch(
     if not rows:
         return None
     result.batches += 1
+    # Postgres first: a new leader finds unfolded rows by ClickHouse's counters alone
+    # (`_derive_watermark`), so a Postgres failure must stop the batch before ClickHouse
+    # takes it.
+    await _fold_postgres_counters(rows, cfg.update_chunk_rows)
 
     # Resolve each (org, namespace, memory_id) to the keys holding it, with their
     # write-time reinforcement base, via loom.memory FINAL (loom.memory_reinforcement is

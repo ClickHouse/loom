@@ -179,6 +179,7 @@ that moves it.
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields, with `memory_id`, `version`, `seq`, `content_sha256` beside it                                                                                                                                                                                                                                         |
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                   |
+| `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                   |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                  |
@@ -209,9 +210,8 @@ missing field as that default, `decode_row` in Python and `coalesce` (or a test 
 holds for NULL) in SQL. Every other field is always stored, a default-valued one
 included. A commit stores each row without the fields at their default
 (`pg_memory.sparse_row`), which keeps it smaller: most of a row's fields hold their
-default, and every stored field repeats its name. The writers that change a stored row in
-place (the usage fold, a redaction) merge fields into it, and may store a field at its
-default.
+default, and every stored field repeats its name. A writer that changes a stored row in
+place (a redaction) merges fields into it, and may store a field at its default.
 
 A stored row always carries `requires_review`, including false. When that field
 is absent, decoding treats a proposed or rejected row as requiring review. Keeping
@@ -232,6 +232,33 @@ version, which only one row holds, and acts on that row's key.
 
 Mutable delivery progress lives in `loom.memory_deliveries`, apart from the revision
 payloads, so clearing a target never rewrites a revision's content.
+
+### Usage counters
+
+The usage fold raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in
+`loom.memory_usage_counters`, keyed as `loom.memory_usage_totals` is, and never rewrites or
+locks a head for them (`pg_memory.fold_usage`). Each batch folds Postgres before ClickHouse,
+since a new leader finds unfolded usage by ClickHouse's counters alone, so a ClickHouse
+failure never skips Postgres, and a Postgres failure stops that batch's ClickHouse writes
+too. A mutation backlog on ClickHouse's `loom.memory` skips the whole pass and holds its
+watermark; the first pass after the backlog clears folds both stores.
+
+A read that serves a head's counters or builds a revision from a head takes the greater of
+each counter and the head's own: it reads the counter row beside the stored row, which
+Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read
+that picks one head of a key or id among several copies joins the counters after the pick
+(`pg_memory._counted_pick`), so a read costs one primary-key lookup more per head it serves,
+whatever the row's size. A republished revision sends its row as committed, a cleared one
+the head's stored row, and the fold raises ClickHouse's counts again on its next pass, as
+for any `loom.memory` count below the totals (`usage_fold._derive_watermark`). The write
+paths' head reads take the counters, so a revision built from a head carries them into its
+row and into `loom.memory`, where ClickHouse's readers take them. The commit's lock, a
+redaction, which rewrites the row in place, the restore reconcile's page of every head
+(`pg_memory.head_page`) and a republish take the row as stored. The fold never creates or
+raises a counter row for a memory with no live head. An erasure deletes a namespace's
+counter rows, and in a user's scope those of each memory id it removed, locking them in key
+order as the fold does. A fold that raced the erasure can add one back after it; the sweep
+of the id's deletion evidence deletes that row (`pg_memory.sweep_erasure_evidence`).
 
 ### Revision metadata
 
@@ -875,8 +902,8 @@ erasure wait, and the erasure removes what that commit wrote in the erased scope
 transaction then advances every affected namespace's generation, so an admission that
 captured the old one checks the gap again, and a redaction waits on it. It moves the
 audit rows ClickHouse does not have yet to `loom.audit_outbox`, deletes the scope's
-revisions (and with them their deliveries) and heads, and reads the latest lease among
-the deliveries it removed.
+[usage counters](#usage-counters), revisions (and with them their deliveries) and heads,
+and reads the latest lease among the deliveries it removed.
 It then waits until every publisher that held one has stopped: a publisher sends nothing
 past its lease, every insert it sent starts on the server within a transit allowance of
 the lease's end (a later one is refused, carried table or not), and it runs for at most
