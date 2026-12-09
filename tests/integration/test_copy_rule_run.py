@@ -159,6 +159,9 @@ def test_every_row_a_run_writes_names_the_owner(control_plane_url: str, ch_clien
         "applied": 2,
         "failed": 0,
         "pending": 0,
+        "source_counts": "served",
+        "outcome": None,
+        "reason": None,
     }
     held = pair.copies()
     assert sorted(held) == ["share/deploys", "share/pager"]
@@ -590,7 +593,7 @@ def test_a_source_erasure_leaves_the_copy(
     result = ok(control_plane_url, admin, "erasure.request", {"org": pair.org, **request})
     assert result["status"] == "completed", result
     assert pair.copies() == held
-    assert ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope) == {"rules": []}
+    assert ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope)["rules"] == []
 
 
 # ---------------------------------------------------------------- the record and the reversal
@@ -627,6 +630,10 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
         "pending": 0,
         "truncated": False,
         "reasons": {},
+        # The owner ran it by hand, on their own authority.
+        "trigger": "manual",
+        "executed_as": "copy_rule:shared@1",
+        "authorized_by": "alice",
     }
     assert subject["applied_rows"] == [
         {
@@ -643,6 +650,9 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
         ("alice", "share/b", True, "shared@1"),
     ]
     assert {s["to_memory_id"] for _, s in copied} == {row["memory_id"] for row in held.values()}
+    assert {(s["trigger"], s["executed_as"], s["authorized_by"]) for _, s in copied} == {
+        ("manual", "copy_rule:shared@1", "alice")
+    }
 
 
 def test_reversal_by_origin_deletes_one_revisions_copies(
@@ -745,6 +755,9 @@ _DESTINATION = (
     "failed",
     "pending",
     "applied_rows",
+    "trigger",
+    "executed_as",
+    "authorized_by",
 )
 
 

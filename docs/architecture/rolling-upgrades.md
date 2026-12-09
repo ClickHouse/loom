@@ -2547,8 +2547,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      writer of the table first checks that every live replica, in every deployment on
      the store, runs that migration (`COPY_RULE_RUNS_MIGRATION`), and writes no row
      otherwise: no run row exists while N-1 can run an erasure. `memory.copy_rule.list`
-     is not gated, since it writes nothing. After a rollback the rows stay, counts and
-     codes with no memory value, unread until their namespace is erased on N
+     is not gated, since it writes nothing. A service account's `memory.copy_rule.run`
+     with `dry_run: false` is that writer: N answers it 503 `OVERLOADED` with
+     `retry_after_s: 30` until every live replica has the table, and a replica of a
+     build without it refuses the call with 403 and writes nothing, so a scheduler
+     retries until the rollout is done. The answer of `memory.copy_rule.run` gains
+     `source_counts`, `outcome` and `reason`, and its seven counts over the source can
+     be `null`, only for such a run by an account that does not read the source: a
+     preview and the owner's run answer every count as before. After a rollback the
+     rows stay, counts and codes with no memory value, unread until their namespace is
+     erased on N
      ([copy rules](copy-rules.md#rolling-upgrades)). `tests/unit/test_copy_rule_ops.py`
      ties the constant to the migration file, and the mixed-version gate does not
      check this rule.

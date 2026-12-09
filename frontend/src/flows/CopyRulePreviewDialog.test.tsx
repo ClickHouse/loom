@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type MyNamespaceEntry } from "../api";
 import { listCopyRules, runCopyRule, type CopyRule, type CopyRuleRun, type CopyRuleRunRow } from "../api/copyRules";
+import { heldBack, runSummary } from "../lib/copyRules";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { CopyRulePreviewDialog } from "./CopyRulePreviewDialog";
@@ -240,6 +241,41 @@ describe("CopyRulePreviewDialog", () => {
     expect(cellsOf(table, "runbooks/keys")).toEqual(["runbooks/keys", "planner", "", "Marked highly sensitive"]);
     // A row with its hash shows the first eight characters of it.
     expect(cellsOf(table, "runbooks/paging")[2]).toBe("01234567");
+  });
+
+  // Fails when a count the server withheld renders as 0, as "Nothing new to propose" or
+  // as a held-back line, or when such an answer can be run.
+  it("an answer with withheld counts shows no zero", async () => {
+    const withheld: CopyRuleRun = {
+      ...PREVIEW,
+      source_counts: "withheld",
+      matched: null,
+      would_apply: null,
+      noop: null,
+      refused: null,
+      already_copied: null,
+      truncated: null,
+      reasons: null,
+      rows: [],
+      pending: 3,
+    };
+    vi.mocked(runCopyRule).mockResolvedValue(withheld);
+    open();
+    const box = await dialog();
+    // The summary and the reason the button is off both say it.
+    expect(await within(box).findAllByText("Source counts withheld.")).not.toHaveLength(0);
+    expect(within(box).queryByText(/Nothing new to propose/)).toBeNull();
+    expect(within(box).queryByText(/held back/)).toBeNull();
+    expect(within(box).queryByText(/\b0\b/)).toBeNull();
+    const run = await runButton();
+    expect(run).toHaveAccessibleName("Propose memories");
+    expect(run).toHaveAttribute("aria-disabled", "true");
+    expect(run).toHaveAccessibleDescription("Source counts withheld.");
+    // The summary of a run that wrote says what it proposed and withholds the rest.
+    expect(runSummary({ ...withheld, dry_run: false, applied: 2, failed: 1 })).toBe(
+      "2 proposed. 1 could not be written. Source counts withheld.",
+    );
+    expect(heldBack(withheld)).toBeNull();
   });
 
   // Fails when a preview cut at the server's bound can be run, or does not say it is cut.

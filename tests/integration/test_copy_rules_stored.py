@@ -163,10 +163,10 @@ def test_a_rule_round_trips_through_http_and_loom_call(
     assert row["version"] > 0 and row["created_at"] == row["updated_at"]
 
     # A viewer of the destination lists it, source and owner included; the CLI agrees.
-    assert ok(control_plane_url, reader, "memory.copy_rule.list", scope) == {"rules": [first]}
+    assert ok(control_plane_url, reader, "memory.copy_rule.list", scope)["rules"] == [first]
     monkeypatch.setenv("LOOM_API_KEY", alice)
-    assert loom_call("memory.copy_rule.list", "rule_id=runbooks") == {"rules": [first]}
-    assert loom_call("memory.copy_rule.list", "rule_id=absent") == {"rules": []}
+    assert loom_call("memory.copy_rule.list", "rule_id=runbooks")["rules"] == [first]
+    assert loom_call("memory.copy_rule.list", "rule_id=absent")["rules"] == []
 
     # Enabling keeps the revision; changed conditions raise it; an identical body writes nothing.
     enabled = loom_call(
@@ -211,7 +211,7 @@ def test_a_rule_round_trips_through_http_and_loom_call(
         "rule_id": "runbooks",
         "deleted": True,
     }
-    assert ok(control_plane_url, reader, "memory.copy_rule.list", scope) == {"rules": []}
+    assert ok(control_plane_url, reader, "memory.copy_rule.list", scope)["rules"] == []
     tombstone = _stored(ch_client, org, team, "runbooks")
     assert tombstone["tombstoned_at"] is not None
     assert (tombstone["revision"], tombstone["owner"], tombstone["from_namespace"]) == (
