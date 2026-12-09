@@ -27,13 +27,13 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
 ## Python environment
 
 Every make target that runs Python runs `$(PYTHON)`, `.venv/bin/python` by default
-(`PYTHON ?= .venv/bin/python` in the [`Makefile`](../../Makefile)), the `bench-*` targets
-through `BENCH_PYTHON`, which puts the repository root first on `PYTHONPATH`. CI builds
-that `.venv` from `uv.lock`; `make <target> PYTHON=<interpreter>` picks another. The
-exceptions: `make server` and `make install` run the `python`, `uvicorn` and `pip` on
+(`PYTHON ?= .venv/bin/python` in the [`Makefile`](../../Makefile)); the `bench-*` targets
+run it through `BENCH_PYTHON`, which puts the repository root first on `PYTHONPATH`. CI
+builds that `.venv` from `uv.lock`; `make <target> PYTHON=<interpreter>` picks another.
+The exceptions: `make server` and `make install` run the `python`, `uvicorn` and `pip` on
 `PATH`; `make bootstrap` runs the `python3` on `PATH` (a virtualenv's when one is active),
 and so do `dev`, `dev-cloud`, `down`, `down-all` and `clean`, which run `bootstrap` first;
-the SDK adapter targets run their own venvs.
+each SDK adapter target creates a venv with `uv venv` and runs that venv's python.
 
 ```bash
 git clone https://github.com/ClickHouse/loom.git && cd loom
