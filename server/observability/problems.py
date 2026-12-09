@@ -974,7 +974,17 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "assistant_service_failing",
             "warn",
             f"The assistant is unavailable: {state.assistant_error}",
-            "Check the native assistant provider, model price and credentials. With auth "
+            "Check what the reason names: LOOM_ASSISTANT_PROVIDER and LOOM_ASSISTANT_MODEL "
+            "(provider_required, model_required); the model's price, or "
+            "LOOM_ASSISTANT_PRICE_MODEL for a route alias (model_price_unknown); a "
+            "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required); the provider's "
+            "credentials, and for Bedrock LOOM_BEDROCK_REGION and botocore "
+            "(provider_key_missing, bedrock_configuration_missing). Bedrock and Vertex are "
+            "refused while LOOM_INFERENCE_GATEWAY_REQUIRED, LOOM_INFERENCE_TOKEN_URL or "
+            "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer routes model calls through the gateway "
+            "(bedrock_requires_direct_route, vertex_requires_direct_route): unset them, or "
+            "set LOOM_ASSISTANT_PROVIDER to anthropic or openai to answer through the "
+            "gateway. With auth "
             "off, revocation_list_unready clears once this process next reads "
             "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
             "loom.signing_keys. No database deletion or service restart is needed to inspect "

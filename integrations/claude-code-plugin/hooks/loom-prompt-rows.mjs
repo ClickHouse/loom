@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// loom-prompt-rows — UserPromptSubmit. The lines a bug report gets from two
-// memory rows of the checkout's repository: one test cost line, and under it
-// at most two command conventions lines. It needs the memory plane alone, so
+// loom-prompt-rows — UserPromptSubmit. The lines a bug report gets from three
+// memory rows of the checkout's repository: one test cost line, under it at
+// most two command conventions lines, and under those one command cost line.
+// It needs the memory plane alone, so
 // the lines go to a session whose code pointers are off (LOOM_PROMPT_PACK=off),
 // to one in a mode without the code plane and to one in a checkout no index
 // holds. LOOM_PROMPT_CONTEXT=off (the install option `prompt_context`) stops
@@ -34,7 +35,12 @@
 // run, the sessions that did, the ones that had it on their first run of the
 // program and the ones that ran the program (lib/command-flags.mjs).
 //
-// Each row is one `memory.get`, and the two are sent together. The session
+// The command cost line, in the same sessions: the two costliest kinds of
+// shell call that earlier sessions in the repository measured at a minute
+// or more, with the seconds each takes and the timeout it may need
+// (lib/command-cost.mjs).
+//
+// Each row is one `memory.get`, and the three are sent together. The session
 // keeps the row it read last, a miss too, with the checkout it was read in: a
 // later bug report in that checkout sends no read. A read is waited for no
 // longer than the default bound of a prompt that asks the code index for no
@@ -71,13 +77,15 @@ const ENABLED = planeEnabled("memory") && promptContextOn() && testReportOn();
 const ROW_LINES = [
   ["../lib/test-cost.mjs", "costLine"],
   ["../lib/command-flags.mjs", "flagsLine"],
+  ["../lib/command-cost.mjs", "commandsLine"],
 ];
 
 /** The line of one row of the session's repository, or "": the test cost
- *  line (`costLine` in lib/test-cost.mjs) or the command conventions lines
- *  (`flagsLine` in lib/command-flags.mjs). The library is loaded only for a
+ *  line (`costLine` in lib/test-cost.mjs), the command conventions lines
+ *  (`flagsLine` in lib/command-flags.mjs) or the command cost line
+ *  (`commandsLine` in lib/command-cost.mjs). The library is loaded only for a
  *  bug report, whether or not the session has a test report. Never rejects.
- *  `scopeOf` resolves the checkout's scope once for both. */
+ *  `scopeOf` resolves the checkout's scope once for all of them. */
 function rowNote([library, line], payload, root, scopeOf, options) {
   return import(library).then((lib) => lib[line](payload.session_id, root, scopeOf, options)).catch(() => "");
 }

@@ -6762,6 +6762,16 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.status:purge"
     );
+    assert_eq!(
+        encoded["sources_without_reader"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.status:sources_without_reader"
+    );
+    assert_eq!(
+        encoded["sources_without_reader_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.status:sources_without_reader_truncated"
+    );
 }
 #[test]
 fn erasure_export() {

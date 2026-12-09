@@ -36,7 +36,7 @@ from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
 from server.transport.arg_check import bounded_json_string_size, names_fit
-from server.transport.mcp_config import INVALID_PARAMS, _err, _ok
+from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -50,14 +50,12 @@ _OP_KEYS = frozenset({"op", "arguments"})
 # Values that drop nothing: a client that sends every listed property sends the other
 # kind's key empty.
 _EMPTY: tuple[Any, ...] = (None, "", {})
+_CATALOG_LIMIT = 15
 
 
 def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
     """The keys of `args` its kind of call does not read and that hold a value."""
     return sorted(k for k, v in args.items() if k not in reads and v not in _EMPTY)
-
-
-_CATALOG_LIMIT = 15
 
 
 def _purpose(op: Any) -> str:
@@ -484,19 +482,21 @@ def route(
             "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
         }
         return req, _result(req.get("id"), body, error=True)
-    if stray := _stray(args, _OP_KEYS):
-        emit_token_refusal(op.name, auth, error_code="UNKNOWN_ARGUMENT")
-        hint = (
-            f'put its own arguments under "arguments": {{"op": "{op.name}", "arguments": {{...}}}}'
-        )
-        body = _envelope_refusal(stray, "loom_op reads only op and arguments", hint)
+    raw = args.get("arguments") or {}  # an empty value is no arguments, as for a listed tool
+    stray = _stray(args, _OP_KEYS)
+    if stray or not isinstance(raw, dict):
+        hint = f'send its arguments as an object: {{"op": "{op.name}", "arguments": {{...}}}}'
+        if stray:
+            code = "UNKNOWN_ARGUMENT"
+            body = _envelope_refusal(stray, "loom_op reads only op and arguments", hint)
+        else:
+            # A JSON string or a list the model wrote: a tool result, so it reads the hint.
+            code = "VALIDATION_FAILED"
+            error = "loom_op 'arguments' must be a JSON object; nothing ran"
+            body = {"error": error, "code": code, "hint": hint}
+        emit_token_refusal(op.name, auth, error_code=code)
         # The op's arguments ride the refusal, so the retry needs no help call.
         row = {k: v for k, v in _row(op).items() if k != "purpose"}
         return req, _result(req.get("id"), {**body, **row}, error=True)
-    raw = args.get("arguments")
-    if raw is not None and not isinstance(raw, dict):
-        # Dropped, the op would run on its defaults; a listed tool's are refused alike.
-        return req, _err(req.get("id"), INVALID_PARAMS, "loom_op 'arguments' must be an object")
-    inner: dict[str, Any] = dict(raw) if raw else {}
-    rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": inner}}
+    rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": dict(raw)}}
     return rewritten, None

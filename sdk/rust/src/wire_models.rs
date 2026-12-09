@@ -23739,6 +23739,14 @@ pub enum ErasureStatusOutputStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SourceWithoutReader {
+    pub namespace: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureStatusOutput {
     pub found: bool,
     pub erasure_id: String,
@@ -23770,6 +23778,10 @@ pub struct ErasureStatusOutput {
     pub census: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_status_output_purge")]
     pub purge: bool,
+    #[serde(default = "default_erasure_status_output_sources_without_reader")]
+    pub sources_without_reader: Option<Vec<SourceWithoutReader>>,
+    #[serde(default = "default_erasure_status_output_sources_without_reader_truncated")]
+    pub sources_without_reader_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78798,6 +78810,12 @@ fn default_erasure_status_output_census() -> Option<std::collections::HashMap<St
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_purge() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_status_output_sources_without_reader() -> Option<Vec<SourceWithoutReader>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_status_output_sources_without_reader_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_extraction_policy_output_namespace() -> String {
