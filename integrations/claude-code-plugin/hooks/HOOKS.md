@@ -1197,11 +1197,12 @@ than the default 120000 ms.` The sentence on a filtered run is printed
   that spells the runner `py.test` (the handler starts for the text
   `pytest`), a run that stands after a `docker`, `podman`, `kubectl`
   or `ssh` command, a run under a launcher the reader does not know
-  (`time`, `coverage run -m`, `uv run -m`, `pipenv run`), a run on the
-  line of a shell keyword or an opening brace before it
-  (`if …; then pytest <file>; fi`, `{ pytest <file>; }`; one on a line of
-  its own between them is read) and a run right after an opening
-  parenthesis (`(pytest <file>)`). What it reads too
+  (`time`, `coverage run -m`, `uv run -m`, `pipenv run`), a run whose
+  own command starts with a shell keyword or an opening brace
+  (`if …; then pytest <file>; fi`, `{ pytest <file>; }`; one after `;`,
+  `&&`, a pipe or a line end inside them is read) and a run written
+  straight after `(`, `;`, `&` or `|` with no blank between
+  (`(pytest <file>)`). What it reads too
   widely costs that call a longer timeout and nothing else: quotes and
   heredocs are not read, so a command that only holds the run's text is
   given the timeout, as is one whose selection is in `PYTEST_ADDOPTS`

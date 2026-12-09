@@ -1104,13 +1104,13 @@ const PYTEST = /(?<=^|[\s/])(?<!import\s)py\.?test(?=\s|$)([^\n;|&)]*)/g;
 // handed to one of ELSEWHERE (`ssh host 'cd repo; pytest tests'`).
 const LAUNCHER = /^\s*(?:(?:env|-u\s+\w+|\w+=\S*|timeout\s+\S+|(?:uv|poetry)\s+run)\s+)*(?:\S+\s+-m\s+|\S*\/)?$/;
 const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl)\s/;
+// The options whose value is a path pytest leaves out.
+const LEAVES_OUT = ["--ignore", "--ignore-glob"];
 // The options with which pytest runs a part of what its paths name, or
 // none of it: a name or mark expression, the tests that failed last, a
 // stepwise run, a deselected test, a collection or a fixture set-up only, and
 // the ones that print what pytest knows and exit (its fixtures, markers,
 // cache, help or version).
-// The options whose value is a path pytest leaves out.
-const LEAVES_OUT = ["--ignore", "--ignore-glob"];
 const PARTIAL =
   /^(?:-[kmhV]|--(?:lf|last-failed|sw|stepwise|deselect|co|collect-only|setup-only|setup-plan|fixtures|fixtures-per-test|markers|cache-show|help|version)\b)/;
 /** True when `head`, a command's text up to a pytest run, shows the run
