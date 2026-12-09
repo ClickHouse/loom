@@ -22,7 +22,8 @@ Resolution is one primary-key-pinned read (org, namespace, agent[, user,
 session]) with the filters and `LIMIT n + 1` so truncation is reported,
 or one search call, over-fetched per key, read up to one past `limit` of
 the caller's rows, or for `rows` one bulk read of the named keys under the
-call's exact identity. Execution goes through the same
+call's exact identity, or one per part when the keys exceed one statement
+parameter. Execution goes through the same
 handlers a single-row call uses — the versioned delete, touch, lock — so every
 guard (locks, policy, blacklist) fires per row; a 423 becomes a `refused` row,
 never a failed batch. Label and demote are the two writes loom had no
@@ -168,7 +169,8 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
 
 async def resolve(input: Any) -> tuple[list[Any], bool]:
     """Return (rows, truncated). One PK-pinned read for keys/filter; one
-    search call for search; one bulk read for rows, under the call's exact identity.
+    search call for search; for rows one bulk read under the call's exact identity,
+    or one per part when the keys exceed one statement parameter.
     Rows are hydrated MemoryRow objects."""
     import server.memory.store as memory_repo
 
