@@ -28,26 +28,9 @@ STAGE_KEY = "bootstrap_stage"
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,
 # until a later delta of that tier applies or deletes the file and empties it once the
-# whole apply has landed. A build that writes no marks never empties one, and neither
-# its rows of the file nor its watermark write retire it: the rows of an apply are two
-# inserts, and a file an apply of it rewrote no row of leaves the same rows as an apply
-# whose second insert raised.
+# whole apply has landed. A build that writes no marks never empties one.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
-# An apply's own record that it published a marked file at a commit:
-# `scip_applied:<tier>:<path>` holds the commit, written after both of the apply's
-# inserts of that file (its symbols, its edges) so the row's presence is the record that
-# both landed — an insert that raised leaves none. `retire_published_marks` reads it, and
-# only it: what an apply wrote about a file is a count of rows, and a count cannot tell
-# an unchanged file, whose apply writes no row, from an insert that failed.
-# It lives as long as the mark it answers: the apply that empties a mark clears its
-# record too. The whole-namespace reads leave these rows out.
-SCIP_APPLIED_PREFIX = "scip_applied:"
-# The module directories a tier's last pass could not build (its go harness could not
-# fetch them, so no delta of theirs reached the watermark): `scip_unavailable:<tier>`
-# holds them as a JSON list, and a mark of a file inside one is not retired — no apply
-# covered that file.
-SCIP_UNAVAILABLE_PREFIX = "scip_unavailable:"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.

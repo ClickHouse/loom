@@ -2699,71 +2699,28 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      would move the watermark back). A compiler-tier worker applies the delta its own
      build's harness wrote. In `tests/unit/test_code_scip_skipped_documents.py`, a
      converted upload with a skipped document fails under a worker that applies version 1
-     only and applies with its mark under N's. N-1 neither reads nor empties a mark. A
-     round writes its symbols and its edges in separate inserts, and an apply that rewrites a
-     symbol row while leaving the edge set unchanged writes no edge row at all (`_apply_round`
-     skips an empty edge insert, `_diff_edges` restamps no row it keeps), so N-1's rows of the
-     file alone cannot show that its apply of the file completed: what a finished apply of an
-     unchanged file leaves and what an edge insert that raised leaves are the same rows. A read
-     keeps counting the mark: after an N-1 retry whose edge insert failed, followed by an N-1
-     watermark write over a window that does not carry the file, it reads stale and
-     constructor coverage incomplete.
+     only and applies with its mark under N's.
 
-     So the apply leaves its own record and N retires on that alone. At the end of every round
-     — after the round's symbol insert and its edge insert, in the same coroutine — N writes
-     one state row per marked file the round carried, `scip_applied:<tier>:<path>` holding the
-     commit (`SCIP_APPLIED_PREFIX`, `_record_applied` in
-     `server/code/app/index/scip_delta.py`). The row exists only for a round whose inserts both
-     returned; an insert that raised leaves none. It is written for a file the round rewrote no
-     row of too — a function body alone — because the record states that the apply reached the
-     file, and a count of the file's rows cannot. N empties the mark when it applies the file,
-     once every round of that apply has landed, and empties the record in the same insert
-     (`_mark_stale`): a mark and the record that answers it are written and emptied together,
-     so no retirement joins a record to a mark it was not written for. It is one narrow row per
-     marked file a round carried, not a row a file of the index, and nothing else writes it.
+     Only N's apply of a file empties its mark, once every round of that apply has landed
+     (`_mark_stale` in `server/code/app/index/scip_delta.py`). N-1 neither reads nor empties
+     a mark, so a file N marked and N-1 then applied reads stale, and constructor coverage
+     incomplete, until N applies the file again: its next change, or a full run of the tier.
+     The file's rows cannot end the mark instead: an apply is two inserts, and an apply that
+     rewrites no row of an unchanged file leaves the same rows as one whose edge insert
+     raised. A mark kept too long reads stale; one ended on a partial apply would hide the
+     failure the mark exists for. A marked file that N-1 deletes is never applied by N
+     again, so N's next apply of the tier empties its mark when the entry's mirror holds the
+     delta's commit and the commit holds no file at that path, its names read as the keys
+     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
+     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
+     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
+     orders.
 
-     N's next pass of the tier also empties a mark whose file a completed apply published
-     (`retire_published_marks`), on that record and nothing else: `scip_applied` for the file's
-     tier and path, read `FINAL`, non-empty, holding the tier's watermark commit, and written
-     after the mark (`version` past the mark's). A superseded version of either row answers
-     nothing. A file the previous build applied holds no record — N-1 writes none — so its mark
-     ends when N applies the file, not on N-1's rows: the predicate this replaced retired it on
-     stamps that could not tell a finished apply from a failed insert, and a mark kept a pass
-     too long reads stale, where one retired on a partial apply hides the failure the mark
-     exists for. `tests/unit/test_code_scip_mark_retirement.py` applies every case.
-
-     The pass reads `code_scip_batches` for nothing: that table expires a record 30 days
-     after it is created, so a row's absence there is evidence of nothing, and what an apply
-     did is in the rows it wrote, which do not expire. A namespace whose compiler tier arrives
-     by upload alone has no mirror to prove the refresh with:
-     `code_scip_apply` (`server/code/workers/scip_apply.py`) writes its marks and moves its
-     watermark but never runs the pass, so that namespace keeps the mark until N applies the
-     file. A watermark written over a window with no change of the file still holds the
-     mark's blob, so the failed retry above keeps its mark until N applies the file. The Go
-     worker passes a module it could not fetch without a retry and without a delta, so it
-     writes the modules it left unbuilt to `scip_unavailable:go` — a JSON list of their dirs,
-     unmasked, from the split the harness output already gives it (`_build`'s `unfetched`) —
-     before it moves the watermark, and the pass keeps the marks of those modules' files and no
-     others: a module that owes a retry (`scip_commit_go_retry`) is gated the same way, by its
-     own dir, and both rows name modules rather than the entry. The health record's note is not
-     read for this: it keeps the module lines as printed and masked, clipped to their tail, and
-     names no faithful set of modules to scope a freeze by. A Go file outside those modules
-     ends on its record like any other tier's, so one broken module no longer holds an entry's
-     every Go mark. A mirror that lacks the
-     watermark's commit, or a read that fails, keeps every mark; one that lacks a mark's
-     commit keeps that mark. A rollback and a roll
-     forward do the same. A marked file that N-1 deletes is never applied by N again, so N's
-     next apply of the tier empties its mark when the entry's mirror holds the delta's commit
-     and the commit holds no file at that path, its names read as the keys the store writes
-     them by — so a name that is not UTF-8 matches its `replace` spelling and an existing
-     file is never read as gone; a mirror that cannot be read, or lacks the commit, keeps
-     the mark.
-     `tests/integration/test_code_scip_stale_mark.py` applies these orders. A kept delta
-     file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's CLI
-     applies a retained version-2 file as version 1, so a skipped file's partial entry
-     replaces its rows and no stale mark is written. Apply a kept file with the CLI of
-     the build that wrote it, during a rollout or a rollback. N's reader refuses a version
-     it does not apply. No gate holds the rollout.
+     A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
+     CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
+     replaces its rows and no stale mark is written. Apply a kept file with the CLI of the
+     build that wrote it, during a rollout or a rollback. N's reader refuses a version it
+     does not apply. No gate holds the rollout.
 
 ## What checks them
 

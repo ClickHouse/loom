@@ -960,8 +960,8 @@ def _path_text(path: str | bytes) -> str:
     list carries; a `str` is a name Python already decoded — argv, a directory
     listing — whose undecodable bytes came back as lone surrogates
     (`surrogateescape`), which this turns into the same replacement character. So a
-    path is one key on both sides of a comparison, and two paths that differ only by
-    a malformed byte stay distinct."""
+    path is one key on both sides of a comparison; two paths that differ only in
+    which malformed byte they hold share that key."""
     raw = path if isinstance(path, bytes) else path.encode("utf-8", "surrogateescape")
     return raw.decode("utf-8", "replace")
 

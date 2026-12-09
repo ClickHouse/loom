@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.app.index import scip_delta as sd
 from server.code.app.index.output_mask import Unmasked
 from server.code.workers import scip_go_delta as w
 from tests.unit.code_fixtures import repo_config
@@ -1381,94 +1380,3 @@ async def test_a_stored_retry_map_names_the_root_module_as_a_dot(
     with p1, p2:
         await w.run_pass()
     assert calls == [("a" * 40, "b" * 40, ["."])]
-
-
-# ---------------------------------------------------------------- the fetch gate
-# `scip_unavailable:go` names the modules a pass could not fetch; the retirement holds
-# those modules' files and no others, and rebases the list each pass.
-
-GATE_KEY = "scip_unavailable:go"
-
-
-def _gate(state: dict[str, str]) -> list[str]:
-    return json.loads(state.get(GATE_KEY, "[]"))
-
-
-def _unreachable(module: str) -> str:
-    """The harness line for a module whose dependency this host cannot fetch."""
-    return f"{_PRIVATE.replace('svc', module)}\n"
-
-
-def _gate_host(monkeypatch, tmp_path: Path, state: dict[str, str], logs: dict[str, str]):
-    """A pass over `lib`, `mod_a`, `mod_b` that returns `logs[m]` for each module it runs,
-    writing no delta. The host is set up once; every pass reads the same state."""
-    _host(monkeypatch, tmp_path)
-
-    async def fake_harness(co, base, head, out_dir, modules, cfg):
-        ran = modules or ["lib", "mod_a", "mod_b"]
-        return Unmasked("".join(logs[m] for m in ran).encode())
-
-    monkeypatch.setattr(w, "git", AsyncMock())
-    monkeypatch.setattr(w, "_run_harness", fake_harness)
-    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "mod_a", "mod_b"]))
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
-    return _stateful_repo(state)
-
-
-@pytest.mark.asyncio
-async def test_a_pass_that_cannot_fetch_two_modules_writes_both_and_the_next_rebases_it(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """`lib` builds; `mod_a` and `mod_b` cannot be fetched. The gate names the two
-    unfetched dirs and not the built one. The next pass attempts `mod_a` only, and fetches
-    it: the gate is rebased as `previous - attempted`, so only `mod_b` is left."""
-    state = {"git_head": "b" * 40, "scip_commit_go": ""}
-    logs = {"lib": "done lib\n", "mod_a": _unreachable("mod_a"), "mod_b": _unreachable("mod_b")}
-    repo = _gate_host(monkeypatch, tmp_path, state, logs)
-    p1, p2 = _patched(repo, [_Cfg()])
-    with p1, p2:
-        await w.run_pass()
-    assert _gate(state) == ["mod_a", "mod_b"]  # the unfetched dirs, not the built one
-
-    logs["mod_a"] = "done mod_a\n"  # the next window touches mod_a only, and it fetches
-    state["git_head"] = "c" * 40
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["mod_a/x.go"]))
-    with p1, p2:
-        await w.run_pass()
-    assert _gate(state) == ["mod_b"]  # `previous - attempted`, not `previous + unfetched`
-
-
-@pytest.mark.asyncio
-async def test_a_module_fetched_again_loses_its_gate(monkeypatch, tmp_path: Path) -> None:
-    """A module the last pass could not fetch, fetched in this one, leaves the gate: the
-    pass attempted it, so nothing is left for the gate to hold."""
-    state = {
-        "git_head": "b" * 40,
-        "scip_commit_go": "a" * 40,
-        GATE_KEY: json.dumps(["mod_a"]),
-    }
-    logs = {"lib": "done lib\n", "mod_a": "done mod_a\n", "mod_b": "done mod_b\n"}
-    repo = _gate_host(monkeypatch, tmp_path, state, logs)
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["mod_a/x.go"]))
-    p1, p2 = _patched(repo, [_Cfg()])
-    with p1, p2:
-        await w.run_pass()
-    assert _gate(state) == []
-
-
-@pytest.mark.asyncio
-async def test_the_gate_a_pass_writes_is_the_one_retirement_gates(monkeypatch, tmp_path: Path):
-    """What the pass writes is read by `retire_published_marks`: the unfetched module's
-    files are held, and a file outside every dir the gate names retires."""
-    state = {"git_head": "b" * 40, "scip_commit_go": ""}
-    logs = {"lib": "done lib\n", "mod_a": _unreachable("mod_a"), "mod_b": "done mod_b\n"}
-    repo = _gate_host(monkeypatch, tmp_path, state, logs)
-    p1, p2 = _patched(repo, [_Cfg()])
-    with p1, p2:
-        await w.run_pass()
-
-    gated = await sd._unbuilt_modules(repo, "org", "code-go", "go", "scip_commit_go")
-    assert gated == {"mod_a"}
-    assert sd._under_module("mod_a/x.go", gated)  # gated: no apply covered it
-    assert not sd._under_module("lib/y.go", gated)  # retires on its record
-    assert not sd._under_module("mod_b/z.go", gated)  # built, so it retires too

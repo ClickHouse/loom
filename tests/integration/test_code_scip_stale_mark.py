@@ -1,8 +1,6 @@
 """A file whose compiler-tier document a delta skipped reads as stale, although the
 tier's watermark moved past the file's last change, until a later delta of this build
-applies it or a pass finds the file's own rows stamped with the watermark's commit — an
-apply's record that it wrote the file there (`retire_published_marks`). The marks stay out
-of the whole-namespace state reads."""
+applies it. The marks stay out of the whole-namespace state reads."""
 
 from __future__ import annotations
 
@@ -147,12 +145,10 @@ async def test_a_refresh_by_the_previous_build_keeps_the_mark_until_this_build_w
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rollout or rollback order: this build marks a skipped file, then the previous
-    build, which writes no marks, applies the file and moves the watermark. Its rows are
-    a record that both of its inserts landed, and a read still counts the mark because a
-    read is no retirement: only a write of this build empties a mark — its own apply of
-    the file, or the pass of its tier's worker (`retire_published_marks`) — and the
-    previous build writes neither. Once this build is back and applies the file, the mark
-    is emptied; a later skip marks it again."""
+    build, which writes no marks, applies the file and moves the watermark. A read still
+    counts the mark: only this build's apply of the file empties one, and the previous
+    build writes none. Once this build is back and applies the file, the mark is emptied;
+    a later skip marks it again."""
     org, ns = unique_org("scip-stale-rollout"), "code-stale-rollout"
     repo = await _repo(ch_client, org, ns, [BAD])
     await _skip(repo, org, ns)
@@ -551,87 +547,6 @@ async def _python_pass(cfg: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.repos_checked == 1 and not result.errors and not result.skipped
 
 
-@pytest.mark.asyncio
-async def test_a_pass_of_this_build_retires_a_mark_the_previous_build_published(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Rollout order on a tier with no weekly full run: this build marks two skipped
-    Python files. The previous build applies the next commit, which changes `PY_BAD`,
-    and moves the watermark; `PY_BAD` never changes again. An apply whose edge insert
-    fails also writes `PY_OTHER`'s symbols, and `PY_OTHER` is the same at both commits.
-    The next pass of this build's Python worker, with nothing to index, empties the mark
-    of `PY_BAD`, whose apply recorded it at the watermark's commit, and keeps the other,
-    whose blob did not move."""
-    org, ns = unique_org("scip-stale-retire"), "code-stale-retire"
-    git_dir, (first, second, _) = _py_mirror(tmp_path)
-    cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
-    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
-    repo = await _repo(ch_client, org, ns, [PY_BAD, PY_OTHER])
-    skip = ScipDelta(commit=first, skipped_files=[PY_BAD, PY_OTHER])
-    await apply_delta(repo, org, ns, skip, tier="python")
-    await repo.set_state(org, ns, "scip_commit_py", first)
-
-    async def no_marks(*a: Any) -> None:
-        return None
-
-    with monkeypatch.context() as previous_build:
-        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
-        refresh = ScipDelta(commit=second, files=[_py_file(PY_BAD)])
-        await apply_delta(repo, org, ns, refresh, tier="python")
-        _fail_edges(repo, previous_build)
-        with pytest.raises(ConnectionError):
-            failed = ScipDelta(commit=second, files=[_py_file(PY_OTHER)])
-            await apply_delta(repo, org, ns, failed, tier="python")
-    assert (await repo.live_symbols_for_paths(org, ns, [PY_OTHER], "scip")).get(PY_OTHER)
-    await repo.set_state(org, ns, "scip_commit_py", second)
-    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD, PY_OTHER}
-
-    await _python_pass(cfg, monkeypatch)
-    assert await repo.scip_stale_marks(org, ns, "python") == {PY_OTHER}
-    assert await repo.scip_stale_paths(org, ns, [PY_BAD, PY_OTHER]) == {PY_OTHER}
-
-
-@pytest.mark.asyncio
-async def test_a_mark_whose_apply_rewrote_no_row_is_retired(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """This build applies `PY_BAD`, then a delta of the same commit skips it. The next
-    apply changes a function body alone: the file's symbols and edges are the rows it
-    already holds, so it rewrites none, and it moves the watermark. No row of the file
-    carries the new commit — a count of rows is the shape an insert that raised leaves,
-    so it cannot say the apply finished — and the apply's own record does: the next pass
-    of this build's Python worker empties the mark. The predicate this replaces kept it
-    for good, which is the mark no later apply of the file was going to end."""
-    org, ns = unique_org("scip-stale-body"), "code-stale-body"
-    git_dir, (first, second, _) = _py_mirror(tmp_path)
-    cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
-    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
-    repo = await _repo(ch_client, org, ns, [PY_BAD])
-    await apply_delta(
-        repo, org, ns, ScipDelta(commit=first, files=[_py_file(PY_BAD)]), tier="python"
-    )
-    await apply_delta(repo, org, ns, ScipDelta(commit=first, skipped_files=[PY_BAD]), tier="python")
-    await repo.set_state(org, ns, "scip_commit_py", first)
-    symbols = await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip")
-    edges = await repo.live_edges_for_paths(org, ns, [PY_BAD], "scip")
-
-    async def no_marks(*a: Any) -> None:
-        return None
-
-    with monkeypatch.context() as previous_build:
-        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
-        body = ScipDelta(commit=second, files=[_py_file(PY_BAD)])
-        await apply_delta(repo, org, ns, body, tier="python")
-    await repo.set_state(org, ns, "scip_commit_py", second)
-    assert await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip") == symbols
-    assert await repo.live_edges_for_paths(org, ns, [PY_BAD], "scip") == edges
-    assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
-
-    await _python_pass(cfg, monkeypatch)
-    assert await repo.scip_stale_marks(org, ns, "python") == set()
-    assert await repo.scip_stale_paths(org, ns, [PY_BAD]) == set()
-
-
 async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:
     """One complete upload batch of `delta` from the Python producer."""
     repo, batch_id = CodeRepo(), str(uuid.uuid4())
@@ -662,8 +577,8 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     """An upload marks `PY_BAD` skipped. The next batch changes `PY_BAD`; its symbols
     land and its edge insert fails, so `code_scip_apply` records it failed and leaves the
     watermark. A later batch changes `PY_OTHER` alone and moves the watermark past the
-    change of `PY_BAD`, whose apply never completed: a pass of this build's Python worker
-    keeps the mark."""
+    change of `PY_BAD`, whose apply never completed: the mark stays, through a pass of this
+    build's Python worker too."""
     org, ns = unique_org("scip-stale-upload"), "code-stale-upload"
     git_dir, (first, second, third) = _py_mirror(tmp_path)
     cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
