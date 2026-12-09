@@ -50,8 +50,9 @@ def agent_or_shared_predicate(alias: str = "e") -> str:
 def reads_whole_namespace(q: Any) -> bool:
     """Whether a search reads every row of its namespace's scope: none of `_build_where`'s
     sort-key predicates (agent, user_id, session_id, session_ids) applies. `q` is a
-    `MemorySearchInput` or a `SearchQuery`. A blank agent counts as whole, as memory.search
-    reads every agent for it. A new sort-key predicate in `_build_where` is added here too."""
+    memory.search or memory.search_trace input after `pin_read_filters`, which drops a `-`
+    or empty user or session. A blank agent counts as whole, as memory.search reads every
+    agent for it. A new sort-key predicate in `_build_where` is added here too."""
     if q.scope != "private" or agent_filter(q.agent):
         return False
     return q.user_id is None and q.session_id is None and not q.session_ids
