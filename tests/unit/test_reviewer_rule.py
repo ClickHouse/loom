@@ -168,3 +168,48 @@ async def test_no_single_user_review_from_another_peer(
     with from_peer(NOT_THE_USER[peer]), pytest.raises(reviewers.NotAReviewer) as refused:
         await reviewers.reviewer_subjects(ORG, NAMESPACE, "human:you")
     assert refused.value.reason == "signed_out"
+
+
+@pytest.mark.parametrize("waived", [True, False])
+async def test_the_reviewer_alone_decides_the_waiver(
+    monkeypatch: pytest.MonkeyPatch, waived: bool
+) -> None:
+    """Fails when a proposal accept or a correction accept decides the single user's
+    waiver anywhere but `Reviewer.independent_of`: with the waiver off, the single user is
+    held to every test of independence, an unknown proposer, a proposer or an opener it
+    is, and a report that cannot be read, as a person is."""
+    from server.core.hashing import sha256_value
+    from server.knowledge.app import corrections, report_refs
+    from server.knowledge.domain import correction_plan as plan_rules
+    from server.memory.domain import proposal_triage as triage
+
+    you = reviewers.Reviewer(frozenset({"you"}), single_user=True)
+    if not waived:
+        monkeypatch.setattr(
+            reviewers.Reviewer,
+            "independent_of",
+            lambda self, authors: reviewers.independent(set(self.subjects), authors),
+        )
+
+    def proposal(actor: str) -> Any:
+        return type("Row", (), {"actor": actor, "value_truncated": False, "value": "v"})()
+
+    sent = sha256_value("v")
+    assert [proposals._refusal(proposal(a), you, sent) for a in ("", "human:you")] == (
+        ["", ""] if waived else [triage.PROPOSER_UNKNOWN, triage.NOT_INDEPENDENT]
+    )
+
+    async def unreadable(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
+        return {}
+
+    monkeypatch.setattr(report_refs, "readable_reports", unreadable)
+    item = {"item": "i1", "supports": ["report:r1"], "references": []}
+    monkeypatch.setattr(plan_rules, "stored_items", lambda plan: [item])
+    monkeypatch.setattr(plan_rules, "references", lambda item, namespace: [])
+    rows = [
+        {"org": ORG, "namespace": NAMESPACE, "opened_by": by, "plan": ""}
+        for by in ("human:you", "process:loom")
+    ]
+    assert [await corrections.not_independent(row, you, None) for row in rows] == (
+        ["", ""] if waived else ["actor", "filer"]
+    )

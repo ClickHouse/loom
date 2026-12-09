@@ -35,6 +35,7 @@ import logging
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
@@ -78,6 +79,23 @@ log = logging.getLogger(__name__)
 # its item published and one report write, and one row version for their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
+
+# Whether the accept in flight is the single user's, whose independence of the plan's
+# authors is waived (`reviewers.Reviewer.single_user`): each audit row it writes says so.
+_SINGLE_USER: ContextVar[bool] = ContextVar("loom_correction_single_user", default=False)
+
+
+def _waiver() -> dict[str, Any]:
+    """`single_user: true` for an audit row of the single user's accept, else nothing."""
+    return {"single_user": True} if _SINGLE_USER.get() else {}
+
+
+def apply_audit_subject(input: KnowledgeCorrectionsApplyInput, response: Any) -> dict[str, Any]:
+    """The accept's own audit row: its input (`audit.input_subject`), and `single_user`
+    for an accept by the one user of a single-user server, which no independent person
+    reviewed."""
+    return {**audit.input_subject(input), **_waiver()}
+
 
 # Why a caller may not accept, by the reason code `get` serves in `action_reasons`.
 _WHO = {
@@ -347,6 +365,7 @@ async def _promote(row: dict[str, Any], item: dict[str, Any], written: Any) -> d
             "memory_key": key,
             "promotion_event": out.promotion_event,
             "approved_sha256": approved,
+            **_waiver(),
         },
     )
     return _applied(item, written, promoted=True, promotion_event=out.promotion_event)
@@ -495,7 +514,7 @@ async def _resolve(
         org=row["org"],
         namespace=row["namespace"],
         actor=deciding_actor(),
-        subject=audit.input_subject(update),
+        subject={**audit.input_subject(update), **_waiver()},
     )
     return plan_rules.report_line(
         ident, plan_rules.REPORT_RESOLVED, resolution_revision=str(revision)
@@ -655,6 +674,7 @@ async def handle_knowledge_corrections_apply(
         reviewers = await reviewer_subjects(org, namespace, deciding_actor())
     except NotAReviewer as e:
         raise _not_a_reviewer(e.reason) from e
+    _SINGLE_USER.set(reviewers.single_user)
     caller = await corrections.token_caller(org, namespace, reads=False)
 
     async def admitted() -> dict[str, Any]:

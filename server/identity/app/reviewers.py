@@ -71,7 +71,10 @@ class Reviewer:
     single_user: bool = False
 
     def independent_of(self, authors: Iterable[str]) -> bool:
-        """`independent` of `authors`; always for the single user."""
+        """`independent` of `authors`; always for the single user. The one place the
+        single user's waiver is decided: a caller passes no `authors` for content whose
+        author it cannot name (a proposal without a valid actor, a report that cannot be
+        read), which only the waiver passes."""
         return self.single_user or independent(set(self.subjects), authors)
 
 

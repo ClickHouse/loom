@@ -1186,37 +1186,56 @@ ClickHouse pool every route uses.
 
 With auth off a call carries no token, and an op that a signed-in server answers only for
 a named caller has no one to name. On a single-user server only this machine reaches
-(the single-user identity provider, a loopback `LOOM_BIND_HOST`, `LOOM_PUBLIC_BASE_URL`
-empty or loopback, and `LOOM_TRUSTED_PROXIES` empty or naming only loopback addresses), a
-call without a token acts as the one user, subject `you`, recorded as `human:you`
-(`server.auth.single_user`):
+(the single-user identity provider, a loopback `LOOM_BIND_HOST`, `LOOM_LISTEN_HOST` unset
+or loopback, `LOOM_PUBLIC_BASE_URL` empty or loopback, and `LOOM_TRUSTED_PROXIES` and
+uvicorn's own `FORWARDED_ALLOW_IPS` empty or naming only loopback addresses), a call
+without a token acts as the one user, subject `you` (`server.auth.single_user`):
 
 - On every transport, the user forks a procedure, copies a memory between namespaces
   (`memory.copy_to`, `memory.cross_promote`), saves and runs copy rules, opens a
   correction, and is named the creator of a knowledge source, the administrator of a
   tracker source's namespaces, and the actor of a setting change.
 - The decisions a signed-in server takes from a person (publishing a skill, accepting a
-  proposal, promoting a curator draft, reviewing a stewarded item, verifying a memory as
-  `human:`, by default or by naming such an `actor`) are the user's only over the HTTP op
-  transport (the dashboard, the CLI, the SDKs) from a loopback peer address. That address
-  is the connection's, as uvicorn reports it: it applies an `X-Forwarded-For` only from a
-  peer in `LOOM_TRUSTED_PROXIES`, and every such peer is loopback here, so a header can
-  name another host and never this one. Over MCP these decisions are refused, so an agent
-  that has only its tool connection cannot approve what agents wrote.
-- A decision that needs no person (rejecting or archiving a skill, rejecting a proposal or
-  a candidate) is recorded under `human:you` only from that same HTTP call. Over MCP it is
-  taken and recorded as any call without a token is, naming no one.
+  proposal, promoting a curator draft, reviewing a stewarded item, accepting a
+  correction's plan, verifying a memory as `human:`, by default or by naming
+  `human:you`) are the user's only over the HTTP op transport (the dashboard, the CLI,
+  the SDKs) from a loopback peer address. That address is the connection's, as uvicorn
+  reports it: it applies an `X-Forwarded-For` only from a peer it trusts as a proxy, and
+  every such peer is loopback here, so a header can name another host and never this
+  one. Over MCP these decisions are refused, so an agent that has only its tool
+  connection cannot approve what agents wrote. The user verifies only as `human:you`:
+  another `human:` actor names a person who is not there.
+- What the user does is recorded under `human:you` only from that same HTTP call. Any
+  other call without a token is the user's agent: a correction it opens, a copy it makes
+  and the proposals of a copy rule run it starts are recorded under `process:you`, as a
+  token that stands for no person writes as `process:<subject>`, and a decision that
+  needs no person (rejecting or archiving a skill, rejecting a proposal or a candidate)
+  is taken and recorded as any call without a token is, naming no one.
 
-A skill publish and a proposal acceptance need a reviewer independent of the authors.
-One person cannot be, so for the one user that test alone is waived: the hash of the
-text read, a revision's origin check and a required suite's checks still apply, and the
-audit row says `single_user: true`. Any process on the machine that calls the HTTP port
-decides as the user, as it can already write the memories and procedures agents load.
+A skill publish, a proposal acceptance and a correction's acceptance need a reviewer
+independent of the authors. One person cannot be, so for the one user that test is
+waived (`Reviewer.independent_of`), with what serves only it: a skill revision's
+contributors, a proposal's proposer and the unknown proposer of a proposal written
+without a token, a correction's opener and the filers of the reports its plan rests on,
+and a report that cannot be read. The reviewer's admin role is not read either: sign-in
+off admits every call. The hash of the text read, a revision's origin check and a
+required suite's checks still apply, and each audit row of the decision says
+`single_user: true`. Any process on the machine that calls the HTTP port decides as the
+user, as it can already write the memories and procedures agents load.
 
-On any other server (sign-in on, a bind or public address others can reach, a trusted
-proxy beyond loopback, a call with a token) none of this applies and these ops refuse a
-call without a person. The dashboard offers the decisions only on a page this machine
-loaded from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
+A relay on this machine that forwards the port without adding an `X-Forwarded-For`
+(`ssh -R`, `socat`, an editor's or a cloud workspace's port forward) makes every caller
+it carries a loopback peer, and so the user. The settings above cannot see such a relay:
+an operator who runs a single-user server does not forward its port.
+
+On any other server (sign-in on, a bind, listen or public address others can reach, a
+trusted proxy beyond loopback, a call with a token) none of this applies and these ops
+refuse a call without a person. That includes the container stack (`compose.yaml`, the
+image), which publishes the port on loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0`
+inside the container, where every peer on its network reaches it: it runs as plain auth
+off, and the person's decisions need a server listening on loopback (`loom serve`,
+`make server`). The dashboard offers the decisions only on a page this machine loaded
+from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
 
 ### What a new name may claim
 

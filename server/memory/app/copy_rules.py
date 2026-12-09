@@ -76,7 +76,7 @@ from server.memory.api.models_copy_rules import (
 from server.memory.app.apply import _REFUSED_STATUS
 from server.memory.app.copy_ops import copy_one
 from server.memory.app.copy_rule_standing import standing
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.copy_rules import (
@@ -450,7 +450,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             conditions,
             dry_run=input.dry_run,
             scope=request_scope(),
-            actor=writer_actor(),
+            actor=acting_actor(),
             audit_actor=acting_subject(),
             trigger="manual",
             now=naive_utc_now(),

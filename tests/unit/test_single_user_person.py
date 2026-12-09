@@ -46,8 +46,58 @@ def test_reachable_only_locally(
     monkeypatch: pytest.MonkeyPatch, bind_host: str, public_base_url: str, local: bool
 ) -> None:
     """Fails when a bind or a public address others can reach counts as local."""
-    monkeypatch.setattr(settings, "bind_host", bind_host)
-    monkeypatch.setattr(settings, "public_base_url", public_base_url)
+    serve(monkeypatch, bind_host=bind_host, public_base_url=public_base_url)
+    assert reachable_only_locally() is local
+
+
+@pytest.mark.parametrize(
+    ("listen_host", "local"),
+    [
+        (None, True),
+        ("127.0.0.1", True),
+        ("localhost", True),
+        ("::1", True),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("172.18.0.5", False),
+    ],
+)
+def test_a_server_listening_beyond_loopback_has_no_single_user(
+    monkeypatch: pytest.MonkeyPatch, listen_host: str | None, local: bool
+) -> None:
+    """Fails when the container stack counts as local: compose publishes the port on a
+    loopback `LOOM_BIND_HOST` while uvicorn listens on `LOOM_LISTEN_HOST` 0.0.0.0, so
+    every peer on the compose network (and the host's own calls, through the Docker
+    gateway) reaches it."""
+    serve(monkeypatch, bind_host="127.0.0.1")
+    if listen_host is not None:
+        monkeypatch.setenv("LOOM_LISTEN_HOST", listen_host)
+    assert reachable_only_locally() is local
+    with from_peer():
+        expected = ("you", "you") if local else ("", "")
+        assert (single_user_subject(), single_user_person()) == expected
+
+
+@pytest.mark.parametrize(
+    ("forwarded_allow_ips", "local"),
+    [
+        (None, True),
+        ("127.0.0.1,::1", True),
+        ("", True),
+        ("*", False),
+        ("10.0.0.0/8", False),
+        ("127.0.0.1,172.18.0.0/16", False),
+    ],
+)
+def test_uvicorn_s_own_proxy_variable_beyond_loopback_is_not_local(
+    monkeypatch: pytest.MonkeyPatch, forwarded_allow_ips: str | None, local: bool
+) -> None:
+    """Fails when a server whose uvicorn takes its trusted proxies from
+    FORWARDED_ALLOW_IPS (a launch that passes no --forwarded-allow-ips) counts as local
+    while that variable trusts a peer beyond loopback."""
+    serve(monkeypatch)
+    if forwarded_allow_ips is not None:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", forwarded_allow_ips)
     assert reachable_only_locally() is local
 
 
@@ -78,11 +128,12 @@ def test_the_local_single_user_acts_as_you(monkeypatch: pytest.MonkeyPatch) -> N
     """Fails when a call without a token on a local single-user server names no one, or
     is the user's decision without the HTTP transport's loopback peer."""
     serve(monkeypatch)
-    assert (single_user_subject(), acting_subject(), acting_actor()) == ("you", "you", "human:you")
+    assert (single_user_subject(), acting_subject()) == ("you", "you")
     assert writer_actor() == ""  # ordinary row stamps are unchanged
     assert (single_user_person(), deciding_actor()) == ("", "")
     with from_peer("127.0.0.1"):
         assert (single_user_person(), deciding_actor()) == ("you", "human:you")
+        assert acting_actor() == "human:you"
     with from_peer("::1"):
         assert single_user_person() == "you"
 
@@ -105,6 +156,8 @@ def test_no_decision_from_another_peer(monkeypatch: pytest.MonkeyPatch, peer: st
     with from_peer(NOT_THE_USER[peer]):
         assert single_user_person() == ""
         assert single_user_subject() == "you"
+        # The user's agent acts, never a person: `human:you` is the user's own call.
+        assert (acting_actor(), deciding_actor()) == ("process:you", "")
 
 
 def test_a_token_acts_as_its_own_subject(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,17 +207,24 @@ def test_the_http_transport_binds_its_peer(
     assert _PERSON == [person]
 
 
-def test_a_forwarded_for_from_a_trusted_proxy_is_no_person(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("forwarded_for", "person"), [(None, "you"), ("203.0.113.9", ""), ("10.0.0.7", "")]
+)
+def test_a_loopback_proxy_forwarding_another_host_is_no_person(
+    monkeypatch: pytest.MonkeyPatch, forwarded_for: str | None, person: str
 ) -> None:
-    """Fails when a peer beyond loopback that uvicorn trusts as a proxy becomes the user by
-    sending `X-Forwarded-For: 127.0.0.1`, as `loom serve` runs the app."""
+    """Fails when a request a local proxy forwards for another host decides as the user.
+    On a local server the only proxy uvicorn trusts is loopback (`trusted_proxies`
+    127.0.0.1), so the peer the transport sees is 127.0.0.1 until uvicorn's
+    ProxyHeadersMiddleware replaces it with the X-Forwarded-For client, as `loom serve`
+    and scripts/serve.sh run the app. Without the header the loopback peer is the user."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
     from server.transport import http as http_mod
     from server.transport.http import build_router
 
-    serve(monkeypatch, trusted_proxies="10.0.0.0/8")
+    serve(monkeypatch, trusted_proxies="127.0.0.1")
+    assert reachable_only_locally()
     monkeypatch.setattr(settings, "self_signup_org", "dev")
     monkeypatch.setattr(settings, "default_namespace", "local")
     ops = [dataclasses.replace(op, handler=_record) for op in ALL_OPERATIONS]
@@ -175,12 +235,13 @@ def test_a_forwarded_for_from_a_trusted_proxy_is_no_person(
     app = FastAPI()
     app.include_router(build_router())
     proxied = ProxyHeadersMiddleware(app, trusted_hosts=settings.trusted_proxies)
-    TestClient(proxied, client=("10.0.0.7", 50000), raise_server_exceptions=False).post(
-        "/v1/memory.get",
-        json={"memory_key": "deploy_window"},
-        headers={"Host": "127.0.0.1:7777", "X-Forwarded-For": "127.0.0.1"},
+    headers = {"Host": "127.0.0.1:7777"}
+    if forwarded_for is not None:
+        headers["X-Forwarded-For"] = forwarded_for
+    TestClient(proxied, client=("127.0.0.1", 50000), raise_server_exceptions=False).post(
+        "/v1/memory.get", json={"memory_key": "deploy_window"}, headers=headers
     )
-    assert _PERSON == [""]
+    assert _PERSON == [person]
 
 
 async def test_the_mcp_transport_never_decides(monkeypatch: pytest.MonkeyPatch) -> None:

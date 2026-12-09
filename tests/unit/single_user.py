@@ -34,8 +34,16 @@ NOT_LOCAL: dict[str, dict[str, Any]] = {
 NOT_THE_USER: dict[str, str] = {"another host": "10.0.0.7", "no HTTP peer": ""}
 
 
+# The environment the launchers hand uvicorn, which `reachable_only_locally` reads too:
+# the address it listens on and the proxies it trusts when no option names them.
+LAUNCH_ENV = ("LOOM_LISTEN_HOST", "FORWARDED_ALLOW_IPS")
+
+
 def serve(monkeypatch: pytest.MonkeyPatch, **over: Any) -> None:
-    """The settings of a local single-user server, with `over` changed."""
+    """The settings of a local single-user server, with `over` changed, launched with
+    none of `LAUNCH_ENV` set (the image sets `LOOM_LISTEN_HOST`)."""
+    for name in LAUNCH_ENV:
+        monkeypatch.delenv(name, raising=False)
     for name, value in {**LOCAL, **over}.items():
         monkeypatch.setattr(settings, name, value)
 

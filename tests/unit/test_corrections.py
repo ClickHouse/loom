@@ -51,7 +51,7 @@ from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
-from tests.unit.single_user import NOT_LOCAL, serve
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.test_knowledge_reports import _Fleet
 
 ORG, NS = "o", "ns"
@@ -1459,15 +1459,99 @@ def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.M
     _erasure(monkeypatch, False)
     for posture in NOT_LOCAL.values():
         serve(monkeypatch, **posture)
-        with pytest.raises(ValidationError) as refused:
+        with from_peer(), pytest.raises(ValidationError) as refused:
             _open()
         assert refused.value.to_detail()["reason"] == "signed_out"
     assert store.inserts == []
     serve(monkeypatch)
-    first = _open().correction
+    with from_peer():
+        first = _open().correction
     row = store.rows[first.correction_id]
     assert (row["opened_by"], row["actor"], row["source_class"]) == (
         "human:you",
         "human:you",
         "asserted",
     )
+
+
+@pytest.mark.parametrize("peer", NOT_THE_USER.values())
+def test_a_correction_the_single_user_s_agent_opens_names_no_person(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when a correction opened without a token over MCP (no HTTP peer) or from
+    another host of a local single-user server is recorded as the person `human:you`:
+    only the user's own call over HTTP from this machine is the person; the agent's is
+    `process:you`, and a listing from there matches the agent's own corrections."""
+    _as(monkeypatch, None)
+    _erasure(monkeypatch, False)
+    serve(monkeypatch)
+    with from_peer(peer):
+        opened = _open().correction
+    row = store.rows[opened.correction_id]
+    assert (row["opened_by"], row["actor"]) == ("process:you", "process:you")
+    with from_peer(peer):
+        assert corrections_app._opened(row, corrections_app.Caller("process:you", None, False))
+
+
+@pytest.mark.parametrize("single_user", [True, False])
+async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
+    monkeypatch: pytest.MonkeyPatch, single_user: bool
+) -> None:
+    """Fails when an accept whose independence test was waived for the single user
+    (`Reviewer.single_user`) leaves an audit row without `single_user: true`: the op's
+    own row, a definition's promotion and a report's resolution. A reviewer held to the
+    test leaves no mark."""
+    from server.identity.app.reviewers import Reviewer
+    from server.knowledge.api.models_corrections import KnowledgeCorrectionsApplyInput
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.app import reports as reports_app
+    from server.memory.app import promote
+    from server.observability import audit
+
+    reviewer = Reviewer(frozenset({"you" if single_user else "erin"}), single_user=single_user)
+
+    async def ready(*_: Any, **__: Any) -> None:
+        return None
+
+    async def reviewing(*_: Any, **__: Any) -> Reviewer:
+        return reviewer
+
+    async def caller(*_: Any, **__: Any) -> corrections_app.Caller:
+        return corrections_app.Caller("human:you", "", True)
+
+    async def gone(*_: Any, **__: Any) -> None:
+        return None
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **kw: Any) -> None:
+        emitted.append({"event": event_type, **kw["subject"]})
+
+    async def promoted(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(promotion_event="p1")
+
+    async def resolved(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(record_writes, "require_rollout", ready)
+    monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
+    monkeypatch.setattr(corrections_app, "token_caller", caller)
+    monkeypatch.setattr(corrections_store, "latest", gone)
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(promote, "handle_memory_promote", promoted)
+    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", resolved)
+    body = KnowledgeCorrectionsApplyInput(
+        org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
+    )
+    with pytest.raises(NotFoundError):
+        await corrections_apply.handle_knowledge_corrections_apply(body)
+    op = OPERATIONS_BY_NAME["knowledge.corrections.apply"]
+    assert op.audit_subject is not None
+    rows = [op.audit_subject(body, {})]
+    row = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
+    written = SimpleNamespace(memory_id="m1", version=1, content_sha256="b" * 64)
+    await corrections_apply._promote(row, item, written)
+    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, 2)
+    rows += emitted
+    assert [r.get("single_user", False) for r in rows] == [single_user] * 3

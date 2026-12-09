@@ -471,19 +471,18 @@ def _refusal(
     A required suite refuses last, after the reviewer and the hash: its checks hold an
     acceptance the other rules allow and allow none they refuse.
 
-    The single user (`Reviewer.single_user`) accepts whoever proposed: with one person
-    there is no proposer to be independent of, and a proposal written without a token
-    names none."""
+    The reviewer's independence of the proposer is `Reviewer.independent_of`, which an
+    unknown proposer never passes but the single user always does: with one person there
+    is no proposer to be independent of, and a proposal written without a token names
+    none."""
     from server.core.hashing import hash_text, served_content_sha256
     from server.memory.domain.trust import is_valid_actor, subject_of
 
     if reviewer is not None:
         proposer = str(row.actor or "")
-        if not reviewer.single_user:
-            if not is_valid_actor(proposer):
-                return triage.PROPOSER_UNKNOWN
-            if not reviewer.independent_of({subject_of(proposer)}):
-                return triage.NOT_INDEPENDENT
+        known = is_valid_actor(proposer)
+        if not reviewer.independent_of({subject_of(proposer)} if known else ()):
+            return triage.NOT_INDEPENDENT if known else triage.PROPOSER_UNKNOWN
         if row.value_truncated or sent != sha256_value(row.value):
             return triage.CHANGED
         held = checks is not None and checks.required and checks.state != "satisfied"

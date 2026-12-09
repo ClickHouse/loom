@@ -185,3 +185,28 @@ def test_the_local_single_user_copies_between_its_namespaces(
         serve(monkeypatch, **posture)
         with pytest.raises(ValidationError, match="needs an authenticated caller"):
             copy_ops._resolve_subject_local()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("peer", "actor"), [("127.0.0.1", "human:you"), ("", "process:you")])
+async def test_the_single_user_s_copy_and_its_audit_row_agree(
+    monkeypatch: pytest.MonkeyPatch, wired: list[Any], peer: str, actor: str
+) -> None:
+    """Fails when a copy the single user makes without a token stores no actor while its
+    audit row names `you`, or names the person `human:you` for a call that is not the
+    user's own over HTTP from this machine."""
+    from tests.unit.single_user import from_peer
+
+    audits: list[dict[str, Any]] = []
+
+    async def _emit(**kw: Any) -> None:
+        audits.append(kw)
+
+    monkeypatch.setattr("server.observability.audit.emit", _emit)
+    _source(monkeypatch, _row("A"))
+    set_current_auth(None)
+    serve(monkeypatch)
+    with from_peer(peer):
+        await copy_ops.handle_memory_cross_promote(_promote())
+    assert [row["actor"] for row in wired] == [actor]
+    assert [a["actor"] for a in audits] == ["you"]

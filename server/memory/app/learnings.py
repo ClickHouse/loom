@@ -525,12 +525,16 @@ async def _promote_via_memory_set(
     (`curator_draft_review.fact`), and once: a repeat that finds it written writes nothing.
     A write that stored no row, because another row states the text, is refused."""
     from server.memory.app.write import handle_memory_set
+    from server.memory.domain.provenance import pipeline_actor
 
     if candidate_row.get("source_kind") == CURATOR_DRAFT_KIND:
         write = curator_draft_review.fact(org, namespace, candidate_row)
         if not await curator_draft_review.written(write):
-            # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
-            curator_draft_review.require_stored(await handle_memory_set(write))
+            # The reviewer is the row's actor: the token's, else the single user deciding
+            # from the HTTP op transport, whom no token names (`deciding_actor`).
+            with pipeline_actor(deciding_actor()):
+                # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
+                curator_draft_review.require_stored(await handle_memory_set(write))
         return
     deserialized = _proposed_value(candidate_row)
 

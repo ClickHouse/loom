@@ -146,7 +146,7 @@ async def test_the_run_function_reads_no_request_state(
         raise AssertionError("the run read the request's principal or scope")
 
     for module in (copy_rules, copy_ops):
-        for name in ("request_scope", "writer_actor"):
+        for name in ("request_scope", "acting_actor"):
             monkeypatch.setattr(module, name, request_state)
     monkeypatch.setattr(copy_rules, "current_auth", request_state)
     monkeypatch.setattr(copy_rules, "person", request_state)

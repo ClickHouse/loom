@@ -18,7 +18,7 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteInput,
     MemoryCrossPromoteOutput,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of
@@ -304,7 +304,7 @@ async def handle_memory_cross_promote(
         value=serialized_value,
         from_memory_id=input.from_memory_id,
         from_namespace=input.from_namespace,
-        actor=writer_actor(),
+        actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
     # No vector is written here: the copy's stub queues it for the embedding worker.
@@ -423,7 +423,7 @@ async def handle_memory_copy_to(
         value=serialized_value,
         from_memory_id=getattr(src, "memory_id", None),
         from_namespace=input.from_namespace,
-        actor=writer_actor(),
+        actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
     # No vector is written here: the copy's stub queues it for the embedding worker.

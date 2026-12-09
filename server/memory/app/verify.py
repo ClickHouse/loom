@@ -13,8 +13,9 @@ Rules, all enforced here rather than trusted from the body:
   * Without auth (dev mode) the body must supply a well-formed actor. On a
     single-user server only this machine reaches, a call from the HTTP op
     transport that names none attests as the one user, `human:you`
-    (`server.auth.single_user.single_user_person`), and a `human:` actor is
-    accepted only from there: over MCP an agent cannot attest as a person.
+    (`server.auth.single_user.single_user_person`). `human:you` is the only
+    `human:` actor accepted there, and only from that call: over MCP an agent
+    cannot attest as a person, and the one user attests as no other.
   * The caller must hold WRITER on the row's namespace: by (namespace, key)
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
@@ -64,11 +65,15 @@ def _actor_for_caller(requested: str) -> str:
         return trust.actor_for(auth.subject, is_service_account=bool(auth.is_service_account))
     actor = (requested or "").strip()
     person = single_user_person()
-    if not actor and person:
-        actor = trust.actor_for(person, is_service_account=False)
-    if actor.startswith(trust.HUMAN_PREFIX) and not person and single_user_subject():
+    you = trust.actor_for(person, is_service_account=False) if person else ""
+    if not actor and you:
+        actor = you
+    if actor.startswith(trust.HUMAN_PREFIX) and actor != you and single_user_subject():
         raise AuthInsufficientError(
-            "Verifying as a person needs the single user's own call over HTTP from this machine."
+            f"On this single-user server only {you!r} verifies as a person."
+            if you
+            else "Verifying as a person needs the single user's own call over HTTP from "
+            "this machine."
         )
     if not trust.is_valid_actor(actor):
         raise HTTPException(

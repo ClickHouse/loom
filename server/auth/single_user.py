@@ -2,32 +2,36 @@
 
 With sign-in off and the single-user identity provider a request carries no principal,
 and every op that needs one refuses. On a server only this machine reaches
-(`reachable_only_locally`: a loopback bind, no public address naming another host,
-and no trusted proxy beyond loopback) the caller without a token is the one user,
-subject `auth_off_subject()` ("you"), recorded as `human:you`. Two answers:
+(`reachable_only_locally`: a loopback bind and listen address, no public address naming
+another host, and no trusted proxy beyond loopback) the caller without a token is the
+one user, subject `auth_off_subject()` ("you"). Two answers:
 
 - `single_user_subject()`: who a request without a token acts as, for the ops that need
   a subject (a fork, a copy, a copy rule, a correction) and for attribution.
 - `single_user_person()`: the same subject when the request is the user's own decision
   on content other callers wrote or will read (a skill publish, a proposal accept, a
-  curator draft promote, a waiting item's review, a verification). It holds only for a
-  call over the HTTP op transport whose ASGI peer address is loopback
-  (`bind_http_peer`), never the MCP transport. uvicorn replaces that address with the
-  X-Forwarded-For client only for a peer in `LOOM_TRUSTED_PROXIES`, and every such peer is
-  loopback here, so a header can turn a loopback peer into another host and never the
-  other way. A
-  signed-in server gets those decisions from a person independent of the agents that
-  wrote the content; one user has no second person, so the agents' tool connection is
-  kept from deciding instead. A local process that calls the HTTP port still decides
-  as the user, as it can already write memories and procedures that agents load.
+  curator draft promote, a waiting item's review, a correction accept, a verification).
+  It holds only for a call over the HTTP op transport whose ASGI peer address is
+  loopback (`bind_http_peer`), never the MCP transport. uvicorn replaces that address
+  with the X-Forwarded-For client only for a peer it trusts as a proxy, and every such
+  peer is loopback here, so a header can turn a loopback peer into another host and
+  never the other way.
 
-Everywhere else (sign-in on, another identity provider, a bind or public address others
-reach, a request with a token) both answer '' and every op refuses as before.
+A signed-in server gets those decisions from a person independent of the agents that
+wrote the content; one user has no second person, so the agents' tool connection is
+kept from deciding instead, and its acts are recorded as the user's agent, never as the
+person (`server.memory.app.provenance.acting_actor`). A local process that calls the
+HTTP port still decides as the user, as it can already write memories and procedures
+that agents load.
+
+Everywhere else (sign-in on, another identity provider, a bind, listen or public address
+others reach, a request with a token) both answer '' and every op refuses as before.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import os
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
@@ -60,16 +64,31 @@ def _trusts_only_loopback(trusted_proxies: str) -> bool:
     return True
 
 
+def _launch_reaches_only_locally() -> bool:
+    """Whether the environment the launchers hand uvicorn keeps it local:
+    `LOOM_LISTEN_HOST`, the address scripts/serve.sh listens on (the image sets 0.0.0.0
+    and a compose stack publishes that port on a loopback `LOOM_BIND_HOST`), is unset or
+    loopback; and `FORWARDED_ALLOW_IPS`, the proxies uvicorn trusts when no
+    `--forwarded-allow-ips` names them, is unset or names only loopback."""
+    listen = os.environ.get("LOOM_LISTEN_HOST", "").strip()
+    if listen and not is_loopback_host(listen):
+        return False
+    return _trusts_only_loopback(os.environ.get("FORWARDED_ALLOW_IPS", ""))
+
+
 def reachable_only_locally() -> bool:
-    """Whether only this machine reaches the server: a loopback `bind_host`, no
-    `public_base_url` naming another host (a tunnel or proxy to the loopback port), and
-    no `trusted_proxies` entry beyond loopback, whose X-Forwarded-For would set the peer
+    """Whether only this machine reaches the server: a loopback `bind_host` and listen
+    address (`_launch_reaches_only_locally`), no `public_base_url` naming another host (a
+    tunnel or proxy to the loopback port), and no trusted proxy beyond loopback, in
+    `trusted_proxies` or uvicorn's own variable, whose X-Forwarded-For would set the peer
     address `bind_http_peer` reads."""
     from server.settings import settings
 
     if not is_loopback_host(settings.bind_host):
         return False
     if not _trusts_only_loopback(settings.trusted_proxies):
+        return False
+    if not _launch_reaches_only_locally():
         return False
     public = settings.public_base_url.strip()
     return not public or is_loopback_host(urlsplit(public).hostname or "")

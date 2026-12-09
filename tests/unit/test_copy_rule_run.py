@@ -33,7 +33,7 @@ from server.memory.domain.delete_marks import caller_trace, copy_rule_trace
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
-from tests.unit.single_user import NOT_LOCAL, serve
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.test_copy_rule_preview import (
     H1,
     H2,
@@ -621,7 +621,25 @@ async def test_the_local_single_user_runs_its_rules(
         await real(None)
     assert (writes.asked, writes.calls, writes.written) == ([], [], [])
     writes.rules["runbooks"] = _rule(enabled=True, owner="you")
-    out = await real(None)
+    with from_peer():
+        out = await real(None)
     assert (out.applied, writes.written) == (1, [("a", TEAM, "copy_rule:runbooks@3")])
-    # The proposal's audit row names the user who ran it.
-    assert [named["audit_actor"] for named in writes.named] == ["you"]
+    # The proposal row and its audit row name the user who ran it: the row as the actor,
+    # the audit row as the subject, as for a signed-in owner's run.
+    assert [(n["actor"], n["audit_actor"]) for n in writes.named] == [("human:you", "you")]
+
+
+@pytest.mark.parametrize("peer", NOT_THE_USER.values())
+async def test_a_run_the_single_user_s_agent_starts_names_no_person(
+    writes: Any, monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when a run of the single user's rule started over MCP or from another host
+    stores its proposals under no actor (or the person `human:you`) while the audit row
+    names `you`: the agent ran it, and both rows say so."""
+    writes.read = [_memory("a")]
+    serve(monkeypatch)
+    writes.rules["runbooks"] = _rule(enabled=True, owner="you")
+    with from_peer(peer):
+        out = await real(None)
+    assert out.applied == 1
+    assert [(n["actor"], n["audit_actor"]) for n in writes.named] == [("process:you", "you")]

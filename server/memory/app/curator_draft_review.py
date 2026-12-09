@@ -109,8 +109,8 @@ async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -
 def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
     """The write that makes an accepted draft a fact: the curator's namespace-wide row
     under the draft's key, written only where no row is, resting on the document the
-    draft cites. The row's `actor` is the reviewer, stamped from the review's token (none
-    without one, as for every write without a token)."""
+    draft cites. The row's `actor` is the reviewer: the review's token, else the single
+    user deciding from the HTTP op transport (`provenance.deciding_actor`)."""
     cited = pointer(row) or {}
     write = MemorySetInput(
         org=org,

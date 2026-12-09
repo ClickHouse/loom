@@ -70,10 +70,11 @@ creates the next attempt, up to 20; a twenty-first is refused with 409
 `PRECONDITION_FAILED` and `reason: "attempts_exhausted"`.
 
 The opener is the token's principal. On a single-user server that only its own machine
-reaches (sign-in off, a loopback bind, no public address naming another host and no
-trusted proxy beyond loopback), a call without a token opens as the one user,
-`human:you`. Any other server without sign-in has no token that names a caller, so it
-opens no correction: the open answers 422 with `reason: "signed_out"`.
+reaches ([the one user](security.md#the-one-user)), a call without a token opens for the
+one user: as `human:you` over HTTP from this machine, and as the user's agent,
+`process:you`, over MCP or from anywhere else. Any other server without sign-in has no
+token that names a caller, so it opens no correction: the open answers 422 with
+`reason: "signed_out"`.
 
 ## Who reads a correction
 
@@ -442,6 +443,14 @@ this order. A caller who fails it gets 403 `AUTH_INSUFFICIENT` with `reason`:
 `apply` only for a caller who passes the rule while the plan is `awaiting_review` or
 `partly_applied`. Otherwise `action_reasons.apply` is the reason above, or `state` for a
 plan that takes no decision.
+
+On a single-user server only its own machine reaches, the one user accepts over HTTP
+from this machine, as `human:you`, with no admin role read and with `actor` and `filer`
+waived: one person has no second person to be independent of, so the plan's opener, the
+filers of its reports and a report that cannot be read do not refuse it. Every other
+step below applies, and each audit row of the accept (the op's own, a definition's
+promotion and a report's resolution) says `single_user: true`
+([the one user](security.md#the-one-user)).
 
 ### The order of an accept
 

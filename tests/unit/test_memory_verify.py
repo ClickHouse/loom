@@ -697,19 +697,51 @@ async def test_verify_mirror_does_not_attest_concurrently_edited_embedding(
 @pytest.mark.asyncio
 async def test_the_local_single_user_attests_as_you(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the dashboard's verify (no actor, no token) on a single-user server only
-    this machine reaches answers 422 instead of attesting as `human:you`, or when an
-    explicit actor no longer wins there."""
+    this machine reaches answers 422 instead of attesting as `human:you`, when the user
+    can attest as another person (`human:dev`), or when `human:you` or a `process:`
+    actor named explicitly no longer attests."""
     row = _row()
-    _wire(monkeypatch, row)
+    ch = _wire(monkeypatch, row)
     set_current_auth(None)
     serve(monkeypatch)
     with from_peer():
         out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
         assert out.verified_by == "human:you" and out.verification == "human"
+        written = len(ch.inserted)
+        with pytest.raises(AuthInsufficientError):
+            await mv.handle_memory_verify(
+                MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="human:dev")
+            )
+        assert len(ch.inserted) == written
+        for actor in ("human:you", "process:ci"):
+            out = await mv.handle_memory_verify(
+                MemoryVerifyInput(org="o", memory_id=row.memory_id, actor=actor)
+            )
+            assert out.verified_by == actor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("peer", ["172.18.0.1", "", "127.0.0.1"])
+async def test_the_container_stack_verifies_as_plain_auth_off(
+    monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when the compose stack (port published on a loopback LOOM_BIND_HOST, uvicorn
+    listening on LOOM_LISTEN_HOST 0.0.0.0) refuses a `human:` actor the host's CLI names,
+    which reaches it through the Docker gateway: no single user exists there, and the
+    body's actor attests as with auth off on any server."""
+    row = _row()
+    _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch, bind_host="127.0.0.1")
+    monkeypatch.setenv("LOOM_LISTEN_HOST", "0.0.0.0")
+    with from_peer(peer):
         out = await mv.handle_memory_verify(
             MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="human:dev")
         )
         assert out.verified_by == "human:dev"
+        with pytest.raises(HTTPException) as ei:
+            await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+        assert ei.value.status_code == 422
 
 
 @pytest.mark.asyncio

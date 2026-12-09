@@ -23,6 +23,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -40,7 +41,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
-from server.identity.app.reviewers import NotAReviewer, Reviewer, independent, reviewer_subjects
+from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.knowledge.api.models_corrections import (
     Correction,
     CorrectionInput,
@@ -77,11 +78,12 @@ LIST_OP = "knowledge.corrections.list"
 
 class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
-    `acting_actor()` names it, the pipeline actor of a server job, or the single user of a
-    single-user server only this machine reaches (`human:you`); '' when none names a
-    caller. `person` is the person the token stands for, folded onto one spelling:
-    '' when none stands behind it, None when the directory could not name one; neither
-    matches a report's filer. `admin` is whether the caller administers the namespace."""
+    `acting_actor()` names it, the pipeline actor of a server job, or for the single user
+    of a single-user server only this machine reaches `human:you` from its own HTTP call
+    and `process:you`, its agent, from any other; '' when none names a caller. `person`
+    is the person the token stands for, folded onto one spelling: '' when none stands
+    behind it, None when the directory could not name one; neither matches a report's
+    filer. `admin` is whether the caller administers the namespace."""
 
     opener: str
     person: str | None
@@ -335,11 +337,9 @@ async def not_independent(row: dict[str, Any], reviewer: Reviewer, person: str |
     '' when they are: `actor` for the one who prepared it, `filer` when an item that kept
     no citation token rests on a report they filed. A report that cannot be read may be
     the reviewer's own, so an item that rests on one refuses too, whoever filed its other
-    reports. The single user has no second person to be independent of."""
-    if reviewer.single_user:
-        return ""
-    reviewers = set(reviewer.subjects)
-    if not independent(reviewers, {subject_of(row["opened_by"])}):
+    reports. Each test is `Reviewer.independent_of`, which the single user always
+    passes: it has no second person to be independent of."""
+    if not reviewer.independent_of({subject_of(row["opened_by"])}):
         return "actor"
     namespace = row["namespace"]
     rests = [
@@ -353,11 +353,17 @@ async def not_independent(row: dict[str, Any], reviewer: Reviewer, person: str |
     reports = await report_refs.readable_reports(
         row["org"], namespace, wanted, admin=True, person=None
     )
-    mine = reviewers | ({person.casefold()} if person else set())
+    mine = (
+        replace(reviewer, subjects=reviewer.subjects | {person.casefold()}) if person else reviewer
+    )
     for ids in rests:
-        if any(ident not in reports for ident in ids):
-            return "filer"
-        if not independent(mine, {str(reports[ident]["reporter"]) for ident in ids}):
+        # A report that cannot be read names no filer to be independent of.
+        filers = (
+            {str(reports[ident]["reporter"]) for ident in ids}
+            if all(ident in reports for ident in ids)
+            else set()
+        )
+        if not mine.independent_of(filers):
             return "filer"
     return ""
 

@@ -37,6 +37,7 @@ from server.memory.app import (
     learnings,
     write,
 )
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import lock
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
@@ -114,6 +115,7 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "answer": MemorySetOutput(version=1, memory_key=KEY, conflict_verdict="clear"),
         "refusal": None,
         "decisions": [],
+        "actors": [],
     }
 
     async def find(*a: Any, **kw: Any) -> Any:
@@ -125,6 +127,8 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def put(input: MemorySetInput) -> MemorySetOutput:
         state["writes"].append(input)
+        # The actor `memory.set` stamps the fact row with.
+        state["actors"].append(writer_actor())
         if state["refusal"] is not None:
             raise state["refusal"]
         answer: MemorySetOutput = state["answer"]
@@ -653,6 +657,8 @@ async def test_the_local_single_user_promotes_a_draft(
     assert (out.new_status, out.promoted_to_shared) == ("promoted", True)
     assert len(review["writes"]) == 1
     assert review["decisions"][0]["decided_by"] == "human:you"
+    # The fact row names its reviewer, as a signed-in reviewer's token would.
+    assert review["actors"] == ["human:you"]
 
 
 @pytest.mark.parametrize(
