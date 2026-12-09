@@ -460,6 +460,26 @@ async def test_a_later_absence_never_replaces_a_set_an_earlier_proof_read(
     assert world.counts["head"] == 2 and not world.leases
 
 
+async def test_an_absence_replaces_a_set_whose_window_has_closed(kept_clock, mirror_latch_world):
+    """Fails when a kept `set` is never replaced by an absence: after the mirror-erase
+    command deletes the latch, every request would run a proof of its own."""
+    world = mirror_latch_world
+    world.enabled = True
+    with request_declaration({"headers": []}):
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        assert world.kept_answers == {"enabled": (1000, "set")}
+        # The mirror-erase command deletes the latch, and every backend has seen it.
+        world.enabled = False
+        world.visible = dict.fromkeys(world.visible, False)
+        kept_clock.advance(mirror_latch.KEPT_SECONDS)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        assert world.kept_answers == {"enabled": (1005, "absent")}
+        kept_clock.advance(0.5)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+    assert world.counts["head"] == 2 and not world.leases
+
+
 async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_beat(
     monkeypatch, kept_clock, mirror_latch_world
 ):

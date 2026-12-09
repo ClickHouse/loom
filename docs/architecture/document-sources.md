@@ -1605,14 +1605,10 @@ other request waits for a proof as above, so a stalled proof delays only the req
 was started for. An `ensure` proof answers only `set`, so `ensure` never takes an
 absence. A refused proof is not kept.
 
-With this window, the requests of a process start proofs only while no kept answer covers
-them. After each expiry they start at most one `enabled` proof in each of the four slots
-and one waiting for a slot, whatever their rate, and more only after a refused proof. An
-`ensure` proof gives its slot back while it sends the latch write between its two
-sessions, so the waiting group can take that slot and a later request start another: after
-an expiry, a process with the switch on can start one more `ensure` proof each time a slot
-is freed that way, until the first of them decides. `loom.knowledge.session_proof.kept`
-counts the requests that took the kept answer
+Requests start a proof only when no kept answer covers them: after each expiry at most
+one per proof slot and one waiting for a slot, more after a refusal, and for `ensure` one
+more each time its latch write frees a slot. `loom.knowledge.session_proof.kept` counts
+the requests that took the kept answer
 ([telemetry](../features/observability/telemetry.md#session-protection)). A process with
 the switch on writes the latch for its requests only through those `ensure` proofs, and on
 every heartbeat whatever it read. A proof that reads the latch absent sends five

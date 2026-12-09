@@ -443,11 +443,11 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
     first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
     progress = _ProofProgress(first)
-    decided: Literal["absent", "set"] | None = None
-    outcome: str
     try:
         if proof == "enabled":
-            decided = "set" if await _enabled(ch, progress, begun) else "absent"
+            decided: Literal["absent", "set"] = (
+                "set" if await _enabled(ch, progress, begun) else "absent"
+            )
         else:
             await _ensure(ch, progress, begun)
             decided = "set"
@@ -455,11 +455,10 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
         outcome = _outcome(refusal)
     else:
         outcome = decided
+        _keep(ch, proof, group.last_arrival, decided)
     # Closed before it answers: a group that holds an answer is never joined.
     begun()
     members = group.members
-    if decided is not None:
-        _keep(ch, proof, group.last_arrival, decided)
     group.answer.set_result(outcome)
     _record(proof, outcome, progress, members)
 
