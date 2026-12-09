@@ -248,7 +248,8 @@ def _serving_settings(
 
 async def load_active_configuration(rows: list[dict[str, Any]] | None = None) -> None:
     """Keep unfinished rebuilds closed across refreshes and process restarts.
-    `rows`: the configurations the refresh pass read; read here when None.
+
+    `rows` are the configurations the refresh pass read; None reads them here.
 
     This local reconciliation is not a distributed drain acknowledgement. The
     coordinator must separately await deferred writes and all other replicas.

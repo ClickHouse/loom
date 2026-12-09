@@ -39,7 +39,7 @@ from server.core.errors import BackendUnavailableError, LoomServerError
 
 log = logging.getLogger(__name__)
 
-# The watcher's tick (a held write is settled at this pace) and a boot's wait poll.
+# The watcher's tick: a held write is settled at this pace.
 _POLL_S = 2.0
 _LOOKUP_CHUNK = 500
 ACK_TABLE = "loom.carry_acks"
@@ -234,12 +234,7 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     global _published
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
-    if (
-        not force
-        and _published
-        and _published[0] == value
-        and (now - _published[1] < _ACK_REFRESH_S)
-    ):
+    if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
         await ch.insert(
@@ -742,8 +737,7 @@ async def _watch(ch: Any) -> None:
     seen: tuple[Any, ...] | None = None
     while True:
         await asyncio.sleep(_POLL_S)
-        # Every process runs this loop: an idle one reads the stamp only with the
-        # renewal it publishes below, one statement a renewal, not one a tick.
+        # Read the stamp only with the renewal published below, not every tick.
         if not _read_ok or _renewal_due():
             stamp = await _schema_stamp(ch)
             if stamp is not None and (stamp != seen or not _read_ok):
