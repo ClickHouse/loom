@@ -527,8 +527,8 @@ drops the block as a duplicate and still passes it to its views, and each view's
 (`tests/unit/test_table_settings.py`). A retry writes the history row an earlier attempt
 failed to write and writes no row twice. At 0 the targets do not deduplicate the block, and
 each retry adds a row to both (`tests/integration/test_mirror_retry.py`). A profile that
-holds the setting read-only at 0 refuses the insert (code 452), so memory writes fail until
-the constraint is lifted; a profile that holds it read-only at 1 accepts the insert.
+holds the setting read-only at 0 fails the insert, so memory writes fail until the
+constraint is lifted; a profile that holds it read-only at 1 accepts the insert.
 
 ## Materialized views
 
