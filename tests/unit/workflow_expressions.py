@@ -14,7 +14,8 @@ def expression_value(expression: str, context: dict[str, object]) -> object:
     It covers the operators the workflows here use, the way they use them. It
     differs from GitHub elsewhere: GitHub's `!` binds tighter than `==` and
     Python's `not` looser, and GitHub's `==` is loose (`null == ''` is true,
-    strings compare without case) where Python's is strict."""
+    strings compare without case) where Python's is strict. `cancelled()` reads as
+    false; no other status function is supported."""
     text = expression.strip()
     if text.startswith("${{"):
         text = text[3:].removesuffix("}}")

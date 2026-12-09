@@ -49,7 +49,8 @@ def run(
 ) -> set[str]:
     """The jobs that run, every one that runs succeeding unless named in `fail`.
 
-    A missing output reads as '' and inputs on a push as None, as on GitHub."""
+    A missing output reads as '', as on GitHub; a push passes `dry_run=None`, where
+    GitHub's inputs read as null."""
     result: dict[str, str] = {}
     outputs = {
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
