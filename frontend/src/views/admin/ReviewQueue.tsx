@@ -844,15 +844,19 @@ function ConflictsPanel({
   const current = rows[at];
 
   const byId = new Map(rows.map((r) => [r.memory_id, r]));
-  const suggestions: (ResolverAcceptItem & {
-    key: string;
-    target: ConflictRow;
-    peer: ConflictRow;
-    confidence: number;
-  })[] = [];
-  // Audit rows arrive newest first. Resolver decisions are stored once per judged row,
-  // so use the unordered pair to keep only the latest direction of each decision.
-  const latestPairSeen = new Set<string>();
+  const suggestions = new Map<
+    string,
+    ResolverAcceptItem & {
+      key: string;
+      target: ConflictRow;
+      peer: ConflictRow;
+      confidence: number;
+    }
+  >();
+  // The audit cursor orders equal timestamps for pagination only. Defer its last
+  // timestamp until the next page, where a second judgement can disqualify the pair.
+  const incompleteTimestamp = resolverCursor ? resolverEvents.at(-1)?.ts : undefined;
+  const firstByPair = new Map<string, { ts: string; hash: string }>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
     const subject = parseAuditSubject(event.subject);
@@ -864,8 +868,13 @@ function ConflictsPanel({
       const p = raw as Record<string, unknown>;
       const peerId = String(p.peer_id || "");
       const pairKey = [memoryId, peerId].sort().join("/");
-      if (latestPairSeen.has(pairKey)) continue;
-      latestPairSeen.add(pairKey);
+      const first = firstByPair.get(pairKey);
+      if (first) {
+        if (first.ts === event.ts && first.hash !== event.row_hash) suggestions.delete(pairKey);
+        continue;
+      }
+      firstByPair.set(pairKey, { ts: event.ts, hash: event.row_hash });
+      if (event.ts === incompleteTimestamp) continue;
       const target = byId.get(memoryId);
       const peer = byId.get(peerId);
       const confidence = Number(p.confidence);
@@ -889,7 +898,7 @@ function ConflictsPanel({
       )
         continue;
       const key = `${memoryId}/${peerId}/${event.row_hash}`;
-      suggestions.push({
+      suggestions.set(pairKey, {
         key,
         target,
         peer,
@@ -902,7 +911,7 @@ function ConflictsPanel({
       });
     }
   }
-  const uniqueSuggestions = [...new Map(suggestions.map((s) => [s.key, s])).values()];
+  const uniqueSuggestions = [...suggestions.values()];
   const visiblePage = Math.min(suggestionPage, Math.max(0, Math.ceil(uniqueSuggestions.length / 100) - 1));
   const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
 

@@ -37,10 +37,27 @@ async def test_latest_resolver_pair_audit_is_namespace_scoped_and_ordered() -> N
     assert row == expected
     sql, params = ch.query_all_calls[0]
     assert "event_type = 'memory.conflict_resolver'" in sql
-    assert "ORDER BY ts DESC, row_hash DESC" in sql
-    assert "LIMIT 1" in sql
+    assert "ORDER BY ts DESC" in sql
+    assert "SELECT DISTINCT" in sql
+    assert "LIMIT 2" in sql
     assert "arrayExists" in sql
     assert params == {"org": "o", "ns": "n", "mid": "new", "peer": "old"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tied", [True, False])
+async def test_latest_resolver_pair_audit_requires_an_unambiguous_timestamp(tied: bool) -> None:
+    ch = StubCH()
+    newest = {"ts": datetime(2026, 9, 20, 0, 0, 1, tzinfo=UTC), "row_hash": "a"}
+    reverse = {
+        "ts": newest["ts"] if tied else datetime(2026, 9, 20, tzinfo=UTC),
+        "row_hash": "b",
+    }
+    ch.query_all_returns.append([newest, reverse])
+
+    assert await latest_resolver_pair_audit("o", "n", "new", "old", ch=ch) == (
+        None if tied else newest
+    )
 
 
 class StubCH:

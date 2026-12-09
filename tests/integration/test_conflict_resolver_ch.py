@@ -620,8 +620,9 @@ async def _pair(
     await _place(ch, org, "s2", new, _vec((axis, 0.8), (axis + 1, 0.6)), owed=True)
 
 
+@pytest.mark.parametrize("tied", [False, True], ids=["current", "tied"])
 async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(
-    ch: Any, wired, monkeypatch
+    ch: Any, wired, monkeypatch, tied: bool
 ) -> None:
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -633,6 +634,7 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(
     from server.memory.app.conflicts_ops import handle_conflicts_bulk_accept
     from server.memory.store.conflicts import latest_resolver_pair_audit
     from server.memory.workers.conflict_resolver import run_pass
+    from server.observability.audit import audit_row
 
     org, _ = wired
     _policy(monkeypatch, "manual_review")
@@ -662,6 +664,30 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(
     await run_pass()
     event = await latest_resolver_pair_audit(org, NS, new["id"], old["id"], ch=ch)
     assert event is not None
+    if tied:
+        reverse = audit_row(
+            "memory.conflict_resolver",
+            org,
+            NS,
+            "process:loom",
+            {
+                "memory_id": old["id"],
+                "content_sha256": str(old_row.content_sha256),
+                "pairs": [
+                    {
+                        "peer_id": new["id"],
+                        "memory_sha256": str(old_row.content_sha256),
+                        "peer_sha256": str(new_row.content_sha256),
+                        "action": "flag",
+                        "verdict": "update",
+                        "same_entity": True,
+                        "same_attribute": True,
+                    },
+                ],
+            },
+            ts=event["ts"],
+        )
+        await ch.insert("loom.audit_log", [reverse], settings={"async_insert": 0})
     suggestion_hash = event["row_hash"]
     if isinstance(suggestion_hash, bytes):
         suggestion_hash = suggestion_hash.decode("ascii")
@@ -687,6 +713,12 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(
     )
 
     accepted = await handle_conflicts_bulk_accept(request)
+    if tied:
+        assert (accepted.resolved, accepted.stale, accepted.failed) == (0, 2, 0)
+        assert [item.reason for item in accepted.results] == ["Resolver suggestion changed"] * 2
+        after = await _rows(ch, org)
+        assert after["office_city"]["status"] == after["office_location"]["status"] == "conflicted"
+        return
     retry = await handle_conflicts_bulk_accept(request)
     after = await _rows(ch, org)
     tombstone = await ch.query_all(

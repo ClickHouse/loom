@@ -116,11 +116,12 @@ async def list_conflicted(
 async def latest_resolver_pair_audit(
     org: str, namespace: str, memory_id: str, peer_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """Latest resolver audit row that judged this exact pair in either direction."""
+    """A resolver audit that judged this pair in either direction, if the newest
+    timestamp identifies one distinct record."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash
+        SELECT DISTINCT ts, event_type, org, namespace, actor, subject, request_id, row_hash
         FROM loom.audit_log
         WHERE org = {org:String}
           AND namespace = {ns:String}
@@ -134,13 +135,15 @@ async def latest_resolver_pair_audit(
              AND arrayExists(p -> JSONExtractString(p, 'peer_id') = {mid:String},
                              JSONExtractArrayRaw(subject, 'pairs')))
           )
-        ORDER BY ts DESC, row_hash DESC
-        LIMIT 1
+        ORDER BY ts DESC
+        LIMIT 2
         SETTINGS select_sequential_consistency = 1
         """,
         params={"org": org, "ns": namespace, "mid": memory_id, "peer": peer_id},
     )
-    return dict(rows[0]) if rows else None
+    if not rows or (len(rows) > 1 and rows[0]["ts"] == rows[1]["ts"]):
+        return None
+    return dict(rows[0])
 
 
 async def ids_in_scope(
