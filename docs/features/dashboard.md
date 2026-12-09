@@ -39,14 +39,14 @@ follows the redirect to another origin.
 
 Sign-in depends on the deployment's identity mode:
 
-| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in. The page serves the one namespace `LOOM_DEFAULT_NAMESPACE` names (`local` by default). A laptop mode only.                                                                                                                                     |
-| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                               |
-| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                 |
-| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                            |
-| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed. |
-| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                           |
+| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in and no **Sign out**; boot forgets a token a past sign-in left here, without ending its session. The page acts as the single user (`you`, in `LOOM_SELF_SIGNUP_ORG`) every call without a token acts as, and the picker lists that user's namespaces. A laptop mode only. |
+| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                                                        |
+| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                                          |
+| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                                                     |
+| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed.                          |
+| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                                                    |
 
 A `#token=` link signs this browser in as whoever the token names, so the page stores one
 without asking only when it answers the SSO sign-in this tab started from the sign-in screen
@@ -260,6 +260,27 @@ hours, and each thing the curator still needs, with what it is needed for and wh
 change it. Saving is allowed while some are missing. The pass runs only where the
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
+
+On a namespace that holds documents, the dialog's **Document vector search** block sets
+the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
+default, or **HNSW index**. Under the choice it says what each method found of every
+1,000 true top-ten results in the benchmark, the p95 time of a search under each, and
+what an index of this namespace takes in storage, ClickHouse memory and minutes to build.
+Every figure is the server's; where the benchmark has no row at the deployment's vector
+width, the block says so. Picking a method sends nothing: **Build index** builds the
+index and **Remove index** removes it, and neither goes through the dialog's other saves.
+While the method may not be set, **HNSW index** is disabled and the reason is under the
+control. Below it the block says the state of the index: how many chunks a build has
+copied (read again every ten seconds), that a ready index is in use with the recall
+checked on the namespace's own chunks and its size on disk and in memory, or why
+searches are ranked by brute force. A failed build offers **Build index** again. A viewer
+sees the method and the state; an admin of the namespace changes them.
+
+The Library's **Find a passage** names, beside the count of passages, the method that
+ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
+an index was ranked by brute force it says why in words, such as "index building" or
+"filtered search", with the place in a search of several. A search with no vector leg
+names no method.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -715,8 +736,8 @@ again** (see [asking again](../architecture/assistant.md#asking-again)).
 
 An empty chat shows one line about what Ask AI answers, its starters, and, under the field,
 "Chats are kept in this browser for 30 days." when the chat is saved: for a signed-in person
-whose browser lets the dashboard store it (not with auth off, and not where the browser
-refused, which the panel says instead).
+whose browser lets the dashboard store it, or with auth off for the single user (not where the
+browser refused, which the panel says instead).
 
 **Starters** list in an empty conversation, whether the assistant can answer or not, as
 full-width rows, the page's own first (documents on the Library, relationships on the Graph,
@@ -749,6 +770,37 @@ why. Each user and agent on an inventory card is a button that runs the subject 
 it: it reads what that one remembers and asks as the checkbox says, and it is off as the
 subject starter is (while an answer is coming in, or when its read is refused and nothing
 would be asked).
+
+The **Audit** card ends with **Over time**: the finding counts the curator's scheduled
+pass stored by day over the last 30 days
+([stored findings](namespaces-and-sharing.md#stored-findings)), read with the audit and
+again by **Read again** and the window select. The audit's window does not change them:
+a stored count is at its report's default inputs. The table has a row for each code
+that was above zero on a stored day, by report (audit, validation, worklist) and then
+by newest count, with the count on the newest stored day, the count on the first stored
+day of the window, the change between the two ("+3", "-2", "no change") and the day the
+count last rose. A day with no stored count is a gap, never a zero: the line under the
+table says "3 of 30 days stored", and no row or cell stands for a missing day. A code
+whose rule did not run on a day reads "not counted" there. A code whose rule changed
+after the first stored day says "Rule changed on <day>; earlier counts are not
+comparable." and leaves its first count and its change blank; a change on the first
+stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
+not finish and the worklist kinds the caller's role may not list, which show as names
+with no count, and say that the weekly reminder speaks for critical audit findings and
+validation errors. A row of a finding the audit lists opens that finding in the card; a
+worklist row runs the worklist starter, and is off while that starter is; a validation
+row shows the check's sentence with a link to
+[reading a namespace's health](namespaces-and-sharing.md#reading-a-namespaces-health).
+Where no count is stored and none is being stored, the card says that daily counts are
+stored when the curator worker runs and the namespace's curator mode is on, and links
+to **Namespaces**, where the mode is set in the namespace's Settings; where counts
+stopped, the stored days stay under "Counts are not being stored now."; where the
+first pass has not run yet, it says when the first count is stored. The table needs a
+token for the whole namespace: a token limited to one user or session is not asked
+for it, and the card says so under the audit. A failed read of the counts is said
+in the section and leaves the audit as it is; in front of a server that does not
+serve the counts yet the card has no such section. A card restored from History shows
+the table it stored.
 
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
@@ -871,7 +923,7 @@ configuration lets the caller continue with that draft.
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
 (`/v1/health/ready`'s `assistant` check, read when the panel opens and every 10 s while its
 configuration fails; a read that takes over 10 s counts as failed, and the chat route's refusal
-then decides), and the chat route's refusals by their `detail.reason`: auth off, an org-wide
+then decides), and the chat route's refusals by their `detail.reason`: an org-wide
 or narrowed token (also read from the token's own claims), a token that expires before an
 answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
@@ -916,10 +968,12 @@ under **History** only for the person and token scope that asked them and the na
 their token reads. History is the panel's own view: its header reads **History** after a
 **Back to the chat** button, the chat shown is marked, and choosing a row opens it. Each
 row's menu holds **Delete**; at the end the privacy line and **Delete all chats**, confirmed
-inside the panel. With no one to save chats for (auth off, or a session whose whoami names
-no subject), History shows "Chats aren't saved in this session." Signing out, or another
-person signing in, deletes them; a session that expired only hides them until the same
-person signs in again, and no other tab can write a deleted one back.
+inside the panel. With auth off they are kept for the single user, so whoever uses this
+browser sees them. With no one to save chats for (a session whose whoami names no subject),
+History shows "Chats aren't saved in this session." Signing out, or another person signing
+in, deletes them (a sign-in after auth off deletes the single user's); a session that
+expired only hides them until the same person signs in again, and no other tab can write a
+deleted one back.
 
 One answer runs in a conversation at a time, across the browser's tabs. Ask in a
 conversation another tab is answering in sends nothing, says so, and leaves the question in
@@ -1480,10 +1534,13 @@ routes serve the dashboard; they are not an integration surface.
 ## Limits
 
 - Dashboard pages answer 503 until `frontend/dist/index.html` exists.
-- In auth-off mode there is no namespace picker: the page serves
-  `LOOM_DEFAULT_NAMESPACE` only, never persists a different pick, and ignores a URL's
-  `?namespace=`.
-- Choosing a namespace in the picker also saves it server-side as the person's default,
+- In auth-off mode the picker lists the namespaces `namespace.list_mine` grants the single
+  user: the default's, and each one `namespace.register` or `code.repo_add` made. A
+  namespace that holds data but has no registry row (an SDK write to a name never
+  registered) is not listed. A pick stays in this browser: a call that names no namespace
+  still lands in `LOOM_DEFAULT_NAMESPACE`. The picker offers no joining and no invites, and
+  connected accounts need sign-in on.
+- With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never

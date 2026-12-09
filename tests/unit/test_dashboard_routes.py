@@ -188,6 +188,31 @@ def test_the_page_says_whether_the_assistant_chat_is_set_up(client, monkeypatch,
     assert f"window.__LOOM_ASSISTANT = {'true' if on else 'false'};" in r.text
 
 
+def test_a_signed_in_page_names_no_single_user(client) -> None:
+    r = client.get("/memories")
+    assert "__LOOM_AUTH_OFF_SUBJECT" not in r.text
+    assert "__LOOM_AUTH_OFF_ORG" not in r.text
+
+
+def test_an_auth_off_page_names_the_single_user_and_its_org(client, monkeypatch) -> None:
+    """With auth off the dashboard acts as the subject and org a no-token MCP or HTTP call
+    acts as, written as script-safe literals: the org is operator text."""
+    from server.auth import default_namespace
+    from server.settings import settings
+
+    async def _provisioned() -> None:
+        return None
+
+    monkeypatch.setattr(default_namespace, "ensure_default_namespace_cached", _provisioned)
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(settings, "self_signup_org", "acme</script>")
+    r = client.get("/memories")
+    assert "window.__LOOM_AUTH_DISABLED = true;" in r.text
+    assert 'window.__LOOM_AUTH_OFF_SUBJECT = "you";' in r.text
+    assert 'window.__LOOM_AUTH_OFF_ORG = "acme<\\/script>";' in r.text
+
+
 def test_a_referer_on_the_default_port_is_the_public_origin(client, monkeypatch) -> None:
     from server.settings import settings
 

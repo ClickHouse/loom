@@ -2887,6 +2887,25 @@ impl crate::Client {
         self.call("knowledge.schema_checks.set", &request, options)
             .await
     }
+    /// Call `knowledge.schema_checks.run`.
+    pub async fn knowledge_schema_checks_run(
+        &self,
+        request: crate::SchemaCheckRunInput,
+    ) -> Result<crate::SchemaCheckRunOutput, crate::Error> {
+        self.knowledge_schema_checks_run_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.run` with per-request options and metadata.
+    pub async fn knowledge_schema_checks_run_with_options(
+        &self,
+        request: crate::SchemaCheckRunInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckRunOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.run", &request, options)
+            .await
+    }
     /// Call `knowledge.schema_checks.get`.
     pub async fn knowledge_schema_checks_get(
         &self,
