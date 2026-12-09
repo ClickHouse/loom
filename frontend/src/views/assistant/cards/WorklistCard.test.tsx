@@ -904,16 +904,21 @@ describe("Assistant: the worklist card", () => {
   it("shows a report's kind and state in words", async () => {
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("report", 4, { listing_role: "admin" })],
+      kinds: [...WORKLIST.kinds, kind("report", 5, { listing_role: "admin" })],
       entries: [
         report("r-1"),
         report("r-2", { label: "outdated", state: "taken", target_kind: "document", target_key: "" }),
         report("r-3", { label: "missing", state: "needs_evidence", target_kind: "report", target_key: "" }),
         // A kind and a state a later server answers show as their own words.
         report("r-4", { label: "disputed", state: "escalated" }),
+        // A key that is part of the kind's wire word.
+        report("r-5", { label: "outdated", target_key: "date" }),
       ],
     });
-    const [incorrect, outdated, missing, later] = rowsOf(card, "Reports");
+    const [incorrect, outdated, missing, later, partOfWord] = rowsOf(card, "Reports");
+    // A report's label is its kind, never its key: the key shows whatever it is spelled.
+    expect(partOfWord.querySelector(".font-mono")?.textContent).toBe("date");
+    expect(incorrect.querySelector(".font-mono")?.textContent).toBe("policy/refunds");
     expect(within(incorrect).getByRole("button")).toHaveTextContent(/^Incorrect$/);
     expect(incorrect).toHaveTextContent("policy/refunds");
     expect(incorrect).toHaveTextContent("Open · waiting since");

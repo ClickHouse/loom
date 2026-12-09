@@ -397,8 +397,9 @@ function EntryRow({
         ) : (
           <span className="break-all text-text">{label}</span>
         )}
-        {/* A label that holds the key, as a dispute's names hold the first, says it already. */}
-        {!!entry.target_key && !entry.label.includes(entry.target_key) && (
+        {/* A label that holds the key, as a dispute's names hold the first, says it already.
+            A label that is a wire word, as a report's kind is, is never the key. */}
+        {!!entry.target_key && (!!spec?.labelWords || !entry.label.includes(entry.target_key)) && (
           <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
         )}
         {!!entry.agent && entry.agent !== "-" && <AgentBadge agent={entry.agent} />}
