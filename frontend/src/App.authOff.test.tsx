@@ -44,7 +44,8 @@ describe("boot with auth off", () => {
       vi.fn(async (url: string, init?: RequestInit) => {
         const path = new URL(url, "http://localhost").pathname;
         const auth = new Headers(init?.headers).get("Authorization");
-        asked.push({ path, body: init?.body ? JSON.parse(String(init.body)) : {}, auth });
+        const sent = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+        asked.push({ path, body: sent, auth });
         if (path === "/v1/namespace.list_mine")
           return mine.ok
             ? new Response(JSON.stringify({ rows: mine.rows }), { status: 200 })
@@ -75,7 +76,7 @@ describe("boot with auth off", () => {
   // A token left from a sign-in while auth was on would make every call act as its owner,
   // not as the single user the page names: boot signs it out before any call, and its
   // owner's chats go with the session, as at Sign out. The single user's stay.
-  it("signs out a token left from a sign-in before any call, and keeps the single user's chats", async () => {
+  it("forgets a token left from a sign-in before any call, and keeps the single user's chats", async () => {
     const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ sub: "ada", org: "acme" })}.sig`);
     const owner = (subject: string) => ({ subject, org: "acme", scope: "-", user: "-" });
@@ -103,6 +104,18 @@ describe("boot with auth off", () => {
     expect(asked.filter((a) => a.auth !== null)).toEqual([]);
     await waitFor(() => expect(localStorage.getItem("loom_assistant_c_c-ada")).toBeNull());
     expect(localStorage.getItem("loom_assistant_c_c-you")).toBe("{}");
+  });
+
+  // The token may be a `loom login` session pasted in while auth was on: forgetting it here
+  // must not end that session on the server, which nobody asked for.
+  it("forgets a session token at boot without revoking its session", async () => {
+    const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
+    const claims = { sub: "ada", org: "acme", sid: "s-1" };
+    localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64(claims)}.sig`);
+    render(<App />);
+    await booted();
+    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(asked.map((a) => a.path)).not.toContain("/oauth/revoke");
   });
 
   it("opens the saved pick that list_mine names", async () => {

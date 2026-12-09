@@ -406,7 +406,7 @@ describe("Connected accounts", () => {
       "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true).",
     );
     expect(api.listConnections).not.toHaveBeenCalled();
-    // Boot signs out a stored token with auth off, so none counts here either.
+    // Boot forgets a stored token with auth off, so none counts here either.
     localStorage.setItem("loom_token_v1", "leftover.token.sig");
     try {
       expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);

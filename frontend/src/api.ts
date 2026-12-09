@@ -146,6 +146,14 @@ export function onSignInRejected(fn: () => void): void {
   signInRejected = fn;
 }
 
+/** Forget the stored token in this browser only, as signed out, and leave its session on
+ *  the server alone: with auth off the page acts as the single user, and a `loom login`
+ *  token pasted in while auth was on may still serve its CLI. */
+export function forgetToken(): void {
+  localStorage.setItem(KEY_SIGNED_OUT, "1");
+  clearToken();
+}
+
 /** Sign out: forget the stored token here at once, and end its session on the server
  *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
  *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
@@ -156,8 +164,7 @@ export function onSignInRejected(fn: () => void): void {
 export function signOut(): boolean {
   const t = token();
   if (!ownsToken(t)) return false;
-  localStorage.setItem(KEY_SIGNED_OUT, "1");
-  clearToken();
+  forgetToken();
   if (!t || !claimsFromToken(t)?.session) return true;
   fetch("/oauth/revoke", {
     method: "POST",

@@ -13,10 +13,10 @@ import {
   setToken,
   hasToken,
   clearToken,
+  forgetToken,
   onSignInRejected,
   onTokenStored,
   setPageOwner,
-  signOut,
   signedOut,
   storedToken,
   type MyNamespaceEntry,
@@ -382,9 +382,9 @@ export default function App() {
         // earlier default) never points the page at a namespace with no registry row.
         // A token left from a sign-in while auth was on would make every call act as its
         // owner (the server honours a token it is sent), not as the single user the page
-        // names: it is signed out before any call, as the menu's Sign out would.
+        // names: it is forgotten before any call, its session on the server left alone.
         if (isAuthDisabled()) {
-          if (storedToken()) signOut();
+          if (storedToken()) forgetToken();
           const w = authOffWhoami();
           const org = w.org ?? "";
           setAuthed(true);

@@ -32,8 +32,9 @@ vi.mock("../api", async (importOriginal) => ({
   listMine: vi.fn(async () => MINE),
 }));
 
+// As authOffWhoami answers: the server's /v1/whoami with no token says not authenticated.
 const whoami: WhoAmI = {
-  authenticated: true,
+  authenticated: false,
   subject: "you",
   org: "acme",
   namespaces: ["local"],

@@ -278,7 +278,7 @@ describe("reasons, worded per reader", () => {
   function asSingleUser() {
     mode.authOff = true;
     useStore.setState({
-      whoami: { authenticated: true, subject: "you", org: "acme", namespaces: ["team"], roles: ["PLATFORM_ADMIN"] },
+      whoami: { authenticated: false, subject: "you", org: "acme", namespaces: ["team"], roles: ["PLATFORM_ADMIN"] },
       identity: { org: "acme", namespace: "team", agent: "loom-ui" },
       sessionExpired: false,
     });
