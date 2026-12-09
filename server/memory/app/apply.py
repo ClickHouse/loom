@@ -418,9 +418,7 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                 ),
                 expected_version=row.version,
             )
-            return ApplyRow(
-                **base, status="applied" if out_t.touched else "noop", version=out_t.version
-            )
+            return ApplyRow(**base, status="applied", version=out_t.version)
         if input.action == "lock":
             spec_l: ApplyLock = input.lock
             out_l = await handle_memory_lock(
@@ -434,9 +432,7 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                 ),
                 expected_version=row.version,
             )
-            return ApplyRow(
-                **base, status="applied" if out_l.locked else "noop", version=out_l.version
-            )
+            return ApplyRow(**base, status="applied", version=out_l.version)
         if input.action == "label":
             v = await _label(row, input.label, reason=input.reason)
             return ApplyRow(**base, status="applied" if v else "noop", version=v or None)
