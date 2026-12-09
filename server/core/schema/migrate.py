@@ -753,7 +753,6 @@ def _nlp_available(ch: Client) -> bool:
         return False
 
 
-LEASE_MIGRATION = "000_migrations.sql"
 # The file the last `main` stopped on, empty when it stopped on none: the boot,
 # which sees only the exit code, names it in its refusal.
 FAILED_MIGRATION = ""
@@ -940,22 +939,12 @@ def _apply_pending(
     return 0
 
 
-def _apply_under_lease(
-    ch: Client, files: list[Path], to_apply: list[Path], bootstrap_replicated: bool
-) -> int:
+def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
     from server.settings import settings
 
-    for f in to_apply:
-        if f.name == LEASE_MIGRATION:
-            # On a fresh database the ledger does not exist yet. Its CREATE IF
-            # NOT EXISTS depends on nothing: run it first, unrecorded; it is
-            # applied again in order below (a no-op) and recorded then.
-            print(f"  · {f.name} is pending: creating the migrator's tables first")
-            if not _run_step(f, functools.partial(_apply_file, ch, dry=False, replicated=bootstrap_replicated)):
-                return 1
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(
@@ -966,7 +955,7 @@ def _apply_under_lease(
         lease.release()
         return 1
     try:
-        # A sibling may have created the ledger after our bootstrap engine check.
+        # A sibling may have created the ledger while we waited for the lease.
         try:
             replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
         except ValueError as e:
@@ -1126,15 +1115,13 @@ def main(
     # The ledger is classified against every file; the target limits only what runs.
     runnable = files if args.target is None else through_target(files, args.target)
     to_apply = [f for f in runnable if f.name not in applied]
-    replicated = False
-    if not args.dry_run:
-        try:
-            replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
-        except ValueError as e:
-            print(f"  ✗ {e}", file=sys.stderr)
-            return 1
-
     if not to_apply:
+        if not args.dry_run:
+            try:
+                ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+            except ValueError as e:
+                print(f"  ✗ {e}", file=sys.stderr)
+                return 1
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
         return 0 if (report.clean or not args.strict or not args.dry_run) else 1
 
@@ -1155,7 +1142,7 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return fence(lambda: _apply_under_lease(ch, files, to_apply, bootstrap_replicated=replicated))
+        return fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1

@@ -84,7 +84,7 @@ def test_sibling_bootstraps_replicated_ledger_before_we_get_lease(
 
     lease = FakeLease("held")
     directory, _, recorded = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=lease)
-    (directory / mig.LEASE_MIGRATION).write_text("-- bootstrap")
+    (directory / "000_migrations.sql").write_text("-- bootstrap")
     acquired = False
     applied = []
 
@@ -99,6 +99,7 @@ def test_sibling_bootstraps_replicated_ledger_before_we_get_lease(
         return lease
 
     def apply_file(ch, path, *, replicated, **kwargs):
+        assert acquired and lease.held
         applied.append((path.name, replicated))
 
     monkeypatch.setattr(settings, "ch_replicated_mergetree", configured)
@@ -109,14 +110,13 @@ def test_sibling_bootstraps_replicated_ledger_before_we_get_lease(
 
     rc = mig.main(["--migrations-dir", str(directory)])
     assert lease.released
-    assert applied[0] == (mig.LEASE_MIGRATION, False)
     if configured is None:
         assert rc == 0
-        assert applied[1:] == [(mig.LEASE_MIGRATION, True), ("1999_itest.sql", True)]
+        assert applied == [("000_migrations.sql", True), ("1999_itest.sql", True)]
     else:
         assert rc == 1
         assert "conflicts with the existing _migrations engine" in capsys.readouterr().err
-        assert len(applied) == 1
+        assert applied == []
         assert recorded == []
 
 
@@ -228,14 +228,10 @@ def test_record_belt_fails_open_when_the_ledger_read_fails() -> None:
     assert len(ch.inserted) == 1
 
 
-def test_a_pending_lease_migration_is_bootstrapped_before_the_lease_is_taken(
-    monkeypatch, tmp_path, capsys
-) -> None:
-    """The runner creates its own tables before taking the lock (unrecorded),
-    then applies the file in order and records it once."""
+def test_first_migration_runs_once_after_the_lease_is_taken(monkeypatch, tmp_path) -> None:
     lease = FakeLease("held")
     d, applied, recorded = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=lease)
-    (d / mig.LEASE_MIGRATION).write_text(
+    (d / "000_migrations.sql").write_text(
         "CREATE TABLE IF NOT EXISTS loom._migrations (a UInt8) ENGINE = MergeTree ORDER BY a;\n"
     )
     order: list[str] = []
@@ -248,10 +244,8 @@ def test_a_pending_lease_migration_is_bootstrapped_before_the_lease_is_taken(
     monkeypatch.setattr(mig, "_acquire_lease", acquire)
     assert mig.main(["--migrations-dir", str(d)]) == 0
     assert order == [
-        mig.LEASE_MIGRATION,  # bootstrap, unrecorded
         "<acquire>",
-        mig.LEASE_MIGRATION,  # in numeric order, recorded
+        "000_migrations.sql",  # in numeric order, recorded
         "1999_itest.sql",
     ]
-    assert recorded == [mig.LEASE_MIGRATION, "1999_itest.sql"]
-    assert "creating the migrator's tables first" in capsys.readouterr().out
+    assert recorded == ["000_migrations.sql", "1999_itest.sql"]
