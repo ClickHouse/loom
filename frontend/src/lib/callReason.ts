@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { hasAdminClaim } from "./role";
+import { hasAdminClaim, wieldedRoles } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
@@ -137,6 +137,10 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The settings dialog's Document vector search block reads on open; an admin builds and
+  // removes the index from it.
+  "knowledge.vector_search_status": "viewer",
+  "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
   // The memory drawer's History: Correct a past period.
@@ -248,7 +252,7 @@ function starOnly(whoami: WhoAmI, namespace: string): boolean {
  *  `ns_write` and a delegated creator grant may, unseen here. */
 function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boolean {
   if (!starOnly(whoami, namespace)) return false;
-  const roles = (whoami.roles ?? []).map((r) => r.toLowerCase());
+  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   return roles.some((r) => r in RANK && RANK[r as NamespaceRole] >= RANK[min]);
 }
 
