@@ -681,8 +681,8 @@ async def test_the_route_is_refused_to_a_namespace_admin(monkeypatch: pytest.Mon
 
 async def test_the_28_day_reading_over_three_replicas(connected: Any) -> None:
     """Fails when the reading of 28 days of passes by three replicas (8,064 rows at the
-    default 900-second interval) takes more than one statement or a second, reads rows
-    outside the worker's key range, or miscounts them."""
+    default 900-second interval) takes more than one statement or a second, reads the
+    whole table, or miscounts them."""
     from server.core.ch import query_tag
     from server.workers import status_store
 
@@ -722,7 +722,11 @@ async def test_the_28_day_reading_over_three_replicas(connected: Any) -> None:
         )
     counted = await connected.query_one(f"SELECT count() AS n FROM {status_store.TABLE}")
     total = int(counted["n"])
-    assert total >= len(rows) + len(beside)
+    stored = await connected.query_one(
+        f"SELECT count() AS n FROM {status_store.TABLE} WHERE worker = {{worker:String}}",
+        {"worker": f"{worker}_beside"},
+    )
+    assert int(stored["n"]) == len(beside)
     tag = f"it.counts_reading.{uuid.uuid4().hex[:12]}"
     with query_tag(tag):
         reading = await status_store.counts_reading(worker)
