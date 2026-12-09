@@ -94,25 +94,29 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ### Requests fail with BACKEND_TIMEOUT or OVERLOADED
 
-- **Cause:** a ClickHouse statement ran past its class deadline (504
-  `BACKEND_TIMEOUT`), or every pooled ClickHouse connection of the process stayed busy
-  (503 `OVERLOADED`). Under a sustained write rate, batched inserts (audit rows,
-  transcript turns, the agent_events flush) hold their connection for up to
-  `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the flush, and background ones (the
-  usage-event and write-mark flushes) for up to
+- **Cause:** a ClickHouse statement ran past its class deadline (504 `BACKEND_TIMEOUT`), or
+  every pooled ClickHouse connection of the process stayed busy (503 `OVERLOADED`). A
+  statement of `code.review_brief`'s stored sections first waits for the pool's share up to
+  its class deadline (by default 30 s for a read); one refused after it degrades its
+  section, noted `(OVERLOADED: …)` in `degraded`, and the brief still answers. Under a
+  sustained write rate, batched inserts (audit rows, transcript turns, the agent_events
+  flush) hold their connection for up to `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the
+  flush, and background ones (the usage-event and write-mark flushes) for up to
   `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` and the flush
-  ([batched inserts](../architecture/clickhouse.md#batched-inserts)).
-  `OVERLOADED` can also mean a statement found ClickHouse short of the server's or the
-  ClickHouse user's memory (code 241, shared by every query; the server log has
-  `ClickHouse is short of memory` with ClickHouse's line, once per 5 s).
-  From `conversation.delete` or `conversation.compact`, `OVERLOADED` can also mean writes
-  to the thread's embeddings kept landing for 8 reconcile rounds; resend once the
-  thread's writes settle.
+  ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
+  mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
+  (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
+  ClickHouse's line, once per 5 s). From `conversation.delete` or `conversation.compact`,
+  `OVERLOADED` can also mean writes to the thread's embeddings kept landing for 8 reconcile
+  rounds; resend once the thread's writes settle.
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`
   and the largest `memory_usage` beside them, against the server's
-  `max_server_memory_usage` and the user's `max_memory_usage_for_user`.
+  `max_server_memory_usage` and the user's `max_memory_usage_for_user`; for a brief, the
+  `loom.ch.pool.share_in_use` and `share_waiters` gauges and its request's
+  `out_ch_share_wait_ms` and `out_ch_share_peak`
+  ([the pool's share](../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on

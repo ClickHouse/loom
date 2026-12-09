@@ -15,6 +15,9 @@ version row.
 The search has this one ranking. `search_mode` `semantic` and `lexical` select one leg;
 no other option that shapes the ranking of a search with no time field is read. The
 order, the embedding model and the grants are today's, and the coverage block says so.
+The block caps the rows of one key and keeps the key's newest row as a search with no
+time field does (`seats`): the cap is the deployment's setting and part of what a block
+is, not an option of the request.
 
 It leaves what a search with no time field leaves as the record of a read: the receipt
 of each hit served with its text, and one exposure-ledger row. Nothing else is written.
@@ -25,8 +28,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.ch import caller_shaped, sequential_reads
@@ -43,9 +46,12 @@ from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search.embed import _bounded_query_embed
 from server.memory.app.search.payload import _apply_bodies
 from server.memory.app.search.request import _apply_top_k_ceiling
+from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _schedule_exposure
+from server.memory.domain.context_block import cap_rows_per_key
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.query_intent import parse_query_intent
 from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
@@ -246,12 +252,55 @@ def _text(row: MemoryRow) -> str:
     return build_excerpt(value, memory_key=row.memory_key)
 
 
+@dataclass(slots=True)
+class Seat:
+    """A candidate the rule kept as the per-key cap reads it (`cap_rows_per_key`): the
+    key it counts, the dates a hit carries and the fused score. On a key's newest row
+    that takes a better-ranked row's place the cap writes that place's score and the
+    components that say so."""
+
+    key: KeyId
+    namespace: str
+    memory_key: str
+    valid_at: str
+    temporal_anchor: str
+    created_at: str
+    rank_score: float
+    score_components: dict[str, float] = field(default_factory=dict)
+
+
+def seats(
+    namespace: str,
+    kept: Sequence[tuple[KeyId, MemoryRow]],
+    scores: Mapping[KeyId, float],
+    cap: int,
+) -> dict[KeyId, Seat]:
+    """The candidates of `kept` a block serves, in its order: at most `cap` of one key,
+    the key's newest among them, by the rule of a search with no time field
+    (`cap_rows_per_key`); a cap of 0 leaves out none. `kept` is in rank order, each key
+    with the version the rule judged, and `scores` holds each key's fused score. Newest
+    is among the kept candidates, so about a world time it is the row valid then."""
+    ranked = [
+        Seat(
+            key,
+            namespace,
+            row.memory_key,
+            _iso(row.valid_at),
+            _iso(row.temporal_anchor),
+            _iso(row.created_at),
+            scores[key],
+        )
+        for key, row in kept
+    ]
+    return {seat.key: seat for seat in cap_rows_per_key(ranked, cap)}
+
+
 def _hit(
-    input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused
+    input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
-    """One hit, every field from the version served. A refused text is a hit with no
-    text. A key only the words leg returned has no vector distance: it carries the
-    distance of no similarity."""
+    """One hit, every field from the version served, scored as the place it holds
+    (`seat`). A refused text is a hit with no text. A key only the words leg returned
+    has no vector distance: it carries the distance of no similarity."""
     decision = answer.decision
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -261,7 +310,8 @@ def _hit(
         content_excerpt="" if answer.refused else _text(row),
         distance=distance,
         similarity=max(0.0, 1.0 - distance),
-        rank_score=c.score,
+        rank_score=seat.rank_score,
+        score_components=seat.score_components,
         temporal_anchor=_iso(row.temporal_anchor),
         temporal_confidence=float(row.temporal_confidence or 0.0),
         valid_at=_iso(row.valid_at),
@@ -348,6 +398,18 @@ async def search_at(
     # candidates down; about a world time the rule judges every candidate.
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
     judged = fused[:reach]
+    by_key = {c.key: c for c in judged}
+    scores = {c.key: c.score for c in judged}
+    # The cap of a search with no time field: none for a query that reads every row of
+    # a key. It runs on the candidates the rule kept, before any text is read.
+    intent = parse_query_intent(input.query, input.observation_date or None)
+    cap = rows_per_key(intent.query_shape if intent else "")
+    block: dict[KeyId, Seat] = {}
+
+    def choose(kept: Sequence[tuple[KeyId, MemoryRow]]) -> list[KeyId]:
+        block.update(seats(input.namespace, kept, scores, cap))
+        return list(block)
+
     read = await past_time.read_ranked(
         input.org,
         input.namespace,
@@ -357,14 +419,14 @@ async def search_at(
         stated_dates_only=input.stated_dates_only,
         rule=rule,
         matches=_matches(search),
+        choose=choose,
     )
-    by_key = {c.key: c for c in judged}
     hits: list[_MemorySearchHit] = []
     for key, answer in read.served.items():
         row = answer.row
         if row is None:
             continue
-        hits.append(_hit(input, answer, row, by_key[key]))
+        hits.append(_hit(input, answer, row, by_key[key], block[key]))
         if not answer.refused:
             note_row(row)  # the revision this search served with its text
     _apply_bodies(hits, input)
@@ -377,7 +439,9 @@ async def search_at(
         results=hits,
         coverage=read.coverage(instants, input.namespace, searched=searched, cut=cut),
         namespaces_searched=[input.namespace],
-        candidates_total=len(fused),
+        # The pool at the time asked: the judged candidates the rule kept, and those
+        # past the judged reach, which no rule has turned down.
+        candidates_total=read.pool + len(fused) - len(judged),
         embedding_model=model,
         top_k_ceiling=ceiling,
         degraded=degradations.current(),
