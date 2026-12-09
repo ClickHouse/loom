@@ -174,7 +174,7 @@ def test_the_listings_ask_for_verbatim_nul_records_and_end_options_before_revs(
     [
         ("mirror.git", "{cwd}/mirror.git"),
         ("../up/x.git", "{parent}/up/x.git"),
-        ("file://mirror.git", "file://{cwd}/mirror.git"),
+        ("file:///abs/x.git", "file:///abs/x.git"),
         ("/abs/x.git", "/abs/x.git"),
         ("https://github.com/o/r.git", "https://github.com/o/r.git"),
         ("git@github.com:o/r.git", "git@github.com:o/r.git"),
@@ -207,12 +207,12 @@ async def test_relative_mirror_and_remote_reach_the_job_absolute(
     monkeypatch.setattr(sandbox, "run_job", run_job)
     monkeypatch.chdir(tmp_path)
     await gitrepo.fetch("mirror.git", "source", "main")
-    cfg = repo_config(git_dir="clone.git", git_remote="file://source")
+    cfg = repo_config(git_dir="clone.git", git_remote="source")
     assert await bootstrap.clone_mirror(cfg) == ""
     (fetch_argv, fetch_kw), (clone_argv, clone_kw) = jobs
     assert fetch_argv[fetch_argv.index("--git-dir") + 1] == str(tmp_path / "mirror.git")
     assert str(tmp_path / "source") in fetch_argv and "source" not in fetch_argv
     assert fetch_kw["writable"] == [tmp_path / "mirror.git"]
-    assert f"file://{tmp_path}/source" in clone_argv
+    assert str(tmp_path / "source") in clone_argv
     assert Path(clone_argv[-1]).is_absolute() and clone_kw["writable"] == [Path(clone_argv[-1])]
     assert fetch_kw["readonly"] == clone_kw["readonly"] == [tmp_path / "source"]

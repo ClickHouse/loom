@@ -291,7 +291,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
             # `--no-local`: a clone from a local path copies its loose objects as they
             # are, and a checkout shares only the mirror's packs.
             + ["--bare", "--quiet", "--no-local", *upload_pack_args(cfg.git_remote)]
-            + [await asyncio.to_thread(job_remote, cfg.git_remote), tmp],
+            + [job_remote(cfg.git_remote), tmp],
             env=auth_env(cfg.github_token, cfg.git_remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
