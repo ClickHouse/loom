@@ -131,7 +131,7 @@ async def test_a_timed_out_search_is_empty_and_not_noted(monkeypatch) -> None:
     """A timeout is a limit: the same search runs out again."""
 
     async def slow(git_dir: str, *args: str, **_kw: Any) -> str:
-        raise gitrepo.GitError("git log timed out after 5.0s")
+        raise gitrepo.GitTimedOut("git log timed out after 5.0s")
 
     monkeypatch.setattr(gitrepo, "run", slow)
     with degradations.unit():

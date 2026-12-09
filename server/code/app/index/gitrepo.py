@@ -33,17 +33,19 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 class GitError(RuntimeError):
-    """A git call that failed; `returncode` is git's exit status when git exited."""
+    """A git call that failed; `returncode` is git's exit status when git exited, and
+    `stderr` what it printed there."""
 
-    def __init__(self, message: str, returncode: int | None = None) -> None:
+    def __init__(self, message: str, returncode: int | None = None, stderr: str = "") -> None:
         super().__init__(message)
         self.returncode = returncode
+        self.stderr = stderr
 
-
-def timed_out(e: GitError) -> bool:
-    """Whether `e` is a git call that ran past its time limit: a limit the same call
-    meets again, not a failed read."""
-    return "timed out" in str(e)
+    @property
+    def absent(self) -> bool:
+        """git's quiet exit 1: no such commit, or no common history. An exit 1 that says
+        why on stderr (an object it could not read) is a failed read."""
+        return self.returncode == 1 and not self.stderr.strip()
 
 
 class ArgumentsTooLong(GitError):
@@ -54,7 +56,12 @@ class PathsTooLong(ArgumentsTooLong):
     """One whose paths alone are past it, whatever else it is given."""
 
 
-class GrepTimedOut(GitError):
+class GitTimedOut(GitError):
+    """A git call that ran past its time limit: a limit the same call meets again, not
+    a failed read."""
+
+
+class GrepTimedOut(GitTimedOut):
     """A `git grep` that ran past its time."""
 
 
@@ -297,14 +304,11 @@ async def _git(
         try:
             out, err = await communicate_or_kill(proc, stdin, timeout_s=timeout_s)
         except TimeoutError:
-            raise GitError(f"git {label} timed out after {timeout_s}s") from None
+            raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
         returncode = proc.returncode
     if returncode != 0:
-        raise GitError(
-            f"git {' '.join(args[:3])} rc={returncode}: "
-            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}",
-            returncode,
-        )
+        stderr = _redact(err.decode("utf-8", "replace"), token)[:500]
+        raise GitError(f"git {' '.join(args[:3])} rc={returncode}: {stderr}", returncode, stderr)
     return out.decode("utf-8", "replace")
 
 
@@ -335,7 +339,7 @@ async def _network_git(
             **remote_access(remote, proxy_identity),
         )
     except TimeoutError:
-        raise GitError(f"git {label} timed out after {timeout_s}s") from None
+        raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
     except GitProxyRefused as e:
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
@@ -377,7 +381,7 @@ async def _read_until(
                 stopped = take(piece)
     except TimeoutError:
         await _kill(proc)
-        raise GitError(f"git {args[0] if args else ''} timed out") from None
+        raise GitTimedOut(f"git {args[0] if args else ''} timed out") from None
     except BaseException:
         await _kill(proc)
         raise
@@ -509,7 +513,7 @@ async def is_ancestor(
     try:
         await communicate_or_kill(proc, timeout_s=timeout_s)
     except TimeoutError:
-        raise GitError("git merge-base --is-ancestor timed out") from None
+        raise GitTimedOut("git merge-base --is-ancestor timed out") from None
     if proc.returncode == 0:
         return True
     if proc.returncode == 1:
@@ -846,14 +850,14 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
-    """`git merge-base a b`; '' when the histories are unrelated (exit 1) or a value is no
-    revision. A failed read raises GitError."""
+    """`git merge-base a b`; '' when the histories are unrelated (`GitError.absent`) or a
+    value is no revision. A failed read raises GitError."""
     if not (_is_rev(a) and _is_rev(b)):
         return ""
     try:
         return (await _git(git_dir, "merge-base", a, b)).strip()
     except GitError as e:
-        if e.returncode == 1:
+        if e.absent:
             return ""
         raise
 
@@ -968,7 +972,7 @@ async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None
             timeout_s=timeout_s,
         )
     except GitError as e:
-        if e.returncode == 1:
+        if e.absent:
             return False
         raise
     return True
@@ -1292,7 +1296,7 @@ async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> by
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     except TimeoutError:
-        raise GitError(f"git cat-file {path} timed out") from None
+        raise GitTimedOut(f"git cat-file {path} timed out") from None
     if proc.returncode != 0:
         return None
     return out
@@ -1315,7 +1319,7 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     except TimeoutError:
-        raise GitError("git rev-parse timed out") from None
+        raise GitTimedOut("git rev-parse timed out") from None
     return out.decode("utf-8", "replace").strip() if proc.returncode == 0 else None
 
 
@@ -1367,7 +1371,7 @@ async def _capped_blob(
             whole = True
             return data
     except TimeoutError:
-        raise GitError(f"git cat-file {path} timed out") from None
+        raise GitTimedOut(f"git cat-file {path} timed out") from None
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:

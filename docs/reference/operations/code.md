@@ -299,7 +299,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `overlay` | `bool` | On the wire only when `pr_number` was given. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it is on, "" or how many changed files it did not fully read (a… |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
 | `ambiguous` | `bool` | A bare short name that resolves to many unrelated definitions (setColumns on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the qualified names to pick from, and edges is empty. |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
@@ -353,7 +353,7 @@ Find callers before editing shared code.
 | `overlay` | `bool` | On the wire only when `pr_number` was given. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it is on, "" or how many changed files it did not fully read (a… |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
 | `ambiguous` | `bool` | A bare short name that resolves to many unrelated definitions (setColumns on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the qualified names to pick from, and edges is empty. |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
@@ -918,7 +918,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files, each a `touched_symbols` seed. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it is on, "" or how many changed files it did not fully read (a… |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.index_errors`
@@ -1471,7 +1471,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `overlay` | `bool` | On the wire only for `open: true`. |
 | `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |
 | `overlay_added` | `int` | Functions the open PR adds (the symbols section's `via: added` rows). |
-| `overlay_note` | `str` | Why no open brief exists (`head_not_in_mirror` \| `no_repo_entry`, or `error` when the head read failed, which `degraded` names; '' when the head was read and no brief was built from it: no merge base, or one `degraded` names as unread)… |
+| `overlay_note` | `str` | With no brief: why (`head_not_in_mirror`, `no_repo_entry`, a mirror gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed head read, which `degraded` names), or '' when the head was read and no brief was built… |
 | `tier` | `str` | The tier served. |
 | `built_at` | `str` | When the brief was built (ISO-8601 UTC); '' when `source` is missing. |
 | `indexed_commit` | `str` | The fast-tier watermark the brief was built against; '' when it was unread. |

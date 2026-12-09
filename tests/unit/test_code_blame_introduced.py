@@ -16,7 +16,7 @@ import pytest
 import server.code.app.blame as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
-from server.code.app.index.gitrepo import GitError
+from server.code.app.index.gitrepo import GitError, GitTimedOut
 from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.settings import settings
@@ -406,7 +406,8 @@ class _Git:
             return REV_LIST + "\n"
         if cmd == "blame":
             if self.blame_error:
-                raise GitError(self.blame_error)
+                timed_out = "timed out" in self.blame_error
+                raise (GitTimedOut if timed_out else GitError)(self.blame_error)
             return self.blame_text
         if cmd == "diff":
             sha = args[-3]

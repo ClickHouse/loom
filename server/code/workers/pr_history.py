@@ -536,24 +536,17 @@ async def _fill_from_mirror(
     git_dir: str,
     rows: list[dict[str, Any]],
     local: dict[int, str],
-    errors: list[str],
+    branch_tip: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(rewritten rows, rows the mirror cannot serve). A row is rewritten
     only when the mirror's tip differs from its `head_sha`: base = the
-    merge-base with the entry's branch (none when the mirror lacks the
-    branch), files = the range's paths. A row whose read fails is one the
-    mirror cannot serve; a failed read of the branch tip is one of the
-    pass's `errors` and leaves every row."""
+    merge-base with `branch_tip`, the entry's branch (none when the mirror
+    lacks the branch), files = the range's paths. A row whose read fails is
+    one the mirror cannot serve."""
     from server.code.app.index import gitrepo
 
     out: list[dict[str, Any]] = []
     missing: list[dict[str, Any]] = []
-    try:
-        branch_tip = await gitrepo.branch_tip(git_dir, cfg.git_branch)
-    except gitrepo.GitError as e:
-        logger.info("code_gh_items: %s branch tip not read from the mirror: %s", cfg.label, e)
-        errors.append(f"{cfg.label} branch tip: {caller_text(e)}")
-        return [], rows
     for it in rows:
         n = int(it["number"])
         tip = local.get(n, "")
@@ -633,14 +626,18 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
         return
     git_dir = cfg.git_dir
     local: dict[int, str] = {}
+    branch_tip = ""
     has_mirror: bool = bool(git_dir) and await asyncio.to_thread(_isdir, git_dir)
     if has_mirror:
         try:
             local = await gitrepo.local_pull_heads(git_dir)
+            branch_tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if local else ""
         except gitrepo.GitError as e:
-            result.errors.append(f"{cfg.label} pr heads: {e}")
+            logger.info("code_gh_items: %s mirror heads unread: %s", cfg.label, e)
+            result.errors.append(f"{cfg.label} pr heads: {caller_text(e)}")
+            local = {}
     filled, missing = (
-        await _fill_from_mirror(cfg, git_dir, rows, local, result.errors) if local else ([], rows)
+        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip) if local else ([], rows)
     )
     if cfg.github_token and missing:
         filled.extend(

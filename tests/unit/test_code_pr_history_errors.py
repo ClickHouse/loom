@@ -282,6 +282,9 @@ def _mirror_reads(monkeypatch: pytest.MonkeyPatch, *, tip: Any, failing: str = "
     `failing` the read that fails for PR 1's head."""
     from server.code.app.index import gitrepo
 
+    async def heads(git_dir: str) -> dict[int, str]:
+        return {1: "1" * 40, 2: "2" * 40}
+
     async def branch_tip(git_dir: str, branch: str) -> str:
         if isinstance(tip, Exception):
             raise tip
@@ -297,20 +300,42 @@ def _mirror_reads(monkeypatch: pytest.MonkeyPatch, *, tip: Any, failing: str = "
             raise gitrepo.GitError("bad pack", 128)
         return ["src/a.cpp"]
 
+    monkeypatch.setattr(gitrepo, "local_pull_heads", heads)
     monkeypatch.setattr(gitrepo, "branch_tip", branch_tip)
     monkeypatch.setattr(gitrepo, "merge_base", merge_base)
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
+    monkeypatch.setattr(w, "_isdir", lambda p: True)
 
 
-async def _fill(
-    errors: list[str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+async def _fill_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[dict[str, Any]], list[int], w.CodePrHistoryResult]:
+    """One head fill of open PRs 1 and 2: (rows written, PRs left to the GitHub fill, the
+    pass's result)."""
     from datetime import datetime
 
     now = datetime.now(UTC).replace(tzinfo=None)
     rows = [{"number": n, "updated_at": now, "opened_at": now} for n in (1, 2)]
-    heads = {1: "1" * 40, 2: "2" * 40}
-    return await w._fill_from_mirror(_Cfg(), "/g", rows, heads, [] if errors is None else errors)
+    written: list[dict[str, Any]] = []
+    to_github: list[int] = []
+
+    class _Repo:
+        async def open_prs_for_head_fill(self, org: str, ns: str, *, limit: int) -> list:
+            return rows
+
+        async def insert_rows(self, table: str, new_rows: list[dict[str, Any]]) -> None:
+            written.extend(new_rows)
+
+    async def github(cfg: Any, left: list[dict[str, Any]], *, limit: int) -> list:
+        to_github.extend(int(r["number"]) for r in left)
+        return []
+
+    monkeypatch.setattr(w, "_fill_from_github", github)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    result = w.CodePrHistoryResult()
+    cfg = repo_config(org="o", namespace="code-x", git_dir="/g", github_token="tok")
+    await w._fill_pr_heads(cfg, _Repo(), result)
+    return written, to_github, result
 
 
 @pytest.mark.asyncio
@@ -322,10 +347,9 @@ async def test_a_pr_the_mirror_cannot_read_is_left_out_and_the_others_fill(
     has no head yet, and fills the rest from the mirror; it never writes a row with no
     base."""
     _mirror_reads(monkeypatch, tip="c" * 40, failing=failing)
-    errors: list[str] = []
-    filled, missing = await _fill(errors)
-    assert [r["number"] for r in filled] == [2] and filled[0]["base_sha"] == "b" * 40
-    assert [r["number"] for r in missing] == [1] and errors == []
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert [r["number"] for r in written] == [2] and written[0]["base_sha"] == "b" * 40
+    assert to_github == [1] and result.errors == []
 
 
 @pytest.mark.asyncio
@@ -334,10 +358,9 @@ async def test_a_mirror_without_the_branch_fills_heads_with_no_base(
 ) -> None:
     """No branch is no failed read: the heads are filled, with no base and no files."""
     _mirror_reads(monkeypatch, tip="")
-    errors: list[str] = []
-    filled, missing = await _fill(errors)
-    assert [(r["number"], r["base_sha"], r["files"]) for r in filled] == [(1, "", []), (2, "", [])]
-    assert missing == [] and errors == []
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert [(r["number"], r["base_sha"], r["files"]) for r in written] == [(1, "", []), (2, "", [])]
+    assert to_github == [] and result.errors == []
 
 
 @pytest.mark.asyncio
@@ -347,7 +370,6 @@ async def test_a_failed_branch_tip_read_leaves_every_row_out(
     from server.code.app.index import gitrepo
 
     _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128))
-    errors: list[str] = []
-    filled, missing = await _fill(errors)
-    assert filled == [] and [r["number"] for r in missing] == [1, 2]
-    assert errors == [f"{_Cfg().label} branch tip: GitError"]
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert written == [] and to_github == [1, 2]
+    assert result.errors == [f"{_Cfg().label} pr heads: GitError"]

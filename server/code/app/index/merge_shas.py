@@ -73,7 +73,7 @@ async def mirror_landed(
     try:
         text = await gitrepo.run(git_dir, *args, timeout_s=settings.code_merge_shas_log_timeout_s)
     except gitrepo.GitError as e:
-        if not gitrepo.timed_out(e):
+        if not isinstance(e, gitrepo.GitTimedOut):
             degradations.partial("git_mirror", "merge_shas_unread", e)
         logger.info("merge shas: mirror search failed (%s)", e)
         return {}

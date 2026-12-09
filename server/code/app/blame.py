@@ -209,7 +209,7 @@ async def _resolve_ref(
         try:
             out = await gitrepo.run(git_dir, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
         except gitrepo.GitError as e:
-            if e.returncode != 1:  # 1: no such commit
+            if not e.absent:  # absent: no such commit
                 degradations.partial("git_mirror", "window_unread", e)
             return "", ""
         return (out.strip(), "sha") if await view.holds(out.strip()) else ("", "")
@@ -432,12 +432,13 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
         msg = str(e)
         if "no such path" in msg:
             leg.error = "no_such_path"
-        elif "timed out" in msg:  # a limit: the same blame runs out again
+        elif "has only" in msg:  # git's answer: the range starts past the file's end
+            leg.error = "range_past_end"
+        elif isinstance(e, gitrepo.GitTimedOut):  # a limit: the same blame runs out again
             leg.error = "timeout"
         else:
             leg.error = "git_error"
-            if "has only" not in msg:  # git's answer: the range starts past the file's end
-                degradations.partial("git_mirror", "blame_unread", e)
+            degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
     leg.ms = int((time.monotonic() - t0) * 1000)
     return leg
@@ -646,7 +647,7 @@ async def diff_kind(
                 timeout_s=settings.code_blame_introduced_diff_timeout_s,
             )
         except gitrepo.GitError as e:
-            if not gitrepo.timed_out(e):
+            if not isinstance(e, gitrepo.GitTimedOut):
                 degradations.partial("git_mirror", "change_diff_unread", e)
             logger.info("blame_range: diff of %s failed: %s", sha[:12], str(e)[:160])
             return "", None, True

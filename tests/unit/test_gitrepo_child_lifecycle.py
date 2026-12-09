@@ -50,7 +50,7 @@ def test_a_cancelled_read_kills_and_reaps_its_git(monkeypatch: pytest.MonkeyPatc
 def test_a_timed_out_read_kills_and_reaps_its_git(monkeypatch: pytest.MonkeyPatch) -> None:
     started: list = []
     _sleeping_git(monkeypatch, started)
-    with pytest.raises(gitrepo.GitError, match="timed out"):
+    with pytest.raises(gitrepo.GitTimedOut, match="timed out"):
         asyncio.run(gitrepo.run("/tmp/none.git", "log", timeout_s=0.1))
     [proc] = started
     assert proc.returncode is not None
@@ -64,7 +64,7 @@ def test_a_git_command_that_names_no_timeout_gets_the_settings(
     started: list = []
     _sleeping_git(monkeypatch, started)
     monkeypatch.setattr(settings, "code_git_timeout_s", 0.1)
-    with pytest.raises(gitrepo.GitError, match="timed out after 0.1s"):
+    with pytest.raises(gitrepo.GitTimedOut, match="timed out after 0.1s"):
         asyncio.run(gitrepo.run("/tmp/none.git", "log"))
     seen: list[float] = []
 

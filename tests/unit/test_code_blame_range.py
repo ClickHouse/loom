@@ -15,7 +15,7 @@ import pytest
 import server.code.app.blame as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
-from server.code.app.index.gitrepo import GitError
+from server.code.app.index.gitrepo import GitError, GitTimedOut
 from server.code.domain.index import blame_range as br
 from server.observability import degradations
 from server.operations.base import Role
@@ -320,7 +320,8 @@ class _Git:
             return REV_LIST + "\n"
         if cmd == "blame":
             if self.blame_error:
-                raise GitError(self.blame_error)
+                timed_out = "timed out" in self.blame_error
+                raise (GitTimedOut if timed_out else GitError)(self.blame_error)
             return self.blame_text
         if cmd == "diff":
             return "@@ -1 +1 @@\n-old();\n+new_thing(1);\n"
@@ -719,6 +720,14 @@ _BAD = GitError("bad pack", 128)
         ("rev-parse", "a" * 40, _BAD, [_WINDOW_UNREAD], "window_unresolved"),
         # git's own answers: no such commit, unrelated histories
         ("rev-parse", "a" * 40, GitError("", 1), [], "window_unresolved"),
+        # exit 1 that says why: a commit git could not read
+        (
+            "rev-parse",
+            "a" * 40,
+            GitError("", 1, "error: unable"),
+            [_WINDOW_UNREAD],
+            "window_unresolved",
+        ),
         ("merge-base", "", GitError("", 1), [], "window_unresolved"),
         ("blame", "", _BAD, ["git_mirror: blame_unread (GitError)"], "blame_failed"),
     ],
@@ -791,7 +800,7 @@ async def test_a_range_past_the_end_of_the_file_is_not_noted(wired) -> None:
             )
         )
         assert degradations.current() == []
-    assert out.causes == ["blame_failed"]
+    assert out.causes == ["blame_failed"] and out.legs["blame"]["status"] == "range_past_end"
 
 
 @pytest.mark.asyncio
@@ -799,7 +808,7 @@ async def test_a_range_past_the_end_of_the_file_is_not_noted(wired) -> None:
     ("error", "notes"),
     [
         (_BAD, ["git_mirror: change_diff_unread (GitError)"]),
-        (GitError("git diff timed out after 5.0s"), []),  # a limit
+        (GitTimedOut("git diff timed out after 5.0s"), []),  # a limit
     ],
 )
 async def test_a_failed_change_diff_is_noted_unless_it_timed_out(wired, error, notes) -> None:

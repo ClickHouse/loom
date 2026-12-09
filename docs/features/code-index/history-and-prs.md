@@ -329,13 +329,13 @@ complete: a brief one of whose reads failed or fell back, or whose diff was not 
 open PR's brief whose overlay was off or that a later read may complete (a changed file not
 reached, another head parsed); a missing brief; and a stale brief served in place of a
 rebuild, whether or not the rebuild ran. A limit every build meets again leaves it true: an
-overlay file whose parse raised, ran past its limits or is over the ingest cap, and a blame
-past its time limit (`blame_failed`), are stored and can be complete, as a cap or a token
-cut can. A cap names what it left out in its section's causes, and a token cut marks the
-section `truncated`. A stored brief is served as the build that stored it judged it, so one
-an earlier build stored over a failed git read it did not list can answer complete. The
-request ledger row records `out_complete` as `'true'` or `'false'`; a row an older build
-wrote has none.
+overlay file whose parse raised, ran past its limits or is over the ingest cap, and a
+blame's git read past its time limit (the blame, a candidate's change diff, the search for
+its merge commit), are stored and can be complete, as a cap or a token cut can. A cap names
+what it left out in its section's causes, and a token cut marks the section `truncated`. A
+stored brief is served as the build that stored it judged it, so one an earlier build stored
+over a failed git read it did not list can answer complete. The request ledger row records
+`out_complete` as `'true'` or `'false'`; a row an older build wrote has none.
 
 The brief caps its fan-out: coverage claims for the first six touched definitions and
 four settings, regression records for the first six touched definitions (a name in two
