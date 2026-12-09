@@ -38,13 +38,14 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from server.core import pg, readiness, scim_tokens
+from server.core import org_registry, pg, readiness, scim_tokens
 from server.core.cell_identity import NAME
 from server.core.errors import caller_text
 from server.settings import Settings, settings
@@ -273,6 +274,18 @@ _deployment_id = ""
 # first read lands it is gated. Unset in a process that reads nothing (a CLI, the
 # workers child with LOOM_CELL unset), whose unread view is `open`.
 _awaiting_first_read = False
+# One cell-state read at a time: two in flight would land in either order.
+_reading = asyncio.Lock()
+# How often a call refused for want of a registry row may read the cell state early.
+EARLY_READ_EVERY_S = 1.0  # not a setting: bounds the reads unknown orgs can cause
+_early: asyncio.Task[bool] | None = None
+_early_at = -math.inf
+
+
+def _reset_for_tests() -> None:
+    global _reading, _early, _early_at
+    _reading = asyncio.Lock()  # a lock is bound to one event loop
+    _early, _early_at = None, -math.inf
 
 
 def discard_inherited_view() -> None:
@@ -547,21 +560,65 @@ async def read_state_if_present(conn: Any) -> tuple[str, str]:
 
 
 async def refresh() -> bool:
-    """Read the state rows and the session's marker in one statement: on a cell after RESET
-    ALL in the same transaction (`pg.fetchrow_reset`), so the marker read is the startup
-    value of the server connection the read ran on; with LOOM_CELL unset a plain read,
-    where no marker is sent and `marked` reads false. A failed read, or rows that do not
-    decode, keeps the last view and is retried on schedule."""
+    """Read the state rows and the session's marker (`_read_state`), one read at a time, so
+    an early read (`read_again`) never lands before an older one. A failed read, or rows
+    that do not decode, keeps the last view and is retried on schedule."""
     global _view
-    try:
-        read = pg.fetchrow_reset if settings.cell else pg.fetchrow
-        _view = _decoded(await read(READ))
-    except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
-        # The reason reaches callers in a 503: only what a caller may see.
-        _view = dataclasses.replace(_view, error=caller_text(e))
-        log.warning("cell state: read failed, keeping the last rows: %s", e)
-        return False
+    async with _reading:
+        try:
+            _view = _decoded(await _read_state())
+        except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
+            # The reason reaches callers in a 503: only what a caller may see.
+            _view = dataclasses.replace(_view, error=caller_text(e))
+            log.warning("cell state: read failed, keeping the last rows: %s", e)
+            return False
     return True
+
+
+async def _read_state() -> Any:
+    """`READ`'s row: on a cell after RESET ALL in the same transaction, so the marker read
+    is the startup value of the server connection the read ran on; with LOOM_CELL unset a
+    plain read, where no marker is sent and `marked` reads false."""
+    if not settings.cell:
+        return await pg.fetchrow(READ)
+    if not org_registry.holds():
+        return await pg.fetchrow_reset(READ)
+    # A process that holds the org registry reads it, and acknowledges, in the same
+    # transaction.
+    async with pg.transaction() as conn:
+        await conn.execute("RESET ALL")
+        await conn.execute(org_registry.LOCAL_COMMIT)
+        row = await conn.fetchrow(READ)
+        delta = await org_registry.read(conn)
+    org_registry.apply(delta)
+    return row
+
+
+async def read_again() -> bool:
+    """Wait for a cell-state read that starts after this call, shared by every caller
+    waiting for it and at most one per `EARLY_READ_EVERY_S`, and return whether it landed
+    (`refresh`): an org created a moment ago is read before a call naming it is refused."""
+    global _early
+    if _early is None:
+        from server.core.background import create_deferred_task
+
+        _early = create_deferred_task(_read_early(), name="cell-early-read")
+        _early.add_done_callback(_early_done)
+    return await asyncio.shield(_early)
+
+
+async def _read_early() -> bool:
+    global _early, _early_at
+    await asyncio.sleep(max(0.0, _early_at + EARLY_READ_EVERY_S - time.monotonic()))
+    # A caller from here on may have come after the read starts: it waits for the next.
+    _early, _early_at = None, time.monotonic()
+    return await refresh()
+
+
+def _early_done(task: asyncio.Task[bool]) -> None:
+    global _early
+    if _early is task:  # cancelled before its read began
+        _early = None
 
 
 class MalformedRow(ValueError):

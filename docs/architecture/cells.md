@@ -300,6 +300,14 @@ accepted only when the credential's SHA-256 is one of the hashes the directory r
 for `<cell>`, within `LOOM_CELL_ROUTER_TIMEOUT_S` (default 5 s, the placement call's
 timeout); a refused, failed or late answer counts as unreadable.
 
+A cell reads where an org is placed with `GET /cells/v1/cells/<cell>/placement?org=<org>`
+and its own router credential: the answer is `{"org", "cell"}`, with `cell` null for an org
+placed nowhere, read from the directory on each call with the cell's row, whose hashes
+must hold the credential (503 when it cannot be read). Each router replica admits
+`LOOM_ROUTER_PLACEMENTS_PER_MINUTE` of these reads per cell, counted apart from placements,
+and answers 429 with Retry-After past that. It places nothing
+([The org registry](#the-org-registry)).
+
 A cell reads its placement capacity with `GET /cells/v1/cells/<cell>/capacity` and its own
 router credential. Current and next credentials are accepted only for the named cell, and
 checked again against the freshly read directory row. The response contains only `cell`,
@@ -1287,6 +1295,72 @@ read-only scope, lists any tenancy row the directory does not place.
   from `loom cell restore`, before the restored cell starts ([What each cell
   runs](#what-each-cell-runs)).
 
+## The org registry
+
+A cell's `loom.orgs` holds a registry row for each org placed on it, and a cell's processes
+judge an org by its row before they serve a call in it. They never write the table, and while it is
+empty and not required the gate refuses nothing. With `LOOM_CELL` unset, and under the
+ClickHouse authority, there is no registry: an org is a claim its tokens carry.
+
+- **The map.** Every server process and the workers child of a cell hold the live rows
+  (every state but `deleted`) in memory (`server/core/org_registry.py`). Their first
+  cell-state read loads them in pages of 5,000, starting the change cursor at the largest
+  `change_seq` read before the first page. A write that lands between two pages has a larger
+  seq, so the delta delivers it. A CLI holds no map and reads the one row it needs, a
+  `deleted` row reading as none.
+- **Refresh.** Each cell-state read (every `LOOM_TENANCY_MODE_CACHE_S`) reads, in its
+  transaction, the rows whose `change_seq` passed the cursor and whether
+  `loom.org_registry_state` holds its row. No other loop reads `loom.orgs`. A process runs
+  one cell-state read at a time, so an early read (below) lands after the read in flight. A
+  failed read keeps the map, and the cell gate's stale bound applies to it as to the state
+  rows. A writer must take each `change_seq` from one sequence under one lock held to
+  commit, so a reader that has seen seq N has seen every commit below N.
+- **Acknowledgement.** The same transaction upserts the process's `loom.cell_readers` row:
+  `read_at` on the cell Postgres's clock and `orgs_seq`, the seq the process had applied
+  before the read. It commits with `synchronous_commit = local`, so a stalled standby
+  never stops the cell-state read; an acknowledgement a failover loses only makes a fence
+  wait longer. The cell-state read therefore writes: a cell Postgres that answers reads
+  but refuses writes (a full disk or WAL volume, a read-only switchover,
+  `default_transaction_read_only`) fails every read, and once the reads have failed for
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` every process of the cell refuses every org
+  ([troubleshooting](../operations/troubleshooting.md#every-org-is-refused-on-a-cell-whose-state-reads-keep-failing)).
+  A fence on seq S that committed at t0 ends when every participant whose last read is
+  later than t0 minus T has read after t0 at `orgs_seq` S or above. T is the stale bound
+  plus one mode-cache period, the Postgres statement timeout and the write bound. A
+  participant whose last read is older than T serves nothing. The participant is the
+  process identity, so a server process and its workers child are two. The heartbeat
+  leader deletes rows not read for a day, in a task apart from its beat.
+- **The gate.** `tenancy.ensure_held` asks the registry about the org every verified call
+  acts in, held orgs included. A row in any state but `active` answers 403 `ORG_SUSPENDED`,
+  so a state a later build adds is refused here. A cross-org caller (a platform admin, a `*`
+  token) is judged by the org it acts in, never by its own: a cell holds rows only for the
+  orgs placed on it. The org-free names (`''`, `-`, `*`) are never judged. Paths that
+  admit an org the cell holds without a token (a document source's push, an account
+  connection's callback, a crawl's authority check) ask the registry the same way.
+- **An org with no row.** Once `loom.org_registry_state.required_at` is set, an org with no
+  row answers 404 `ORG_NOT_FOUND` where this cell holds it or would record or place it,
+  after the cell has ruled out another cell's org: an org known placed elsewhere, or one a
+  principal that places none acts in, still answers 409 `WRONG_CELL`. For a token's own org
+  the cell reads its placement with `GET /cells/v1/cells/<cell>/placement?org=` and its
+  router credential, which places nothing, instead of its placement call, which places an
+  absent org: placed on another cell, it answers 409 `WRONG_CELL` naming that cell and
+  remembers the placement; placed here or nowhere, 404. Requests for one org share one read.
+  Before a 404 the process reads the cell state once more, shared by the calls waiting and
+  at most once a second, waiting for the next permitted read rather than answering from the
+  map, so an org created a moment ago serves; a read that fails answers 503.
+- **Required is a Postgres fact.** `required_at` is set once and never cleared. A CLI's org
+  declaration (`check_orgs`) and an instance import reach `ensure_held` and are refused for
+  an org with no row, and `loom cell place` refuses every org while it is set.
+- **Calls, not workers.** The registry refuses calls and the paths above. Background
+  workers do not ask it: work already queued for a suspended org (extraction, curation,
+  profile consolidation, webhook deliveries, source syncs) keeps running. A check before
+  each worker claim comes with org offboarding, behind a marker migration of its own.
+
+A build ships the gate one release before anything writes `loom.orgs`: its ClickHouse
+migration `162_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, and a writer
+waits until every live replica reports that version or later
+(`instances.every_live_replica_at`). The marker covers the call gate only.
+
 ## Attaching a cell
 
 `loom cell attach`, run against the router, attaches the first cell only (a later cell stays
@@ -2002,6 +2076,9 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   middleware (`server/transport/model_maintenance.py`), `verify_token`, readiness, the
   workers' lease and the heartbeat read; `server/boot.py`'s `start_cell_gate` is a
   server process's boot read;
+- `server/core/org_registry.py`: the org registry's map, its load and refresh inside the
+  cell-state read, the acknowledgement in `loom.cell_readers` and `check`, which
+  `tenancy.ensure_held` calls;
 - `server/core/cell_triggers.py`: the org triggers' marker, `ensure` (a migrating boot's
   creation and repair of the triggers and the `loom.tenancy` guard) and `missing` (what
   `loom doctor` names), with their functions in

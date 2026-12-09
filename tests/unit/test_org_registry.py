@@ -1,0 +1,883 @@
+"""The org registry a cell's processes hold (server/core/org_registry.py): the load and
+its cursor, the delta and acknowledgement inside the cell-state read, reads run one at a
+time, the early read, the gate's answers in `tenancy.ensure_held`, the router's placement
+read, the CLI's point read, `loom cell place` under the required registry, the
+acknowledgement sweep, and the marker migration (docs/architecture/cells.md, "The org
+registry")."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from server.auth import tenancy
+from server.auth.jwt import AuthInfo
+from server.core import background, cell, instances, org_registry, pg
+from server.core.errors import (
+    BackendUnavailableError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    WrongCellError,
+)
+from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import journal, migrate
+from server.operations.base import Role
+from server.settings import settings
+
+_read_row = org_registry._read_row  # conftest stubs it for every other test
+
+
+def _auth(org: str, *roles: Role) -> AuthInfo:
+    return AuthInfo(
+        subject="alice",
+        org=org,
+        namespaces=("ns",),
+        roles=roles or (Role.WRITER,),
+        is_service_account=False,
+    )
+
+
+def _row(org: str, state: str, seq: int = 0) -> dict[str, Any]:
+    return {"org": org, "state": state, "change_seq": seq}
+
+
+class _Orgs:
+    """`loom.orgs` and the registry's state row as the statements see them."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.seq = 0
+        self.required = False
+        self.acks: list[tuple[str, int]] = []
+        self.statements: list[str] = []  # every execute, in order
+        self.held: set[str] = set()  # loom.tenancy
+        self.cell_reads = 0
+        # Run after the max read and after each load page: a write landing between them.
+        self.between_pages: list[Any] = []
+        # Set to hold a read between its delta and its commit.
+        self.paused: asyncio.Event | None = None
+
+    def write(self, org: str, state: str) -> None:
+        self.seq += 1
+        self.rows[org] = _row(org, state, self.seq)
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        if sql == org_registry._MAX_SEQ:
+            return max((r["change_seq"] for r in self.rows.values()), default=0)
+        if sql == org_registry._REQUIRED:
+            required = self.required
+            if self.paused is not None:
+                await self.paused.wait()
+            return required
+        if sql == tenancy._HOLDS:
+            return 1 if args[0] in self.held else None
+        raise AssertionError(sql)
+
+    async def fetch(self, sql: str, after: Any, limit: int) -> list[dict[str, Any]]:
+        if sql == org_registry._LOAD:
+            live = sorted(o for o, r in self.rows.items() if r["state"] != "deleted" and o > after)
+            page = [dict(self.rows[o]) for o in live[:limit]]
+            if self.between_pages:
+                self.between_pages.pop(0)()
+            return page
+        if sql == org_registry._DELTA:
+            changed = sorted(
+                (r for r in self.rows.values() if r["change_seq"] > after),
+                key=lambda r: r["change_seq"],
+            )
+            return [dict(r) for r in changed[:limit]]
+        raise AssertionError(sql)
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.statements.append(sql)
+        if sql in ("RESET ALL", org_registry.LOCAL_COMMIT):
+            return "SET"
+        assert sql == org_registry._ACK
+        self.acks.append((args[0], args[1]))
+        return "INSERT 0 1"
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        if sql == cell.READ:
+            self.cell_reads += 1
+            return {
+                "first": {"is_first": True, "cell": "eu-1"},
+                "mode": "enforced",
+                "own": {"current_fp": {"v": 1, "fields": {}}, "next_fp": None},
+                "tenancy": True,
+                "marked": True,
+            }
+        assert sql == org_registry._ROW
+        found = self.rows.get(args[0])
+        live = found is not None and found["state"] != "deleted"
+        return {"required": self.required, "state": found["state"] if live else None}
+
+    def seqs_acknowledged(self) -> list[int]:
+        return [seq for _participant, seq in self.acks]
+
+
+@pytest.fixture
+def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
+    """A cell's server process that holds the registry, not loaded yet."""
+    fake = _Orgs()
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(org_registry, "_holds", True)
+    monkeypatch.setattr(pg, "fetchval", fake.fetchval)
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[_Orgs]:
+        yield fake
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    monkeypatch.setattr(cell, "_view", cell._View())
+    return fake
+
+
+async def _state(org: str) -> str | None:
+    """`org`'s state as the gate judges it: its row's, refused or not."""
+    try:
+        return (await org_registry.check(org)).state
+    except OrgSuspendedError as e:
+        return str(e.extra["state"])
+
+
+def test_the_gate_migration_is_the_marker_file() -> None:
+    marker = MIGRATIONS_DIR / f"{org_registry.GATE_MIGRATION}_org_registry_gate.sql"
+    assert marker.exists()
+    # It carries no statement: it only raises the build's schema version, and the runner
+    # applies it as no statement (and then records it, as every file).
+    assert not [line for line in marker.read_text().splitlines() if not line.startswith("--")]
+    ch = MagicMock()
+    migrate._apply_file(ch, marker, dry=False)
+    assert journal.split_statements(marker.read_text()) == [] and not ch.mock_calls
+    assert instances.schema_version() >= org_registry.GATE_MIGRATION
+
+
+@pytest.mark.asyncio
+async def test_the_first_read_loads_the_map_and_acknowledges_the_cursor(orgs: _Orgs) -> None:
+    orgs.write("acme", "active")
+    orgs.write("hold", "suspended")
+    orgs.write("gone", "deleted")
+    assert await cell.refresh()
+    assert cell.rows_read()
+    assert [await _state(o) for o in ("acme", "hold", "gone")] == ["active", "suspended", None]
+    assert orgs.seqs_acknowledged() == [3]
+    orgs.write("acme", "suspended")
+    assert await cell.refresh()
+    assert await _state("acme") == "suspended"
+    # Each read reports what the process had applied before it.
+    assert await cell.refresh()
+    assert orgs.seqs_acknowledged() == [3, 3, 4]
+    assert len({participant for participant, _seq in orgs.acks}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_write_between_load_pages_reaches_the_map(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cursor is the largest seq the pages returned: org a, read active on
+    page 1, is suspended at seq 50 and z written at 51 before page 2."""
+    monkeypatch.setattr(org_registry, "PAGE", 1)
+    orgs.rows = {"a": _row("a", "active", 10), "z": _row("z", "active", 20)}
+    orgs.seq = 49
+
+    def _suspend_a() -> None:
+        orgs.write("a", "suspended")  # seq 50
+        orgs.write("z", "active")  # seq 51, returned by page 2
+
+    orgs.between_pages = [_suspend_a]
+    assert await cell.refresh()
+    assert await _state("a") == "suspended"
+    assert orgs.seqs_acknowledged() == [20]  # no orgs_seq at 50 before it is applied
+
+
+@pytest.mark.asyncio
+async def test_an_early_read_waits_for_the_read_in_flight(orgs: _Orgs) -> None:
+    """The refresh loop's read is held after its delta while an org is suspended, then an
+    early read starts. Fails when the early read runs beside it: the loop's older read
+    lands last, and the map says active again."""
+    orgs.write("x", "active")
+    assert await cell.refresh()
+    orgs.paused = asyncio.Event()
+    loop_read = asyncio.create_task(cell.refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    orgs.write("x", "suspended")
+    early = asyncio.create_task(cell.read_again())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert orgs.cell_reads == 2  # the early read has not begun
+    orgs.paused.set()
+    await asyncio.gather(loop_read, early)
+    assert orgs.cell_reads == 3
+    assert await _state("x") == "suspended"
+    assert orgs.seqs_acknowledged() == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_the_cell_state_read_commits_without_waiting_for_a_standby(orgs: _Orgs) -> None:
+    """The acknowledgement makes the read's commit write: after RESET ALL, which restores
+    the session's `synchronous_commit = on`, it is set to `local` for the transaction, so
+    a stalled synchronous standby cannot hold every cell-state read."""
+    assert await cell.refresh()
+    done = orgs.statements
+    assert (
+        done.index("RESET ALL")
+        < done.index(org_registry.LOCAL_COMMIT)
+        < done.index(org_registry._ACK)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_keeps_the_view_and_the_map(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+    view = cell._view
+
+    async def _down(*_a: Any) -> Any:
+        raise ConnectionError("postgres is down")
+
+    monkeypatch.setattr(orgs, "fetch", _down)
+    orgs.write("acme", "suspended")
+    assert not await cell.refresh()
+    assert cell._view.read_at == view.read_at
+    assert await _state("acme") == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_holds_no_registry_reads_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI on a cell, and every process with LOOM_CELL unset, reads no `loom.orgs` row."""
+    fake = _Orgs()
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(cell, "_view", cell._View())
+    monkeypatch.setattr(pg, "fetchrow_reset", fake.fetchrow)
+    monkeypatch.setattr(pg, "transaction", None)
+    assert await cell.refresh()
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
+    assert await cell.refresh()
+    assert fake.acks == []
+
+
+@pytest.mark.asyncio
+async def test_check_refuses_every_state_but_active(orgs: _Orgs) -> None:
+    for org, state in [("ok", "active"), ("off", "suspended"), ("new", "provisioning")]:
+        orgs.write(org, state)
+    orgs.write("x", "deleted")
+    assert await cell.refresh()
+    assert await org_registry.check("ok") == org_registry.RegistryAnswer("active", required=False)
+    with pytest.raises(OrgSuspendedError) as refused:
+        await org_registry.check("off")
+    assert (refused.value.code, refused.value.status_code) == ("ORG_SUSPENDED", 403)
+    with pytest.raises(OrgSuspendedError, match="provisioning"):
+        await org_registry.check("new")  # a state this build does not know
+    # Not required: an org with no row, a deleted one included, is a token claim as before.
+    for org in ("x", "other"):
+        assert not (await org_registry.check(org)).missing
+
+
+@pytest.mark.asyncio
+async def test_a_required_registry_finds_an_org_with_no_row_missing(orgs: _Orgs) -> None:
+    orgs.required = True
+    orgs.write("ok", "active")
+    orgs.write("gone", "active")
+    assert await cell.refresh()
+    orgs.write("gone", "deleted")
+    assert await cell.refresh()
+    assert not (await org_registry.check("ok")).missing
+    for org in ("gone", "never"):
+        assert (await org_registry.check(org)).missing
+
+
+@pytest.mark.asyncio
+async def test_early_reads_are_shared_and_at_most_one_a_window(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cell, "EARLY_READ_EVERY_S", 0.2)
+    assert await cell.refresh()
+    await asyncio.gather(*(cell.read_again() for _ in range(1_000)))
+    assert orgs.cell_reads == 2
+    began = asyncio.get_running_loop().time()
+    await asyncio.gather(*(cell.read_again() for _ in range(1_000)))
+    assert orgs.cell_reads == 3
+    assert asyncio.get_running_loop().time() - began >= 0.15  # it waited for the window
+
+
+@pytest.mark.asyncio
+async def test_a_cli_reads_the_one_row_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _Orgs()
+    fake.write("off", "suspended")
+    fake.write("gone", "deleted")
+    monkeypatch.setattr(org_registry, "_read_row", _read_row)
+    monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
+    assert not (await org_registry.check("new")).missing
+    with pytest.raises(OrgSuspendedError):
+        await org_registry.check("off")
+    # A deleted row reads as none, as a server process's map has none: served while the
+    # registry is not required, missing once it is.
+    assert await org_registry.check("gone") == org_registry.RegistryAnswer(None, required=False)
+    fake.required = True
+    assert (await org_registry.check("new")).missing
+    assert (await org_registry.check("gone")).missing
+
+    async def _down(*_a: Any) -> Any:
+        raise ConnectionError("postgres is down")
+
+    monkeypatch.setattr(pg, "fetchrow", _down)
+    with pytest.raises(BackendUnavailableError, match="org registry"):
+        await org_registry.check("new")
+
+
+class _Router:
+    """The router's placement read: `placed` orgs answer their cell, any other null."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.placed: dict[str, str] = {}
+        self.answer: httpx.Response | None = None
+        self.calls: list[httpx.Request] = []
+        real = httpx.AsyncClient
+        transport = httpx.MockTransport(self._answer)
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+        monkeypatch.setattr(settings, "cell_router_url", "https://router.test")
+        monkeypatch.setattr(settings, "cell_router_token", "lcr_" + "0" * 128)
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        assert (request.method, request.url.path) == ("GET", "/cells/v1/cells/eu-1/placement")
+        if self.answer is not None:
+            return self.answer
+        org = request.url.params["org"]
+        return httpx.Response(200, json={"org": org, "cell": self.placed.get(org)})
+
+
+@pytest.fixture
+def router(monkeypatch: pytest.MonkeyPatch) -> _Router:
+    return _Router(monkeypatch)
+
+
+@pytest.fixture
+def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> _Orgs:
+    """`orgs`, with the tenancy check holding `acme`, `off`, `home` and `gone`, a router
+    placement recorded and answering that this cell places the org, and the router's
+    placement read."""
+    orgs.held = {"acme", "off", "home", "gone"}
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    monkeypatch.setattr(tenancy, "_place_once", AsyncMock(return_value=("eu-1", "dep-a")))
+    monkeypatch.setattr(pg, "execute", AsyncMock(return_value="INSERT 0 1"))
+    monkeypatch.setattr(cell, "_deployment_id", "dep-a")
+    monkeypatch.setattr(cell, "EARLY_READ_EVERY_S", 0.05)
+    return orgs
+
+
+@pytest.mark.asyncio
+async def test_ensure_held_refuses_a_suspended_org_it_holds(held_cell: _Orgs) -> None:
+    held_cell.write("acme", "active")
+    held_cell.write("off", "suspended")
+    assert await cell.refresh()
+    await tenancy.ensure_held("acme", _auth("acme"))
+    for auth in (_auth("off"), None, _auth("*"), _auth("home", Role.PLATFORM_ADMIN)):
+        with pytest.raises(OrgSuspendedError):
+            await tenancy.ensure_held("off", auth)
+
+
+@pytest.mark.asyncio
+async def test_a_required_registry_refuses_a_held_org_with_no_row(held_cell: _Orgs) -> None:
+    held_cell.required = True
+    held_cell.write("gone", "deleted")
+    assert await cell.refresh()
+    for auth in (_auth("gone"), None, _auth("home", Role.PLATFORM_ADMIN)):
+        with pytest.raises(OrgNotFoundError) as refused:
+            await tenancy.ensure_held("gone", auth)
+        assert (refused.value.code, refused.value.status_code) == ("ORG_NOT_FOUND", 404)
+
+
+@pytest.mark.asyncio
+async def test_an_org_created_inside_the_early_read_window_serves(held_cell: _Orgs) -> None:
+    """An early read for one org has just run when another org's row lands. Fails when the
+    second call, inside the window, answers from the map instead of waiting for the next
+    read."""
+    held_cell.required = True
+    held_cell.held |= {"fresh"}
+    assert await cell.refresh()
+    with pytest.raises(OrgNotFoundError):
+        await tenancy.ensure_held("gone", _auth("gone"))  # one early read, then 404
+    held_cell.write("fresh", "active")
+    await tenancy.ensure_held("fresh", _auth("fresh"))
+    assert held_cell.cell_reads == 3
+
+
+@pytest.mark.asyncio
+async def test_a_failed_early_read_answers_503_not_org_not_found(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org created a moment ago may be in the read that failed: a final 404 would tell
+    its caller to stop retrying."""
+    held_cell.required = True
+    assert await cell.refresh()
+
+    async def _down(*_a: Any) -> Any:
+        raise ConnectionError("postgres is down")
+
+    monkeypatch.setattr(held_cell, "fetch", _down)
+    with pytest.raises(BackendUnavailableError, match="org registry") as refused:
+        await tenancy.ensure_held("gone", _auth("gone"))
+    assert refused.value.extra["operation"] == "org_registry"
+
+
+@pytest.mark.asyncio
+async def test_another_cells_org_answers_wrong_cell_under_the_required_registry(
+    held_cell: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry holds only orgs placed on this cell: an org placed on eu-2 has no row
+    here. Fails when the no-row refusal runs before the cell decides where the org is."""
+    held_cell.required = True
+    assert await cell.refresh()
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    with pytest.raises(WrongCellError):  # a principal that places none: `_refuse_unscoped`
+        await tenancy.ensure_held("far", _auth("home", Role.PLATFORM_ADMIN))
+    with pytest.raises(WrongCellError):
+        await tenancy.ensure_held("far", _auth("*"))
+    assert router.calls == []
+    router.placed["far"] = "eu-2"
+    for _ in range(2):  # the token's own org: the placement read's cell, read once
+        with pytest.raises(WrongCellError) as refused:
+            await tenancy.ensure_held("far", _auth("far"))
+        assert refused.value.extra["cell"] == "eu-2"
+    assert len(router.calls) == 1
+    assert held_cell.cell_reads == 1  # another cell's org reads no cell state early
+    tenancy._place_once.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_requests_for_one_unregistered_org_share_one_placement_read(
+    held_cell: _Orgs, router: _Router
+) -> None:
+    held_cell.required = True
+    assert await cell.refresh()
+    refused = await asyncio.gather(
+        *(tenancy.ensure_held("nobody", _auth("nobody")) for _ in range(50)),
+        return_exceptions=True,
+    )
+    assert all(isinstance(e, OrgNotFoundError) for e in refused)
+    assert len(router.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_placement_read_places_nothing_and_carries_the_routers_wait(
+    router: _Router, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    router.placed["far"] = "eu-2"
+    assert await tenancy._read_placement("far") == "eu-2"
+    assert await tenancy._read_placement("nowhere") is None
+    assert router.calls[0].headers["authorization"] == "Bearer lcr_" + "0" * 128
+    router.answer = httpx.Response(429, json={"error": "busy"}, headers={"Retry-After": "7"})
+    with pytest.raises(BackendUnavailableError, match=r"\(429\)") as refused:
+        await tenancy._read_placement("far")
+    assert refused.value.extra["retry_after_s"] == 7
+    router.answer = httpx.Response(200, text="<html>")
+    with pytest.raises(BackendUnavailableError, match="not a JSON object"):
+        await tenancy._read_placement("far")
+
+
+@pytest.mark.asyncio
+async def test_a_new_org_with_no_row_is_refused_before_it_is_placed_or_recorded(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held_cell.required = True
+    held_cell.write("fresh", "active")
+    assert await cell.refresh()
+    with pytest.raises(OrgNotFoundError):  # placed nowhere
+        await tenancy.ensure_held("nobody", _auth("nobody"))
+    tenancy._place_once.assert_not_awaited()  # the placement call would place it
+    await tenancy.ensure_held("fresh", _auth("fresh"))  # a row: placed as on main
+    tenancy._place_once.assert_awaited_once_with("fresh")
+    monkeypatch.setattr(cell, "mode", lambda: "recording")
+    with pytest.raises(OrgNotFoundError):  # `_Orgs.fetchval` fails on the recording insert
+        await tenancy.ensure_held("nobody", None)
+
+
+@pytest.mark.asyncio
+async def test_a_cross_org_caller_is_judged_by_the_org_it_acts_in(held_cell: _Orgs) -> None:
+    """Only the target's row decides: a cell holds no row for an org placed elsewhere, so
+    the caller's own org could be judged only on its own cell."""
+    held_cell.write("acme", "active")
+    held_cell.write("home", "suspended")
+    assert await cell.refresh()
+    await tenancy.ensure_held("acme", _auth("home", Role.PLATFORM_ADMIN))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("home", ["suspended", None])
+async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch, home: str | None
+) -> None:
+    """A platform admin of a suspended org, or of one the required registry has no row
+    for, still acts in another org, and the gate writes no personal namespace in its own,
+    deciding from the map: the call is judged by its target, so it waits for no read."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    provisioned: list[str] = []
+
+    async def _provision(*, org: str, **_k: Any) -> None:
+        provisioned.append(org)
+
+    monkeypatch.setattr("server.auth.authz.check_acted_for", AsyncMock())
+    monkeypatch.setattr(
+        "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
+    )
+    monkeypatch.setattr("server.code.app.member_writes.authorize_op", AsyncMock())
+    monkeypatch.setattr(gates, "_admitted", AsyncMock())
+    held_cell.required = True
+    held_cell.write("acme", "active")
+    if home is not None:
+        held_cell.write("home", home)
+    assert await cell.refresh()
+    op = OPERATIONS_BY_NAME["memory.set"]
+    target = gates.Target(org="acme", namespace="ns", named_namespace="ns", register_namespace="ns")
+    admin = _auth("home", Role.PLATFORM_ADMIN)
+    reads = held_cell.cell_reads
+    await gates.authorize(op, admin, target, transport="http")
+    assert provisioned == []
+    assert held_cell.cell_reads == reads  # skipped from the map, with no early read
+    held_cell.write("home", "active")
+    assert await cell.refresh()
+    await gates.authorize(op, admin, target, transport="http")
+    assert provisioned == ["home"]
+
+
+@pytest.mark.asyncio
+async def test_with_loom_cell_unset_the_registry_is_never_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(org_registry, "check", AsyncMock(side_effect=AssertionError("asked")))
+    await tenancy.ensure_held("acme", _auth("acme"))
+    await tenancy.ensure_held("acme", None)
+
+
+@pytest.mark.asyncio
+async def test_cell_place_refuses_every_org_while_the_registry_is_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.cli import cell_place
+
+    class _Conn:
+        required = False
+
+        async def fetchval(self, sql: str, *_a: Any) -> Any:
+            if sql == org_registry._REQUIRED:
+                return self.required
+            assert "loom.authority" in sql
+            return "dep-a"
+
+        async def fetchrow(self, sql: str, *_a: Any) -> Any:
+            return None
+
+    monkeypatch.setattr(cell, "read_state_if_present", AsyncMock(return_value=("enforced", "eu-1")))
+    conn = _Conn()
+    with pytest.raises(cell_place.PlacementRefused, match="no local cell fingerprint"):
+        await cell_place._identity(conn, "eu-1")  # not required: the checks of main
+    conn.required = True
+    with pytest.raises(cell_place.PlacementRefused, match="registry is required"):
+        await cell_place._identity(conn, "eu-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["", "eu-1"])
+async def test_a_server_process_holds_the_registry_only_on_a_cell(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from server import boot
+    from server.core import cell_router
+
+    monkeypatch.setattr(settings, "cell", name)
+    monkeypatch.setattr(cell, "_awaiting_first_read", False)
+    monkeypatch.setattr(cell, "gated_by_state", lambda: True)
+    monkeypatch.setattr(cell, "refresh", AsyncMock(return_value=True))
+    monkeypatch.setattr(cell, "start_refresh_loop", lambda: None)
+    monkeypatch.setattr(cell_router, "start_reader", lambda: None)
+    monkeypatch.setattr(boot, "_require_cell_scim_settings", lambda: None)
+    await boot.start_cell_gate()
+    assert org_registry.holds() is bool(name)
+
+
+@pytest.mark.asyncio
+async def test_the_workers_child_of_a_cell_holds_the_registry_before_its_first_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server import boot
+
+    async def _refresh() -> bool:
+        assert org_registry.holds()  # so the first read loads the map
+        return True
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(cell, "_deployment_id", "dep-a")
+    monkeypatch.setattr(cell, "refresh", _refresh)
+    monkeypatch.setattr(cell, "start_refresh_loop", lambda: None)
+    monkeypatch.setattr(boot, "_require_cell_scim_settings", lambda: None)
+    await boot.start_cell_state()
+    assert org_registry.holds()
+
+
+class _Keeper:
+    """ClickHouse for a heartbeat: the beat's insert, the live read and the sweeps."""
+
+    def __init__(self, *, up: bool) -> None:
+        self.up = up
+        self.swept: list[str] = []
+
+    async def insert(self, table: str, rows: list[Any]) -> None:
+        if not self.up:
+            raise ConnectionError("keeper")
+
+    async def query_all(self, *_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def execute(self, sql: str) -> None:
+        self.swept.append(sql.split()[2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clickhouse_up", [True, False])
+@pytest.mark.parametrize("holds", [False, True])
+async def test_the_leader_sweeps_reader_rows_on_a_cell_whatever_clickhouse_does(
+    monkeypatch: pytest.MonkeyPatch, holds: bool, clickhouse_up: bool
+) -> None:
+    """A failed Postgres sweep leaves the ClickHouse sweeps alone, and a failed ClickHouse
+    beat leaves the Postgres sweep to run; a failed sweep waits for the next window."""
+    swept: list[str] = []
+
+    class _Down:
+        async def execute(self, sql: str) -> str:
+            swept.append(sql)
+            if sql == org_registry._SWEEP_READERS:
+                raise ConnectionError("postgres is down")
+            return "SET"
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[_Down]:
+        yield _Down()
+
+    monkeypatch.setattr(org_registry, "_holds", holds)
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    monkeypatch.setattr(instances.deployment_config, "check", AsyncMock())
+    monkeypatch.setattr(instances.deployment_config, "publish", AsyncMock())
+    instances._reset_for_tests()
+    keeper = _Keeper(up=clickhouse_up)
+    await instances.tick(keeper, leader=True)
+    assert await background.drain_task_sets(timeout_s=1)
+    # The delete commits without waiting for a synchronous standby.
+    sweep = [org_registry.LOCAL_COMMIT, org_registry._SWEEP_READERS]
+    assert swept == (sweep if holds else [])
+    assert keeper.swept == (["loom.instances", "loom.cell_heartbeats"] if clickhouse_up else [])
+    await instances.tick(keeper, leader=True)
+    await instances.tick(keeper, leader=False)
+    assert await background.drain_task_sets(timeout_s=1)
+    assert len(swept) == (2 if holds else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_sweep_never_holds_the_beat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the tick awaits the delete: a Postgres that does not answer would age the
+    leader's heartbeat past liveness."""
+    stalled = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[Any]:
+        await stalled.wait()
+        yield AsyncMock()
+
+    monkeypatch.setattr(org_registry, "_holds", True)
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    monkeypatch.setattr(instances.deployment_config, "check", AsyncMock())
+    monkeypatch.setattr(instances.deployment_config, "publish", AsyncMock())
+    instances._reset_for_tests()
+    await asyncio.wait_for(instances.tick(_Keeper(up=True), leader=True), timeout=1)
+    stalled.set()
+    assert await background.drain_task_sets(timeout_s=1)
+
+
+_REFUSED = [
+    pytest.param(OrgSuspendedError("beta", "suspended"), "ORG_SUSPENDED", id="suspended"),
+    pytest.param(OrgNotFoundError("beta"), "ORG_NOT_FOUND", id="no-row"),
+]
+
+
+@pytest.mark.parametrize(("error", "code"), _REFUSED)
+def test_over_mcp_a_refused_org_is_a_tool_error_in_its_batch(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, code: str
+) -> None:
+    """Through the endpoint, so the pre-dispatch namespace screen runs too: the refusal is
+    a tool error and the batch's other answers arrive. Fails when it escapes as a bare HTTP
+    error with no JSON-RPC frame."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import mint_token
+    from server.transport import mcp as mcp_mod
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr(settings, "oauth_enabled", False)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+    monkeypatch.setattr(tenancy, "ensure_held", AsyncMock(side_effect=error))
+    app = FastAPI()
+    mcp_mod.attach(app)
+    client = TestClient(app, raise_server_exceptions=False)
+    token = mint_token(
+        subject="alice@beta", org="beta", namespaces=["ns"], roles=["writer"], ttl_seconds=300
+    )
+    call = {"name": "loom_memory_get", "arguments": {"namespace": "ns", "memory_key": "k"}}
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    ]
+    r = client.post("/mcp", json=batch, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    frames = {f["id"]: f for f in r.json()}
+    assert frames[1]["result"]["isError"] is True
+    assert frames[1]["result"]["structuredContent"]["code"] == code
+    assert "error" not in frames[2]
+
+
+@pytest.mark.parametrize(("error", "code"), _REFUSED)
+def test_over_mcp_the_own_org_check_counts_a_registry_refusal_as_the_callers(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, code: str
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(side_effect=error))
+    faults: list[bool] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda *_a, server_fault=False, **_k: faults.append(server_fault),
+    )
+    op = OPERATIONS_BY_NAME["memory.get"]
+    answer = asyncio.run(mcp_call._another_cells_org(7, op, {"org": "beta"}, _auth("beta")))
+    assert answer is not None and answer["result"]["structuredContent"]["code"] == code
+    assert faults == [False]
+
+
+@pytest.mark.parametrize(("error", "code"), _REFUSED)
+def test_over_mcp_the_gates_registry_refusal_is_a_tool_error(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, code: str
+) -> None:
+    """The gate's own check (`gates.authorize`), reached by a call acting in another org."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    monkeypatch.setattr(mcp_call.gates, "authorize", AsyncMock(side_effect=error))
+    refusals: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_call, "_emit_refused", lambda *_a, **k: refusals.append(k))
+    op = OPERATIONS_BY_NAME["memory.get"]
+    obj = op.input_model.model_validate(
+        {"org": "beta", "namespace": "ns", "agent": "a", "memory_key": "k"}
+    )
+    answer = asyncio.run(mcp_call._authorize_call(7, op, obj, {}, _auth("beta"), "req-1"))
+    assert isinstance(answer, dict) and answer["id"] == 7
+    assert answer["result"]["structuredContent"]["code"] == code
+    assert refusals == [{"error_code": code, "request_id": "req-1"}]
+
+
+def _suspended_held_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cell that holds `acme`, whose registry row is suspended."""
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "is_held", AsyncMock(return_value=True))
+    monkeypatch.setattr(org_registry, "_loaded", True)
+    monkeypatch.setattr(org_registry, "_orgs", {"acme": "suspended"})
+
+
+def test_a_suspended_held_orgs_source_push_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.knowledge.app import source_push_routes
+
+    _suspended_held_org(monkeypatch)
+    received = AsyncMock()
+    monkeypatch.setattr(source_push_routes, "receive", received)
+    app = FastAPI()
+    source_push_routes.attach(app)
+    path = f"/hooks/knowledge/ns/{'0' * 8}-0000-0000-0000-{'0' * 12}/{'1' * 8}-0000-0000-0000-{'1' * 12}"
+    r = TestClient(app).post(path, params={"org": "acme"}, content=b"{}")
+    assert r.status_code == 403
+    received.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_held_orgs_account_callback_stores_no_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import Request
+
+    from server.knowledge.app import connected_accounts, connection_routes
+
+    _suspended_held_org(monkeypatch)
+    monkeypatch.setattr(
+        connected_accounts,
+        "verified_callback_pending",
+        AsyncMock(return_value=("key", {"org": "acme"})),
+    )
+    stored = AsyncMock()
+    monkeypatch.setattr(connected_accounts, "callback", stored)
+    request = Request(
+        {"type": "http", "method": "GET", "query_string": b"state=s&code=c", "headers": []}
+    )
+    with pytest.raises(OrgSuspendedError):
+        await connection_routes._callback("google", request)
+    stored.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        pytest.param(OrgSuspendedError("acme", "suspended"), 403, id="suspended"),
+        pytest.param(OrgNotFoundError("acme"), 404, id="no-row"),
+    ],
+)
+def test_an_agent_claim_in_a_refused_org_is_told_so_not_to_retry(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, status: int
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.identity.app import agent_claim
+
+    monkeypatch.setattr(settings, "oauth_login_provider", "")
+
+    async def _unthrottled(_namespace: str, _address: str, check: Any) -> Any:
+        return await check()
+
+    monkeypatch.setattr(agent_claim, "throttled", _unthrottled)
+    monkeypatch.setattr(agent_claim, "_proven", AsyncMock(return_value=("acme", "hash")))
+    monkeypatch.setattr(tenancy, "ensure_held", AsyncMock(side_effect=error))
+    claim = AsyncMock()
+    monkeypatch.setattr(agent_claim, "claim_shielded", claim)
+    app = FastAPI()
+    app.include_router(agent_claim.router)
+    password = "a-password-long-enough-1"
+    form = {"namespace": "ns", "code": "the-code", "password": password, "repeat": password}
+    r = TestClient(app).post("/oauth/agent-claim", data=form)
+    assert r.status_code == status
+    assert "submit again" not in r.text
+    claim.assert_not_awaited()

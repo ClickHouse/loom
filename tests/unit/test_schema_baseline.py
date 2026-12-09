@@ -212,6 +212,7 @@ def test_the_journal_files() -> None:
         "163_conflict_allowlist_confirmed.sql",
         "164_reinforcement_usage_counters.sql",
         "165_code_chunks_unpartitioned.sql",
+        "162_org_registry_gate.sql",
     ]
 
 

@@ -720,6 +720,16 @@ module ClickHouse
       CODE = "ORG_MISMATCH"
     end
 
+    # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
+    class OrgNotFound < Error
+      CODE = "ORG_NOT_FOUND"
+    end
+
+    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
+    class OrgSuspended < Error
+      CODE = "ORG_SUSPENDED"
+    end
+
     # `ORG_TOO_LONG`: Server code
     class OrgTooLong < Error
       CODE = "ORG_TOO_LONG"
@@ -1266,6 +1276,8 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_NOT_FOUND" => OrgNotFound,
+      "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,

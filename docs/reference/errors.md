@@ -794,6 +794,14 @@ HTTP 422, raised as `server.core.errors.OrderRecentNoRerankError`. 422 — a `kn
 
 Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no.
 
+#### `ORG_NOT_FOUND`
+
+HTTP 404, raised as `server.core.errors.OrgNotFoundError`. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry"). Category `input`, retryable: no.
+
+#### `ORG_SUSPENDED`
+
+HTTP 403, raised as `server.core.errors.OrgSuspendedError`. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry"). Category `auth`, retryable: no.
+
 #### `ORG_TOO_LONG`
 
 Raised in `server/router/app.py`. Category `input`, retryable: no.
