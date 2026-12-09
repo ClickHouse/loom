@@ -976,9 +976,10 @@ with the default settings. Between the wait and those steps, `memory.refusals.de
 records refusals again from the scope's memory rows and search documents in ClickHouse,
 which a send that started before the refusal step's read may have landed after it. A
 replay after a restore does not run it: after a Postgres restore ClickHouse holds what
-was written after the erasure, and after a ClickHouse restore the replay's
-`memory.refusals` reads the same tables. A resumed saga that runs `pg_memory.delete`
-again runs it again too. Each removed id's evidence in `loom.erased_memories` keeps
+was written after the erasure, and a replay after a ClickHouse restore runs no
+`pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
+run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
+`pg_memory.delete` again runs it again too. Each removed id's evidence in `loom.erased_memories` keeps
 `quiet_at`, when no publisher of what that run removed can still land a row: a run
 that finds the rows already gone (an earlier one deleted them and stopped before its
 wait) waits until then: for a namespace scope, that namespace's evidence; for a user's,

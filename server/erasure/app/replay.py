@@ -12,15 +12,17 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   each Postgres step's own transaction. After a ClickHouse restore the steps are every
   one but the Postgres authority's own (they hold, and running them again would delete
   what the user wrote after the erasure) and the capture after `pg_memory.delete`'s
-  wait (the replay's `memory.refusals` reads the same tables); its ClickHouse row reads
-  `failed` with REPLAY_PENDING_REASON while they run, a row the recovery worker never
-  resumes, and the saga's `completed` row and `erasure.completed` audit row (actor
-  REPLAY_ACTOR) once all ran. After a Postgres restore only the Postgres steps run, on
-  the restored copy, which holds nothing written after the point, and the
-  `loom.erasure_ledger` row is completed once they ran; ClickHouse's row and audit trail
-  are as they were. Either way the replay answers' step runs too: it drops the org's
-  whole cache, in both stores, as in any erasure. A step that fails is reported, and the
-  reconcile is run again; the next run selects the erasure again from the other store.
+  wait (the replay runs no `pg_memory.delete`, so no wait has late landings to capture,
+  and the refusals the first run recorded are in Postgres, which the restore left
+  alone); its ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
+  row the recovery worker never resumes, and the saga's `completed` row and
+  `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres
+  restore only the Postgres steps run, on the restored copy, which holds nothing written
+  after the point, and the `loom.erasure_ledger` row is completed once they ran;
+  ClickHouse's row and audit trail are as they were. Either way the replay answers' step
+  runs too: it drops the org's whole cache, in both stores, as in any erasure. A step
+  that fails is reported, and the reconcile is run again; the next run selects the
+  erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
@@ -52,6 +54,7 @@ from server.erasure.app.saga import (
     request_row_template,
 )
 from server.erasure.app.saga_steps import (
+    CLICKHOUSE_AUTHORITY_SKIPS,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
     USER_STEPS,
@@ -90,18 +93,14 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
 # with a Postgres copy), which a Postgres restore undoes.
 PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 
-# The steps a ClickHouse restore does not replay: the Postgres ones, which would delete what
-# the user wrote after the erasure, and the capture after `pg_memory.delete`'s wait, since
-# the replay's own `memory.refusals` reads the same tables.
-CLICKHOUSE_REPLAY_SKIPS = PG_ONLY_STEPS | {"memory.refusals.delivered"}
-
 
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
     backends and the census are never among them)."""
     steps = USER_STEPS if scope_type == "user_id" else NAMESPACE_STEPS
     if restored == "clickhouse":
-        return [(n, step) for n, step in steps if n not in CLICKHOUSE_REPLAY_SKIPS]
+        # The steps that need the Postgres authority's `pg_memory.delete` in the same pass.
+        return [(n, step) for n, step in steps if n not in CLICKHOUSE_AUTHORITY_SKIPS]
     return [(n, step) for n, step in steps if n in PG_STEPS]
 
 
