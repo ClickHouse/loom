@@ -1472,7 +1472,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     selects more rows than the caller wrote, and a block that lost a key acts on its
     defaults. While both builds serve, the same call is refused by one replica and run
     by another, so a client sends only the documented keys of `target`,
-    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    `target.filter`, `target.search`, an entry of `target.rows`, `expire`, `lock`,
+    `label` and `demote`. Rule 12
     does not hold inside these objects: a field a later build adds to one of them is
     refused by the build before, not ignored. A field removed from one of them is
     refused from then on, not served and named in `ignored_args`. No gate holds the
@@ -1764,24 +1765,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
-     lower version on read and stores it under the same key, and once, the same way, a
-     merged brief of its own version stored drifted without `drift_placed`, or without
-     `history_ranked` with history verdict `regressions` or a `not_read` history cause; any
-     other brief keeps the read order it was stored with. Every merged build of N writes
-     these keys (the change that raises the version deletes them and these rebuilds). N also
-     writes `history_named`, which a build before `history_ranked` checks in its place, so
-     such a build serves N's briefs as stored; the release after N deletes that write. N-1
-     serves a brief of N's higher version as it is, answering its verdict (where N-1 has
-     one) by its own rules, and never rewrites a row of its own version or higher, or one a
-     newer build marked under `rebuilt_for`. So a bump that adds a cause N-1 does not know
-     ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N leaves
-     `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version, and N
-     rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may place
-     no line of the files the brief lists, or of any file when it lists none or may list
-     only part (`placement_pending`: the recorded symbol stage stamp is not N's, as while
-     N-1 holds the ingest, or N re-extracts after a parser change and has not healed those
-     files), and a brief N builds then whose build names `placement_pending` is not stored.
-     On a rebuild, that server process then serves the old brief for five minutes without
+     lower version on read and stores it under the same key; a brief of its own version
+     keeps what it was built with. N-1 serves a brief of N's higher version as it is,
+     answering its verdict (where N-1 has one) by its own rules, and never rewrites a row of
+     its own version or higher, or one a newer build marked under `rebuilt_for`. So a bump
+     that adds a cause N-1 does not know ships N-1's reading of that cause first (rule 3),
+     or N-1 can settle a brief N leaves `unsettled`. N-1 serves only the stored sections
+     and the payload keys it knows, and budgets only a section's `rows`, so a list N adds
+     that a budget must trim is stored beside the sections and put in its section by N's
+     `serve` (the symbols section's `not_read` is stored as `symbols_not_read`). A brief
+     N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
+     rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
+     the brief lists, or of any file when it lists none or may list only part
+     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
+     the ingest, or N re-extracts after a parser change and has not healed those files), and
+     a brief N builds then whose build names `placement_pending` is not stored. On a
+     rebuild, that server process then serves the old brief for five minutes without
      building it; a later read once placement runs builds it. Which files N holds during its
      re-extraction is rule 4's. A build that finds nothing and notes nothing writes the old
      brief again with `found_nothing_for` set to its version, with the replaced row's
@@ -2868,6 +2867,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ended keys keep refusing until they are swept. `tests/unit/test_session_end.py`
      checks how each form of an ended key answers on N and, through a copy of N-1's
      comparisons, on N-1; the mixed-version gate does not check this rule.
+
+155. **An enforcing `memory.apply` names the rows a preview showed** (`target.rows` on
+     the request and `version_text` on each row of the answer; no migration): N accepts
+     `dry_run: false` only with `target.rows`, each `{memory_key, version}`, and refuses
+     an enforcing call by `keys`, a filter or a search with 422 `VALIDATION_FAILED`.
+     N-1 refuses `rows` as an unknown key of `target` (rule 88), with the same 422. So
+     while both builds serve, an enforcing call in either form is refused by the
+     replicas of one build, and a refusal writes nothing: a client previews and applies
+     against one build, or sends the call again until a replica of its own build
+     answers. A preview N-1 serves carries no `version_text`; the Python SDK's
+     `MemoryClient.rows_of`, `loom memory apply --apply` and the dashboard's **Expire by
+     filter** build no rows from it and write nothing. N stores the answer of an
+     enforcing call under its idempotency key and N-1 does not read it: a repeat that
+     reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
+     holds the rollout, nothing is stored for it, and a rollback leaves nothing behind.
+     `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py` and
+     `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

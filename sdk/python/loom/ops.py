@@ -3749,7 +3749,7 @@ OPS: dict[str, OpSpec] = {
         "MemoryApplyInput",
         "MemoryApplyBody",
         "MemoryApplyOutput",
-        False,
+        True,
         "writer",
         "experimental",
         3000,
@@ -4280,7 +4280,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "stable",
-        60,
+        110,
         True,
         False,
     ),
@@ -5673,7 +5673,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        200,
+        250,
         True,
         False,
     ),
@@ -8196,6 +8196,7 @@ class CodeImpactInput(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8223,6 +8224,7 @@ class CodeImpactBody(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8233,6 +8235,7 @@ class CodeImpactOutput(TypedDict, total=False):
     co_change_files: Required[list[dict[str, Any]]]
     blast_radius_score: NotRequired[float]
     touched_symbols: NotRequired[list[dict[str, Any]]]
+    touched_source_left_out: NotRequired[int]
     co_change_missing: NotRequired[list[dict[str, Any]]]
     owners: NotRequired[list[dict[str, Any]]]
     reverts: NotRequired[list[dict[str, Any]]]
@@ -16768,11 +16771,12 @@ class MemoryApplyInput(TypedDict, total=False):
 
 
 class ApplyTarget(TypedDict, total=False):
-    "Exactly one of keys | filter | search."
+    "Exactly one of keys | filter | search | rows."
 
     keys: NotRequired[Optional[list[str]]]
     filter: NotRequired[Optional["ApplyFilter"]]
     search: NotRequired[Optional["ApplySearch"]]
+    rows: NotRequired[Optional[list["ApplyRowRef"]]]
 
 
 class ApplyFilter(TypedDict, total=False):
@@ -16794,6 +16798,11 @@ class ApplyFilter(TypedDict, total=False):
 class ApplySearch(TypedDict, total=False):
     query: Required[str]
     min_score: NotRequired[Optional[float]]
+
+
+class ApplyRowRef(TypedDict, total=False):
+    memory_key: Required[str]
+    version: Required[Union[int, str]]
 
 
 class ApplyExpire(TypedDict, total=False):
@@ -16872,6 +16881,7 @@ class ApplyRow(TypedDict, total=False):
     session_id: NotRequired[str]
     status: Required[Literal["would_apply", "applied", "refused", "noop", "failed"]]
     version: NotRequired[Optional[int]]
+    version_text: NotRequired[str]
     detail: NotRequired[str]
     pinned: NotRequired[bool]
     verified: NotRequired[bool]

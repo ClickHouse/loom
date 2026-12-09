@@ -32,7 +32,9 @@ describe("calls that run long server-side", () => {
     await redactMemoryVersion("acme", "m1", "1790000000000000001", "card number");
     await restoreKnowledge({ org: "acme", namespace: "team" }, "s3://docs/a.pdf");
     await moveKnowledge({ org: "acme", namespace: "team" }, "other", ["s3://docs/a.pdf"]);
-    await applyMemories({ org: "acme", namespace: "team" }, { ...EXPIRE, dry_run: false });
+    const { target: _filter, limit: _cap, ...stated } = EXPIRE;
+    const rows = [{ memory_key: "notes/a", version: "1790000000000000001" }];
+    await applyMemories({ org: "acme", namespace: "team" }, { ...stated, target: { rows }, dry_run: false });
     const bounds = timeout.mock.calls.map(([ms]) => ms);
     expect(bounds.filter((ms) => ms === LONG_CALL_MS)).toHaveLength(5);
     expect(bounds).not.toContain(60_000);
