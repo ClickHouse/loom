@@ -555,9 +555,10 @@ async def test_a_child_can_start_no_process(
 # and pidfd_getfd, on x86_64 an x32-numbered call (ENOSYS unfiltered), and System V
 # IPC, whose keys and ids name another process's segments, semaphores and queues.
 # Each takes -1 (an id, pid or descriptor none has) and then zeros (no IPC_CREAT):
-# unfiltered, as in the test's host check, a call then fails with EINVAL, ENOENT,
-# ESRCH, EBADF or EFAULT, where a real id would let shmctl or msgctl remove the
-# user's segment or queue (IPC_RMID is 0) and msgrcv wait for a message.
+# unfiltered, as in the test's host check, a call then fails or does nothing (an
+# empty process_vm_readv returns 0) and never answers EPERM, where a real id would
+# let shmctl or msgctl remove the user's segment or queue (IPC_RMID is 0) and
+# msgrcv wait for a message.
 _SYSV = (
     "shmget",
     "shmat",
@@ -1077,6 +1078,7 @@ def test_a_private_directory_inside_what_python_loads_refuses_a_linux_start(
     import sysconfig
 
     from loom_extractor import __main__ as entry
+    from loom_extractor import child
 
     roots = [site.getsitepackages()[0], sysconfig.get_path("stdlib"), service._PACKAGE_ROOT]
     monkeypatch.setattr(entry.sys, "platform", system)
@@ -1091,6 +1093,12 @@ def test_a_private_directory_inside_what_python_loads_refuses_a_linux_start(
         else:
             entry.refuse_unconfinable(config)
     entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=str(tmp_path)))
+    # A prefix is no module directory: a venv's private data beside its lib/ is read by
+    # no import, so the child keeps its site-packages and the start goes ahead.
+    venv = tmp_path / "venv"
+    (venv / "private").mkdir(parents=True)
+    monkeypatch.setattr(child, "_prefixes", lambda: [str(venv)])
+    entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=str(venv / "private")))
 
 
 def test_a_macos_service_whose_children_cannot_apply_the_profile_does_not_start(

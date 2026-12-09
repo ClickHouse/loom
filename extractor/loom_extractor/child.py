@@ -123,15 +123,25 @@ def no_sockets() -> None:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_SECCOMP) failed")
 
 
-def import_roots(pythonpath: str) -> set[str]:
-    """The directories Python loads a child from: the interpreter's and the
-    environment's prefixes, the standard library, site-packages and the child's
-    `pythonpath` (where the service found this package). Not every `sys.path` entry:
-    an editable install puts its checkout there, `.env` included."""
-    found = [sys.prefix, sys.base_prefix, *site.getsitepackages()]
+def _prefixes() -> list[str]:
+    return [sys.prefix, sys.base_prefix]
+
+
+def module_roots(pythonpath: str) -> set[str]:
+    """The directories a child imports modules from: the standard library,
+    site-packages and the child's `pythonpath` (where the service found this package).
+    Not every `sys.path` entry: an editable install puts its checkout there, `.env`
+    included."""
+    found = [*site.getsitepackages(), *pythonpath.split(os.pathsep)]
     found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
-    found += pythonpath.split(os.pathsep)
     return {r for r in (os.path.realpath(p) for p in found if p) if os.path.isdir(r)}
+
+
+def import_roots(pythonpath: str) -> set[str]:
+    """The directories Python loads a child from: `module_roots` and the
+    interpreter's and the environment's prefixes."""
+    prefixes = {os.path.realpath(p) for p in _prefixes()}
+    return module_roots(pythonpath) | {p for p in prefixes if os.path.isdir(p)}
 
 
 def read_roots(private: str = "") -> list[str]:

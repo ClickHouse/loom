@@ -107,8 +107,8 @@ child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the 
 the user directory among them), any file write, another process's POSIX or System V shared memory, opening a device
 driver (IOKit), a signal to another process, and another process's arguments and environment (`kern.procargs2`, where
 the service's token is). It reads files only under the directories Python loads it from (chosen as on Linux, so not
-every `sys.path` entry: an editable install puts its checkout there, except that one holding the private directory
-stays, as the profile denies the private directory last), `/System/Library`, `/usr/lib`, `/usr/share`,
+every `sys.path` entry: an editable install puts its checkout there; unlike Linux, a directory that holds the private
+one stays, as the profile denies the private directory last), `/System/Library`, `/usr/lib`, `/usr/share`,
 `/private/etc`, the time zone database, `/dev/null`, `/dev/zero` and the random devices, and Homebrew's installed
 software under `/opt/homebrew` and `/usr/local` (its `Cellar`, `opt`, `lib` and `share`, where Tesseract is, not its
 `var` or `etc`), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is: the user's home directory, temporary
