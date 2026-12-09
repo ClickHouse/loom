@@ -246,13 +246,13 @@ class WorkerReadChannel:
         *,
         worker_id: UUID,
         origin: str,
+        tls: ssl.SSLContext,
         issuer: str,
         signing_key: Ed25519PrivateKey,
         grant_seconds: int,
         max_response_bytes: int,
         max_inflight: int = 8,
         copy_slots: int = 1,
-        tls: ssl.SSLContext,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         url = httpx.URL(origin)
