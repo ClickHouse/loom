@@ -743,9 +743,8 @@ class _NoClickHouse:
         raise AssertionError(f"a fence on named values read ClickHouse: {sql}")
 
 
-async def test_a_graph_fence_on_named_values_reads_the_postgres_heads(
-    call: Any, org: str, pg_conn: Any
-) -> None:
+@pytest.mark.usefixtures("pg_authority")
+async def test_a_graph_fence_on_named_values_reads_the_postgres_heads(call: Any, org: str) -> None:
     """A fence on named values reads `memory_current` and sends ClickHouse nothing: the
     value a write just committed is held at once, a revision's old value no longer is,
     and a deleted row holds none."""

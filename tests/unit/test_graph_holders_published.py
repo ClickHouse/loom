@@ -155,9 +155,12 @@ async def test_under_postgres_a_fence_on_named_values_reads_the_heads_at_once(
     never = asyncio.get_running_loop().create_future()
     pg_batch._own_write.set((never, time.monotonic() + 30))
     key = ("a", "u", "s", "k")
-    held = await graph_holders.versions_held("o", "n", [(_MID, _SHA)], ch=_NoCH(), key=key)
+    # A fence that waited for `never` would time out here instead of after its lease.
+    versions = graph_holders.versions_held("o", "n", [(_MID, _SHA)], ch=_NoCH(), key=key)
+    held = await asyncio.wait_for(versions, timeout=1)
     assert held == {(_MID, _SHA)}
-    edges = await graph_holders.edge_holders("o", "n", [(_MID, _SHA)], ch=_NoCH())
+    holders = graph_holders.edge_holders("o", "n", [(_MID, _SHA)], ch=_NoCH())
+    edges = await asyncio.wait_for(holders, timeout=1)
     assert edges == {(_MID, _SHA): ("", set())}
     assert calls == [("o", "n", [(_MID, _SHA)], key), ("o", "n", [(_MID, _SHA)], None)]
 
@@ -295,7 +298,9 @@ async def test_a_revision_projects_its_edges_whatever_an_earlier_writes_flush_di
         await pg_batch.own_write_published()
     pg_heads.heads.append(_head())
     inserted: list[str] = []
-    await _project_write(monkeypatch, inserted, answered_at_commit=False)
+    # A projection that waited for the earlier flush would time out here, not at its lease.
+    projection = _project_write(monkeypatch, inserted, answered_at_commit=False)
+    await asyncio.wait_for(projection, timeout=1)
     assert inserted == ["edges"]
     batch.inserting.set()
 
