@@ -1157,6 +1157,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryConsolidateOutput>, crate::CallFailure> {
         self.call("memory.consolidate", &request, options)
     }
+    /// Call `memory.consolidate_apply`.
+    pub fn memory_consolidate_apply(
+        &self,
+        request: crate::MemoryConsolidateApplyInput,
+    ) -> Result<crate::MemoryConsolidateApplyOutput, crate::Error> {
+        self.memory_consolidate_apply_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.consolidate_apply` with per-request options and metadata.
+    pub fn memory_consolidate_apply_with_options(
+        &self,
+        request: crate::MemoryConsolidateApplyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryConsolidateApplyOutput>, crate::CallFailure> {
+        self.call("memory.consolidate_apply", &request, options)
+    }
     /// Call `consolidations.list`.
     pub fn consolidations_list(
         &self,

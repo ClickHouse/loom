@@ -2353,6 +2353,15 @@ class MemoryOps:
             await self._agent.call("memory.consolidate", body, **options),
         )
 
+    async def consolidate_apply(
+        self, body: _ops.MemoryConsolidateApplyBody | None = None, /, **options: Any
+    ) -> _ops.MemoryConsolidateApplyOutput:
+        """`memory.consolidate_apply`."""
+        return cast(
+            "_ops.MemoryConsolidateApplyOutput",
+            await self._agent.call("memory.consolidate_apply", body, **options),
+        )
+
     async def copy_rule_delete(
         self, body: _ops.MemoryCopyRuleDeleteBody | None = None, /, **options: Any
     ) -> _ops.MemoryCopyRuleDeleteOutput:

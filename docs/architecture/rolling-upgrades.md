@@ -2990,7 +2990,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
      new rollup, and the mixed-version gate does not check this rule.
 
-161. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
+     `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
+     dry run; no migration): N-1 does not have the op and answers it as an unknown
+     operation, and its dry run carries no `cluster_hash`, so a client offers no apply
+     from a preview N-1 served. A preview N served is applied only by a replica on N:
+     while both builds serve, a client sends the apply again until a replica on N
+     answers, and a refused call writes nothing. The chosen clusters are a new op and not
+     a field of `memory.consolidate` because N-1 would ignore the field and merge every
+     cluster. The hash is keyed with the deployment's root secret, which both builds hold,
+     and nothing is stored for a preview: no gate holds the rollout and a rollback leaves
+     nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
+     merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
+162. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
      `169_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
@@ -3050,7 +3064,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 161);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 162);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

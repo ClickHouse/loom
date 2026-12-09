@@ -761,7 +761,7 @@ rollback to avoid the clone (rule 152).
 After a rollback to a build before `169_code_paths_staging.sql`, an index another Loom
 instance shipped stays at its last applied shipment: the pending batches are not applied
 and expire, both operations answer as unknown, and the older build's workers take the
-entry over as the paragraph above says (rule 161).
+entry over as the paragraph above says (rule 162).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

@@ -1343,6 +1343,10 @@
               "body",
               "options"
             ],
+            "consolidate_apply": [
+              "body",
+              "options"
+            ],
             "copy_rule_delete": [
               "body",
               "options"
