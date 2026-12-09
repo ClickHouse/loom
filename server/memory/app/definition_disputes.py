@@ -86,7 +86,7 @@ async def handle_memory_definitions_disputes(
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
     await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     with own_write_reads():
-        return await _disputes(input.org, input.namespace, only)
+        return await disputes(input.org, input.namespace, only)
 
 
 @dataclass(frozen=True)
@@ -238,7 +238,10 @@ async def _walk(
     return _Walked(tuple(walked), capped, left, claims, whole)
 
 
-async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinitionsDisputesOutput:
+async def disputes(org: str, namespace: str, only: str | None) -> MemoryDefinitionsDisputesOutput:
+    """The namespace's disputes, or the one that holds the folded name `only`: what the
+    op answers and what the worklist lists. The caller admits the read and opens
+    `own_write_reads`."""
     now = naive_utc_now()
     # Both statements at every call, and no kept names: the caller's own edit is compared.
     scope = request_scope()
@@ -267,7 +270,7 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
     moved = len(keys) - len(claims)
     served, late = _served(dispute_candidates(claims, only=only), unread)
     recorded = await _exceptions(org, namespace, [dispute for _, dispute in served])
-    disputes = []
+    wire = []
     for (read_names, dispute), exceptions in zip(served, recorded, strict=True):
         # A dispute's pair checks walk its claims on the loop: a turn before each. A pair
         # the bound does not pay for is not checked, and its dispute stays suspected.
@@ -276,9 +279,9 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
         current = {(e.memory_key_a, e.memory_key_b) for e in exceptions if holds(e, by_key)}
         state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS, allowed=current)
         left -= checked * _PAIR_CHARS
-        disputes.append(_wire(read_names, dispute, state, exceptions, current))
+        wire.append(_wire(read_names, dispute, state, exceptions, current))
     return MemoryDefinitionsDisputesOutput(
-        disputes=disputes,
+        disputes=wire,
         compared=len(held) - moved,
         skipped=skipped + moved,
         capped=capped,
@@ -405,7 +408,7 @@ class KeyDisputes:
 async def disputes_holding(
     org: str, namespace: str, keys: Set[str], *, timeout_s: float
 ) -> KeyDisputes:
-    """The disputes of `namespace` that hold one of `keys`, read as `_disputes` reads
+    """The disputes of `namespace` that hold one of `keys`, read as `disputes` reads
     them: the locate, one read of the heads of `keys` and of the definitions that share
     a name with one, and the allowed pairs of the disputes found. The statements run
     one after another inside `timeout_s`, each with the time left as its deadline, and
