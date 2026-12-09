@@ -48,13 +48,21 @@ edited row's hash. A
 memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
-Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
+Evidence is references only, `gap:<id>`, `reflection:<id>`, `run:<id>` or
+`schema_check:<result id>`, at most 20
 distinct ones, never copied text. Each reference, and the report's `run_id`, is checked as
 the caller would read what it points at (`server/knowledge/app/report_refs.py`): a run of
 the namespace, the reflection memory at that key under the report's identity tuple, and a
 gap of the latest build, which only namespace admins read, and only while
 `knowledge.gaps.list` shows them one (`listed` in `server/knowledge/app/gaps.py`): with
-gaps or query capture off, a build stored until its TTL ends is not read. A write that
+gaps or query capture off, a build stored until its TTL ends is not read. A
+`schema_check:` reference names a result of a [schema check](schema-checks.md) by the
+`result_id` `knowledge.schema_checks.run` and `knowledge.schema_checks.get` serve, a UUID
+in lower case with hyphens. It is read as a result of the report's own target in the
+report's namespace: the shared memory row or the namespace's own document the report is
+about. A report about one user's or one session's memory, about a mirrored copy of a
+document, or with no target cites none, and a result that erasure removed stops being
+served while the report still reads. A write that
 cites one the caller cannot read is refused as not found, and a read serves only those
 the caller can read then. A `run_id` of `-`, which the SDKs send on a call that names no
 run, means no run, as an empty one does: no run is checked and the report stores an empty
@@ -491,6 +499,14 @@ write of that report drops the three and keeps the revision's digits, which then
 a worded resolution, and its erasure of the maintainer who wrote the report's reason
 clears that revision
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 121).
+
+A `schema_check:` reference is a value in the stored evidence list and needs no gate:
+nothing a replica stores or erases depends on it. A replica one release behind refuses
+the reference on `knowledge.reports.submit` with a 422, serves a report that holds one
+without it, and refuses `knowledge.reports.evidence` on such a report with a 422, since
+it checks the stored list together with the added one. A retry that reaches a replica of
+this build is served. After a rollback an older build serves such a report without the
+reference, and the reporter cannot add evidence to it there (rule 145).
 
 ## Dashboard
 

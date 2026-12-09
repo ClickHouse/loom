@@ -27,9 +27,11 @@ indexed head, so a head merged after the indexed head reads as one the mirror la
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.app.index import commit_coverage, gitrepo, mirrors
+from server.code.domain.index.state import IndexState
 from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core.ch import sequential_reads
 
@@ -117,8 +119,32 @@ async def resolve(git_dir: str, cfg: Any, repo: Any, head: str) -> int:
     among its first `CHAIN_COMMITS` first-parent commits on the mirror at `git_dir`,
     else its committer time."""
     chain = await gitrepo.first_parent_times(git_dir, head, CHAIN_COMMITS)
+    return await bound_of(cfg, repo, chain)
+
+
+async def bound_of(cfg: Any, repo: Any, chain: Sequence[tuple[str, int]]) -> int:
+    """The bound of the head whose first-parent commits are `chain` (`(sha, committer
+    time)`, the head first), unix seconds: the merge time of the newest ledger change
+    among them, else the head's committer time."""
     landed = await repo.newest_merge_among(cfg.org, cfg.namespace, [sha for sha, _ in chain])
     return int(landed or chain[0][1])
+
+
+async def _indexed_head(cfg: Any, repo: Any) -> tuple[IndexState, str]:
+    """The namespace's state rows and its indexed head, '' when nothing is indexed. The
+    state is read with sequential consistency: the caller may have written `git_head` a
+    moment ago, on another replica."""
+    with sequential_reads():
+        state: IndexState = await repo.all_state(cfg.org, cfg.namespace)
+    return state, str((state.get("git_head") or {}).get("value") or "")
+
+
+async def _write(cfg: Any, repo: Any, state: IndexState, head: str, until: str) -> None:
+    """Write the `history_until` row for `head` (value = `until`, detail = `head`) unless
+    `state` already holds it."""
+    row = state.get(HISTORY_UNTIL_KEY) or {}
+    if (row.get("value"), row.get("detail")) != (until, head):
+        await repo.set_state(cfg.org, cfg.namespace, HISTORY_UNTIL_KEY, until, detail=head)
 
 
 async def publish(cfg: Any, repo: Any) -> None:
@@ -133,19 +159,15 @@ async def publish(cfg: Any, repo: Any) -> None:
     decides (`mirrors.dir_on_disk`), not `LOOM_GIT_HISTORY`: a writer of `git_head`
     reads the mirror its own pass cloned, so a host that keeps no mirrors for its
     history reads still publishes the bound of what it indexed."""
-    org, ns = cfg.org, cfg.namespace
+    ns = cfg.namespace
     try:
         git_dir = await mirrors.dir_on_disk(cfg)
         if not git_dir:
             return
-        with sequential_reads():
-            state = await repo.all_state(org, ns)
-        head = str((state.get("git_head") or {}).get("value") or "")
+        state, head = await _indexed_head(cfg, repo)
         if not head:
             return
         until = str(await resolve(git_dir, cfg, repo, head))
-        row = state.get(HISTORY_UNTIL_KEY) or {}
-        if (row.get("value"), row.get("detail")) != (until, head):
-            await repo.set_state(org, ns, HISTORY_UNTIL_KEY, until, detail=head)
+        await _write(cfg, repo, state, head, until)
     except Exception as e:  # noqa: BLE001 — never fail a pass or a backfill over an advisory row
         logger.warning("history bound not published for %s: %s", ns, e)

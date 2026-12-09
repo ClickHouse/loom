@@ -19,8 +19,8 @@ and `loom call knowledge.schema_checks.list`.
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
-authorization path reads a check, and attaching or running one writes nothing to the
-target. A run makes no model call.
+authorization path of the content reads a check, and attaching or running one writes
+nothing to the target. A run makes no model call.
 
 ## What a definition binds
 
@@ -259,6 +259,33 @@ A token narrowed to one user or one session reads no check: a check is the names
 record about content the namespace shares. A caller without the viewer role on the
 namespace gets the refusal every operation gives.
 
+## From a failed check to a report
+
+A [knowledge report](knowledge-reports.md) about the checked memory or document cites a
+result as evidence with the reference `schema_check:<result id>`, the `result_id` that
+`knowledge.schema_checks.run` and `knowledge.schema_checks.get` serve:
+
+```bash
+loom call knowledge.reports.submit kind=outdated target_kind=memory \
+  target_key=<memory key> agent=<agent> problem=<text> \
+  evidence:='["schema_check:<result id>"]'
+```
+
+Whoever files the report cites the result: a writer of the namespace, a person or an
+agent. No report is filed when a check fails. Any result of the target is evidence,
+whatever its outcome and whether or not it is of the current content or of a check that
+is still attached: the result says what it evaluated.
+
+A reference resolves only as a result of the report's own target, read in the report's
+namespace (`result_exists` in `server/knowledge/store/schema_checks.py`). A result of
+another item or of another namespace, and a result cited by a report about one user's
+memory, about a mirrored copy of a document or with no target, is refused as not found,
+the answer a missing result gets.
+
+The report holds the reference and no copy of the result or its findings. Its reporter
+and the namespace's maintainers read the reference while the result exists; after an
+erasure removed the result, the report reads without it.
+
 ## Bounds
 
 | Bound                                   | Value |
@@ -401,6 +428,10 @@ table, and a build without them answers them as unknown operations. A build that
 the reads and not the run serves every check as `never_run`, `out_of_date` or
 `missing`, never `passed`.
 
+A build that does not know the `schema_check:` evidence reference refuses it on a
+report, serves a report that holds one without it, and refuses more evidence on that
+report; nothing is gated (rule 145).
+
 ## Alternatives considered
 
 - **A tracker source.** A tracker source is an entry of the organization's source map,
@@ -428,6 +459,8 @@ the reads and not the run serves every check as `never_run`, `out_of_date` or
 - `server/knowledge/api/ops_schema_checks.py`,
   `server/knowledge/api/models_schema_checks.py` — the operations and their wire
   models.
+- `server/knowledge/app/report_refs.py` — the read of a `schema_check:` reference a
+  report cites.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.
@@ -436,7 +469,9 @@ the reads and not the run serves every check as `never_run`, `out_of_date` or
 
 ## Invariants
 
-- A check changes no content, review or rank, and no read path depends on one.
+- A check changes no content, review or rank, and no read of its target depends on one.
+- A report cites a result by reference and holds no copy: the one read outside the
+  operation group asks whether a result of the report's target exists.
 - A definition binds the hash its caller read.
 - A check stores the registration's name and no credential, host or account.
 - No model writes or extends a declaration.
@@ -453,4 +488,5 @@ the reads and not the run serves every check as `never_run`, `out_of_date` or
 
 - [Definition drafts](definition-drafts.md) — the registration a check names.
 - [Stewardship](stewardship.md) — the head readers and the targets they refuse.
-- [Rolling upgrades](rolling-upgrades.md) — rules 135 and 136.
+- [Knowledge reports](knowledge-reports.md) — the report that cites a result.
+- [Rolling upgrades](rolling-upgrades.md) — rules 135, 136 and 145.

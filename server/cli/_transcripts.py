@@ -8,53 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Client-side secret redaction matching integrations/claude-code-plugin/lib/loom-client.mjs.
-_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
-)
-_TOKEN_SHAPES_RE = re.compile(
-    r"(?a:\b)(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
-    r"|github_pat_(?a:\w){20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-(?a:[\w-]){20,}"
-    r"|glpat-(?a:[\w-]){20,})(?a:\b)"
-)
-_SECRET_ASSIGNMENT_RE = re.compile(
-    r"""(?a:\b)((?a:[\w.-]){0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?\s*[=:]\s*)"""
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;}]+)""",
-    re.IGNORECASE,
-)
-_JWT_RE = re.compile(r"(?a:\b)eyJ(?a:[\w-]){0,512}\.(?a:[\w-]){1,8192}\.(?a:[\w-]){0,1024}")
-_BEARER_RE = re.compile(r"(?a:\b)(Bearer)\s+[^\s\"'\\]+", re.IGNORECASE)
-_BASIC_AUTH_RE = re.compile(
-    r"((?a:\b)Authorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+",
-    re.IGNORECASE,
-)
-_URL_CREDENTIALS_RE = re.compile(
-    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@",
-    re.IGNORECASE,
-)
-
-
-def _quoted_redaction(match: re.Match[str]) -> str:
-    name, value = match.group(1), match.group(2)
-    q = value[0] if value and value[0] in ('"', "'") else ""
-    return f"{name}{q}[redacted]{q}"
-
-
-def redact_secrets(text: str, token: str = "") -> str:
-    """Redact common credentials, tokens, JWTs, and the caller's own token."""
-    s = str(text or "")
-    if token and len(token) >= 8:
-        s = s.replace(token, "[redacted]")
-    s = _PRIVATE_KEY_RE.sub("[redacted private key]", s)
-    s = _TOKEN_SHAPES_RE.sub("[redacted]", s)
-    s = _SECRET_ASSIGNMENT_RE.sub(_quoted_redaction, s)
-    s = _JWT_RE.sub("[redacted]", s)
-    s = _BEARER_RE.sub(r"\1 [redacted]", s)
-    s = _BASIC_AUTH_RE.sub(r"\1 [redacted]", s)
-    return _URL_CREDENTIALS_RE.sub(r"\1[redacted]@", s)
-
-
 # Injected client wrapper blocks that may precede or wrap user prompts.
 _INJECTED_TAG_NAMES = (
     "system-reminder|environment_context|command-name|command-message|"

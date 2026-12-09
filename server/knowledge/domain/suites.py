@@ -29,6 +29,9 @@ DRAFT_PREFIX = "draft-"
 # are two statements under no claim, so drafts filed at once pass it by at most the
 # write bucket's burst.
 MAX_PENDING_DRAFTS = 200  # not a setting: `get` serves every pending draft in one answer
+# A report an origin names is stored in the run id's place, under this prefix: a build
+# that knows only runs keeps the entry through its own publish. No run id takes it.
+REPORT_PREFIX = "report:"
 
 
 def selection(values: Iterable[str]) -> list[str]:
@@ -102,10 +105,39 @@ def _pair(origin: dict[str, Any]) -> tuple[str, str]:
     return str(origin["namespace"]), str(origin["run_id"])
 
 
-def stored_origin(origin: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
-    """An origin as it is stored: each run once, sorted."""
-    pairs = sorted({_pair(o) for o in origin})
+def sent_pair(origin: dict[str, Any], label: str) -> tuple[str, str]:
+    """The stored pair of an origin entry as a request sent it, naming the case by
+    `label` in a refusal. An entry names a run or a report, and a report is stored in
+    the run id's place under `REPORT_PREFIX`."""
+    run_id, report_id = str(origin.get("run_id") or ""), str(origin.get("report_id") or "")
+    if bool(run_id) == bool(report_id):
+        raise ValidationError(
+            f"{label}: an `origin` entry names a run (`run_id`) or a report (`report_id`), "
+            "exactly one; leave an entry out to keep the stored one"
+        )
+    if run_id.startswith(REPORT_PREFIX):
+        raise ValidationError(f"{label}: a `run_id` cannot start with `{REPORT_PREFIX}`")
+    return str(origin["namespace"]), run_id or REPORT_PREFIX + report_id
+
+
+def stored_origin(origin: Iterable[dict[str, Any]], label: str) -> list[dict[str, str]]:
+    """An origin as it is stored: each run and each report once, sorted. No `report_id`
+    key is stored: a build that reads only `namespace` and `run_id` keeps the entry."""
+    pairs = sorted({sent_pair(o, label) for o in origin})
     return [{"namespace": ns, "run_id": run_id} for ns, run_id in pairs]
+
+
+def served_entry(pair: tuple[str, str]) -> dict[str, str]:
+    """A stored pair as a read serves it: a run under `run_id`, a report under
+    `report_id`, the other field empty."""
+    namespace, stored = pair
+    if stored.startswith(REPORT_PREFIX):
+        return {
+            "namespace": namespace,
+            "run_id": "",
+            "report_id": stored.removeprefix(REPORT_PREFIX),
+        }
+    return {"namespace": namespace, "run_id": stored, "report_id": ""}
 
 
 def with_stored_origins(
@@ -121,17 +153,18 @@ def with_stored_origins(
     for case in sorted(cases, key=lambda case: str(case["case_id"])):
         case_id = case["case_id"]
         kept = stored.get(case_id)
+        label = f"case {case_id!r}"
         if kept is None:
             if case_id.startswith(DRAFT_PREFIX):
                 raise ValidationError(
                     f"case {case_id!r}: a new `case_id` cannot start with {DRAFT_PREFIX!r} "
                     "unless it is the id of a pending draft of this suite"
                 )
-            kept = stored_origin(case["origin"])
-        elif not {_pair(o) for o in case["origin"]} <= {_pair(o) for o in kept}:
+            kept = stored_origin(case["origin"], label)
+        elif not {sent_pair(o, label) for o in case["origin"]} <= {_pair(o) for o in kept}:
             raise ValidationError(
-                f"case {case_id!r}: `origin` is set when a case is drafted or first "
-                "published and takes no new entry"
+                f"{label}: `origin` is set when a case is drafted or first published and "
+                "takes no new entry"
             )
         out.append({**case, "origin": kept})
     return out

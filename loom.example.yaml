@@ -277,7 +277,9 @@ settings:
   # assistant_model: ""
 
   # Price-table model used for assistant route aliases (for example a Bedrock inference
-  # profile). Empty uses assistant_model. The operator verifies its rate. [restart]
+  # profile). Empty uses assistant_model, or for the `local` provider on a server off
+  # the inference gateway the $0 `local` price. The operator verifies its rate.
+  # [restart]
   # assistant_price_model: ""
 
   # Native streaming provider. Vertex uses Google Application Default Credentials. Empty
@@ -2833,6 +2835,12 @@ settings:
   # agent transcript with tool results runs ~190K chars a session at the median). 0
   # disables the character budget (turn budget only). [live]
   # memory_extract_size_segment_chars: 60000
+
+  # --- transcript export import ---
+
+  # Maximum characters kept per imported turn from a Claude or ChatGPT data export after
+  # client-side secret redaction. [restart]
+  # transcript_export_max_content_chars: 8000
 
   # --- observed events ---
 
