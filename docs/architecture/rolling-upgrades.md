@@ -1787,8 +1787,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      brief again with `found_nothing_for` set to its version, with the replaced row's
      `version` column plus one, so any build stored later replaces it, and no build that
      reads `found_nothing_for`, of that version or lower, tries the row again; a row whose
-     marker could not be written is built again by the next read. A build that comes back
-     unstored other than for placement pending, raises or notes a failed read writes no
+     marker could not be written is built again by the next read. A build that raises, notes
+     a failed read, or comes back unstored for a cause other than placement pending writes no
      marker, and its server process serves the old brief for 30 seconds without building it;
      while a build of the row runs, that process serves the old brief too. A build before
      `found_nothing_for` marks a failed build under `rebuilt_for`, unless the build was

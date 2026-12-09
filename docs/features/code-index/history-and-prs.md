@@ -387,10 +387,11 @@ the reason. That happens when:
   finds another file held back is not stored and marks nothing either, and that server
   process serves that brief without building it for five minutes;
 - an open PR's brief is found by its number on a merged read;
-- the build was not stored, other than for placement pending, raised, or noted a failed read
-  (a tracker read past its budget, a diff git could not read, an `OVERLOADED` refusal, an
-  open PR's head with no merge base). The read marks nothing, that server process serves
-  that brief without building it for 30 seconds, and a read after that builds it again.
+- the build raised, noted a failed read (a tracker read past its budget, a diff git could
+  not read, an `OVERLOADED` refusal, an open PR's head with no merge base), or came back
+  unstored for a cause other than placement pending. The read marks nothing, that server
+  process serves that brief without building it for 30 seconds, and a read after that
+  builds it again.
   `degraded` lists `stale_brief_served (rebuild failed)`, then the build's notes, or
   `code.review_brief: brief_unstored` when it noted none. A server process holds a bounded
   number of such briefs; past that, the least recently read one is built again on its next

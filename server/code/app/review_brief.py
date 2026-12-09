@@ -335,13 +335,18 @@ def _marked_found_nothing(payload: dict[str, Any]) -> bool:
     return int(payload.get(FOUND_NOTHING_FOR) or 0) >= rb.PAYLOAD_VERSION
 
 
-# The (cause, notes) a held row's stored brief is served with.
-_Hold = tuple[str, list[str]]
+class _Hold(NamedTuple):
+    """The cause and notes a held row's stored brief is served with."""
+
+    cause: str
+    notes: list[str]
+
+
 # Rows this server process is building, or whose last build here may store later
 # (unstored, raised, noted a failed read, placement pending): while held, a read serves the
-# stored brief with the (cause, notes) kept here, and builds nothing. A running hold ends
-# with its build; the default TTL only bounds a build that never returns. A row dropped
-# from a full cache is built again early.
+# stored brief with the cause and notes kept here, and builds nothing. A running hold ends
+# with its build; the default TTL bounds a build that never returns, and a placement hold.
+# A row dropped from a full cache is built again early.
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
     STAGE_READ_TTL_S, maxsize=4096
 )
@@ -370,26 +375,23 @@ async def _rebuild(
         return _stale_served(stale, *held)
     # held before the first await, so a read arriving meanwhile builds nothing; the hold
     # ends with the build, or is replaced by the one the build returns
-    _HELD_REBUILDS.put(held_key, (REBUILD_RUNNING, []))
+    _HELD_REBUILDS.put(held_key, _Hold(REBUILD_RUNNING, []))
     try:
         served, hold = await _rebuild_under_hold(
             repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
         )
     finally:
         _HELD_REBUILDS.pop(held_key)
-    if hold is not None:
-        _HELD_REBUILDS.put(held_key, hold, ttl_s=_hold_ttl_s(hold))
-    return served
-
-
-def _hold_ttl_s(hold: _Hold) -> float:
-    """How long a row is held after its build."""
-    if hold[0] == PLACEMENT_PENDING:
+    if hold is None:
+        return served
+    if hold.cause == PLACEMENT_PENDING:
         # as long as `code.impact` keeps the stage read that held the placement
-        return STAGE_READ_TTL_S
-    # as long as the namespace probe keeps a failed read's answer that a sooner build
-    # would read back
-    return PROBE_ERROR_TTL_S
+        _HELD_REBUILDS.put(held_key, hold)
+    else:
+        # as long as the namespace probe keeps a failed read's answer that a sooner build
+        # would read back
+        _HELD_REBUILDS.put(held_key, hold, ttl_s=PROBE_ERROR_TTL_S)
+    return served
 
 
 async def _rebuild_under_hold(
@@ -440,9 +442,9 @@ async def _rebuild_under_hold(
     if not found_nothing:  # a later build may store it: held, unmarked
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
-            hold: _Hold = (PLACEMENT_PENDING, [])
+            hold = _Hold(PLACEMENT_PENDING, [])
         else:
-            hold = (REBUILD_FAILED, notes or [BRIEF_UNSTORED])
+            hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED])
         return _stale_served(stale, *hold), hold
     # only a merged PR's rebuild gets here: an open one that finds nothing notes why
     return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None

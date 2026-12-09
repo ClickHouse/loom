@@ -1186,7 +1186,6 @@ async def test_a_marker_over_an_older_builds_marker_keeps_rebuilt_for(
     [(_table, [row])] = repo.inserted
     payload = json.loads(row["payload"])
     assert payload == {**json.loads(stale["payload"]), h.FOUND_NOTHING_FOR: rb.PAYLOAD_VERSION}
-    assert {k: payload[k] for k in marked} == marked
 
 
 @pytest.mark.asyncio
