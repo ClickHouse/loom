@@ -52,6 +52,16 @@ class RequestWork:
     ch_read_rows: int = 0
     ch_read_bytes: int = 0
     ch_elapsed_ms: float = 0.0
+    # Statements refused OVERLOADED before they were sent (no pool or share slot, a
+    # best-effort lane full, which the request may still answer 200) or by ClickHouse short
+    # of memory. A lower bound: the stream and heartbeat gates are not counted.
+    ch_refused: int = 0
+    # The pool's share (`ch.bulk_share()`): the longest one statement waited for a share
+    # slot, a refused wait included (a maximum: a sum over a fan-out says nothing of the
+    # queue), and the most share slots the request held at once.
+    ch_share_wait_ms: float = 0.0
+    ch_share_in_use: int = 0
+    ch_share_peak: int = 0
     # For `query_id = <request_id>:<n>:<nonce>`: the nonce keeps two requests
     # with one caller id from sending a query_id ClickHouse is still running.
     ch_seq: int = 0
@@ -258,6 +268,34 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
         return {}
 
 
+def note_ch_refused() -> None:
+    """Count one of the request's statements refused OVERLOADED."""
+    bag = current()
+    if bag is not None:
+        bag.ch_refused += 1
+
+
+def ch_refused() -> int:
+    """The request's statements refused OVERLOADED so far; 0 when no bag is bound."""
+    bag = current()
+    return bag.ch_refused if bag is not None else 0
+
+
+def note_share_wait(ms: float) -> None:
+    """Keep the longest wait of one of the request's statements for a share slot."""
+    bag = current()
+    if bag is not None:
+        bag.ch_share_wait_ms = max(bag.ch_share_wait_ms, round(ms, 1))
+
+
+def note_share_held(delta: int) -> None:
+    """A share slot taken (+1) or released (-1) by one of the request's statements."""
+    bag = current()
+    if bag is not None:
+        bag.ch_share_in_use += delta
+        bag.ch_share_peak = max(bag.ch_share_peak, bag.ch_share_in_use)
+
+
 def next_query_seq() -> tuple[int, str] | None:
     """The request's next statement number and its nonce, or None when no bag is
     bound (a worker pass keeps the driver's own query ids)."""
@@ -298,10 +336,14 @@ __all__ = [
     "RequestWork",
     "admitted_scope",
     "begin",
+    "ch_refused",
     "current",
     "mark_stage",
     "next_query_seq",
+    "note_ch_refused",
     "note_ch_summary",
     "note_injected",
     "note_schema_skipped",
+    "note_share_held",
+    "note_share_wait",
 ]
