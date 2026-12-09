@@ -333,6 +333,7 @@ async def rollback_change_rows(
     *,
     memory_keys: list[str] | None = None,
     limit: int = 5000,
+    retention_days: int | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -341,12 +342,21 @@ async def rollback_change_rows(
     version ≤ version_at per key (loom.memory_versions). A side with no row
     reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. Rows where both
-    versions agree are excluded in SQL."""
+    versions agree are excluded in SQL. `retention_days` is the retention
+    window in force on the namespace's memory: a head first written longer
+    ago than the window, with no version at or before `version_at`, is
+    excluded too."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
     if memory_keys:
         params["keys"] = list(memory_keys)
+    # The window removes the versions of a key it has passed: such a head with no version
+    # at `version_at` is not shown to have been written after it, and is left as it is.
+    kept = ""
+    if retention_days:
+        kept = " AND NOT (version_at = 0 AND created_at + INTERVAL {days:UInt32} DAY <= now())"
+        params["days"] = int(retention_days)
     return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
@@ -354,7 +364,8 @@ async def rollback_change_rows(
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
-                   toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now
+                   toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now,
+                   created_at
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}{key_filter}
         ) AS now
@@ -366,7 +377,7 @@ async def rollback_change_rows(
               AND version <= {{v:UInt64}}{key_filter}
             GROUP BY agent, user_id, session_id, memory_key
         ) AS at USING (agent, user_id, session_id, memory_key)
-        WHERE version_now != version_at
+        WHERE version_now != version_at{kept}
         ORDER BY memory_key, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         SETTINGS join_use_nulls = 0

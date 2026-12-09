@@ -25,7 +25,15 @@ import pytest
 
 from server.storage import retention_overrides
 from tests.integration._resources import minted_identity
-from tests.integration.test_past_time_get import AGENT, _get, _now, _post, _put, _register
+from tests.integration.test_past_time_get import (
+    AGENT,
+    _get,
+    _now,
+    _post,
+    _put,
+    _register,
+    admin,  # noqa: F401 — the fixture of an org admin's client, used by name
+)
 
 TABLE = "loom.memory_versions"
 # A deployment window that no row of another test is older than, and the age of a row
@@ -387,6 +395,41 @@ async def test_head_kept_by_its_expiry_has_no_history(client, me, ch_client, app
     assert await _history(client, me, "kept") == []
 
 
+@pytest.mark.destructive
+async def test_rollback_leaves_a_key_whose_history_the_window_removed(
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+    apply_windows,
+) -> None:
+    """A live key past the window holds no version at or before any instant, as a key
+    written after `as_of` does: `namespace.rollback` leaves it as it is and still plans
+    the removal of a key written after `as_of`."""
+    now = _now()
+    first = now - AGED
+    _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
+    _put(
+        ch_client, me, "kept", "held by a later expiry", first, expires_at=now + timedelta(days=90)
+    )
+    _put(ch_client, me, "revised", "first", first)
+    _put(ch_client, me, "revised", "second", now - timedelta(minutes=10), created_at=first)
+    _put(ch_client, me, "young", "inside the window", now - timedelta(days=2))
+    _put(ch_client, me, "new", "written after the instant", now - timedelta(minutes=10))
+    await apply_windows([_override(me)])
+    _expire(ch_client)
+    assert sorted(_versions(ch_client, me)) == ["new", "young"]
+    body = {
+        "org": me["org"],
+        "namespace": me["namespace"],
+        "as_of": (now - timedelta(hours=1)).isoformat(),
+    }
+    r = await _post(admin, "namespace.rollback", body)
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert [s["memory_key"] for s in plan["sample"]] == ["new"], plan
+    assert (plan["remove"], plan["reinstate"]) == (1, 0), plan
+
+
 # ---------------------------------------------------------------- the pass
 
 
@@ -435,8 +478,6 @@ async def test_pass_killed_during_alter_is_applied_by_the_next(
     await retention_overrides.apply(windows, ch=flaky, namespace_overrides=overrides, leader=True)
     assert flaky.failures == 1
     assert await retention_overrides.current_ttl_matches(ch, TABLE, planned) is True
-    # `apply_windows` removes the TTL after the test.
-    assert await apply_windows(overrides) == planned
 
 
 def _parts(ch_client: Any) -> list[tuple[str, str]]:

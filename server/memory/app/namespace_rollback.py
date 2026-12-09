@@ -17,7 +17,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.memory.app import suite_holds, webhooks
+from server.memory.app import past_time, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.suite_gate import Held
@@ -64,10 +64,19 @@ async def change_rows(
     limit: int,
     ch: Any,
 ) -> list[dict[str, Any]]:
-    """Keys whose head differs from their head as of `version_at` (up to `limit + 1`)."""
+    """Keys whose head differs from their head as of `version_at` (up to `limit + 1`).
+    A live key whose history the retention window in force removed is not one of them:
+    the plan would read it as written after `version_at` and remove it."""
+    retention_days = await past_time.window_days(org, namespace)
     with _history_reads():
         return await store.rollback_change_rows(
-            org, namespace, version_at, memory_keys=memory_keys, limit=limit, ch=ch
+            org,
+            namespace,
+            version_at,
+            memory_keys=memory_keys,
+            limit=limit,
+            retention_days=retention_days,
+            ch=ch,
         )
 
 

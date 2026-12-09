@@ -585,7 +585,11 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         report["failed"] = failed
     report["exit_code"] = max([int(bool(failed)), *(int(r["exit_code"]) for r in reports.values())])
-    report.update(versions_per_key=args.versions_per_key, calls_divisor=args.calls_divisor)
+    report.update(
+        versions_per_key=args.versions_per_key,
+        calls_divisor=args.calls_divisor,
+        server_env=dict(args.server_env),
+    )
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     for authority, seen in reports.items():

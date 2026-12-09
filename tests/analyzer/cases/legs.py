@@ -520,7 +520,15 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.status_before(
         memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7), ch=ch
     )
-    await M.rollback_change_rows(ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, ch=ch)
+    # The user_id axis drives the plan read with and without a retention window in force.
+    await M.rollback_change_rows(
+        ORG,
+        NS,
+        5,
+        memory_keys=["k1"] if c["vector"] else None,
+        retention_days=30 if c["user_id"] else None,
+        ch=ch,
+    )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.find_orphan_duplicates(ORG, NS, ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist

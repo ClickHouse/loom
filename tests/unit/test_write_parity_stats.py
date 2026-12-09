@@ -275,7 +275,8 @@ def test_the_plan_runs_under_each_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Fails when a run measures one storage authority only, when `--authority` does not
-    # narrow it to the one named, or when a failed authority leaves the exit code 0.
+    # narrow it to the one named, when a failed authority leaves the exit code 0, or when
+    # the report does not name the settings `--server-env` gave both builds.
     asked: list[str] = []
 
     def measured(authority: str, *a: Any) -> dict[str, Any]:
@@ -294,10 +295,13 @@ def test_the_plan_runs_under_each_authority(
     assert sorted(report["authorities"]) == ["clickhouse", "postgres"]
     # The report names the image of each store its figures were measured on.
     assert (report["image"], report["pg_image"]) == (store.gate.CH_IMAGE, store.PG_IMAGE)
-    assert write_parity.main(["--out", str(out), "--authority", "clickhouse"]) == 0
+    assert report["server_env"] == {}
+    window = "--server-env=LOOM_RETENTION_MEMORY_DAYS=3650"
+    assert write_parity.main(["--out", str(out), "--authority", "clickhouse", window]) == 0
     assert asked[2:] == ["clickhouse"]
     report = json.loads(out.read_text())
     assert list(report["authorities"]) == ["clickhouse"] and "pg_image" not in report
+    assert report["server_env"] == {"LOOM_RETENTION_MEMORY_DAYS": "3650"}
 
 
 def test_a_failed_round_keeps_the_report_of_the_authority_before_it(
