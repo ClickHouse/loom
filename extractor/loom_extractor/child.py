@@ -60,14 +60,23 @@ def no_dump() -> None:
 
 # The "socket filter", which refuses more than sockets: on each architecture the
 # image is built for, the audit arch and the syscalls a child is refused (seccomp
-# filters see raw numbers). Those that make a socket (io_uring can too), and the
-# direct ways into another process's memory or sockets. /proc/<pid>/mem is a file,
-# so a sibling still dumpable (with LOOM_EXTRACTOR_CONCURRENCY above 1) stays
-# reachable that way.
+# filters see raw numbers). Those that make a socket (io_uring can too), the
+# direct ways into another process's memory or sockets, and System V IPC, whose
+# keys and ids name another process's shared memory, semaphores and queues (a
+# desktop's X11 shared memory among them) and which Landlock does not cover.
+# /proc/<pid>/mem is a file, so a sibling still dumpable (with
+# LOOM_EXTRACTOR_CONCURRENCY above 1) stays reachable that way.
 _NO_SOCKETS = {
-    # socket, socketpair, io_uring_setup, ptrace, process_vm_readv/writev, pidfd_getfd
-    "x86_64": (0xC000003E, (41, 53, 425, 101, 310, 311, 438)),
-    "aarch64": (0xC00000B7, (198, 199, 425, 117, 270, 271, 438)),
+    # socket, socketpair, io_uring_setup, ptrace, process_vm_readv/writev, pidfd_getfd;
+    # shmget, shmat, shmctl, semget, semop, semctl, semtimedop, msgget, msgsnd, msgrcv, msgctl
+    "x86_64": (
+        0xC000003E,
+        (41, 53, 425, 101, 310, 311, 438, 29, 30, 31, 64, 65, 66, 220, 68, 69, 70, 71),
+    ),
+    "aarch64": (
+        0xC00000B7,
+        (198, 199, 425, 117, 270, 271, 438, 194, 196, 195, 190, 193, 191, 192, 186, 189, 188, 187),
+    ),
 }
 _X32_BIT = 0x40000000  # an x86_64 process can still call the x32 ABI's numbers
 
@@ -85,11 +94,12 @@ def socket_filter(machine: str) -> tuple[int, tuple[int, ...]]:
 
 
 def no_sockets() -> None:
-    """A seccomp filter on this process and all it starts: making a socket, or
-    using ptrace or process_vm_* on another process, fails with EPERM, so an
-    extraction a hostile source has taken over reaches no address, the Loom
-    server on its network included. Needs no-new-privileges (set first) and no
-    privilege. Another architecture refuses to extract."""
+    """A seccomp filter on this process and all it starts: making a socket, using
+    ptrace or process_vm_* on another process, or any System V IPC fails with
+    EPERM, so an extraction a hostile source has taken over reaches no address, the
+    Loom server on its network included, and no other process's memory. Needs
+    no-new-privileges (set first) and no privilege. Another architecture refuses to
+    extract."""
     machine = platform.machine()
     arch, calls = socket_filter(machine)
     ld_w_abs, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06
@@ -113,25 +123,29 @@ def no_sockets() -> None:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_SECCOMP) failed")
 
 
-def read_roots(private: str = "") -> list[str]:
-    """The directories Python loads this child from: the interpreter's and the
+def import_roots(pythonpath: str) -> set[str]:
+    """The directories Python loads a child from: the interpreter's and the
     environment's prefixes, the standard library, site-packages and the child's
-    PYTHONPATH (where the service found this package). Not every `sys.path` entry: an
-    editable install puts its checkout there, `.env` included. A directory at or
-    above the home directory or `private` would open all of it again, and one inside
-    `private` a part of it (Landlock has no deny rule to close it), so none is."""
+    `pythonpath` (where the service found this package). Not every `sys.path` entry:
+    an editable install puts its checkout there, `.env` included."""
+    found = [sys.prefix, sys.base_prefix, *site.getsitepackages()]
+    found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
+    found += pythonpath.split(os.pathsep)
+    return {r for r in (os.path.realpath(p) for p in found if p) if os.path.isdir(r)}
+
+
+def read_roots(private: str = "") -> list[str]:
+    """The `import_roots` this child reads. A directory at or above the home
+    directory or `private` would open all of it again, and one inside `private` a
+    part of it (Landlock has no deny rule to close it), so none is; the service
+    refuses a `private` that holds a root (`__main__.refuse_unconfinable`)."""
     home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     inside = os.path.realpath(private) if private else ""
     closed = [home] + ([inside] if inside else [])
-    found = [sys.prefix, sys.base_prefix, *site.getsitepackages()]
-    found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
-    found += os.environ.get("PYTHONPATH", "").split(os.pathsep)
-    paths = {os.path.realpath(p) for p in found if p}
     return sorted(
         r
-        for r in paths
-        if os.path.isdir(r)
-        and all(os.path.commonpath([r, c]) != r for c in closed)
+        for r in import_roots(os.environ.get("PYTHONPATH", ""))
+        if all(os.path.commonpath([r, c]) != r for c in closed)
         and not (inside and os.path.commonpath([r, inside]) == inside)
     )
 
@@ -227,6 +241,7 @@ _LANDLOCK_RULE_PATH_BENEATH = 1
 _FS_WRITE_FILE, _FS_READ_FILE, _FS_READ_DIR = 1 << 1, 1 << 2, 1 << 3
 _FS_ABI1 = (1 << 13) - 1  # execute, write, read, and every remove and make right
 _FS_TRUNCATE = 1 << 14  # ABI 3
+_SCOPE_SIGNAL = 1 << 1  # ABI 6: no signal to a process outside the ruleset's domain
 if sys.platform == "linux":
     _O_PATH = os.O_PATH  # a rule's directory, opened to be named, not read
 else:
@@ -263,14 +278,18 @@ def landlock_abi() -> int:
 
 def restrict_reads(roots: list[str]) -> None:
     """Linux: a Landlock ruleset on this process and all it starts, under which it
-    reads only under `roots` and the `DEVICES`, writes only to /dev/null, and
-    creates, removes or executes nothing. Needs no-new-privileges (set first) and no
-    privilege."""
+    reads only under `roots` and the `DEVICES`, writes only to /dev/null, creates,
+    removes or executes nothing, and from Linux 6.12 (ABI 6) signals no process but
+    itself and what it starts. Needs no-new-privileges (set first) and no privilege."""
     abi = landlock_abi()
     if abi < 1:
         raise OSError("Landlock is not available: the kernel cannot confine reads")
     handled = _FS_ABI1 | (_FS_TRUNCATE if abi >= 3 else 0)
-    attr = struct.pack("=Q", handled)  # struct landlock_ruleset_attr, handled_access_fs
+    # struct landlock_ruleset_attr: handled_access_fs, then (ABI 4) handled_access_net
+    # and (ABI 6) scoped; a shorter struct is an older ABI's.
+    attr = (
+        struct.pack("=QQQ", handled, 0, _SCOPE_SIGNAL) if abi >= 6 else struct.pack("=Q", handled)
+    )
     ruleset = _syscall(_LANDLOCK_CREATE_RULESET, attr, ctypes.c_size_t(len(attr)), 0)
     if ruleset < 0:
         raise OSError(ctypes.get_errno(), "landlock_create_ruleset failed")

@@ -94,9 +94,10 @@ a process to a child's limit on new processes, and on an architecture other than
 x86_64 and aarch64, which its socket filter does not cover. It sets
 no-new-privileges, so no setuid binary or file capability gives a child one, and
 each child sets a seccomp filter under which it can make no socket, so it reaches
-no address, and cannot use `ptrace` or `process_vm_*` on another process. A
-concurrent sibling is still writable through `/proc/<pid>/mem` until it makes
-itself non-dumpable, which is one more reason to keep one extraction at a time.
+no address, and cannot use `ptrace`, `process_vm_*` or System V IPC on another
+process. A concurrent sibling is still writable through `/proc/<pid>/mem` until
+it makes itself non-dumpable, which is one more reason to keep one extraction at
+a time.
 On macOS each child applies a Seatbelt profile to itself instead: it reaches no
 address, starts no process, writes no file, signals no other process, reads no
 other process's environment, and reads only what Python loads it from and the

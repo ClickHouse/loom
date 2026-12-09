@@ -554,6 +554,20 @@ async def test_a_child_can_start_no_process(
 # io_uring_setup (an io_uring can open a socket), ptrace (PEEKTEXT on pid 0 is
 # ESRCH unfiltered), process_vm_readv/writev and pidfd_getfd (EINVAL, EFAULT or
 # EBADF unfiltered), and on x86_64 an x32-numbered call (ENOSYS unfiltered).
+# System V IPC: its keys and ids name another process's segments, semaphores and queues.
+_SYSV = (
+    "shmget",
+    "shmat",
+    "shmctl",
+    "semget",
+    "semop",
+    "semctl",
+    "semtimedop",
+    "msgget",
+    "msgsnd",
+    "msgrcv",
+    "msgctl",
+)
 _PROBES = {
     "x86_64": {
         "io_uring": 425,
@@ -562,6 +576,7 @@ _PROBES = {
         "vm_writev": 311,
         "pidfd_getfd": 438,
         "x32": 0x40000000 | 39,  # the x32 ABI's getpid, numbered past the filter's checks
+        **dict(zip(_SYSV, (29, 30, 31, 64, 65, 66, 220, 68, 69, 70, 71), strict=True)),
     },
     "aarch64": {
         "io_uring": 425,
@@ -569,6 +584,7 @@ _PROBES = {
         "vm_readv": 270,
         "vm_writev": 271,
         "pidfd_getfd": 438,
+        **dict(zip(_SYSV, (194, 196, 195, 190, 193, 191, 192, 186, 189, 188, 187), strict=True)),
     },
 }
 
@@ -846,21 +862,36 @@ async def test_a_linux_child_with_a_private_directory_reads_no_shared_memory_or_
 ) -> None:
     """The Landlock allowlist names the devices a child reads, not /dev: another
     process's POSIX shared memory under /dev/shm and the user's terminals stay
-    closed, while /dev/null and the random devices read."""
+    closed, while /dev/null and the random devices read. The socket filter refuses
+    System V shared memory (by key or by id), and on a kernel with Landlock's signal
+    scope (ABI 6) no signal reaches a process outside the child, the service's own."""
+    import ctypes
+
     from loom_extractor import child
 
-    if child.landlock_abi() < 1:
+    abi = child.landlock_abi()
+    if abi < 1:
         pytest.skip("this kernel has no Landlock, which the service then refuses to run without")
     leader, follower = os.openpty()  # a terminal of this user's
     terminal = os.ttyname(follower)
     shm = f"/dev/shm/loom-test-{os.getpid()}"
     os.close(os.open(shm, os.O_CREAT | os.O_WRONLY, 0o600))
+    libc = ctypes.CDLL(None, use_errno=True)
+    sysv_key = 0x10C00000 | os.getpid() & 0xFFFF
+    sysv = libc.shmget(sysv_key, 4096, 0o1000 | 0o600)  # IPC_CREAT
+    assert sysv >= 0
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as private:
             _child(
                 tmp_path,
                 monkeypatch,
                 f"""
+                import ctypes
+                libc = ctypes.CDLL(None, use_errno=True)
+                libc.shmat.restype = ctypes.c_void_p
+                def ipc(result):
+                    if result in (-1, None, 2**64 - 1):
+                        raise OSError(ctypes.get_errno(), "System V IPC")
                 found = []
                 for name, call in (
                     ("shm", lambda: open({shm!r}).read()),
@@ -868,6 +899,10 @@ async def test_a_linux_child_with_a_private_directory_reads_no_shared_memory_or_
                     ("terminal", lambda: os.close(os.open({terminal!r}, os.O_RDONLY | os.O_NOCTTY))),
                     ("null", lambda: open("/dev/null", "wb").write(b"x")),
                     ("urandom", lambda: open("/dev/urandom", "rb").read(1)),
+                    ("sysv-key", lambda: ipc(libc.shmget({sysv_key}, 0, 0))),
+                    ("sysv-id", lambda: ipc(libc.shmat({sysv}, None, 0))),
+                    ("signal", lambda: os.kill(os.getppid(), 0)),
+                    ("self", lambda: os.kill(os.getpid(), 0)),
                 ):
                     try:
                         call()
@@ -882,12 +917,17 @@ async def test_a_linux_child_with_a_private_directory_reads_no_shared_memory_or_
         os.unlink(shm)
         os.close(leader)
         os.close(follower)
+        libc.shmctl(sysv, 0, None)  # IPC_RMID
     assert r.json()["error"]["message"].split() == [
         "shm:refused",
         "shm-listing:refused",
         "terminal:refused",
         "null:read",
         "urandom:read",
+        "sysv-key:refused",
+        "sysv-id:refused",
+        "signal:refused" if abi >= 6 else "signal:read",
+        "self:read",
     ], r.text
 
 
@@ -984,9 +1024,30 @@ def test_a_private_directory_that_overlaps_what_every_linux_child_reads_refuses_
 
     monkeypatch.setattr(entry.sys, "platform", "linux")
     monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    monkeypatch.setattr(entry, "import_roots", lambda pythonpath: set())  # its own test
     with pytest.raises(SystemExit, match="LOOM_EXTRACTOR_PRIVATE_DIR .* overlaps /"):
         entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=private))
     entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir="/srv/loom"))
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_a_private_directory_that_holds_what_python_loads_refuses_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str
+) -> None:
+    """A child loads the standard library, site-packages and this package as it
+    parses, and could not under a private directory that holds them (Homebrew's
+    prefix, with its Python): the service does not start."""
+    from loom_extractor import __main__ as entry
+
+    holders = [os.path.dirname(service._PACKAGE_ROOT), os.path.realpath(sys.prefix)]
+    monkeypatch.setattr(entry.sys, "platform", system)
+    monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    monkeypatch.setattr(entry, "refuse_unsandboxed", lambda private: None)
+    monkeypatch.setattr(entry, "LINUX_READS", ())  # sys.prefix may be under /usr
+    for private in holders:
+        with pytest.raises(SystemExit, match="holds .*, which every extraction loads Python from"):
+            entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=private))
+    entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=str(tmp_path)))
 
 
 def test_a_macos_service_whose_children_cannot_apply_the_profile_does_not_start(

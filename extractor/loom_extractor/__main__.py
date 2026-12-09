@@ -16,6 +16,7 @@ import uvicorn
 from loom_extractor import ocr, service
 from loom_extractor.child import (
     LINUX_READS,
+    import_roots,
     landlock_abi,
     no_dump,
     no_new_privileges,
@@ -95,10 +96,20 @@ def refuse_unsandboxed(private: str) -> None:
 
 
 def refuse_unconfinable(config: Config) -> None:
-    """On macOS each child's Seatbelt profile must apply (`refuse_unsandboxed`). On
-    Linux a private directory (a supervisor's data) needs a kernel that can confine
-    a child's reads (`child.restrict_reads`), and as Landlock only allows, it may not
-    be at, above or under a directory every child reads (`child.LINUX_READS`)."""
+    """A private directory (a supervisor's data) may not hold a directory a child
+    loads Python from (`child.import_roots`), which no child could then read. On
+    macOS each child's Seatbelt profile must apply (`refuse_unsandboxed`). On Linux
+    a private directory needs a kernel that can confine a child's reads
+    (`child.restrict_reads`), and as Landlock only allows, it may not be at, above
+    or under a directory every child reads (`child.LINUX_READS`)."""
+    if config.private_dir:
+        private = os.path.realpath(config.private_dir)
+        for root in sorted(import_roots(service._PACKAGE_ROOT)):
+            if os.path.commonpath([root, private]) == private:
+                raise SystemExit(
+                    f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) holds {root}, which "
+                    "every extraction loads Python from; put the private data elsewhere"
+                )
     if sys.platform == "darwin":
         refuse_unsandboxed(config.private_dir)
         return
