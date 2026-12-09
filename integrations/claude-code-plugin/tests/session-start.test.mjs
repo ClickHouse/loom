@@ -1257,8 +1257,8 @@ test("the code line says why the index is not read, as the server answered it", 
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "none" }),
     `${held}and this session's principal is not a reader of it (a maintainer approves readers).\n\n`,
   );
-  // A closed one takes no request: only an admin's grant adds a reader (`code.repos` lists
-  // it to a flat admin, who may adopt it).
+  // A closed one takes no request: a maintainer adds readers (`code.repos` lists it to a
+  // flat admin).
   assert.equal(
     line({ ...row, reason: "not_member", joinPolicy: "closed", standing: "none" }),
     `${held}and this session's principal is not a reader of it (the namespace is closed: a maintainer adds readers).\n\n`,
