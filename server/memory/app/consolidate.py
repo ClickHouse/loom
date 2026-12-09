@@ -1081,7 +1081,7 @@ async def handle_memory_consolidate(
                 tokens_in += llm_result.tokens_in
                 tokens_out += llm_result.tokens_out
 
-            async def _failed(*, reason: str, drop: str = "failed") -> None:
+            async def _failed(*, reason: str, drop: str) -> None:
                 # Recorded like a written merge, so the Admin UI and the drop ledger see
                 # every cluster examined. The run's status is `failed` whatever the cause:
                 # the ledger's column lists no other for one, and `reason` names it.
