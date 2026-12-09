@@ -1233,12 +1233,17 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads a schema-check write derives from: one target's newest `define` or
-    `remove` row, and the namespace's attached checks."""
+    """The reads of the schema-check table: one target's newest `define` or `remove`
+    row, the namespace's attached checks, and a target's results from the newest and
+    from a time."""
     from server.knowledge.store import schema_checks
 
     await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
     await schema_checks.attached(ORG, NS, 501, ch=ch)
+    await schema_checks.results(ORG, NS, "memory", "k1", AGENT, before=None, limit=21, ch=ch)
+    await schema_checks.results(
+        ORG, NS, "memory", "k1", AGENT, before=_dt.datetime(2026, 1, 1), limit=21, ch=ch
+    )
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1506,6 +1511,17 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.written_by_extraction(ORG, NS, [("a", "-", "-", "k1")], scope=scope, ch=ch)
     await store.tagged_rows(ORG, NS, "billing", scope=scope, limit=5, ch=ch)
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
+
+
+async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app.facts import _source_statuses_for
+
+    await _source_statuses_for(
+        ch,
+        FactsListInput(org=ORG, namespace=NS),
+        {("user", "uses", "clickhouse"): ["k1", "k2"]},
+    )
 
 
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2013,6 +2029,7 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case(
             "report_counts",

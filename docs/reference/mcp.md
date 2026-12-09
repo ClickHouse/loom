@@ -160,11 +160,11 @@ instructions.
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                             |
-| -------------------- | ------------------------------------------------------------------------------ |
-| `required` (default) | every method except notifications                                              |
-| `discovery_only`     | `tools/call` only; every other method is open                                  |
-| `open`               | nothing; a cryptographically invalid bearer is ignored (trusted networks only) |
+| Mode                 | Bearer required on                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required` (default) | every method except notifications                                                                                                                            |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
@@ -646,6 +646,8 @@ arguments."` followed by each field error, every unknown key with the field
   namespace the token neither names nor holds a grant on answers
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
+  A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
+  so its refusal gives the reason HTTP gives and no way in.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
@@ -664,8 +666,8 @@ Every refusal body with a `code` and every fault's `error.data` also carries `ca
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class
 in words (`(auth: do not retry unchanged)`), for a host that shows the model only the text;
 `loom_op`'s own refusals carry the fields in their JSON text. A `NAMESPACE_NOT_ACCESSIBLE`
-refusal of a namespace that is not a collection, from a tool that is not a code or tracker
-tool, on a toolset that reaches `loom_op`, also carries a `next` step
+refusal of a namespace that is not a collection, a mirror or a code store, from a tool that
+is not a code or tracker tool, on a toolset that reaches `loom_op`, also carries a `next` step
 ([errors reference](./errors.md#the-error-envelope-over-http)). Every code, with its
 cause and fix, is in the [errors reference](./errors.md).
 

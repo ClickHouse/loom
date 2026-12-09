@@ -626,8 +626,11 @@ describe("the Trackers list", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("disables the verbs a writer session cannot use on a private tracker, and says why", () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] } });
+  it.each([
+    ["a writer session", { roles: ["writer"] }],
+    ["a token holding platform_admin without wielding it", { roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] }],
+  ])("disables the verbs %s cannot use on a private tracker, and says why", (_, claims) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", ...claims } });
     const priv = { ...src().namespaces[0], namespace: "tracker-kj-private", classification: "restricted" as const };
     try {
       render(

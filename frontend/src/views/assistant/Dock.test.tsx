@@ -274,15 +274,32 @@ describe("reasons, worded per reader", () => {
     expect(useChat.getState().hint).toBeNull();
   });
 
-  it("auth off, decided without a request, and nothing stored", async () => {
+  it("auth off asks as the single user, and stores nothing", async () => {
     mode.authOff = true;
     signIn("platform");
     show();
-    expect(await unavailable()).toHaveTextContent(
-      "Ask AI answers as the signed-in person, so it needs auth on. An operator turns auth on for this deployment.",
-    );
-    expect(paths).toEqual([]);
+    expect(await screen.findByLabelText("Question")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-unavailable")).toBeNull();
     expect(localStorage.getItem(INDEX_KEY)).toBeNull();
+  });
+
+  it("auth off reads readiness too: a failing configuration shows the setup state until repaired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mode.authOff = true;
+    check = { ok: false, reason: "failing", required: false };
+    signIn("platform");
+    show();
+    const body = await unavailable();
+    expect(within(body).getByRole("heading", { level: 3 })).toHaveTextContent("Chat configuration needs attention");
+    expect(screen.queryByLabelText("Question")).toBeNull();
+    const reads = paths.filter((p) => p === "/v1/health/ready").length;
+    check = { ok: true, required: false };
+    await act(async () => {
+      vi.advanceTimersByTime(READINESS_POLL_MS + 10);
+    });
+    await waitFor(() => expect(paths.filter((p) => p === "/v1/health/ready").length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Question")).toBeInTheDocument();
   });
 
   it("an org-wide token, from its claims", async () => {

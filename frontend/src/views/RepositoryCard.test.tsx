@@ -566,6 +566,62 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(b257);
   });
 
+  it("a branch read through an inheriting account's creator: Open, Refresh and Re-index for a maintainer's role; no Join, no Leave", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onReindex = vi.fn();
+    const [card] = buildCards(
+      [branch({ my_role: "admin" }), branch({ namespace: "b", branch: "25.8", my_role: "admin" })],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={{ ...a.code, onReindex }} record={a.record} defaultOpen />);
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Open", "Refresh", "Re-index after a commit…"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Re-index after a commit…" }));
+    expect(onReindex).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
+    const all = await openActionMenu(user);
+    const items = within(all)
+      .getAllByRole("menuitem")
+      .map((m) => m.textContent);
+    expect(items).toEqual(["Open master", "Open 25.8", "Choose branches…"]);
+  });
+
+  it("a branch read through an inheriting account's creator, with a request of its own: Open and Withdraw, read in the count, no second request", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount([branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" })], []);
+    const master = must(card.code, "code").branches[0];
+    expect(must(card.code, "code")).toMatchObject({ joinedCount: 1, pendingCount: 0 });
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Open", "Refresh", "Withdraw request"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Withdraw request" }));
+    expect(code.onCancel).toHaveBeenCalledWith(master);
+    const all = await openActionMenu(user);
+    expect(within(all).queryByRole("menuitem", { name: "Request maintainer access" })).toBeNull();
+  });
+
+  it("Leave all counts the branches held, not one read through an inheriting account's creator", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount(
+      [
+        branch({ my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "c", branch: "25.7", my_role: "admin" }),
+      ],
+      [],
+    );
+    await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
+    expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
+  });
+
   it("a maintainer removes a branch added from the dashboard, and adds one from the table's foot", async () => {
     const user = userEvent.setup();
     const { code, card } = mount([branch({ my_status: "member", my_role: "admin", source: "registry" })], []);

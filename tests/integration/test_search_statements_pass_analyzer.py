@@ -666,9 +666,9 @@ async def test_consumer_aggregates_and_the_audit_view_pass_the_analyzer(ch_clien
     from server.insights.store import admin as admin_repo
 
     ch = StubCH()
-    await admin_repo.consumers(86_400, 200, org="clickhouse", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumers(86_400, 200, orgs=["clickhouse"], ch=ch)  # type: ignore[arg-type]
     await admin_repo.consumers(7 * 86_400, 200, ch=ch)  # type: ignore[arg-type]
-    await admin_repo.consumer_outcomes(86_400, 200, org="clickhouse", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumer_outcomes(86_400, 200, orgs=["clickhouse"], ch=ch)  # type: ignore[arg-type]
     assert len(ch.query_all_calls) == 3
     for i, (sql, params) in enumerate(ch.query_all_calls):
         assert "PREWHERE" not in sql.upper()
@@ -1329,7 +1329,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 3, "rows, counts, folded reinforcement"
     statements += ch.query_all_calls
     tagging = StubCH()
-    await admin_repo.consumer_tagging(3600, 10, org="o", ch=tagging)  # type: ignore[arg-type]
+    await admin_repo.consumer_tagging(3600, 10, orgs=["o"], ch=tagging)  # type: ignore[arg-type]
     statements += tagging.query_all_calls
     assert len(statements) == 7
     for sql, params in statements:

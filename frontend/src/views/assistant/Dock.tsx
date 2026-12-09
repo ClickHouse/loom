@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Title } from "@clickhouse/click-ui/Title";
-import { isAuthDisabled, isProxyMode } from "../../api";
+import { isProxyMode } from "../../api";
 import { getOrgModelCalls } from "../../api/guardrails";
 import { toast } from "../../components/Toast";
 import { ExternalLink } from "../../components/ui/ExternalLink";
@@ -195,8 +195,8 @@ export function DockBody() {
   // assistant configuration failing and the panel is open.
   const [readTick, setReadTick] = useState(0);
   useEffect(() => {
-    // With the chat off there is nothing to get ready.
-    if (!open || isAuthDisabled() || off) {
+    // With the chat off (the server serves no assistant) there is nothing to get ready.
+    if (!open || off) {
       setChecking(false);
       return;
     }
@@ -633,10 +633,6 @@ function ReasonBody({
     return <SetupState failing={reason.kind === "failing"} starters={starters} onTryAgain={onTryAgain} />;
   let text: ReactNode;
   switch (reason.kind) {
-    case "auth_off":
-      text =
-        "Ask AI answers as the signed-in person, so it needs auth on. An operator turns auth on for this deployment.";
-      break;
     case "org_wide":
       text = "This token works across every org; Ask AI answers in one. Sign in with a token for one org.";
       break;

@@ -1,5 +1,6 @@
 """The repository-job sandbox's pieces that need no bubblewrap: the seccomp
-program, the mounts a job gets, and the fallback when the host has no sandbox."""
+program, the mounts a job gets, and the fallback when the host has no sandbox.
+Linux's sandbox on any host (macOS's Seatbelt one: test_repo_job_seatbelt.py)."""
 
 from __future__ import annotations
 
@@ -21,6 +22,11 @@ from tests.unit.code_fixtures import ample_disk_space, git_config, repo_config
 EPERM = sandbox.SECCOMP_RET_ERRNO_EPERM
 KILL = sandbox.SECCOMP_RET_KILL_PROCESS
 ALLOW = sandbox.SECCOMP_RET_ALLOW
+
+
+@pytest.fixture(autouse=True)
+def _bwrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)
 
 
 def _run_bpf(program: bytes, arch: int, nr: int, arg0: int = 0) -> int:
@@ -179,7 +185,8 @@ def test_toolchains_on_path_are_mounted_but_nothing_under_the_server_home(
 
 def test_network_jobs_reach_the_relay_only() -> None:
     env = {"YARN_HTTP_PROXY": "", "YARN_HTTPS_PROXY": ""}
-    sandbox._network_env(env)
+    sock = f"{sandbox._EGRESS_INSIDE}/proxy.sock"
+    sandbox._network_env(env, sandbox.RELAY_URL, sandbox._RELAY_INSIDE, sock, "/tmp/home")
     assert env["HTTPS_PROXY"] == env["https_proxy"] == sandbox.RELAY_URL
     assert env["YARN_HTTP_PROXY"] == env["YARN_HTTPS_PROXY"] == sandbox.RELAY_URL
     assert git_config(env)["http.proxy"] == sandbox.RELAY_URL
@@ -563,7 +570,21 @@ def test_a_path_holding_no_loom_data_gets_no_cover(tmp_path: Path, monkeypatch) 
     tools = tmp_path / "tools"
     tools.mkdir()
     monkeypatch.chdir(tmp_path)
-    assert sandbox._hidden([str(tools), "/usr"]) == []
+    assert sandbox._hidden([str(tools), "/usr"], [tools]) == []
+
+
+def test_a_read_only_prefix_is_mounted_without_its_var(tmp_path: Path, monkeypatch) -> None:
+    """A toolchain's prefix (Homebrew's, whose bin/ is on PATH) is mounted whole, and an
+    empty mount after it covers the var/ its services keep their data in."""
+    prefix = tmp_path / "brew"
+    for d in ("bin", "etc", "var/postgresql@17"):
+        (prefix / d).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    argv = sandbox._binds([], sandbox.tool_mounts(prefix / "bin"), "")
+    shown = argv.index(str(prefix))
+    assert argv[shown - 1 : shown + 2] == ["--ro-bind", str(prefix), str(prefix)]
+    assert argv[argv.index("--tmpfs", shown) + 1] == str(prefix / "var")
+    assert str(prefix / "etc") not in argv
 
 
 @pytest.mark.parametrize("where", ["checkouts", "checkouts/py"])
@@ -664,12 +685,13 @@ def test_a_refused_layout_is_a_health_problem(tmp_path: Path, monkeypatch) -> No
     ]
 
 
-def _layout_codes(monkeypatch, tmp_path: Path, probed, bwrap_on_path: bool):
+def _layout_codes(monkeypatch, tmp_path: Path, probed, bwrap_on_path: bool, macos=False):
     from server.observability import problems as problems_mod
     from server.observability.problems import HealthState, collect_problems
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_ingest_enabled", True)
+    monkeypatch.setattr(problems_mod, "_SEATBELT_HOST", macos)
     found = "/usr/bin/bwrap" if bwrap_on_path else None
     monkeypatch.setattr(problems_mod.shutil, "which", lambda name: found)
     state = HealthState(repo_sandbox=probed, repo_sandbox_refusal="sandbox: /x is inside")
@@ -685,6 +707,8 @@ def test_a_refused_layout_before_the_probe_is_an_error_only_with_bwrap(
     # No bwrap: jobs will run unsandboxed and succeed, so health is not degraded.
     assert _layout_codes(monkeypatch, tmp_path, None, bwrap_on_path=False) == warn
     assert _layout_codes(monkeypatch, tmp_path, True, bwrap_on_path=False) == error
+    # macOS has its sandbox without bwrap: there jobs will fail.
+    assert _layout_codes(monkeypatch, tmp_path, None, bwrap_on_path=False, macos=True) == error
 
 
 def test_the_layout_check_and_the_mount_refusal_read_one_list(tmp_path: Path, monkeypatch) -> None:
@@ -754,6 +778,86 @@ def test_the_missing_sandbox_warning_says_what_the_git_waiver_changes(monkeypatc
     assert "LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED" in waived.message
     assert "no compiler tier" in waived.message and "plain processes" in waived.message
     assert "not cloned or fetched" not in waived.message and "refused" not in waived.message
+
+
+def _tiers(monkeypatch, on: str | None = None) -> None:
+    """Every compiler tier switched off, but `on`."""
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+    from server.settings import settings
+
+    for switch in COMPILER_TIER_SWITCHES:
+        monkeypatch.setattr(settings, switch, switch == on)
+
+
+@pytest.mark.parametrize(
+    ("waived", "proxy", "tier_on", "severity"),
+    [
+        (True, "http://proxy.example:3128", None, "info"),
+        # Each condition alone keeps the warning: git that reaches remotes directly, a
+        # deployment whose self-registered repositories are not fetched, and any tier
+        # whose jobs would run here.
+        (True, "", None, "warn"),
+        (False, "http://proxy.example:3128", None, "warn"),
+        (True, "http://proxy.example:3128", "code_scip_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_ts_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_py_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_go_delta_enabled", "warn"),
+        (True, "http://proxy.example:3128", "code_scip_full_enabled", "warn"),
+    ],
+)
+def test_the_missing_sandbox_is_info_where_proxied_git_is_the_only_background_job(
+    monkeypatch, waived: bool, proxy: str, tier_on: str | None, severity: str
+) -> None:
+    """With the git waiver, the operator's proxy and every compiler-tier worker off, the
+    only repository jobs a background worker runs are git jobs that connect to the
+    proxy, and the dashboard's banner does not carry the report. The report still names
+    the build `loom code scip-full` runs by hand, which no switch stops."""
+    from server.observability.problems import HealthState, collect_problems
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_ingest_enabled", True)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", waived)
+    monkeypatch.setattr(settings, "code_git_proxy_url", proxy)
+    _tiers(monkeypatch, tier_on)
+    problems = collect_problems(settings, HealthState(repo_sandbox=False))
+    (found,) = [p for p in problems if p.code == "repo_jobs_unsandboxed"]
+    assert found.severity == severity
+    if severity == "info":
+        assert "LOOM_CODE_GIT_PROXY_URL" in found.message
+        assert "no background job" in found.message
+        assert "`loom code scip-full`, run by hand, still runs" in found.message
+        assert "no egress proxy" not in found.message
+        assert "execute repository code" not in found.message
+
+
+def test_a_required_sandbox_is_an_error_whatever_else_is_set(monkeypatch) -> None:
+    from server.observability.problems import HealthState, collect_problems
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_ingest_enabled", True)
+    monkeypatch.setattr(settings, "code_sandbox_required", True)
+    monkeypatch.setattr(settings, "code_git_proxy_url", "http://proxy.example:3128")
+    _tiers(monkeypatch)
+    problems = collect_problems(settings, HealthState(repo_sandbox=False))
+    (found,) = [p for p in problems if p.code == "repo_jobs_unsandboxed"]
+    assert found.severity == "error"
+
+
+def test_the_tier_switches_are_those_of_the_workers_that_run_a_compiler_tier() -> None:
+    """A new tier worker joins the list, or its jobs would run behind an `info`. A tier
+    worker is one whose module runs the compiler-tier pass."""
+    from importlib.util import find_spec
+
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+    from server.workers.registry import _WORKERS
+
+    def runs_a_tier(module: str) -> bool:
+        spec = find_spec(module)
+        assert spec is not None and spec.origin is not None
+        return "compiler_tier import" in Path(spec.origin).read_text()
+
+    tiers = {row.enabled for row in _WORKERS if runs_a_tier(row.module)}
+    assert tiers == set(COMPILER_TIER_SWITCHES)
 
 
 @pytest.mark.parametrize(

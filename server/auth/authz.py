@@ -102,8 +102,8 @@ def _refusal(message: str, noted: bool) -> PermissionError:
 
 def _holds_unwielded(auth: AuthorizationClaims | None) -> bool:
     """Whether `auth` holds a `platform_admin` it does not wield
-    (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists as minted. With no
-    token (auth off) there is no role to explain."""
+    (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists in `roles` and not in
+    `wielded_roles`. With no token (auth off) there is no role to explain."""
     return auth is not None and auth.wielded_roles != auth.roles
 
 
@@ -1318,26 +1318,13 @@ async def restricted_verdict(
 
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
-    """Granted role for (org, namespace, subject), or None. The subject matches
-    whatever its case, as the cached grant maps match it (`grant_cache`).
-    Pending grants are excluded: an unapproved writer-request must not elevate."""
-    from server.auth.aliases import lowered, subject_aliases
-    from server.core.ch import get_client
+    """Granted role for (org, namespace, subject), or None, after a failed read too
+    (`read_grant_role`, which raises). The person's login handle and their verified email
+    are one principal: a grant under either spelling, in any case, counts."""
+    from server.auth.aliases import subject_aliases
 
     try:
-        # The person's login handle and their verified email are one principal —
-        # a grant under either spelling, in any case, counts; the highest wins
-        subjects = lowered(await subject_aliases(org, subject))
-        row = await get_client().query_one(
-            """
-            SELECT role FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND lower(subject) IN {subs:Array(String)} AND {live}
-            ORDER BY {rank} DESC
-            LIMIT 1
-            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
-            params={"org": org, "ns": namespace, "subs": subjects},
-        )
+        return await read_grant_role(org, namespace, await subject_aliases(org, subject))
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
         log.warning(
@@ -1349,9 +1336,29 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         )
         note_unreadable()
         return None
-    if row is None:
-        return None
-    return grant_role(row.get("role"))
+
+
+async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+    """The highest live role granted on (org, namespace) under any of a subject's
+    `spellings`, or None; raises where the read fails, for a caller that writes on the
+    answer. A spelling matches whatever its case, as the cached grant maps match it
+    (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
+    elevate."""
+    from server.auth.aliases import lowered
+    from server.core.ch import get_client
+
+    subjects = lowered(spellings)
+    row = await get_client().query_one(
+        """
+        SELECT role FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND lower(subject) IN {subs:Array(String)} AND {live}
+        ORDER BY {rank} DESC
+        LIMIT 1
+        """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
+        params={"org": org, "ns": namespace, "subs": subjects},
+    )
+    return None if row is None else grant_role(row.get("role"))
 
 
 # Where a grant below the role is the refusal, raising it is the remedy.
@@ -1641,6 +1648,7 @@ __all__ = [
     "may_be_restricted",
     "names_namespace",
     "platform_reach",
+    "read_grant_role",
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",

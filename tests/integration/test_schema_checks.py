@@ -34,6 +34,8 @@ STORED_ORDERS = [
     {"database": "sales", "table": "orders", "column": "total", "type": "Float64"},
 ]
 RUNS = [{"database": "ops", "table": "runs", "column": "id", "type": "UUID"}]
+# What knowledge.schema_checks.get answers for a target with no attached check.
+_NOT_FOUND = {"found": False, "item": None, "results": [], "next_before": None}
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -196,6 +198,7 @@ def test_set_then_set_again_then_detach_round_trips(
         "defined_at": item["defined_at"],
         "of_current_content": True,
         "state": "never_run",
+        "last_result": None,
     }
     assert sha not in first.text
     [row] = _rows(ch_client, team.org)
@@ -522,6 +525,8 @@ def test_a_second_tenant_lists_and_gets_nothing(
     assert team.call("knowledge.schema_checks.get", viewer, **team.target(key)) == {
         "found": True,
         "item": item,
+        "results": [],
+        "next_before": None,
     }
     assert team.call("knowledge.schema_checks.list", viewer) == {
         "items": [summary],
@@ -532,12 +537,12 @@ def test_a_second_tenant_lists_and_gets_nothing(
         "counts": {"total": 1, "by_state": {"never_run": 1}},
     }
     absent = team.call("knowledge.schema_checks.get", viewer, **team.target("recipes/none"))
-    assert absent == {"found": False, "item": None}
+    assert absent == _NOT_FOUND
     empty = team.refused("knowledge.schema_checks.get", viewer, **team.target(""))
     assert empty.status_code == 422, empty.text
     assert empty.json()["detail"]["message"] == "target_key: a memory target names its key"
     unknown = _settled(
-        lambda: team.refused("knowledge.schema_checks.list", viewer, state=["passed"])
+        lambda: team.refused("knowledge.schema_checks.list", viewer, state=["checked"])
     )
     assert unknown.status_code == 422, unknown.text
 
@@ -567,7 +572,7 @@ def test_a_second_tenant_lists_and_gets_nothing(
             assert key not in r.text
     for home, token in others:
         own = home.call("knowledge.schema_checks.get", token, **home.target(key))
-        assert own == {"found": False, "item": None}
+        assert own == _NOT_FOUND
         assert home.call("knowledge.schema_checks.list", token) == {
             "items": [],
             "counts": {"total": 0, "by_state": {}},
@@ -586,10 +591,7 @@ def test_a_second_tenant_lists_and_gets_nothing(
     for answer in (json.dumps(edited), json.dumps(listed)):
         assert sha not in answer
     assert team.detach(key).status_code == 200
-    assert team.call("knowledge.schema_checks.get", viewer, **team.target(key)) == {
-        "found": False,
-        "item": None,
-    }
+    assert team.call("knowledge.schema_checks.get", viewer, **team.target(key)) == _NOT_FOUND
     assert team.call("knowledge.schema_checks.list", viewer)["counts"]["total"] == 0
 
 

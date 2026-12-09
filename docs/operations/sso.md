@@ -942,7 +942,12 @@ public name resolves to an address only browsers reach, for example), set
 `LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at,
 such as `http://idp.example:8080`: a scheme, a host and an optional port,
 nothing else. Loom's own calls to the issuer's host then go there, with the path
-kept and the issuer's host in the `Host` header: the discovery document
+kept and the issuer's host in the `Host` header and its scheme and host in
+`X-Forwarded-Proto` and `X-Forwarded-Host`, which a provider behind a
+TLS-terminating proxy builds its issuer and endpoint URLs from. A port in the
+issuer URL travels inside `X-Forwarded-Host` (`idp.example:8443`), and Loom sends
+no `X-Forwarded-Port`, so a provider cannot name the port twice. The calls are the
+discovery document
 (`<base>/<issuer path>/.well-known/openid-configuration`), the token, revocation
 and UserInfo endpoints, and the keys ID tokens are checked with. The browser
 still goes to the issuer's `authorization_endpoint`, an endpoint the document

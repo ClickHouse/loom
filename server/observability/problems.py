@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -751,14 +752,18 @@ def _drift_problems(state: HealthState) -> list[Problem]:
     ]
 
 
+# macOS's repository-job sandbox is Seatbelt, part of the system (code/app/index/sandbox.py).
+_SEATBELT_HOST = sys.platform == "darwin"
+
+
 def _layout_problems(state: HealthState) -> list[Problem]:
     """A host layout the sandbox refuses: jobs fail only where they would run
-    sandboxed. Before the first job probes, bwrap on PATH stands in for the probe
-    (no process is spawned from a health check)."""
+    sandboxed. Before the first job probes, macOS or bwrap on PATH stands in for the
+    probe (no process is spawned from a health check)."""
     if not state.repo_sandbox_refusal:
         return []
     sandboxed = state.repo_sandbox is True or (
-        state.repo_sandbox is None and shutil.which("bwrap") is not None
+        state.repo_sandbox is None and (_SEATBELT_HOST or shutil.which("bwrap") is not None)
     )
     fix = (
         "Move the data paths (LOOM_CODE_REPOS_ROOT, "
@@ -783,6 +788,16 @@ _SANDBOX_FIX = (
     "the docs list."
 )
 _SANDBOX_DOCS = "'Repository-job sandbox' in docs/operations/code-index-operations.md"
+# The switch of each compiler-tier worker (`workers.registry`). Theirs are the background
+# repository jobs that are not git: the checkout move, dependency installs, module
+# downloads, builds. `loom code scip-full`, run by hand, is a command, not one of them.
+COMPILER_TIER_SWITCHES = (
+    "code_scip_delta_enabled",
+    "code_scip_ts_delta_enabled",
+    "code_scip_py_delta_enabled",
+    "code_scip_go_delta_enabled",
+    "code_scip_full_enabled",
+)
 
 
 def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
@@ -791,9 +806,13 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
     host; self-registered ones get none, are not fetched over the network, and
     adding one is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED lifts the last
     two, and the warning stays: their git jobs then reach the remote with
-    nothing vetting its address. With no repository configured no job is owed,
-    and nothing is reported until this process probes (it refused a
-    `code.repo.add`), unless the deployment requires the sandbox."""
+    nothing vetting its address. Where those git jobs connect only to the
+    operator's proxy (LOOM_CODE_GIT_PROXY_URL) and no compiler-tier worker is
+    switched on, git is the only repository job a background worker runs and
+    nothing reaches a remote directly: the report is `info`, and it names the
+    build `loom code scip-full` still runs by hand. With no repository configured
+    no job is owed, and nothing is reported until this process probes (it refused
+    a `code.repo.add`), unless the deployment requires the sandbox."""
     if not settings.code_ingest_enabled:
         return []
     unprobed = state.code_repos == 0 and state.repo_sandbox is None
@@ -813,6 +832,28 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
                 f"{_SANDBOX_FIX} Or, for repositories you trust to run unsandboxed, unset "
                 "LOOM_CODE_SANDBOX_REQUIRED and list them in LOOM_CODE_REPOS_JSON — "
                 f"{_SANDBOX_DOCS}.",
+                source="runtime",
+            ),
+        ]
+    if (
+        settings.code_self_service_git_unsandboxed
+        and settings.code_git_proxy_url
+        and not any(getattr(settings, switch) for switch in COMPILER_TIER_SWITCHES)
+    ):
+        return [
+            *problems,
+            Problem(
+                "repo_jobs_unsandboxed",
+                "info",
+                "Repository jobs run without the sandbox, as this deployment is set up: no "
+                "compiler-tier worker is switched on, so no background job installs "
+                "dependencies, downloads modules or builds on this host, and clone and fetch "
+                "run as plain processes that connect only to the proxy in "
+                "LOOM_CODE_GIT_PROXY_URL. `loom code scip-full`, run by hand, still runs an "
+                "operator repository's build on this host without the sandbox.",
+                "Keep the compiler-tier workers off on this host: switching one on "
+                "(LOOM_CODE_SCIP_FULL_ENABLED or a LOOM_CODE_SCIP_*DELTA_ENABLED) runs its jobs "
+                f"here without the sandbox and makes this a warning — {_SANDBOX_DOCS}.",
                 source="runtime",
             ),
         ]
@@ -1109,7 +1150,8 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "than a link pass may take: a memory linked there reads `fresh`, `changed` or "
             "`missing` as of an older commit.",
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
-            "a failed leg names the repository, and a pass cut at its deadline needs a "
+            "a failed leg names the repository, `skipped` names one whose git mirror is "
+            "not on the worker's host and why, and a pass cut at its deadline needs a "
             "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS "
             "(loom.memory.code_link_lag_commits says how far each repository trails).",
             source="workers",

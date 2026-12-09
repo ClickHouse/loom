@@ -5,7 +5,7 @@ A service-account token (`sa:` subject) carries no grants of its own. Its
 `loom.service_accounts` row names who created it and whether it inherits
 that creator's live grants (`inherit_creator_grants`: true for a token
 minted from the dashboard's Settings, false for an agent-signup token). The gate
-and every namespace listing read this one row through `sa_creator`, so
+and every namespace listing read this one row through `inheriting_creator`, so
 they agree on what the token may read. A revoked row is written through
 `revoked_row`, here so the SCIM deactivation can write one too.
 """
@@ -70,20 +70,12 @@ class RegistryUnreadable(Exception):
     """The service-account registry could not be read."""
 
 
-async def sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SACreator | None:
-    """The creator of the unrevoked service account `sa_subject` in `org`;
-    None for a subject that is not one, a row with no creator, or a failed
-    read (fail closed: no inheritance)."""
-    try:
-        return await read_sa_creator(org, sa_subject, ch=ch)
-    except RegistryUnreadable:
-        return None
-
-
 async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SACreator | None:
-    """`sa_creator`, raising `RegistryUnreadable` where the read fails, for a caller that
-    records a person and must not take a failed read for an account with no creator. A
-    found row is cached for the revocation refresh interval; a miss or a failed read is not."""
+    """The creator of the unrevoked service account `sa_subject` in `org`; None for a
+    subject that is not one or a row with no creator. Raises `RegistryUnreadable` where
+    the read fails, for a caller that must not take a failed read for an account with no
+    creator. A found row is cached for the revocation refresh interval; a miss or a failed
+    read is not."""
     if not sa_subject.startswith("sa:"):
         return None
     key = (org, sa_subject)
@@ -149,8 +141,20 @@ async def _creator_row(
 
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:
     """The creator whose live grants `sa_subject` reads through, or None: the
-    account does not inherit, has no creator, or is its own creator."""
-    sa = await sa_creator(org, sa_subject, ch=ch)
+    account does not inherit, has no creator, or is its own creator, or the read
+    failed (fail closed: no inheritance)."""
+    try:
+        return await read_inheriting_creator(org, sa_subject, ch=ch)
+    except RegistryUnreadable:
+        return None
+
+
+async def read_inheriting_creator(
+    org: str, sa_subject: str, *, ch: Any | None = None
+) -> str | None:
+    """`inheriting_creator`, raising `RegistryUnreadable` where the read fails, for a
+    caller that writes on the answer."""
+    sa = await read_sa_creator(org, sa_subject, ch=ch)
     if sa is None or not sa.inherits or sa.subject == sa_subject:
         return None
     return sa.subject
@@ -409,8 +413,8 @@ __all__ = [
     "SACreator",
     "hand_down_lineage",
     "inheriting_creator",
+    "read_inheriting_creator",
     "read_sa_creator",
     "revoke_created_by",
     "revoked_row",
-    "sa_creator",
 ]

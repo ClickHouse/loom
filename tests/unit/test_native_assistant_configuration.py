@@ -93,7 +93,6 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
     ("condition", "reason"),
     [
         ("disabled", "not_configured"),
-        ("auth_off", "auth_off"),
         ("legacy_enablement", "provider_required"),
         ("model_missing", "model_required"),
         ("anthropic_model_missing", "model_required"),
@@ -114,8 +113,6 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
     if condition == "disabled":
         monkeypatch.setattr(settings, "assistant_enabled", False)
-    elif condition == "auth_off":
-        monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
     elif condition == "legacy_enablement":
         monkeypatch.setattr(settings, "assistant_provider", "")
         monkeypatch.setattr(settings, "assistant_model", "")

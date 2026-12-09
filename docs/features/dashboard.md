@@ -261,6 +261,27 @@ change it. Saving is allowed while some are missing. The pass runs only where th
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
 
+On a namespace that holds documents, the dialog's **Document vector search** block sets
+the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
+default, or **HNSW index**. Under the choice it says what each method found of every
+1,000 true top-ten results in the benchmark, the p95 time of a search under each, and
+what an index of this namespace takes in storage, ClickHouse memory and minutes to build.
+Every figure is the server's; where the benchmark has no row at the deployment's vector
+width, the block says so. Picking a method sends nothing: **Build index** builds the
+index and **Remove index** removes it, and neither goes through the dialog's other saves.
+While the method may not be set, **HNSW index** is disabled and the reason is under the
+control. Below it the block says the state of the index: how many chunks a build has
+copied (read again every ten seconds), that a ready index is in use with the recall
+checked on the namespace's own chunks and its size on disk and in memory, or why
+searches are ranked by brute force. A failed build offers **Build index** again. A viewer
+sees the method and the state; an admin of the namespace changes them.
+
+The Library's **Find a passage** names, beside the count of passages, the method that
+ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
+an index was ranked by brute force it says why in words, such as "index building" or
+"filtered search", with the place in a search of several. A search with no vector leg
+names no method.
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows
@@ -750,6 +771,37 @@ it: it reads what that one remembers and asks as the checkbox says, and it is of
 subject starter is (while an answer is coming in, or when its read is refused and nothing
 would be asked).
 
+The **Audit** card ends with **Over time**: the finding counts the curator's scheduled
+pass stored by day over the last 30 days
+([stored findings](namespaces-and-sharing.md#stored-findings)), read with the audit and
+again by **Read again** and the window select. The audit's window does not change them:
+a stored count is at its report's default inputs. The table has a row for each code
+that was above zero on a stored day, by report (audit, validation, worklist) and then
+by newest count, with the count on the newest stored day, the count on the first stored
+day of the window, the change between the two ("+3", "-2", "no change") and the day the
+count last rose. A day with no stored count is a gap, never a zero: the line under the
+table says "3 of 30 days stored", and no row or cell stands for a missing day. A code
+whose rule did not run on a day reads "not counted" there. A code whose rule changed
+after the first stored day says "Rule changed on <day>; earlier counts are not
+comparable." and leaves its first count and its change blank; a change on the first
+stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
+not finish and the worklist kinds the caller's role may not list, which show as names
+with no count, and say that the weekly reminder speaks for critical audit findings and
+validation errors. A row of a finding the audit lists opens that finding in the card; a
+worklist row runs the worklist starter, and is off while that starter is; a validation
+row shows the check's sentence with a link to
+[reading a namespace's health](namespaces-and-sharing.md#reading-a-namespaces-health).
+Where no count is stored and none is being stored, the card says that daily counts are
+stored when the curator worker runs and the namespace's curator mode is on, and links
+to **Namespaces**, where the mode is set in the namespace's Settings; where counts
+stopped, the stored days stay under "Counts are not being stored now."; where the
+first pass has not run yet, it says when the first count is stored. The table needs a
+token for the whole namespace: a token limited to one user or session is not asked
+for it, and the card says so under the audit. A failed read of the counts is said
+in the section and leaves the audit as it is; in front of a server that does not
+serve the counts yet the card has no such section. A card restored from History shows
+the table it stored.
+
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
@@ -871,7 +923,7 @@ configuration lets the caller continue with that draft.
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
 (`/v1/health/ready`'s `assistant` check, read when the panel opens and every 10 s while its
 configuration fails; a read that takes over 10 s counts as failed, and the chat route's refusal
-then decides), and the chat route's refusals by their `detail.reason`: auth off, an org-wide
+then decides), and the chat route's refusals by their `detail.reason`: an org-wide
 or narrowed token (also read from the token's own claims), a token that expires before an
 answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
