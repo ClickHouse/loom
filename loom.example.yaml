@@ -477,8 +477,9 @@ settings:
   # Seconds one token exchange with the inference gateway may take. [restart]
   # inference_token_exchange_timeout_s: 10.0
 
-  # Seconds a provider check (the dashboard's Models & keys validate and save) waits for
-  # its probe call before it reports `timeout`. [live]
+  # Seconds a hosted provider check (the dashboard's Models & keys validate and save)
+  # waits for its probe call before it reports `timeout`; a local embedding check has no
+  # deadline. [live]
   # provider_check_timeout_s: 30.0
 
   # True: model calls and memory content go only to inference_gateway_hosts; on whenever
@@ -1287,12 +1288,15 @@ settings:
 
   # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
   # repository job may use, in MiB. Not address space: node reserves far more of that
-  # than it uses. [restart]
+  # than it uses. Linux only: macOS refuses to lower the limit. [restart]
   # code_sandbox_memory_mb: 16384
 
   # Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's
   # user namespace, so other jobs and the server do not count; Linux 5.14+, older
-  # kernels count the uid's tasks host-wide). [restart]
+  # kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs
+  # when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC,
+  # no higher than kern.maxprocperuid) leaves; a job is refused when its share is under
+  # 64 (or under this value, when it is lower). [restart]
   # code_sandbox_max_pids: 2048
 
   # Set by deployments that ship the sandbox profiles: a repository job refuses to run

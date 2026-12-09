@@ -261,6 +261,27 @@ change it. Saving is allowed while some are missing. The pass runs only where th
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
 
+On a namespace that holds documents, the dialog's **Document vector search** block sets
+the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
+default, or **HNSW index**. Under the choice it says what each method found of every
+1,000 true top-ten results in the benchmark, the p95 time of a search under each, and
+what an index of this namespace takes in storage, ClickHouse memory and minutes to build.
+Every figure is the server's; where the benchmark has no row at the deployment's vector
+width, the block says so. Picking a method sends nothing: **Build index** builds the
+index and **Remove index** removes it, and neither goes through the dialog's other saves.
+While the method may not be set, **HNSW index** is disabled and the reason is under the
+control. Below it the block says the state of the index: how many chunks a build has
+copied (read again every ten seconds), that a ready index is in use with the recall
+checked on the namespace's own chunks and its size on disk and in memory, or why
+searches are ranked by brute force. A failed build offers **Build index** again. A viewer
+sees the method and the state; an admin of the namespace changes them.
+
+The Library's **Find a passage** names, beside the count of passages, the method that
+ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
+an index was ranked by brute force it says why in words, such as "index building" or
+"filtered search", with the place in a search of several. A search with no vector leg
+names no method.
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows
@@ -902,7 +923,7 @@ configuration lets the caller continue with that draft.
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
 (`/v1/health/ready`'s `assistant` check, read when the panel opens and every 10 s while its
 configuration fails; a read that takes over 10 s counts as failed, and the chat route's refusal
-then decides), and the chat route's refusals by their `detail.reason`: auth off, an org-wide
+then decides), and the chat route's refusals by their `detail.reason`: an org-wide
 or narrowed token (also read from the token's own claims), a token that expires before an
 answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**

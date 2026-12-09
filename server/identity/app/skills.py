@@ -53,7 +53,7 @@ from server.auth.fanout import namespaces_to_search
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import PastTimeUnsupportedError
-from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
+from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
     SkillBinding,
@@ -283,7 +283,7 @@ def _builtins() -> dict[str, _Builtin]:
     for name in _GUIDE_FILES:
         raw = (AGENT_GUIDE_DIR / name).read_bytes()
         guide.append(_File(name, len(raw), hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
-    found = [_builtin(AGENT_GUIDE_DIR.relative_to(REPO_ROOT).as_posix(), "guide", guide)]
+    found = [_builtin(AGENT_GUIDE_DIR.relative_to(SHIPPED_ROOT).as_posix(), "guide", guide)]
     entries, texts = shipped()
     for entry in entries:
         name = entry["frontmatter"]["name"]
