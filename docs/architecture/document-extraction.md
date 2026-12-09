@@ -83,7 +83,8 @@ start until it makes itself non-dumpable, so a child a hostile source has taken 
 source in that moment. Scale with service replicas, not slots. The kernel does not hold root, or a process with
 `CAP_SYS_RESOURCE` or `CAP_SYS_ADMIN`, to the process limit, so the service refuses to start as root or with either
 capability permitted. In the image a child is not denied reads of the file system in its process: the container it runs
-in holds no file of anyone's. Where a supervisor runs it as a user with files of their own,
+in holds no file of anyone's. Where a supervisor runs it as a user with files of their own, as
+[Loom Lite](loom-lite.md#the-extractor) does,
 `LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data, and each child applies a Landlock ruleset
 to itself before it reads the source: it reads only under the directories Python loads it from (the interpreter's and
 the environment's prefixes, the standard library, site-packages and the package's own directory, never a directory at or

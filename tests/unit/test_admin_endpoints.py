@@ -120,6 +120,23 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
     assert body["drift"] is bool(missing_view or extra_view)
 
 
+def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp_path):
+    # Only the analyst user's setup writes them, and chDB has no analyst user.
+    from server.insights.app import admin_routes
+    from server.settings import settings
+
+    (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
+    monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
+    monkeypatch.setattr(settings, "storage", "chdb")
+
+    async def listed():
+        return ["memory", "_migration_lock"]
+
+    monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
+    body = client.get("/v1/admin/schema.status").json()
+    assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
+
+
 def test_audit_summary_default_window(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

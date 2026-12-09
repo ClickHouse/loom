@@ -603,6 +603,11 @@
           "type": "integer",
           "description": "Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP connection pool; when none is held, they are taken in one insert and released in one delete."
         },
+        "chdb_path": {
+          "default": "~/.loom/lite",
+          "type": "string",
+          "description": "The directory chDB keeps Loom's data in with `storage=chdb`; one process opens it."
+        },
         "clickstack_database": {
           "default": "",
           "pattern": "^(?:[A-Za-z_][A-Za-z0-9_-]*)?$",
@@ -7069,6 +7074,15 @@
           "maximum": 30,
           "type": "number",
           "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
+        },
+        "storage": {
+          "default": "clickhouse",
+          "enum": [
+            "clickhouse",
+            "chdb"
+          ],
+          "type": "string",
+          "description": "Where the ClickHouse engine runs: `clickhouse` connects to a server (`ch_host` and the rest); `chdb` runs it inside the Loom process with its data in `chdb_path` (Loom Lite, `loom lite`), and the connection settings are not read."
         },
         "storage_authority": {
           "default": "clickhouse",

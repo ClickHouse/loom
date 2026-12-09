@@ -518,15 +518,17 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
     assert (decided["decided"], kept) == (1, [(True, "rejected")])
 
 
-async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
-    example: ModuleType, first: Setup, traced: Setup, expected: dict[str, Any]
-) -> None:
-    # The suite's server answers one branch, and the example reports that branch.
+async def test_returned_reports_the_suite_servers_branch(example: ModuleType, first: Setup) -> None:
     run_1 = first.result["runs"]["run_1"]
     got = await first.call("reviewer", "run.get", run_id=run_1["run_id"])
     assert run_1["returned"] == example.evidence_of(got, None)["returned"]
 
-    # With the trace log on, `run.get` holds the search each run labelled.
+
+@pytest.mark.lite_zero_server_uuid  # `traced` starts a second server with the trace log on
+async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
+    example: ModuleType, traced: Setup, expected: dict[str, Any]
+) -> None:
+    """With the trace log on, `run.get` holds the search each run labelled."""
     assert traced.code == 0, [c for c in traced.result["checks"] if not c["passed"]]
     recorded = copy.deepcopy(traced.result)
     for run in recorded["runs"].values():

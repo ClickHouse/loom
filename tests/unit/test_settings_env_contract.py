@@ -49,6 +49,8 @@ _CROSS_CHECKED = {
     "llm_provider",
     # Names and URLs checked by a model validator (test_rerank_names.py).
     "rerank_endpoints_json",
+    # Refuses the team and second-process settings the sweep sets (test_chdb.py).
+    "storage",
     # URLs checked by a model validator (test_knowledge_extractors.py).
     "document_extractor_url",
     "document_extractors_json",
