@@ -10,6 +10,8 @@ judgement of a run: what a source's grants and metadata say of each declared obj
 The values of `target_kind`, `event`, `outcome` and `reason` are plain strings in the
 table, so a value a later build adds needs no column change; a row whose event a build
 does not know is skipped by every read, and an outcome it does not know is no state.
+A finding is a word inside `evidence`, and a result that holds one a build does not
+know is left out of the results a read serves.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import json
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 from server.core.errors import ValidationError
 from server.memory.domain.stewardship import Head
@@ -45,6 +47,7 @@ State = Literal["missing", "out_of_date", "never_run", "passed", "drift", "unabl
 TARGET_KINDS: tuple[TargetKind, ...] = get_args(TargetKind)
 OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
 REASONS: tuple[Reason, ...] = get_args(Reason)
+FINDINGS: tuple[Finding, ...] = get_args(Finding)
 _DRIFT: frozenset[str] = frozenset({"table_missing", "column_missing", "type_changed"})
 
 DEFINE = "define"
@@ -187,7 +190,7 @@ def state_of(
         and result["target_sha256"] == head.content_sha256
         and str(result["definition_id"]) == definition_id
     ):
-        return next((o for o in OUTCOMES if o == result["outcome"]), "never_run")
+        return cast("State", result["outcome"])
     return "never_run"
 
 

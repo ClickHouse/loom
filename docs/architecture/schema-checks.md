@@ -78,16 +78,16 @@ successful call: the outcome is in `result.outcome`, not in the status.
 
 A run refuses, in this order, and a refusal writes nothing and contacts no source:
 
-| Refusal                                     | Answer                                         |
-| ------------------------------------------- | ---------------------------------------------- |
-| An empty `target_key`                       | 422                                            |
-| A live replica older than the table         | 503 `OVERLOADED`, retry in 30 seconds          |
-| No check attached to the target             | 422 `VALIDATION_FAILED`                        |
-| The check is attached to earlier content    | 409 `PRECONDITION_FAILED`                      |
-| The target has no content to check          | 409 `PRECONDITION_FAILED`                      |
-| Another run of the target is under way      | 503 `OVERLOADED`, retry in 1 second            |
-| The target ran less than 10 seconds ago     | 503 `OVERLOADED`, `retry_after_s` 1 to 10      |
-| An erasure reached the namespace or the run | 422 `VALIDATION_FAILED`, after the source read |
+| Refusal                                        | Answer                                         |
+| ---------------------------------------------- | ---------------------------------------------- |
+| An empty `target_key`                          | 422                                            |
+| A live replica older than the table            | 503 `OVERLOADED`, retry in 30 seconds          |
+| No check attached to the target                | 422 `VALIDATION_FAILED`                        |
+| The check is attached to earlier content       | 409 `PRECONDITION_FAILED`                      |
+| The target has no content to check             | 409 `PRECONDITION_FAILED`                      |
+| Another run of the target is under way         | 503 `OVERLOADED`, retry in 1 second            |
+| The target ran less than 10 seconds ago        | 503 `OVERLOADED`, `retry_after_s` 1 to 10      |
+| An erasure reached the namespace or the runner | 422 `VALIDATION_FAILED`, after the source read |
 
 Neither 409 carries a hash. After a 409 a namespace admin attaches the check to the
 current content, detaches it, or restores the item.
@@ -200,20 +200,21 @@ namespace admin attaches the check again or detaches it.
 A read derives the state of an attached check from the target's live head, the
 definition and the target's newest result:
 
-| State         | Meaning                                                                    |
-| ------------- | -------------------------------------------------------------------------- |
-| `missing`     | The target holds no content a check can bind.                              |
-| `out_of_date` | The target's content changed after the definition was written.             |
-| `passed`      | The newest result is of the current content and definition, and passed.    |
-| `drift`       | The newest result is of the current content and definition, and drifted.   |
-| `unable`      | The newest result is of the current content and definition, and could not. |
-| `never_run`   | The definition is of the current content and no such result exists.        |
+| State         | Meaning                                                                          |
+| ------------- | -------------------------------------------------------------------------------- |
+| `missing`     | The target holds no content a check can bind.                                    |
+| `out_of_date` | The target's content changed after the definition was written.                   |
+| `passed`      | The newest result is of the current content and definition, and passed.          |
+| `drift`       | The newest result is of the current content and definition, and drifted.         |
+| `unable`      | The newest result is of the current content and definition, and could not judge. |
+| `never_run`   | The definition is of the current content and no such result exists.              |
 
 `missing` and `out_of_date` come first. A result of other content, or of another
 definition, is history: it is served with `of_current_content` or
 `of_current_definition` false and gives no state. A newest result whose outcome or
 reason a build does not know reads `never_run`, never `passed`, and that build serves
-no such result.
+no such result. `get` also leaves out a result that holds a finding the build does not
+know.
 
 A target is `missing` when it was deleted or superseded, when it is one user's memory or
 document, when it is a document stored without a content hash, and when it is a memory
@@ -320,7 +321,7 @@ declared objects.
 
 ## The lease and the fence
 
-A call runs in this order: the request's shape, the fleet, the namespace's lease, the
+A set runs in this order: the request's shape, the fleet, the namespace's lease, the
 registration and its allowlist, the target's head and the hash, the target's newest
 row, the ceiling, the write.
 
@@ -362,8 +363,9 @@ detaches it, and its runs answer `unable` with `source_removed`.
 ## What fails closed
 
 - A live replica whose schema version is below the table's migration, or a fleet whose
-  heartbeats cannot be read, refuses the write with 503 and a 30-second retry. The fleet
-  is read before the lease and again under it.
+  heartbeats cannot be read, refuses a set and a run with 503 and a 30-second retry. A
+  set reads the fleet before the lease and again under it; a run reads it before
+  anything stored.
 - A token narrowed to read scopes cannot call any of the four operations.
 - Every failure to reach the source or to read its grants is `unable`:
   `grants_unreadable` is never `drift` or `passed`, and `passed` needs every declared

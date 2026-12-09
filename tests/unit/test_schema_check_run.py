@@ -399,7 +399,7 @@ async def test_a_busy_target_lease_is_503(world: _World) -> None:
     assert refused.value.extra == {"retry_after_s": 1}
     [(name, ttl_s)] = world.claims
     assert name == rules.run_claim_name(ORG, NS, ("memory", KEY, "-"))
-    assert ttl_s == 112.5 and ttl_s * leases._WORK_SHARE == 30 + 15
+    assert ttl_s == leases.claim_ttl_s(30 + 15) == 112.5
     assert world.written() == [] and world.source.connections == 0
     assert "results" not in world.calls and "registration" not in world.calls
 
@@ -656,7 +656,8 @@ async def test_a_result_of_earlier_content_or_definition_is_history(world: _Worl
 
 async def test_get_pages_results_with_before_and_limit(world: _World) -> None:
     """45 results in pages of 20: fails when a result is served twice or skipped, when
-    `next_before` is set on the last page, or when the state follows the page."""
+    `next_before` is set on the last page, when the state follows the page, or when a
+    result with a finding this build does not know is served or fails the call."""
     definition = world.define()
     stored = [
         world.result(
@@ -682,12 +683,22 @@ async def test_get_pages_results_with_before_and_limit(world: _World) -> None:
     exact = await _get(limit=45)
     assert len(exact.results) == 45 and exact.next_before is None
     assert (await _get(limit=44)).next_before == exact.results[43].checked_at
+    # A result that holds a finding a later build wrote is left out, and the call answers.
+    later = [{"database": "sales", "table": "orders", "column": "total", "finding": "view_changed"}]
+    unread = world.result(
+        definition, at=T0 + timedelta(hours=1), outcome="drift", evidence=json.dumps(later)
+    )
+    newest = await _get(limit=2)
+    assert [r.result_id for r in newest.results] == [stored[-1]["event_id"]]
+    assert newest.next_before == newest.results[0].checked_at
+    assert newest.item is not None and newest.item.last_result is not None
+    assert newest.item.last_result.result_id == unread["event_id"]
     # A detached check serves no result; the rows stay stored.
     world._append(KEY, "memory", "remove", T0 + timedelta(days=1), definition_id=ZERO)
     assert await _get() == SchemaCheckGetOutput(
         found=False, item=None, results=[], next_before=None
     )
-    assert len([r for r in world.rows if r["event"] == "result"]) == 45
+    assert len([r for r in world.rows if r["event"] == "result"]) == 46
     with pytest.raises(ValueError, match="limit"):
         SchemaCheckGetInput(**_address(KEY, "memory"), limit=101)
 

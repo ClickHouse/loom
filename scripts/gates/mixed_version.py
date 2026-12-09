@@ -22,7 +22,8 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.run`, and `knowledge.query_history.add` with `query_log`
   false, with a 503 and a 30-second retry, and N-1 answers
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
-  N waits for); N serves `knowledge.schema_checks.list` beside either base;
+  N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
+  `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -675,7 +676,8 @@ class Scenario:
         checks only, so N answers a set, a run and such an add 503 with a 30-second
         retry, before it writes a row or contacts the source. N-1 answers the op it
         does not have as 404. A base build that carries the migration N waits for is no
-        such replica. N serves the list beside either base: a read has no fleet gate."""
+        such replica, and serves the list as N does. N serves the list and one check
+        beside either base: a read has no fleet gate."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         target = {**scope, "target_kind": "memory", "target_key": "facts/N"}
@@ -684,8 +686,16 @@ class Scenario:
             self.refusal("N", "knowledge.schema_checks.list", scope)[0] == 200,
             "N lists schema checks while N-1 serves",
         )
+        self.check(
+            self.refusal("N", "knowledge.schema_checks.get", target)[0] == 200,
+            "N reads a schema check while N-1 serves",
+        )
         if any(migrations.glob("*_knowledge_schema_checks.sql")):
             print("  skip  knowledge.schema_checks.set: N-1 has the schema-check table")
+            self.check(
+                self.refusal("N-1", "knowledge.schema_checks.list", scope)[0] == 200,
+                "N-1 lists schema checks beside N",
+            )
         else:
             self.check(
                 self.refusal("N", "knowledge.schema_checks.set", detach) == (503, 30),

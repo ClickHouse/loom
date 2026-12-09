@@ -2595,7 +2595,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
   retry, and the base build answers `knowledge.schema_checks.set` as 404 (rules 135 and
-  136); this build serves `knowledge.schema_checks.list` beside either base;
+  136); this build serves `knowledge.schema_checks.list` and
+  `knowledge.schema_checks.get` beside either base, and a base build with the table
+  serves the list;
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

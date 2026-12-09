@@ -303,7 +303,13 @@ async def handle_schema_checks_get(input: SchemaCheckGetInput) -> SchemaCheckGet
             head=head,
             last=last,
         ),
-        results=[_result(r, head, definition_id) for r in page if rules.known(r)],
+        # A finding a newer build wrote is no value of the wire model either.
+        results=[
+            _result(r, head, definition_id)
+            for r in page
+            if rules.known(r)
+            and all(f.get("finding") in rules.FINDINGS for f in json.loads(r["evidence"]))
+        ],
         next_before=as_aware_utc(to_naive_utc(page[-1]["at"])) if more else None,
     )
 
@@ -340,7 +346,7 @@ async def handle_schema_checks_run(input: SchemaCheckRunInput) -> SchemaCheckRun
     # the source deadline plus Loom's own statements over that share.
     budget_s = settings.knowledge_query_history_read_timeout_s + _OWN_STATEMENTS_S
     claim = leases.holding(
-        rules.run_claim_name(org, ns, target), ttl_s=budget_s / leases._WORK_SHARE
+        rules.run_claim_name(org, ns, target), ttl_s=leases.claim_ttl_s(budget_s)
     )
     async with claim as held:
         if not held:

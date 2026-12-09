@@ -452,7 +452,8 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
     """On the production table: a target defined twice reads its newer definition, one
     defined then removed is not listed, one removed then defined is, two rows of one
     millisecond read the one with the greater event id, a `result` row newer than the
-    definition changes none of it, and another namespace's rows are not read."""
+    definition changes none of it, its newest result is the one listed, a target never
+    run lists the zero UUID, and another namespace's rows are not read."""
     db = KeptCH(tmp_path_factory.mktemp("schema-checks"), ddl("knowledge_schema_checks"))
     define = {"target_sha256": SHA, "target_version": 7, "source_name": "warehouse"}
     db.create(
@@ -479,6 +480,17 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
             outcome="drift",
             reason="",
         ),
+        # An older result with the greater event id: the newest is picked by time.
+        _stored(
+            "twice",
+            "result",
+            "2026-01-02 12:00:00.000",
+            _id(13),
+            definition_id=_id(2),
+            target_sha256=SHA,
+            outcome="passed",
+            reason="",
+        ),
         _stored("elsewhere", "define", _AT, _id(12), **define).replace("'team'", "'other'"),
     )
     rows = await store.attached(ORG, NS, 501, ch=db)  # type: ignore[arg-type]
@@ -494,6 +506,15 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
     ]
     assert by_key["again"]["d"][:2] == ["define", _id(6)]
     assert by_key["tie-define"]["d"][:2] == ["define", _id(8)]
+    assert by_key["twice"]["r"] == [
+        _id(11),
+        "2026-01-03 00:00:00.000",
+        _id(2),
+        OTHER_SHA,
+        "drift",
+        "",
+    ]
+    assert by_key["again"]["r"][0] == _id(0)
     assert len(await store.attached(ORG, NS, 2, ch=db)) == 2  # type: ignore[arg-type]
     # The read of one target agrees with the list on the newest row of each.
     newest = {
