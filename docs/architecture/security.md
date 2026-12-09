@@ -1497,10 +1497,13 @@ the rules that namespace runs under (the org's text, what was added for the name
 and both in force) and nothing of another namespace. The admin check on the namespace
 is the one every namespace-scoped op makes (a live grant, a scoped token's entry or a
 claim that covers the namespace, with the restricted-namespace rules), and an admitted
-read of a restricted namespace's rules leaves that namespace's access audit row. Every
+read of a restricted namespace's rules leaves that namespace's access audit row. The
+org's admin is admitted on the org alone, so the handler reads the namespace's
+classification itself before it writes that row. Every
 other caller gets one refusal, 403 `AUTH_INSUFFICIENT` with one message for both scopes
 and every namespace named, so it never confirms that a namespace exists or holds a
-policy. A grant that could not be read refuses the same way and counts as the server's
+policy. A grant or a classification that could not be read refuses the same way and
+counts as the server's
 failure. `memory.inspect` and `namespace.tune` show the policy in force by the same
 check. Writing stays with the org's admin: the person who answers for a namespace reads
 the rule that governs it and cannot change it.

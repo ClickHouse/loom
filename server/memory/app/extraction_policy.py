@@ -22,6 +22,7 @@ from typing import NamedTuple
 from server.auth import authz, fail_closed
 from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
+from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.sharing import PERSONAL_ALIAS
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
@@ -241,10 +242,28 @@ async def handle_extraction_policy_get(input: ExtractionPolicyGetInput) -> Extra
         fail_closed.refused_unverified()
         raise AuthInsufficientError(_REFUSED)
     if namespace:
-        await note_restricted_access(
-            current_auth(), op="extraction_policy.get", org=org, namespace=namespace, transport="op"
-        )
+        await _note_read(org, namespace)
     return await _output(org, namespace)
+
+
+async def _note_read(org: str, namespace: str) -> None:
+    """The audit row an admitted read of a restricted namespace's rules leaves. The note
+    reads the org's classification snapshot, which the org-level check never fills, so
+    the classification is read here first: the row never depends on what an earlier
+    request left in this process. A classification that cannot be read refuses, as the
+    namespace's own check does, and the refusal is the server's. With sign-in off there
+    is no caller and no row."""
+    auth = current_auth()
+    if auth is None:
+        return
+    try:
+        await directory().is_restricted(org, namespace)
+    except ClassificationUnavailable:
+        fail_closed.note_answered_unverified()
+        raise AuthInsufficientError(_REFUSED) from None
+    await note_restricted_access(
+        auth, op="extraction_policy.get", org=org, namespace=namespace, transport="op"
+    )
 
 
 async def _output(org: str, namespace: str) -> ExtractionPolicyOutput:

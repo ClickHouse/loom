@@ -69,6 +69,14 @@ def _get(scope: str, namespace: str = "") -> ExtractionPolicyGetInput:
     return ExtractionPolicyGetInput(org="o", scope=scope, namespace=namespace)  # type: ignore[arg-type]
 
 
+def _caller(role: Role) -> Any:
+    from server.auth.jwt import AuthInfo
+
+    return AuthInfo(
+        subject="ada", org="o", namespaces=("team",), roles=(role,), is_service_account=False
+    )
+
+
 @pytest.mark.asyncio
 async def test_an_org_admin_reads_the_policy_in_force(admin: dict[str, Any]) -> None:
     assert await ep.for_caller("o", "ns") == ep.CallerPolicy("Never store PINs.", "", "")
@@ -136,6 +144,9 @@ async def test_the_org_scope_never_asks_the_namespace_check(admin: dict[str, Any
 async def test_get_notes_a_restricted_read_only_when_admitted(admin: dict[str, Any]) -> None:
     """Fails when a refused read, or a read of the org's rules, leaves the note, or an
     admitted read of a namespace's rules leaves none."""
+    from server.auth.context import set_current_auth
+
+    set_current_auth(_caller(Role.ADMIN))
     admin.update(org=False, ns=False)
     with pytest.raises(AuthInsufficientError):
         await ep.handle_extraction_policy_get(_get("namespace", "team"))
@@ -148,6 +159,86 @@ async def test_get_notes_a_restricted_read_only_when_admitted(admin: dict[str, A
     assert admin["noted"] == [
         {"op": "extraction_policy.get", "org": "o", "namespace": "team", "transport": "op"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_org_admins_read_of_a_restricted_namespace_leaves_the_row_in_a_cold_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org's admin is admitted on the org alone, which reads no classification, and
+    the note reads the org's snapshot. Fails when the row is written only where an
+    earlier request filled this process's snapshot."""
+    import server.identity.app.namespace_classification as nc
+    from server.auth.context import set_current_auth
+    from server.settings import settings
+
+    class _Registry:  # the directory rows: `vault` is restricted
+        _client = object()
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [{"namespace": "vault", "restricted": 1, "closed": 0}]
+
+    rows: list[tuple[str, str, str]] = []
+
+    async def _emit(event_type: str, **kw: Any) -> str:
+        rows.append((event_type, kw["namespace"], kw["subject"]["op"]))
+        return "hash"
+
+    async def _answered(org: str, namespace: str) -> str:
+        return "answered"
+
+    monkeypatch.setattr(nc, "_cache", {})  # no request before this one read the org
+    monkeypatch.setattr(nc, "_closed", {})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Registry())
+    monkeypatch.setattr("server.observability.audit.emit", _emit)
+    monkeypatch.setattr(settings, "restricted_audit_inline", True)
+    monkeypatch.setattr(ep, "_output", _answered)
+    request_work.begin()
+    set_current_auth(_caller(Role.ORG_ADMIN))
+    assert await ep.handle_extraction_policy_get(_get("namespace", "vault")) == "answered"
+    assert rows == [("namespace.restricted_access", "vault", "extraction_policy.get")]
+    assert await ep.handle_extraction_policy_get(_get("namespace", "team")) == "answered"
+    assert len(rows) == 1  # a namespace that is not restricted leaves none
+
+
+@pytest.mark.asyncio
+async def test_a_classification_that_cannot_be_read_refuses_an_admitted_read(
+    admin: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether the read needs its audit row is unknown. Fails when the handler answers
+    without the row, or when the refusal is not counted as the server's failure."""
+    from server.auth.context import set_current_auth
+    from server.auth.directory import ClassificationUnavailable
+
+    class _Unread:
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            raise ClassificationUnavailable("the directory is down")
+
+    monkeypatch.setattr(ep, "directory", lambda: _Unread())
+    request_work.begin()
+    set_current_auth(_caller(Role.ORG_ADMIN))
+    with pytest.raises(AuthInsufficientError) as refused:
+        await ep.handle_extraction_policy_get(_get("namespace", "team"))
+    assert str(refused.value) == ep._REFUSED
+    assert admin["noted"] == []
+    assert fail_closed.answered_unverified() is True
+    # The org's rules name no namespace: nothing to classify.
+    assert await ep.handle_extraction_policy_get(_get("org")) == "answer for o/"
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_no_classification_is_read(
+    admin: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No caller, so no row to write. Fails when a server with sign-in off reads the
+    directory for a row it never writes, and so refuses while the directory is down."""
+
+    def _unwired() -> Any:
+        raise AssertionError("the classification was read with no caller")
+
+    monkeypatch.setattr(ep, "directory", _unwired)
+    assert await ep.handle_extraction_policy_get(_get("namespace", "team")) == "answer for o/team"
+    assert admin["noted"] == []
 
 
 @pytest.mark.asyncio
