@@ -653,7 +653,7 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
         result.heads_filled += len(filled)
         logger.info(
             "code_gh_items: %s filled head/base/files on %d open PRs (%d from the mirror, %d open "
-            "rows read, %d not read from the mirror)",
+            "rows read, %d the mirror did not serve)",
             cfg.label,
             len(filled),
             sum(1 for r in filled if r.get("files")),

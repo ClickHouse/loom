@@ -121,7 +121,7 @@ def _repo(tmp_path) -> tuple[str, dict[str, str]]:
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
 def test_a_merge_base_git_could_not_read_is_a_failed_read_not_an_absence(tmp_path) -> None:
     """Unrelated histories exit 1 with nothing on stderr; a walk that meets an ancestor it
-    cannot read exits 1 too, and says so on stderr."""
+    cannot read fails and says so on stderr (exit 1 on older git)."""
     gd, shas = _repo(tmp_path)
     assert asyncio.run(gitrepo.merge_base(gd, shas["main"], shas["other"])) == ""
     assert asyncio.run(gitrepo.merge_base(gd, shas["main"], shas["side"])) == shas["mid"]
@@ -131,7 +131,7 @@ def test_a_merge_base_git_could_not_read_is_a_failed_read_not_an_absence(tmp_pat
     try:
         with pytest.raises(gitrepo.GitError) as failed:
             asyncio.run(gitrepo.merge_base(gd, shas["main"], shas["side"]))
-        assert failed.value.returncode == 1 and failed.value.stderr.strip()
+        assert failed.value.returncode not in (0, None) and failed.value.stderr.strip()
     finally:
         obj.chmod(0o444)
 
@@ -149,18 +149,22 @@ def test_a_capped_read_git_never_answered_raises(tmp_path, monkeypatch) -> None:
     """`cat-file --batch` that dies before its reply is a failed read; a path the commit
     lacks is still None."""
     import shutil
+    import subprocess
 
     gd, shas = _repo(tmp_path / "repo")
     read = gitrepo.show_file(gd, shas["main"], "f", max_bytes=1 << 20)
     assert asyncio.run(read) == b"x\n"
     assert asyncio.run(gitrepo.show_file(gd, shas["main"], "nope", max_bytes=1 << 20)) is None
-    for relative in ("./f", "../f"):  # git refuses these with no reply: no such file here
-        assert asyncio.run(gitrepo.show_file(gd, shas["main"], relative, max_bytes=1 << 20)) is None
+    bare = str(tmp_path / "bare")
+    subprocess.run(["git", "clone", "-q", "--bare", gd, bare], check=True, capture_output=True)
+    for relative in ("./f", "../f"):  # a bare mirror refuses these with no reply
+        read = gitrepo.show_file(bare, shas["main"], relative, max_bytes=1 << 20)
+        assert asyncio.run(read) is None
     shim = tmp_path / "bin" / "git"
     shim.parent.mkdir()
     real = shutil.which("git")
     shim.write_text(
-        f'#!/bin/sh\nfor a; do [ "$a" = --batch ] && exit 128; done\nexec {real} "$@"\n'
+        f'#!/bin/sh\nfor a; do [ "$a" = --batch ] && {{ cat >/dev/null; exit 128; }}; done\nexec {real} "$@"\n'
     )
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")

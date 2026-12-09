@@ -11,12 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import (
-    HEAD_MOVED,
-    NO_DIFF_POSTED,
-    NO_GIT_MIRROR,
-    note_may_change,
-)
+from server.code.app.index.pr_overlay import HEAD_MOVED, NO_GIT_MIRROR, note_may_change
 from server.code.app.index.review_brief import (
     DRIFT_PLACED,
     DRIFTED,
@@ -33,6 +28,7 @@ from server.code.app.index.review_brief import (
     MAX_HISTORY_SYMBOLS,
     MAX_SETTINGS,
     MAX_SYMBOL_ROWS,
+    NO_DIFF_POSTED,
     NOT_BUILT,
     NOT_CLAIMED,
     NOT_READ,
@@ -399,8 +395,8 @@ def _paths_section(
     for r in rows:
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
-    # changed files with no diff (unread, or read empty): a brief not of the PR's change,
-    # never stored as whole
+    # changed files with no diff (unread or read empty): the brief is not of the PR's
+    # change, a failed read
     unread_diff = ["diff_unread"] if inp.changed_paths and not inp.diff else []
     causes = list(unread_diff)
     cut = _cut_paths(diff)

@@ -845,8 +845,8 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
     """`git merge-base a b`; '' when the histories are unrelated (a quiet exit 1) or a value
-    is no revision. A failed read raises GitError, an exit 1 that says why on stderr (a
-    commit git could not read) included."""
+    is no revision. A failed read raises GitError, an exit that names a commit git could
+    not read included (exit 1 with stderr on older git)."""
     if not (_is_rev(a) and _is_rev(b)):
         return ""
     try:
@@ -956,9 +956,9 @@ async def commit_count_between(git_dir: str, since_sha: str, until_sha: str) -> 
 
 
 async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None) -> bool:
-    """Whether the mirror holds commit `sha`. False when git read the mirror and found no
-    such commit (exit 1), a miss; GitError when git cannot read the mirror (exit 128) or
-    `sha` is no object id."""
+    """Whether the mirror holds commit `sha`. False on exit 1, where git found no commit
+    by that id: none at all, another kind of object, or one it could not read; GitError
+    when git cannot read the mirror (exit 128) or `sha` is no object id."""
     try:
         await _git(
             git_dir,

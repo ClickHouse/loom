@@ -645,10 +645,10 @@ def section(
     note: str = "",
     failed: list[str] | None = None,
 ) -> dict[str, Any]:
-    """One section. `failed` names the reads of it that raised (`failure_cause`), or whose
-    input a later build may read again (the PR's diff), which are among its `causes` too
-    unless no verdict rests on the read (`code.test_home`, `code.test_gate`); the key rides
-    only when there are any."""
+    """One section. `failed` names the reads of it that raised (`failure_cause`), or the
+    PR's diff when its changed files have none (unread or read empty), so the brief is not
+    of its change; they are among its `causes` too unless no verdict rests on the read
+    (`code.test_home`, `code.test_gate`). The key rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -684,9 +684,8 @@ def refused(exc: BaseException) -> bool:
 
 
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
-    """`<section>:<read>` for each read of the brief's sections that raised or that a
-    later build may make (a section's `failed`). A brief with any is served and not
-    stored, so the next read builds it again."""
+    """`<section>:<read>` for each of the brief's sections' `failed` reads (`section`). A
+    brief with any is served and not stored, so the next read builds it again."""
     return [
         f"{name}:{c}" for name, sec in sections.items() for c in (sec or {}).get("failed") or []
     ]
@@ -800,6 +799,8 @@ INDEX_ERROR = "index_error"
 # Set on a brief the build would not store: a read failed or fell back, or a later read may
 # build it differently. Never in a stored row, since such a brief is not stored.
 HELD_BACK = "held_back"
+# Why a brief of a posted post-image has no diff.
+NO_DIFF_POSTED = "no pr_diff posted"
 # A history or settings row that did not decide (`unknown:<n>`)
 UNDECIDED = "unknown"
 # The tests cause the verdict adds when it reads the brief, for `covered_by` claims whose

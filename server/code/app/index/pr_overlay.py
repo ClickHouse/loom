@@ -66,8 +66,6 @@ NO_GIT_HISTORY = "no_git_history"
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
-# Why a brief of a posted post-image with changed files has no diff
-NO_DIFF_POSTED = "no pr_diff posted"
 # In an open brief's `overlay_note`: the overlay parsed another head than the brief's diff.
 HEAD_MOVED = "head moved"
 

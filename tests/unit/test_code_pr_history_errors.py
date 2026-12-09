@@ -312,12 +312,12 @@ def _mirror_reads(
 async def _fill_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[list[dict[str, Any]], list[int], w.CodePrHistoryResult]:
-    """One head fill of open PRs 1 and 2: (rows written, PRs left to the GitHub fill, the
-    pass's result)."""
+    """One head fill of open PRs 1, 2 and 3, the last with no pull head in the mirror: (rows
+    written, PRs left to the GitHub fill, the pass's result)."""
     from datetime import datetime
 
     now = datetime.now(UTC).replace(tzinfo=None)
-    rows = [{"number": n, "updated_at": now, "opened_at": now} for n in (1, 2)]
+    rows = [{"number": n, "updated_at": now, "opened_at": now} for n in (1, 2, 3)]
     written: list[dict[str, Any]] = []
     to_github: list[int] = []
 
@@ -347,11 +347,11 @@ async def test_a_pr_the_mirror_cannot_read_is_left_out_and_the_others_fill(
 ) -> None:
     """One PR's failed read leaves that row to a later pass, or to the GitHub fill when it
     has no head yet, and fills the rest from the mirror; it never writes a row with no
-    base."""
+    base. Only the failed read is a pass error, not the PR with no pull head."""
     _mirror_reads(monkeypatch, tip="c" * 40, failing=failing)
     written, to_github, result = await _fill_heads(monkeypatch)
     assert [r["number"] for r in written] == [2] and written[0]["base_sha"] == "b" * 40
-    assert to_github == [1] and result.errors == [
+    assert to_github == [1, 3] and result.errors == [
         f"{_Cfg().label} pr heads: 1 not read from the mirror"
     ]
 
@@ -364,7 +364,7 @@ async def test_a_mirror_without_the_branch_fills_heads_with_no_base(
     _mirror_reads(monkeypatch, tip="")
     written, to_github, result = await _fill_heads(monkeypatch)
     assert [(r["number"], r["base_sha"], r["files"]) for r in written] == [(1, "", []), (2, "", [])]
-    assert to_github == [] and result.errors == []
+    assert to_github == [3] and result.errors == []
 
 
 @pytest.mark.asyncio
@@ -375,7 +375,7 @@ async def test_a_failed_branch_tip_read_leaves_every_row_out(
 
     _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128))
     written, to_github, result = await _fill_heads(monkeypatch)
-    assert written == [] and to_github == [1, 2]
+    assert written == [] and to_github == [1, 2, 3]
     assert result.errors == [f"{_Cfg().label} pr heads: GitError"]
 
 
@@ -389,4 +389,4 @@ async def test_a_mirror_with_no_pull_heads_reads_no_branch_tip(
 
     _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128), pulls=False)
     written, to_github, result = await _fill_heads(monkeypatch)
-    assert written == [] and to_github == [1, 2] and result.errors == []
+    assert written == [] and to_github == [1, 2, 3] and result.errors == []
