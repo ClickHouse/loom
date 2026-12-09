@@ -597,6 +597,7 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
     from datetime import UTC, datetime, timedelta
 
     from server.code.app import common, index_status, memory_links, prose_candidates
+    from server.code.domain.index import state as index_state
 
     tip = "e" * 40
     day_old = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
@@ -703,3 +704,17 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
     # and settled; the same rows of an entry this deployment indexes itself are overdue
     assert prose_candidates._settled_head(state, cfg) == HEAD
     assert prose_candidates._settled_head(state, dataclasses.replace(cfg, indexer="local")) == ""
+
+    # a shipment at another commit is half applied: the head and the tip still name
+    # this one, and the index is neither caught up nor settled
+    state["index_shipment_unfinished"] = {"value": "batch-2", "detail": tip}
+    assert index_state.shipment_unfinished(state, external=True) is True
+    assert await memory_links.caught_up_heads(ORG, [NS]) == {}
+    assert prose_candidates._settled_head(state, cfg) == ""
+    # the row is inert on an entry that is indexed here
+    assert index_state.shipment_unfinished(state, external=False) is False
+    # emptied at the shipment's end
+    state["index_shipment_unfinished"]["value"] = ""
+    assert index_state.shipment_unfinished(state, external=True) is False
+    assert await memory_links.caught_up_heads(ORG, [NS]) == {NS: HEAD}
+    assert prose_candidates._settled_head(state, cfg) == HEAD

@@ -86,16 +86,22 @@ async def indexed_head(org: str, namespace: str) -> str:
 
 
 async def caught_up_heads(org: str, namespaces: Sequence[str]) -> dict[str, str]:
-    """Indexed heads that include the latest fetched tip of their branch."""
+    """Indexed heads that include the latest fetched tip of their branch. An entry
+    whose shipped index is half applied is not caught up: its head and tip name the
+    commit before, over rows of the shipment's commit (`shipment_unfinished`)."""
     from server.code.app.common import mirror_fetch_overdue
     from server.code.app.index_status import published_clone_head
+    from server.code.domain.index.state import shipment_unfinished
 
     states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
     caught_up = {}
     for (_, ns), state in states.items():
         cfg = repo_for_namespace(org, ns)
         fetched = (state.get("clone_head") or {}).get("updated_at")
-        if cfg is None or mirror_fetch_overdue(fetched, external=externally_indexed(cfg)):
+        external = externally_indexed(cfg)
+        if cfg is None or mirror_fetch_overdue(fetched, external=external):
+            continue
+        if shipment_unfinished(state, external=external):
             continue
         tip = published_clone_head(state, cfg.git_branch)
         if tip and (state.get("git_head") or {}).get("value") == tip:

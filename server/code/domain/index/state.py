@@ -102,6 +102,20 @@ _CLONE_OSERROR = "clone failed: "
 _BASE_UNKNOWN = "base unknown"
 
 
+def shipment_unfinished(state: IndexState, *, external: bool) -> bool:
+    """Whether the entry's state names a shipment whose apply has written to the index
+    and has not reached its end (`SHIPMENT_UNFINISHED_KEY`). Rows of that shipment's
+    commit are then live while `git_head` and the published tip still name the commit
+    before, so the index is not the one those two rows describe: a reader that would
+    call it fresh, settled or caught up from them asks here first.
+
+    `external` says whether another Loom instance indexes the entry, and only such an
+    entry applies shipments. A row left on an entry that this deployment indexes itself
+    (one that turned local while a shipment was half applied) is inert: the entry's own
+    passes make its index, and they neither read the row nor empty it."""
+    return external and bool((state.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
+
+
 def chain_detail(chain: Sequence[tuple[str, int]]) -> str:
     """A `SHIPMENT_CHAIN_KEY` row's detail: the head's first-parent commits as compact
     JSON, a list of `[sha, committer time in unix seconds]` pairs with the head first;

@@ -318,12 +318,13 @@ async def _shipment_marks(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]
     The apply writes both on another process: the row that names the shipment right
     before its first write to the index (`SHIPMENT_UNFINISHED_KEY`), and the head at its
     end, before it empties that row. Read apart, the two could straddle that end."""
-    from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY
+    from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, shipment_unfinished
     from server.core.ch import sequential_reads
 
     with sequential_reads():
         rows = await repo.state_rows(org, ns, [SHIPMENT_UNFINISHED_KEY, "git_head"])
-    unfinished = bool((rows.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
+    # asked only of an entry another Loom instance indexes (`index_as_of`)
+    unfinished = shipment_unfinished(rows, external=True)
     return unfinished, str((rows.get("git_head") or {}).get("value") or "")
 
 
