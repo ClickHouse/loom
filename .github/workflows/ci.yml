@@ -1308,6 +1308,7 @@ jobs:
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
           tests/integration/test_memory_apply.py
+          tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
           tests/integration/test_consolidation_run_ids.py
