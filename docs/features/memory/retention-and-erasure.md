@@ -492,7 +492,8 @@ erasure therefore carries two fields that are no part of the receipt:
   elsewhere is left out. `[]` means none, and `null` means the list could not be read:
   read the status again.
 - `sources_without_reader_truncated`: true when the list is not whole. Loom examines at
-  most 1000 sources, in `(namespace, name)` order, and lists at most 100.
+  most 1000 sources, in `(namespace, name)` order, and lists at most 100. An empty list
+  with this flag says only that none of the sources examined is in such a collection.
 
 The list is the org's state at the read, not a record of what one erasure removed: every
 user erasure's status in the org shows the same list, whatever the saga's state, and a

@@ -662,6 +662,20 @@ describe("ErasuresPanel", () => {
     expect(api.listCollections).not.toHaveBeenCalled();
   });
 
+  it("says the rest were not examined when no examined source is without a reader", async () => {
+    // More sources than one read examines: an empty list is not "none" for the whole org.
+    const dialog = await openDetails(
+      USER_ROW,
+      userStatus({ sources_without_reader: [], sources_without_reader_truncated: true }),
+    );
+    const section = within(dialog).getByRole("region", { name: UNREAD_HEADING });
+    expect(
+      within(section).getByText("None of the first 1,000 sources is in such a collection. The rest were not examined."),
+    ).toBeInTheDocument();
+    expect(within(section).queryByText(/Nothing was retired/)).toBeNull();
+    expect(api.listCollections).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["an empty list", USER_ROW, userStatus({ sources_without_reader: [], sources_without_reader_truncated: false })],
     ["an older server", USER_ROW, userStatus()],

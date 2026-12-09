@@ -511,8 +511,11 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
  *  collections no one can read now. Its present state, no part of the receipt. */
 function UnreadSources({ status }: { status: ErasureStatus }) {
   const sources = status.sources_without_reader;
-  // A server a release behind states no list, and an empty one leaves nothing to decide.
-  if (status.scope_type !== "user_id" || sources === undefined || sources?.length === 0) return null;
+  const truncated = status.sources_without_reader_truncated === true;
+  // A server a release behind states no list, and an empty whole one leaves nothing to
+  // decide. An empty list that is cut is not "none": the sources past the bound were not read.
+  if (status.scope_type !== "user_id" || sources === undefined) return null;
+  if (sources?.length === 0 && !truncated) return null;
   return (
     <section aria-labelledby="unread-sources-heading" className="mt-4 space-y-2 text-sm">
       <h3 id="unread-sources-heading" className="font-medium">
@@ -520,8 +523,12 @@ function UnreadSources({ status }: { status: ErasureStatus }) {
       </h3>
       {sources === null ? (
         <p className="text-text-muted">Could not be read. Open the details again in a moment.</p>
+      ) : sources.length === 0 ? (
+        <p className="text-text-muted">
+          None of the first 1,000 sources is in such a collection. The rest were not examined.
+        </p>
       ) : (
-        <UnreadSourceList sources={sources} truncated={status.sources_without_reader_truncated === true} />
+        <UnreadSourceList sources={sources} truncated={truncated} />
       )}
     </section>
   );
