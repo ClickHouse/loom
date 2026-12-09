@@ -498,8 +498,6 @@ LEFT JOIN LATERAL (
     WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id
 ) uc ON true
 """
-# The heads with their counters, for a read that serves every head it matches.
-_COUNTED_HEADS = f"FROM loom.memory_current c {_COUNTERS}"
 
 
 def _counted_pick(pick: str) -> str:
@@ -2291,7 +2289,7 @@ async def live_heads_in(
             f" AND (agent, user_id, session_id, memory_key) > (${n - 3}, ${n - 2}, ${n - 1}, ${n})"
         )
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} WHERE {where} "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} WHERE {where} "
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,
     )
@@ -2403,7 +2401,7 @@ async def live_key_heads(
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, wanted]
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
         f"{_scope_sql(scope, args)}",
@@ -2454,7 +2452,7 @@ async def live_heads_of(
     if pg.unstorable((org, namespace, agent, user_id, memory_key)):
         return []  # no head holds what Postgres cannot store
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND agent = $3 AND user_id = $4 AND memory_key = $5 "
         "AND row->>'tombstoned_at' IS NULL",

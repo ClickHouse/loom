@@ -1225,6 +1225,16 @@ async def test_the_usage_fold_keeps_its_counters_beside_the_postgres_heads(
         "WHERE org = $1 AND namespace = $2"
     )
     try:
+        # Targets no higher than the defaults create no counter row.
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 0, None)])
+        assert (
+            await pg_conn.fetchval(
+                "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2",
+                org,
+                ns,
+            )
+            == 0
+        )
         await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
         raised = await pg_conn.fetchrow(counter_tuple_sql, org, ns)
         # The same targets again, then lower ones: neither updates nor locks the row.
