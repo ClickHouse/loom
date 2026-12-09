@@ -72,13 +72,14 @@ async def recall_guidance_for_rows(
 
 @dataclass
 class _StackFill:
-    """The bundle as it fills: entries, tokens used against the budget, and
-    whether a section was cut."""
+    """The bundle as it fills: entries, tokens used against the budget, whether a
+    section was cut, and how many selected rows the head filter dropped."""
 
     budget: int
     entries: list[_StackEntry] = field(default_factory=list)
     used: int = 0
     truncated: bool = False
+    stale_dropped: int = 0
     section_counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
             ("profile", "pinned", "recent_recall", "procedure", "knowledge"), 0
@@ -167,7 +168,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         """,
         params=params,
     )
-    pinned_rows = await current_file_rows(input.org, pinned_rows)
+    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
+    fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
     for r, use_guidance in zip(pinned_rows, guidance, strict=True):
@@ -239,7 +241,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         params=params,
     )
     most_recent_excerpt = ""
-    recent_rows = await current_file_rows(input.org, recent_rows)
+    recent_rows, dropped = await current_file_rows(input.org, recent_rows)
+    fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, recent_rows)
     for r, use_guidance in zip(recent_rows, guidance, strict=True):
@@ -339,6 +342,7 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
         tokens_budget=fill.budget,
         truncated=fill.truncated,
         section_counts=fill.section_counts,
+        stale_dropped=fill.stale_dropped,
     )
 
 

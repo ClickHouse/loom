@@ -604,6 +604,11 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.for_file:printed"
     );
+    assert_eq!(
+        encoded["stale_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.for_file:stale_dropped"
+    );
 }
 #[test]
 fn memory_search() {
@@ -3357,6 +3362,11 @@ fn memory_stack() {
     let value: clickhouse_loom::MemoryStackOutput = serde_json::from_str("{\"entries\":[],\"tokens_used\":1,\"tokens_budget\":1,\"truncated\":false,\"section_counts\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["stale_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.stack:stale_dropped"
+    );
 }
 #[test]
 fn memory_brief() {

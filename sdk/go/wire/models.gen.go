@@ -9143,6 +9143,7 @@ type MemoryForFileOutput struct {
 	TokensEstimate *int64                     `json:"tokens_estimate,omitempty"`
 	Truncated      *bool                      `json:"truncated,omitempty"`
 	Printed        *[]MemoryForFilePrintedRow `json:"printed,omitempty"`
+	StaleDropped   *int64                     `json:"stale_dropped,omitempty"`
 }
 
 // MemoryForFilePrintedRow is a model used by Loom operations.
@@ -10931,6 +10932,7 @@ type MemoryStackOutput struct {
 	TokensBudget  int64              `json:"tokens_budget"`
 	Truncated     bool               `json:"truncated"`
 	SectionCounts map[string]int64   `json:"section_counts"`
+	StaleDropped  *int64             `json:"stale_dropped,omitempty"`
 }
 
 // MemoryStatus is a model used by Loom operations.
