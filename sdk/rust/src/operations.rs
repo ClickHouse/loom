@@ -7979,6 +7979,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::SkillSaveOutput>, crate::CallFailure> {
         self.call("skill.save", &request, options).await
     }
+    /// Call `skill.fork`.
+    pub async fn skill_fork(
+        &self,
+        request: crate::SkillForkInput,
+    ) -> Result<crate::SkillForkOutput, crate::Error> {
+        self.skill_fork_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.fork` with per-request options and metadata.
+    pub async fn skill_fork_with_options(
+        &self,
+        request: crate::SkillForkInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillForkOutput>, crate::CallFailure> {
+        self.call("skill.fork", &request, options).await
+    }
     /// Call `skill.delete`.
     pub async fn skill_delete(
         &self,

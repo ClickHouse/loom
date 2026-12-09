@@ -1291,6 +1291,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "skill.fork": (
+        "sdk_method",
+        "dashboard",
+    ),
     "skill.get": (
         "sdk_method",
         "sdk_example",
