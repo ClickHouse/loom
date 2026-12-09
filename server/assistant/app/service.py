@@ -82,8 +82,9 @@ TOKEN_STATE_REASONS = frozenset({"revocation_list_unready", "signing_keyring_unr
 
 
 def _answer_token_error() -> str:
-    """With auth off, the token state an answer token is checked against, which the
-    required readiness checks skip; with auth on those checks report it."""
+    """With auth off, why the revocation list or keyring an answer token is checked
+    against would refuse it, so the answer is refused before the model is paid; '' with
+    auth on, where the required readiness checks report that state."""
     if settings.auth_actually_required():
         return ""
     if revocation.token_state_error(
