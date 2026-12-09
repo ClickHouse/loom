@@ -337,6 +337,134 @@ async def test_a_path_that_leaves_the_index_keeps_no_facet_row(env: Any, how: st
     assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/a.py"]
 
 
+@pytest.mark.parametrize("how", ["a complete snapshot omits them", "a delta deletes them"])
+async def test_a_retired_paths_file_row_is_written_after_its_rounds_other_rows(
+    env: Any, how: str
+) -> None:
+    """A complete snapshot finds the paths it has still to retire by their live file
+    rows. A round writes its tables one after another, and an insert that fails drops
+    the tables behind it. So the file rows of the paths a round retires are written
+    after every other row of the round has landed: a round that fails tombstones none
+    of them, and the next pass finds the paths and retires what is left."""
+    kept = _file("src/keep.py", "k", commit=A)
+    first = [kit.store_record(), _file("src/a.py", "f", commit=A), kept]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    retired = ["src/a.py", kit.PATH]
+    if how == "a delta deletes them":
+        gone = [fmt.deleted_record(path) for path in retired]
+        batch_id = _ship(env, 2, gone, commit_sha=B, base_sha=A)
+    else:
+        batch_id = _ship(env, 2, [kept], commit_sha=B)
+
+    # the round's insert into a table other than code_files does not land
+    env.store.fail_inserts_into = "code_edges"
+    written = len(env.store.inserts)
+    assert await _apply(env, batch_id) == "waiting"
+    tables = [table for table, _ in env.store.inserts[written:]]
+    assert tables == ["code_chunks", "code_symbols"]  # what was queued ahead of it
+    live = sorted(r["path"] for r in env.store.live("code_files", ORG, NS))
+    assert live == ["src/a.py", "src/keep.py", kit.PATH]  # no file row is tombstoned
+    assert len(env.store.live("code_edges", ORG, NS, path=kit.PATH)) == 1
+    health = _health(env)
+    assert health is not None and health.failing and health.error == "ConnectionError"
+
+    # the next pass finds both paths by their file rows and retires what is left of them
+    written = len(env.store.inserts)
+    assert await _apply(env, batch_id) == "applied"
+    for table in TABLES:
+        for path in retired:
+            assert env.store.live(table, ORG, NS, path=path) == [], (table, path)
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/keep.py"]
+    # and the order of a round that lands: the file rows after every other table
+    tables = [table for table, _ in env.store.inserts[written:]]
+    assert tables[-1] == "code_files" and tables.count("code_files") == 1
+    assert set(tables[:-1]) == {
+        "code_edges",
+        "code_caller_guards",
+        "code_call_sites_unresolved",
+        "code_test_facets",
+    }
+    files = env.store.inserts[-1][1]
+    assert sorted(r["path"] for r in files) == sorted(retired)
+    assert all(r["tombstoned_at"] is not None for r in files)
+
+
+@pytest.mark.parametrize("round_of", ["added paths", "deleted paths"])
+async def test_a_complete_snapshot_retires_what_a_batch_that_failed_mid_round_left(
+    env: Any, monkeypatch: pytest.MonkeyPatch, round_of: str
+) -> None:
+    """A complete snapshot retires by the live file rows, so every path with a live row
+    in any table has one: the file row is the first row of a path the apply writes and
+    the last one it retires. A delta whose round does not land whole, and which then
+    fails for good, leaves rows of its paths. The complete snapshot that follows does
+    not hold those paths: it finds them by their file rows and retires every row."""
+    kept = _file("src/keep.py", "k", commit=A)
+    held, paths = [_file("src/a.py", "f", commit=A), kit.store_record()], ["src/a.py", kit.PATH]
+    if round_of == "added paths":
+        assert await _apply(env, _ship(env, 1, [kept], commit_sha=A)) == "applied"
+        delta = _ship(env, 2, held, commit_sha=B, base_sha=A)
+        landed, lost = "code_chunks", "code_symbols"
+    else:
+        assert await _apply(env, _ship(env, 1, [kept, *held], commit_sha=A)) == "applied"
+        gone = [fmt.deleted_record(path) for path in paths]
+        delta = _ship(env, 2, gone, commit_sha=B, base_sha=A)
+        landed, lost = "code_symbols", "code_edges"
+
+    # an insert of the round does not land, and the tables queued behind it are dropped
+    env.store.fail_inserts_into = lost
+    assert await _apply(env, delta) == "waiting"
+    live = sorted(r["path"] for r in env.store.live("code_files", ORG, NS))
+    assert live == ["src/a.py", "src/keep.py", kit.PATH]  # each path of the round has its file row
+    added = round_of == "added paths"
+    assert bool(env.store.live(landed, ORG, NS, path=kit.PATH)) == added
+    assert bool(env.store.live(lost, ORG, NS, path=kit.PATH)) != added
+
+    # the batch fails for good: the deployment was upgraded, and its header does not fit
+    with monkeypatch.context() as upgraded:
+        upgraded.setattr(fmt, "__version__", "9.9.9")
+        assert await _apply(env, delta) == "failed"
+    assert _mark(env) == (delta, B)
+
+    # the complete snapshot that follows holds neither path, and leaves no row of them
+    assert await _apply(env, _ship(env, 3, [kept], commit_sha=C)) == "applied"
+    for table in TABLES:
+        for path in paths:
+            assert env.store.live(table, ORG, NS, path=path) == [], (table, path)
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/keep.py"]
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"] == (C, "snapshot")
+
+
+async def test_a_rounds_file_rows_are_its_first_insert_and_its_file_tombstones_its_last(
+    env: Any,
+) -> None:
+    """In a round that lands: the file rows of its path snapshots in one insert before
+    any other row, and the file rows of its deleted paths in one insert after every
+    other row."""
+    first = [kit.store_record(), _file("src/a.py", "f", commit=A), _file("src/b.py", "g", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    records = [
+        _file("src/a.py", "f", "h", commit=B),  # changed, so its file row is written
+        _file("src/added.py", "n", commit=B),  # a path the entry lacks
+        fmt.deleted_record("src/b.py"),
+        fmt.deleted_record(kit.PATH),
+    ]
+    written = len(env.store.inserts)
+    assert await _apply(env, _ship(env, 2, records, commit_sha=B, base_sha=A)) == "applied"
+    inserts = env.store.inserts[written:]
+    tables = [table for table, _ in inserts]
+    assert (tables[0], tables[-1], tables.count("code_files")) == ("code_files", "code_files", 2)
+    assert len(tables) > 2 and "code_chunks" in tables and "code_test_facets" in tables
+    (_, written_first), (_, written_last) = inserts[0], inserts[-1]
+    assert sorted(r["path"] for r in written_first) == ["src/a.py", "src/added.py"]
+    assert all(r["tombstoned_at"] is None for r in written_first)
+    assert sorted(r["path"] for r in written_last) == ["src/b.py", kit.PATH]
+    assert all(r["tombstoned_at"] is not None for r in written_last)
+    # a batch applied again writes neither
+    env.store.batch(_id(2)).update(status="pending", cursor="", paths_applied=0)
+    written = len(env.store.inserts)
+    assert await _apply(env, _id(2)) == "applied" and len(env.store.inserts) == written
+
+
 async def test_replaying_a_batch_writes_no_row(env: Any) -> None:
     records = [kit.store_record(), _file("src/a.py", "f", "g")]
     assert await _apply(env, _ship(env, 1, records)) == "applied"

@@ -323,17 +323,6 @@ def _file_as_shipped(row: dict[str, Any], columns: dict[str, Any]) -> bool:
     )
 
 
-async def _apply_file_row(
-    reads: Any, org: str, ns: str, path: str, columns: dict[str, Any]
-) -> None:
-    """The path's file row, written when a shipped column differs from the live row's."""
-    live = await reads.live_files_for_path(org, ns, path)
-    if live and _file_as_shipped(live[0], columns):
-        return
-    row = build_row("code_files", org=org, namespace=ns, path=path, **columns)
-    await reads.insert_rows("code_files", [row])
-
-
 async def apply_snapshot(
     reads: Any,
     cfg: Any,
@@ -345,10 +334,12 @@ async def apply_snapshot(
     held: frozenset[tuple[str, str]],
 ) -> FileIngestStats:
     """Merge one path's snapshot into the entry's live rows: chunks, symbols, edges,
-    declined call sites, caller guards, facets, then the file row, as `ingest_file`
-    writes them. `reads` is the round's `RoundReads`, whose prefetch answers every live
-    read; `held` names the symbol keys the round's snapshots hold, so a function that
-    moved between two files of the round stays live."""
+    declined call sites, caller guards and facets, as `ingest_file` writes them. The
+    path's file row is not written here: the round has written the file rows of all its
+    snapshots before the first of them is merged (`_write_file_rows`), so no row of a
+    path lands before its file row. `reads` is the round's `RoundReads`, whose prefetch
+    answers every live read; `held` names the symbol keys the round's snapshots hold,
+    so a function that moved between two files of the round stays live."""
     file = record.file
     if file is None:  # `record_problem` names a live record without its file row
         raise ValidationError(f"{record.path}: a path snapshot carries its file row")
@@ -364,7 +355,6 @@ async def apply_snapshot(
     await write_miss_diff(*where, record.misses, commit, stats, snapshot=True)
     await write_guard_diff(*where, record.guards, commit, stats, snapshot=True)
     await _reconcile_facets(*where, record.facets, commit, snapshot=True)
-    await _apply_file_row(reads, org, ns, path, file.model_dump())
     return stats
 
 
@@ -422,20 +412,58 @@ async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
     return records, False
 
 
-async def _retire_path(reads: Any, run: _Run, path: str) -> None:
+async def _retire_path(reads: Any, run: _Run, path: str, files: list[dict[str, Any]]) -> None:
     """Tombstone every live row of `path`, which a delta deleted or a complete snapshot
-    no longer lists: what `tombstone_file` retires, then the path's facet rows, which
-    that leaves. The facet diff of the path against no record retires them all."""
-    await tombstone_file(reads, run.org, run.ns, path=path, embedding_model=run.model)
+    no longer lists, but for its file row: what `tombstone_file` retires, then the
+    path's facet rows, which that leaves. The facet diff of the path against no record
+    retires them all. The file row's tombstone is appended to `files`, which the round
+    writes after its other rows have landed (`_retire_files`)."""
+    await tombstone_file(
+        reads, run.org, run.ns, path=path, embedding_model=run.model, file_tombstones=files
+    )
     commit = run.header.commit_sha
     await _reconcile_facets(reads, run.org, run.ns, path, [], commit, snapshot=True)
 
 
+async def _retire_files(run: _Run, files: list[dict[str, Any]]) -> None:
+    """Write the file rows' tombstones of the paths a round retired, once every other
+    row of the round has landed: a path's file row is the last row the apply retires
+    (the invariant at `_retire_unlisted`). A round that fails before this leaves the
+    file rows live, and the paths to be found and retired again."""
+    if files:
+        await run.repo.insert_rows("code_files", files)
+
+
+async def _write_file_rows(reads: Any, run: _Run, live: list[PathSnapshot]) -> None:
+    """Write the file rows of a round's path snapshots, each when a shipped column
+    differs from the live row's, in one insert that has landed before any other row of
+    the round is written: a path's file row is the first row the apply writes (the
+    invariant at `_retire_unlisted`). A round's own writes go out a table at a time, in
+    the order the round first wrote to each, and an insert that fails drops the tables
+    behind it, so a file row left to the round's end could be the one that is lost."""
+    org, ns = run.org, run.ns
+    rows = []
+    for record in live:
+        if record.file is None:  # `record_problem` names a live record without its file row
+            raise ValidationError(f"{record.path}: a path snapshot carries its file row")
+        columns = record.file.model_dump()
+        held = await reads.live_files_for_path(org, ns, record.path)
+        if not (held and _file_as_shipped(held[0], columns)):
+            rows.append(build_row("code_files", org=org, namespace=ns, path=record.path, **columns))
+    await reads.insert_rows("code_files", rows)
+    await reads.flush()
+
+
 async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
-    """Apply one round: the deleted paths one after another, then the snapshots four at
-    a time, over one `RoundReads`. Each path is in the round once (`_round_of`): the
-    round reads a path's live rows before it writes any. Leaving the round writes its
-    rows; an insert that fails raises here, before the cursor moves."""
+    """Apply one round over one `RoundReads`: the file rows of its snapshots, then the
+    deleted paths one after another, then the snapshots four at a time, then the file
+    rows of the deleted paths. Each path is in the round once (`_round_of`): the round
+    reads a path's live rows before it writes any. Leaving the round writes its rows;
+    an insert that fails raises here, before the cursor moves.
+
+    The file rows go first and last, each in an insert of its own that has landed apart
+    from the round's other rows (`_write_file_rows`, `_retire_files`): whatever a round
+    that fails has written, each of its paths has a live file row."""
     cfg, model = run.cfg, run.model
     live = [r for r in records if not r.deleted]
     held = frozenset((s.qualified_name, s.symbol_id) for r in live for s in r.symbols)
@@ -451,14 +479,17 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
         tally["embedded"] += stats.embedded
         tally["embed_stubs"] += stats.embed_stubs
 
+    gone: list[dict[str, Any]] = []
     reads: Any  # the repository, with the round's reads answered from memory
     async with RoundReads(run.repo, run.org, run.ns) as reads:
         await reads.prefetch_live([r.path for r in records], model)
+        await _write_file_rows(reads, run, live)
         for record in records:
             if record.deleted:
-                await _retire_path(reads, run, record.path)
+                await _retire_path(reads, run, record.path, gone)
         # a held model call ends the round, its peers cancelled before the reads close
         await gather_or_cancel(*(one(reads, r) for r in live))
+    await _retire_files(run, gone)
     # a provider that returned nothing opens the breaker: the next rounds store stubs
     _note_embed_outcome(cfg, embedder, tally)
     for name, n in (("paths", len(records)), *tally.items()):
@@ -558,17 +589,22 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         )
     if _digest(listed) != run.digest:
         raise ValidationError("the batch's live paths are not the paths of its records")
+    # What is left to retire is read from the live file rows. They hold every path that
+    # has a live row in any of the seven tables: the file row is the first row of a path
+    # the apply writes (`_write_file_rows`) and the last one it retires (`_retire_files`).
     with sequential_reads():
         live = await run.repo.live_path_set(run.org, run.ns)
     for paths in rounds(sorted(live - listed), round_size() or _DEFAULT_ROUND):
         if why := await run.pass_ends():
             return why
         await _begin(run)
+        gone: list[dict[str, Any]] = []
         reads: Any
         async with RoundReads(run.repo, run.org, run.ns) as reads:
             await reads.prefetch_live(paths, run.model)
             for path in paths:
-                await _retire_path(reads, run, path)
+                await _retire_path(reads, run, path, gone)
+        await _retire_files(run, gone)
         run.counters["retired"] = run.counters.get("retired", 0) + len(paths)
     return None
 

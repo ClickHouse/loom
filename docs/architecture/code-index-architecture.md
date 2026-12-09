@@ -700,6 +700,12 @@ A symbol's key names no path, so the file that lost a symbol does not tombstone 
 while another snapshot of the same round holds it. A batch applied twice writes nothing
 the second time.
 
+Every path that has a live row in any of the seven tables has a live file row: the file
+row is the first row of a path the apply writes and the last one it retires, each in an
+insert that lands apart from the round's other rows. A complete snapshot reads the paths
+it has still to retire from the live file rows, so whatever a round that fails has
+written, the next pass or the next complete snapshot finds its paths.
+
 A chunk the entry lacks is embedded here, after the vectors `embed_reuse_from` already
 holds are copied. With no embedder, or when the provider fails, the chunk is stored as a
 stub that `code_embed_recovery` fills, as after a built-in ingest. A reference fixture
