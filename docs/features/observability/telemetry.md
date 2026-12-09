@@ -483,14 +483,14 @@ same 5-second terms; otherwise the request runs `ensure`.
 decided. A request that stopped waiting first, at its own 5-second deadline or because
 its client disconnected, is not counted, so a proof that outlived every request records
 a 0. The proofs a process runs are the count of this histogram. A request that takes the
-answer of a proof that began before it arrived is in no sample, so a drop in `members`
-is not a drop in traffic. Those requests are counted by
-`loom.knowledge.session_proof.kept`, whose `outcome` is the kept proof's (`lost` for a
-proof task that ended without a decision), or `timeout` for a request that waited 1
-second for a kept proof still running and then started a proof of its own. A rise in
-`timeout` is a stalled kept proof adding about 1 second to the requests of its window. A
-request refused after waiting on a kept proof logs the time it spent there as the
-`.kept` stage of `completed_ms`, apart from the `.wait` for its own proof.
+answer of a proof that began before it arrived is in no sample, so a drop in `members` is
+not a drop in traffic. Those requests are counted by `loom.knowledge.session_proof.kept`,
+whose `outcome` is the kept proof's (`lost` for a proof task that ended without a
+decision), or `timeout` for a request that waited 1 second for a kept proof still running
+and then took a newer proof's answer or started a proof of its own. A rise in `timeout` is
+a stalled kept proof adding about 1 second to the requests of its window. A request
+refused after waiting on a kept proof logs the time it spent there as the `.kept` stage of
+`completed_ms`, apart from the `.wait` for its own proof.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a

@@ -1593,11 +1593,13 @@ For each kind of proof, `enabled` or `ensure`, a process keeps the one it began 
 heartbeat's `ensure` included. The kept proof also answers every request of its kind that
 arrives within 5 seconds of the latest request it was started for. A request that arrives
 after the kept proof decided takes that answer, absent or set, at once. One that arrives
-while it runs waits up to 1 second for it, then joins a proof of its own, which answers it:
-a stalled or slow proof costs it 1 second and a proof of its own. An `ensure` proof answers
-only `set`, so `ensure` never takes an absence. A refused proof is not kept: a request that
-takes its refusal counts it as its first proof and waits for one more of its own, and a
-later request waits for a proof of its own as above.
+while it runs waits up to 1 second for it. Then it takes the answer of a proof that has
+become the kept one meanwhile, which began after it arrived, or else joins a proof of its
+own: a stalled or slow proof costs it 1 second and at most one proof, which the requests
+that stopped waiting for it share. An `ensure` proof answers only `set`, so `ensure` never
+takes an absence. A refused proof is not kept: a request that takes its refusal counts it
+as its first proof and waits for one more of its own, and a later request waits for a
+proof of its own as above.
 
 With this window, the requests of a process start at most one proof in 5 seconds
 whatever their rate, and more only after a refused proof or one that runs past 1 second.

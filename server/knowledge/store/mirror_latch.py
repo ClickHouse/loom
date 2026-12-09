@@ -12,7 +12,8 @@ that proof was started for arrived less than `KEPT_SECONDS` before it. An `enabl
 proof answers absent or set, an `ensure` proof only set: `ensure` never takes an absence.
 `ensure` writes unless the caller asks for the kept answer with `kept=True`, as the
 request gate does. After `KEPT_WAIT_SECONDS` of waiting for a kept proof still running,
-a request joins a proof of its own, which answers it. A refusal is never kept.
+a request takes the answer of a proof that became the kept one meanwhile, which began
+after the request arrived, or else joins a proof of its own. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -344,18 +345,18 @@ class _Group:
 async def enabled(*, ch: CHClient | None = None) -> bool:
     """Whether the latch is set, from the kept proof inside its window or from a proof
     that starts after this call (module docstring)."""
-    return await _member(ch or get_client(), "enabled", fresh=False) == "set"
+    return await _member(ch or get_client(), "enabled", kept=True) == "set"
 
 
 async def ensure(*, ch: CHClient | None = None, kept: bool = False) -> None:
     """Set the real positive state; a racing identical insert is confirmed afresh. With
     `kept`, a kept `set` inside its window answers instead of a write."""
-    await _member(ch or get_client(), "ensure", fresh=not kept)
+    await _member(ch or get_client(), "ensure", kept=kept)
 
 
-async def _member(ch: CHClient, proof: str, *, fresh: bool) -> str:
-    """One request's answer, `absent` or `set`: the kept proof's while the request is
-    inside its window and not `fresh`, otherwise a proof that started after the request
+async def _member(ch: CHClient, proof: str, *, kept: bool) -> str:
+    """One request's answer, `absent` or `set`: with `kept`, the kept proof's while the
+    request is inside its window, otherwise a proof that started after the request
     arrived. A refusal, the kept proof's or its own, gets one more proof while time is
     left; a set latch is final."""
     if ch.coordination_refused():
@@ -364,21 +365,24 @@ async def _member(ch: CHClient, proof: str, *, fresh: bool) -> str:
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
     arrived = monotonic()
-    kept = None if fresh else _kept(ch, proof, arrived)
+    kept_group = _kept(ch, proof, arrived) if kept else None
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context. The wait for the
     # kept proof is a stage of its own, so a refusal after it says so.
-    waited = _ProofProgress(proof + (".kept" if kept is not None else ".wait"))
+    waited = _ProofProgress(proof + (".kept" if kept_group is not None else ".wait"))
     deadline: asyncio.Timeout | None = None
     try:
         # not a setting: a request's wait and its proof share the fixed security deadline.
         async with asyncio.timeout(5) as deadline:
             outcome = None
-            if kept is not None:
-                outcome = await _kept_answer(kept)
+            if kept_group is not None:
+                outcome = await _kept_answer(kept_group)
                 _count_kept(proof, outcome or "timeout")
-            # No kept proof, or one still running after the kept wait: the request's own
-            # proof answers.
+                if outcome is None:
+                    waited.enter(proof + ".wait")
+                    outcome = await _newer_answer(ch, proof, kept_group)
+            # No kept proof, or one still running after the kept wait and none newer: the
+            # request's own proof answers.
             if outcome is None:
                 waited.enter(proof + ".wait")
                 outcome = await _answer(ch, proof, arrived)
@@ -415,6 +419,18 @@ async def _kept_answer(kept: _Group) -> str | None:
     # `asyncio.wait` does not cancel the kept answer, which other requests share.
     done, _ = await asyncio.wait((kept.answer,), timeout=KEPT_WAIT_SECONDS)
     return kept.answer.result() if done else None
+
+
+async def _newer_answer(ch: CHClient, proof: str, stalled: _Group) -> str | None:
+    """The answer of the proof that took the kept slot from `stalled` while the request
+    waited for it, or None when none did. That proof began after the request read
+    `stalled` as kept, so after it arrived: the requests that stop waiting for one stalled
+    proof share the first proof one of them starts."""
+    newer: _Group | None = ch.kept_proofs.get(proof)
+    if newer is None or newer is stalled:
+        return None
+    # Shielded: a request that is cancelled must not cancel the answer of the others.
+    return await asyncio.shield(newer.answer)
 
 
 async def _answer(ch: CHClient, proof: str, arrived: float) -> str:

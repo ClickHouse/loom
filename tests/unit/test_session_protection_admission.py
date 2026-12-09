@@ -375,6 +375,45 @@ async def test_a_stalled_kept_proof_delays_a_later_request_by_the_kept_wait_only
     assert world.counts["head"] == 2 and not world.leases
 
 
+async def test_requests_that_stop_waiting_for_one_stalled_proof_share_one_proof(
+    monkeypatch, kept_clock, mirror_latch_world
+):
+    """Fails when a request whose kept wait ends after another request's own proof took
+    the kept slot starts a third proof instead of taking that proof's answer: one stalled
+    proof would cost a proof per waiting request."""
+    world = mirror_latch_world
+    heads = HeldHeads(monkeypatch, world, 1)
+    kept_answer = mirror_latch._kept_answer
+    waiting = asyncio.Event()
+
+    async def kept_wait(kept):
+        waiting.set()
+        return await kept_answer(kept)
+
+    monkeypatch.setattr(mirror_latch, "_kept_answer", kept_wait)
+    with request_declaration({"headers": []}):
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
+        await heads.began(1)
+        kept_clock.advance(0.5)
+        # The slower of the two waits ends after the faster one's proof has answered.
+        monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.2)
+        slow = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
+        await waiting.wait()
+        monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        # The held head is counted once it is released.
+        assert world.counts["head"] == 1 and not slow.done()
+        await slow
+        assert world.counts["head"] == 1
+        heads.releases[0].set()
+        await first
+    assert world.counts["head"] == 2 and not world.leases
+
+
 async def test_a_kept_wait_is_counted_and_named_in_the_refusal_after_it(
     caplog, monkeypatch, kept_clock, mirror_latch_world
 ):
