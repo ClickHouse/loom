@@ -89,6 +89,22 @@ def test_invalid_name_warns_but_boots_when_auth_on(  # type: ignore[no-untyped-d
     assert any("LOOM_DEFAULT_NAMESPACE" in r.getMessage() for r in caplog.records)
 
 
+def test_a_live_check_does_not_warn_again(monkeypatch, caplog) -> None:  # type: ignore[no-untyped-def]
+    """The load warned: a live setting check, every refresh of every process, says nothing."""
+    import logging
+
+    from server.settings import Settings
+
+    monkeypatch.setenv("LOOM_AUTH_REQUIRED", "true")
+    monkeypatch.setenv("LOOM_DEFAULT_NAMESPACE", "Team_Alpha")
+    with caplog.at_level(logging.WARNING, logger="server.settings"):
+        loaded = Settings(_env_file=None)
+        assert len(caplog.records) == 1
+        caplog.clear()
+        checked = Settings.validated(loaded.model_dump())
+    assert checked.default_namespace == "Team_Alpha" and not caplog.records
+
+
 @pytest.mark.parametrize(
     "value",
     [

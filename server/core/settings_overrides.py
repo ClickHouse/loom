@@ -11,7 +11,9 @@ started-with value, is judged with the settings in force under the rules that jo
 settings at startup, and refused when it breaks one. A build that no longer has the
 field, no longer reads it live, or whose field refuses the stored value, logs the row
 once and ignores it, as it does an override that does not hold beside the others
-stored. A check judges the values in force in the process that runs it: a
+stored (settings that refuse with no override at all judge none: each is taken as its
+field takes it). A listing, the audit and a refusal show a URL's userinfo as `***`. A
+check judges the values in force in the process that runs it: a
 `loom settings set` from a CLI started with another environment than the servers' is
 judged against the CLI's, and each server judges the stored set again when it adopts it.
 """
@@ -48,8 +50,8 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL with userinfo, which httpx sends as Basic auth.
-_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@")
+# A URL with userinfo, which httpx sends as Basic auth; group 1 is its scheme.
+_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
 
 class SettingMovedError(LoomServerError):
@@ -90,7 +92,19 @@ def check_field(name: str, value: Any) -> Any:
     try:
         return coerce(Settings, name, value)
     except PydanticValidationError as e:
-        raise ValidationError(f"{name}: {_rule(e)}, not {value!r}") from e
+        raise ValidationError(_redacted(f"{name}: {_rule(e)}, not {value!r}")) from e
+
+
+def _redacted(value: Any) -> Any:
+    """`value` with the userinfo of every URL in its text shown as `***`: a value from the
+    environment may hold one, and a listing, the audit and a refusal show it."""
+    if isinstance(value, str):
+        return _USERINFO.sub(r"\1***@", value)
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in value.items()}
+    return value
 
 
 def _whole(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -110,10 +124,12 @@ def _refusal(
     try:
         _whole(base)
     except PydanticValidationError as broken:
-        return ValidationError(
-            f"{name}: not judged, the settings in force do not hold together ({_rule(broken)})"
-        )
-    return ValidationError(f"{name}: {_rule(e)}, not {value!r}")
+        return ValidationError(_redacted(f"{name}: not judged, {_unheld(broken)}"))
+    return ValidationError(_redacted(f"{name}: {_rule(e)}, not {value!r}"))
+
+
+def _unheld(e: PydanticValidationError) -> str:
+    return f"the settings in force do not hold together ({_rule(e)})"
 
 
 def _rule(e: PydanticValidationError) -> str:
@@ -155,25 +171,42 @@ async def change(
             matches = False
         if not matches:
             raise SettingMovedError(
-                f"{name} is {previous!r}, not the expected {expected!r}; nothing changed",
+                _redacted(
+                    f"{name} is {previous!r}, not the expected {expected!r}; nothing changed"
+                ),
                 current=previous,
             )
+    checked = _judged(name, value, clear, snapshot)
     if clear:
-        if (name,) not in snapshot.get(KIND, {}):
-            raise ValidationError(f"{name} has no override to reset")
-        if name in _applied:
-            # The started-with value it goes back to holds with the others, as a set must.
-            try:
-                _whole({name: _started_with[name]})
-            except PydanticValidationError as e:
-                raise _refusal(name, _started_with[name], e, {}) from e
         await ro.clear(KIND, (name,), ch=ch)
         _restore(name)
     else:
-        checked = check(name, value)
         await ro.put(KIND, (name,), to_json(Settings, name, checked), ch=ch)
         _apply(name, checked)
     return before, row(name) if known else None
+
+
+async def check_change(
+    name: str, value: Any = None, *, clear: bool = False, ch: _CHClient | None = None
+) -> Any:
+    """What `change` refuses, judged with the overrides stored now, changing nothing: for a
+    caller that records that a change starts only once it holds. Returns the checked value
+    (None for `clear`); ValidationError otherwise."""
+    return _judged(name, value, clear, await refresh(ch=ch))
+
+
+def _judged(name: str, value: Any, clear: bool, snapshot: ro.Snapshot) -> Any:
+    if not clear:
+        return check(name, value)
+    if (name,) not in snapshot.get(KIND, {}):
+        raise ValidationError(f"{name} has no override to reset")
+    if name in _applied:
+        # The started-with value it goes back to holds with the others, as a set must.
+        try:
+            _whole({name: _started_with[name]})
+        except PydanticValidationError as e:
+            raise _refusal(name, _started_with[name], e, {}) from e
+    return None
 
 
 def adopted() -> bool:
@@ -211,9 +244,12 @@ def _together(
     origin: Mapping[str, Any], fields: Mapping[str, Any], stored: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The overrides `fields` that hold together over `origin`, as the validators settle
-    them. When the whole set refuses, each is taken once it holds beside those taken
-    already (a provider stored before the model it needs is taken after it); one that
-    never holds is logged and left out."""
+    them. When the whole set refuses, each is taken, in name order, once it holds beside
+    those taken already (a provider stored before the model it needs is taken after it);
+    one that never holds is logged and left out. Name order, not the table's read order,
+    settles two that hold alone but not together, the same on every refresh and replica.
+    When `origin` refuses with no override at all, nothing can be judged: every override
+    is taken as its field takes it, since one may restrict, and that is logged once."""
     if not fields:
         return {}
     try:
@@ -221,8 +257,16 @@ def _together(
         return {n: whole[n] for n in fields}
     except PydanticValidationError:
         pass
+    try:
+        _whole(origin)
+    except PydanticValidationError as broken:
+        said = ("", _rule(broken))
+        if said not in _warned:
+            _warned.add(said)
+            log.warning("setting overrides taken as stored, not judged: %s", _unheld(broken))
+        return dict(fields)
     taken: dict[str, Any] = {}
-    pending = dict(fields)
+    pending = dict(sorted(fields.items()))
     while pending:
         refused: dict[str, PydanticValidationError] = {}
         for name, value in pending.items():
@@ -304,8 +348,11 @@ def _sources() -> dict[str, str]:
 
 
 def _shown(name: str, value: Any) -> Any:
-    """JSON for the listing; a set secret shows only its length (`Settings._mask`)."""
-    return settings._mask(name, value) if is_secret_field(name) else to_json(Settings, name, value)
+    """JSON for the listing and the audit; a set secret shows only its length
+    (`Settings._mask`), a URL's userinfo as `***` (`_redacted`)."""
+    if is_secret_field(name):
+        return settings._mask(name, value)
+    return _redacted(to_json(Settings, name, value))
 
 
 def rows(*, prefix: str = "", changed: bool = False) -> list[dict[str, Any]]:

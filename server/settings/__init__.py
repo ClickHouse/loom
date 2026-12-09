@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, PrivateAttr, model_validator
+from pydantic import PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from pydantic_settings.sources import DotEnvSettingsSource
 
@@ -26,6 +26,7 @@ from server.settings._file import SettingsFileSource
 from server.settings._loaded import LOADING, Recorded
 from server.settings.catalog import (
     BUILTIN_COHERE,
+    RECHECK,
     AssistantSettings,
     AuthSettings,
     ClickHouseSettings,
@@ -132,9 +133,13 @@ class Settings(
     def validated(cls, values: Mapping[str, Any]) -> Settings:
         """`values` (every field) validated as one object under the rules a load runs,
         reading no source: the environment and the files were read at load and may have
-        changed or broken since. `model_validate` would run `__init__`, which reads them."""
+        changed or broken since. `model_validate` would run `__init__`, which reads them.
+        A warning the load gave about the same values is not given again (`RECHECK`)."""
         out = cls.__new__(cls)
-        BaseModel.__init__(out, **values)
+        # What `BaseModel.__init__` runs, with a validation context.
+        cls.__pydantic_validator__.validate_python(
+            dict(values), self_instance=out, context={RECHECK: True}
+        )
         return out
 
     def loaded_from(self, source: str) -> frozenset[str]:

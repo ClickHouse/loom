@@ -28,7 +28,15 @@ from urllib.parse import urlsplit
 
 import httpx
 import idna
-from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from server.core import org_patterns
 from server.core.document_formats import route_key
@@ -44,6 +52,10 @@ from server.settings._env import (
     json_map_items,
 )
 from server.settings._live import LIVE
+
+# Validation context of a check of values already loaded (`Settings.validated`): what a
+# load said about them is not said again.
+RECHECK = "recheck"
 
 # ===== Assistant ==============================================================
 
@@ -222,7 +234,7 @@ class AuthSettings(BaseModel):
         return (v or "").strip() or "local"
 
     @model_validator(mode="after")
-    def _check_default_namespace(self) -> AuthSettings:
+    def _check_default_namespace(self, info: ValidationInfo) -> AuthSettings:
         """Reject unusable names before any data is written under one — but
         only in the mode that reads the setting.
 
@@ -265,6 +277,8 @@ class AuthSettings(BaseModel):
             return self
         if not self.auth_actually_required():
             raise ValueError(error)
+        if (info.context or {}).get(RECHECK):
+            return self  # the load warned
         logging.getLogger(__name__).warning(
             "%s — ignored because auth is enabled (the setting only steers "
             "auth-disabled deployments); fix or remove it from the env.",

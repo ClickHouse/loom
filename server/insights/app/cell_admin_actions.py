@@ -57,18 +57,22 @@ def _selected(name: str) -> bool:
 
 
 async def check_arguments(input: CellActionInput) -> None:
-    """Refuse, before the started audit, an argument no stored state can make valid, a key
-    to retire the cell does not hold or cannot spare, or a global regex past the scope's
-    RE2 program budget."""
+    """Refuse, before the started audit, an invalid argument, a setting change the settings
+    in force refuse, a key to retire the cell does not hold or cannot spare, or a global
+    regex past the scope's RE2 program budget."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     try:
         if isinstance(input, CellSettingsSetInput | CellSettingsHistoryInput):
             if not _selected(input.name):
                 raise ValidationError(f"{input.name} is not a non-secret live setting")
-        if isinstance(input, CellSettingsSetInput) and not input.clear:
-            value = settings_overrides.check_field(input.name, input.value)
-            json.dumps(to_json(Settings, input.name, value), allow_nan=False)
+        if isinstance(input, CellSettingsSetInput):
+            if not input.clear:
+                value = settings_overrides.check_field(input.name, input.value)
+                json.dumps(to_json(Settings, input.name, value), allow_nan=False)
+            # Judged with the overrides stored now, as the change judges it: a change stored
+            # through another process since is unsettled.
+            await settings_overrides.check_change(input.name, input.value, clear=input.clear)
         elif isinstance(input, CellRatelimitNamespaceSetInput):
             if input.op_class not in DEFAULT_LIMITS:
                 raise ValidationError(f"no rate-limit class is named {input.op_class!r}")

@@ -194,6 +194,24 @@ def test_adopt_takes_an_override_once_those_it_needs_are_taken(
     assert "must be an http(s) URL" in ignored[0]
 
 
+@pytest.mark.parametrize("first", ["assistant_provider", "assistant_model"])
+def test_adopt_settles_overrides_that_conflict_by_name_not_by_read_order(
+    first: str,
+    no_assistant: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each override holds alone over the started-with values, not both together: the same
+    one wins however the table's rows come back."""
+    monkeypatch.setattr(settings, "assistant_model", "qwen3:4b")  # as the environment set it
+    rows = {("assistant_provider",): "local", ("assistant_model",): ""}
+    read = dict(sorted(rows.items(), key=lambda item: item[0][0] != first))
+    so.adopt({so.KIND: read})
+    assert (settings.assistant_provider, settings.assistant_model) == ("", "")
+    (ignored,) = [r.message for r in caplog.records if "ignored" in r.message]
+    assert "assistant_provider ignored" in ignored
+
+
 @pytest.fixture
 def settings_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """LOOM_SETTINGS_FILE pointed at a file after `settings` loaded."""
@@ -247,22 +265,82 @@ async def test_a_base_that_does_not_hold_is_named_not_the_change(
         await so.change(LIVE, 0.5)
     assert "needs LOOM_ASSISTANT_MODEL" in refused.value.message
     assert stored == {} and settings.memory_ask_recency_weight == 0.2
-    so.adopt({so.KIND: {(LIVE,): 0.4}})
-    assert settings.memory_ask_recency_weight == 0.2
-    (ignored,) = [r.message for r in caplog.records if "ignored" in r.message]
-    assert "the settings in force do not hold" in ignored
+
+
+def test_a_base_that_does_not_hold_keeps_each_override_its_field_takes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Settings that refuse with no override at all cannot judge the stored set: adopt takes
+    each override its field takes, as an override may restrict, says so once, and a change
+    stays refused."""
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    for _ in range(2):
+        so.adopt({so.KIND: {(LIVE,): 0.4, ("memory_ask_synth_max_tokens_ceiling",): -1}})
+    assert settings.memory_ask_recency_weight == 0.4
+    held = [r.message for r in caplog.records if "do not hold" in r.message]
+    assert len(held) == 1 and "needs LOOM_ASSISTANT_MODEL" in held[0]
+    assert len([r for r in caplog.records if "ignored" in r.message]) == 1  # the -1, once
+    with pytest.raises(ValidationError, match="the settings in force do not hold"):
+        so.check(LIVE, 0.5)
 
 
 async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None) -> None:
     """A live value is stored, audited and named in refusals: a credential stays in the
     environment."""
-    for url in ("http://user:s3cret@127.0.0.1:8080/v1", "https://:s3cret@models.internal"):
+    for url in ("http://user:s3cret@127.0.0.1:8080/v1", "https://:s3cret@models.example"):
         with pytest.raises(ValidationError, match="in the environment") as refused:
             await so.change("local_llm_base_url", url)
         assert "s3cret" not in refused.value.message
     assert stored == {} and settings.local_llm_base_url == "http://localhost:11434/v1"
     await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a@b")
     assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a@b"
+
+
+async def test_a_url_credential_from_the_environment_is_never_shown(
+    stored: dict, no_assistant: None, audits: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The environment may give a live URL its userinfo: listings, the audit (so the history
+    too) and refusals show it as ***."""
+    from server.insights.api.models_cell_admin import CellSettingsListInput
+    from server.insights.app import cell_admin_actions, settings_changes
+
+    name = "local_llm_base_url"
+    monkeypatch.setattr(settings, name, "http://user:s3cret@models.example/v1")
+    await settings_changes.change(name, "http://127.0.0.1:8080/v1", actor="cli:ops")
+    await settings_changes.change(name, clear=True, actor="cli:ops")
+    shown = "http://***@models.example/v1"
+    set_, reset = [kw["subject"] for _, kw in audits]
+    assert (set_["previous"], reset["value"]) == (shown, shown)
+    assert so.row(name)["value"] == shown
+    context = {
+        "version": 1,
+        "expected_cell": "alpha",
+        "expected_deployment_id": "deploy-alpha",
+        "expected_bot": "automation-alpha",
+        "run_id": "a046002d-c888-4b54-852b-167f1cb8a443",
+        "attempt": 1,
+        "command_digest": "1" * 64,
+    }
+    listed = await cell_admin_actions.settings_list(
+        CellSettingsListInput(context=context, prefix=name)
+    )
+    assert [s["value"] for s in listed["settings"] if s["name"] == name] == [shown]
+    assert "s3cret" not in repr((audits, so.rows(), listed))
+    # A reset refused names the started-with value it would put back, never its userinfo.
+    gateway = {
+        "inference_gateway_required": True,
+        "inference_gateway_hosts": "gw.example",
+        "openai_base_url": "https://gw.example/v1",
+        "anthropic_base_url": "https://gw.example",
+        "llm_provider": "local",
+    }
+    await so.change(name, "https://gw.example/v1")
+    for field, value in gateway.items():
+        monkeypatch.setattr(settings, field, value)
+    with pytest.raises(ValidationError, match="LOOM_INFERENCE_GATEWAY_HOSTS") as refused:
+        await so.change(name, clear=True)
+    assert shown in refused.value.message and "s3cret" not in refused.value.message
 
 
 def test_adopt_drops_an_override_startup_would_refuse(
