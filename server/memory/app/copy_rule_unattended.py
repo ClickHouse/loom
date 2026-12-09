@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -72,7 +73,8 @@ async def run_unattended(
     `trigger` is what started the run (`RUN_TRIGGERS`) and `requester` the subject its
     audit rows are written under. An attempt that ends `failed` is made again after
     `RETRY_WAIT_S`, up to `retries` times, before anything is recorded: a run leaves one
-    row however many attempts it took.
+    row however many attempts it took. Another attempt is made only while the claim's
+    work time leaves room for it and the row.
 
     Everything is decided under the claim a manual run takes, from the rule and the run
     row read there: `rule` only names the rule, and the copy of it the caller holds is
@@ -88,6 +90,7 @@ async def run_unattended(
     async with leases.holding(claim, ttl_s=copy_rules.RUN_CLAIM_TTL_S) as held:
         if not held:
             return UnattendedRun("busy")
+        held_at = time.monotonic()
         stored = await repo.find(org, namespace, rule_id)
         if stored is None or not schedule_live(stored):
             return UnattendedRun("not_scheduled")
@@ -102,13 +105,21 @@ async def run_unattended(
         if due is not None and now < due:
             return UnattendedRun("not_due", next_due=due)
         output, outcome, reason = await _made(stored, trigger=trigger, requester=requester, now=now)
+        # The row below is stored under this claim, whose work time is bounded. Another
+        # attempt starts only in the first statement's bound of it and gets one more,
+        # which leaves the row its room; cut there, the failure already made is recorded.
+        bound = leases.statement_bound(copy_rules.RUN_CLAIM_TTL_S)
         for _ in range(retries):
-            if outcome != "failed":
+            if outcome != "failed" or time.monotonic() - held_at > bound:
                 break
             await asyncio.sleep(RETRY_WAIT_S)
-            output, outcome, reason = await _made(
-                stored, trigger=trigger, requester=requester, now=now
-            )
+            try:
+                async with asyncio.timeout(bound):
+                    output, outcome, reason = await _made(
+                        stored, trigger=trigger, requester=requester, now=now
+                    )
+            except TimeoutError:
+                break
         await run_repo.insert(
             run_repo.run_row(
                 org=org,

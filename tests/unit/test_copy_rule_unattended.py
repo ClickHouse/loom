@@ -11,8 +11,10 @@ record, so a run store that drops every row cannot pass it.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -398,7 +400,9 @@ async def test_a_failed_attempt_is_made_again_only_when_retries_allow(
         # The owner's standing is readable by the second attempt.
         world.standing = after
 
-    monkeypatch.setattr(copy_rule_unattended.asyncio, "sleep", sleep)
+    # The module's own wait, not the event loop's.
+    waiting = SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    monkeypatch.setattr(copy_rule_unattended, "asyncio", waiting)
 
     async def run_with(retries: int, first: str, then: str, at: datetime) -> Any:
         nonlocal after
@@ -428,6 +432,63 @@ async def test_a_failed_attempt_is_made_again_only_when_retries_allow(
     refused = await run_with(1, "owner_lost_access", "ok", NOW + timedelta(days=2) + hour)
     assert (refused.outcome, len(world.asked_standing), waits) == ("refused", 1, [])
     assert len(world.runs) == 4
+
+
+async def test_a_slow_failed_attempt_is_recorded_and_not_made_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's row is stored under the rule's claim, whose work time is bounded. An
+    attempt that failed after more than one statement's bound of it leaves no room for
+    a second one and the row: the failure is recorded, and the rule is due in an hour.
+    A second attempt there would be cut with the claim and leave the rule due at every
+    pass."""
+    clock = [0.0]
+    bound = copy_rule_unattended.leases.statement_bound(copy_rules.RUN_CLAIM_TTL_S)
+
+    async def slow(*asked: Any) -> str:
+        world.asked_standing.append(asked)
+        clock[0] += bound + 1
+        return "unverified"
+
+    monkeypatch.setattr(
+        copy_rule_unattended, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False
+    )
+    monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(copy_rule_unattended, "standing", slow)
+    world.read = [_memory("a")]
+    done = await run_unattended(
+        world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
+    )
+    assert (done.state, done.outcome, len(world.asked_standing)) == ("recorded", "failed", 1)
+    assert [_recorded(r) for r in world.runs] == [("failed", "standing_unverified", 0, 0, 0)]
+
+
+async def test_a_second_attempt_that_outlasts_its_bound_is_cut_and_the_failure_recorded(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second attempt gets one statement's bound of the claim's work time. One that
+    does not end in it is cut, and the first attempt's failure is recorded under the
+    claim. Left to run, it would be cut with the claim and nothing would be recorded."""
+    never = asyncio.Event()
+
+    async def hangs_the_second_time(*asked: Any) -> str:
+        world.asked_standing.append(asked)
+        if len(world.asked_standing) > 1:
+            await never.wait()
+        return "unverified"
+
+    monkeypatch.setattr(copy_rule_unattended.leases, "statement_bound", lambda _: 0.2)
+    monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(copy_rule_unattended, "standing", hangs_the_second_time)
+    world.read = [_memory("a")]
+    done = await asyncio.wait_for(
+        run_unattended(
+            world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
+        ),
+        5,
+    )
+    assert (done.state, done.outcome, len(world.asked_standing)) == ("recorded", "failed", 2)
+    assert [_recorded(r) for r in world.runs] == [("failed", "standing_unverified", 0, 0, 0)]
 
 
 async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does_not(

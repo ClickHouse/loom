@@ -385,7 +385,7 @@ The run is the one described above: the owner's standing, the whole-namespace re
 
 Failures:
 
-- An attempt that ends `failed` is made again after one second, once, before anything is recorded. What is still `failed` is recorded once, and the rule is due again one hour after that run's start.
+- An attempt that ends `failed` is made again after one second, once, before anything is recorded. What is still `failed` is recorded once, and the rule is due again one hour after that run's start. The run row is stored under the rule's claim, whose work time is bounded, so the second attempt is made only when the first failed within 18 seconds of the claim being taken, and it is cut after 18 seconds: the first failure is then the one recorded.
 - A run recorded `refused` is due again one interval later, like a run that ran: the list tells the owner, and the worker does not try it every hour.
 - An error raised out of a run, such as a run row that could not be stored, is counted in `errors` and the pass goes on with the next rule. The rule's earlier row stays, so it is due at the next pass, and that run finds the proposals already written and writes none again.
 - A statement of the pass itself that fails ends the pass as a failed pass.
