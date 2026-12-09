@@ -1439,11 +1439,11 @@ writes one (so heavier rows a part; a key's versions and vector 1 to 4 minutes a
 in a fresh org on the same stores. Every insert lands in each table's current partition, as
 a new key's publication does (an update keeps its key's `created_at`, so updates to older
 keys reach older months' partitions too, which these runs do not measure; the runs, by their
-logs' times, crossed neither a midnight nor, counting those minutes, a month's end). New
-parts a second in each table, and the most active parts in one partition of any of them from
-the sample just before the run through the run and its settle (what a partition carried in
-included), then 30 seconds after the inserts, sampled as the fleet runs are (so a peak is a
-lower bound) (1-minute load 33, 58 and 62 at the ends):
+logs' times, crossed neither a midnight nor, counting the rows' stamps up to 4 minutes
+ahead, a month's end). New parts a second in each table, and the most active parts in one
+partition of any of them from the sample just before the run through the run and its settle
+(what a partition carried in included), then 30 seconds after the inserts. They are sampled
+as the fleet runs are, so a peak is a lower bound:
 
 | Publishers | Batches a second offered | Batches a second sent | New parts a second, each table | Most active parts in a partition | After the settle |
 | ---------- | ------------------------ | --------------------- | ------------------------------ | -------------------------------- | ---------------- |
@@ -1460,7 +1460,8 @@ so their latency held every run below the pace offered, the 2-publisher run by i
 inserts (a publisher behind its pace sends its missed ticks back to back, where a process
 sends at most a second's worth, until it catches up): the inserts took 100, 151 and 383 ms
 on average (90th percentile 188, 347 and 983 ms; `system.query_log`'s finished inserts that
-name the run's org) at 2, 5 and 17 publishers, on a host at a 1-minute load of 33 to 62.
+name the run's org) at 2, 5 and 17 publishers, on a host at a 1-minute load of 33, 58 and 62
+at the ends.
 
 **Extrapolated, and the ceiling hit first.** Each figure grows linearly with what it
 reads:

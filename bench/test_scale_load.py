@@ -564,6 +564,8 @@ def _fake_watcher(
             samples.append(sample)
         errors.append("TimeoutError")  # one sample failed
         stop.wait()
+        time.sleep(0.05)  # a sample still being read at the stop
+        events.append("watcher_done")
 
     monkeypatch.setattr(scale_load, "_sample_every_second", watch)
     monkeypatch.setattr("bench.scale_load.os.getloadavg", lambda: (3.14, 0.0, 0.0))
@@ -737,9 +739,10 @@ def test_a_parts_run_whose_reads_after_it_fail_still_saves_its_batches(
     assert out["limits"] == {"parts_to_delay_insert": 1000}  # read before the run
 
 
-def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespace:
+    """A 2-publisher `parts` run on fakes, on a clock the sleeps and one held insert move:
+    the events in order, the clients made, the threads' daemon flags, the clients that
+    inserted and the output."""
     events: list[Any] = []
     # One insert into `memory` is still running when the run's wait ends, as an insert in
     # flight at the stop is: the window must wait for it.
@@ -811,16 +814,27 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
         out=str(tmp_path / "out.json"),
     )
     publish_parts(args)
+    out = json.loads((tmp_path / "out.json").read_text())
+    return SimpleNamespace(
+        events=events, made=made, daemons=daemons, inserted_by=inserted_by, out=out
+    )
+
+
+def test_the_parts_run_samples_around_its_window_on_clients_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    run = _parts_run(monkeypatch, tmp_path)
+    events, made = run.events, run.made
     # the org checked, the parts sampled and the sampling started before any insert; the
     # settle slept after the publishers stop and sampled through, then the parts again
     first_insert = next(i for i, e in enumerate(events) if e == "INSERT INTO loom.memory")
     assert events.index("own_stores") < events.index("parts") < first_insert
     # daemon threads: an interrupted run stops its inserts with it
-    assert daemons == {True} and ("watcher_daemon", True) in events
+    assert run.daemons == {True} and ("watcher_daemon", True) in events
     # the sampler and each publisher on a client of its own: a session runs one query at a
     # time
     assert ("watcher_client", id(made[1])) in events
-    assert inserted_by == {id(made[2]), id(made[3])} and len(made) == 4
+    assert run.inserted_by == {id(made[2]), id(made[3])} and len(made) == 4
     sleeps = [e[1:] for e in events if isinstance(e, tuple) and e[0] == "sleep"]
     assert sleeps == [(0.25, "sampling"), (30.0, "sampling")]
     settle = events.index(("sleep", 30.0, "sampling"))
@@ -832,9 +846,17 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
     assert max(i for i, e in enumerate(events) if e == "connect") < t0
     part_log = next(e for e in events if isinstance(e, tuple) and e[0] == "part_log")
     assert part_log == ("part_log", {"a": 1_000_000_000, "b": 1_000_500_000})
-    # the parts sampled after the settle, before the part log is flushed alone and read
+    # the parts sampled after the settle, once the sampler is done, before the part log is
+    # flushed alone and read
     flush = events.index("SYSTEM FLUSH LOGS part_log")
-    assert settle < events.index("parts", settle) < flush < events.index(part_log)
+    assert settle < events.index("watcher_done") < events.index("parts", settle) < flush
+    assert flush < events.index(part_log)
+
+
+def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    events = _parts_run(monkeypatch, tmp_path).events
     inserts = [e for e in events if isinstance(e, str) and e.startswith("INSERT")]
     memory = [e for e in inserts if e == "INSERT INTO loom.memory"]
     vectors = [e for e in inserts if e == "INSERT INTO loom.memory_embeddings"]
@@ -844,10 +866,17 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
     assert len(memory) == len(vectors) and 2 <= len(memory) <= 200
     # the loops take turns at the key numbers: each insert its own `--keys` keys
     keys = [e[1] for e in events if isinstance(e, tuple) and e[0] == "keys"]
-    inserted_sql = [e[1] for e in events if isinstance(e, tuple) and e[0] == "memory_sql"]
     starts = sorted(int(a) for a, _ in keys)
     assert {int(n) for _, n in keys} == {4} and starts == list(range(0, 4 * len(keys), 4))
-    assert all("'scale-parts-t' AS org" in sql for sql in inserted_sql)
+
+
+def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # The fake cannot run the inserts, so their expressions are pinned.
+    events = _parts_run(monkeypatch, tmp_path).events
+    inserted_sql = [e[1] for e in events if isinstance(e, tuple) and e[0] == "memory_sql"]
+    assert inserted_sql and all("'scale-parts-t' AS org" in sql for sql in inserted_sql)
     # created now, as a flush's rows are: one month's partition, not a spread over two
     assert all("now() AS created_at" in sql for sql in inserted_sql)
     # the single shape's keys: its namespace, one agent and no user
@@ -858,7 +887,17 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
     assert vector_sql and all(sql.count("created_at + nversions * 60") == 2 for sql in vector_sql)
     # ids from the org and the key number apart, so no two orgs share one
     assert all("MD5(concat('scale-parts-t', '/', toString(n)))" in sql for sql in inserted_sql)
-    out = json.loads((tmp_path / "out.json").read_text())
+    # each version stamped a minute after the one before, and versioned in that order
+    stamps = "created_at + v * 60, created_at + v * 60, created_at + v * 60"
+    assert all(stamps in sql and "* 1000000000 + v * 1000" in sql for sql in inserted_sql)
+
+
+def test_the_parts_run_reports_its_window_rates_and_backlog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    run = _parts_run(monkeypatch, tmp_path)
+    out = run.out
+    memory = [e for e in run.events if e == "INSERT INTO loom.memory"]
     assert out["org"] == "scale-parts-t" and out["after_sample"] == "measured"
     assert out["publishers"] == 2 and out["interval_ms"] == 100.0
     assert out["settle_s"] == 30.0 and out["samples"] == 1  # the one the fake sampler kept
@@ -867,7 +906,7 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
     assert out["seconds"] == 0.5 and out["sent_batches_per_s"] == round(len(memory) / 0.5, 1)
     assert out["keys_per_insert"] == 4 and out["backlog"]["memory"]["active_before"] == 3
     assert out["backlog"]["memory"]["active_after"] == 7
-    _assert_reported(out, events)
+    _assert_reported(out, run.events)
     # the part log's 4 new parts, 1 merge of 2 parts, over the 0.5 s window
     rates = {"new_parts_per_s": 8.0, "merges_per_s": 2.0, "parts_merged_per_s": 4.0}
     assert out["part_rates"] == {"memory": rates}

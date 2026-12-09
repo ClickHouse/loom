@@ -1071,17 +1071,13 @@ def _sampled_run[T](
 def publish_parts(args: argparse.Namespace) -> None:
     """A flush's inserts into the memory tables straight into ClickHouse, at the most a
     process's flushes send on average: `--publishers` loops, each offering every
-    `--interval-ms` a batch, one insert of `--keys` keys into `loom.memory` (and through its
-    views `memory_versions` and `memory_code_link_queue`) and one into
-    `loom.memory_embeddings`, for `--seconds`; then each `loom` table's `part_rates` and
-    `backlog` as `fleet` reports them, sampled about once a second through `--settle`
-    seconds after the last insert ends. The keys are the single shape's under `--org`, new
-    keys created now with 1 to 4 versions each, where a new key's flush writes one (each
-    version, in `loom.memory` and so `memory_versions`, and the vector stamped with a
-    `created_at` 1 to 4 minutes after now), so each insert lands in each table's current
-    partition, as a new key's publication does (`memory_code_link_queue`'s is the day's, and
-    a run in a month's last minutes reaches the next in the other three). No `audit_log`
-    insert: a flush's audit rows are not sent.
+    `--interval-ms` a batch of `--keys` new keys under `--org` (one insert into
+    `loom.memory`, whose views fill `memory_versions` and `memory_code_link_queue`, and one
+    into `loom.memory_embeddings`), for `--seconds`; then each `loom` table's `part_rates`
+    and `backlog` as `fleet` reports them, through `--settle` seconds after the last insert.
+    The keys are created now, so the inserts land in each table's current partition
+    (docs/benchmarks/results.md#memory-at-scale has the edge cases); no `audit_log` insert
+    is sent.
     """
     env = _env(args.env)
     ch = ch_client(env)
