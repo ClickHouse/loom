@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.past_time import Coverage
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -155,7 +156,31 @@ class _SyncedFrom(BaseModel):
     uploaded_by: str = ""
 
 
+# The hit fields only a search at a past record time carries.
+_PAST_TIME_HIT_FIELDS = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
+# The fields of a `knowledge.get` answer only a read at a past record time or of a
+# revision carries.
+_PAST_TIME_GET_FIELDS = (
+    "as_recorded",
+    "passages",
+    "doc_version",
+    "recorded_at",
+    "since",
+    "superseded_at",
+    "restored_since",
+    "history_coverage",
+)
+
+
 class _SearchHit(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.since is None:
+            for name in _PAST_TIME_HIT_FIELDS:
+                data.pop(name, None)
+        return data
+
     use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
@@ -228,6 +253,18 @@ class _SearchHit(BaseModel):
     # most and who uploaded it (no one for an MCP worker copy). None for every other
     # chunk.
     synced_from: _SyncedFrom | None = None
+    # On a search with `known_as_of` only: the stamp of the ingestion that wrote this
+    # chunk and that stamp as a time.
+    doc_version: int | None = None
+    recorded_at: datetime | None = None
+    # With `known_as_of`: `current` when the ingestion is live now and is of the
+    # document's current revision, else `changed`.
+    since: Literal["current", "changed"] | None = None
+    # With `known_as_of`: when the ingestion was retired; null while it is live.
+    superseded_at: datetime | None = None
+    # With `known_as_of`: true when a restore recorded without the delete's time followed
+    # the time asked, so the document may have been deleted then.
+    restored_since: bool | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -330,6 +367,11 @@ class KnowledgeSearchInput(BaseModel):
     # Rank this request by brute force even where a namespace's index is on: slower,
     # highest recall. Default false.
     brute_force: bool = False
+    # Record time: search the passages `namespace` served at that instant, ranked with
+    # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
+    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
+    # `live_sources` are refused with it. None = what is held now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     live_sources: list[LiveSourceRef] = Field(
         default_factory=list,
         max_length=3,
@@ -420,6 +462,9 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
+    # What an answer for a past record time covers and what it may leave out; only on an
+    # answer to a request that sent `known_as_of`.
+    coverage: Coverage | None = None
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -430,6 +475,9 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
+        # `coverage` only on an answer to a request that sent `known_as_of`.
+        if self.coverage is None:
+            data.pop("coverage", None)
         return data
 
 
@@ -510,6 +558,30 @@ class KnowledgeGetInput(BaseModel):
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
+    # Record time: the document as it was recorded at that instant, with a
+    # `history_coverage` block; a document changed since answers its passages of then.
+    # Not with `revision` (422 AS_OF_AMBIGUOUS) or `include_superseded`. None = the
+    # document as it is now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # The document at this published revision (1, 2, ...), by the passages of the newest
+    # ingestion that records it, with a `history_coverage` block. Not with `known_as_of`
+    # or `include_superseded`. None = the document as it is now.
+    revision: int | None = Field(default=None, ge=1, json_schema_extra=MCP_HIDDEN)
+
+
+class DocumentPassage(BaseModel):
+    """One passage of a document as an earlier ingestion wrote it."""
+
+    # Its place in the document, from 0.
+    chunk_idx: int
+    # The passage's text.
+    content: str
+    # The heading breadcrumb the passage sits under; empty for unstructured text.
+    section_path: list[str] = Field(default_factory=list)
+    # The stamp of the ingestion that wrote it.
+    doc_version: int
+    # The document revision it was written as; 0 when the chunk records none.
+    revision: int = 0
 
 
 class KnowledgeOutlineInput(BaseModel):
@@ -661,7 +733,18 @@ class KnowledgeSynthesizeOutput(BaseModel):
 
 
 class KnowledgeGetOutput(BaseModel):
-    # False when no document matched; every other field except `source_uri` is then None.
+    @model_serializer(mode="wrap")
+    def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The fields of a read at a past time ride only on an answer to a request that
+        # sent `known_as_of` or `revision`.
+        data: dict[str, Any] = handler(self)
+        if self.history_coverage is None:
+            for name in _PAST_TIME_GET_FIELDS:
+                data.pop(name, None)
+        return data
+
+    # False when no document matched; every other field except `source_uri` is then None
+    # (and, on a read with `known_as_of` or `revision`, `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).
     source_uri: str
@@ -698,6 +781,31 @@ class KnowledgeGetOutput(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # With `known_as_of` or `revision`: `exact` when the answer is the document's current
+    # row, unchanged since the time asked; `identified` when it is the passages an
+    # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
+    as_recorded: Literal["", "exact", "identified"] = ""
+    # On an `identified` answer: the passages in document order. `content`, `format`,
+    # `parser`, `coverage` and `content_sha256` are then null: the full text of an
+    # earlier ingestion is not stored.
+    passages: list[DocumentPassage] | None = None
+    # With `known_as_of` or `revision`: the stamp of the newest ingestion answered and
+    # that stamp as a time.
+    doc_version: int | None = None
+    recorded_at: datetime | None = None
+    # With `known_as_of` or `revision`: `current` when what is answered is what the
+    # document holds now, `changed` when it was written again since, `deleted` when it
+    # is deleted now.
+    since: Literal["current", "changed", "deleted"] | None = None
+    # With `known_as_of` or `revision`: when the answered ingestion was retired; null
+    # while it is live.
+    superseded_at: datetime | None = None
+    # With `known_as_of`: true when a restore recorded without the delete's time followed
+    # the time asked, so the document may have been deleted then.
+    restored_since: bool | None = None
+    # With `known_as_of` or `revision`: what the answer covers and what it may leave
+    # out. The extraction's report is `coverage`.
+    history_coverage: Coverage | None = None
 
 
 class KnowledgeListInput(BaseModel):

@@ -3607,6 +3607,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:live"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:coverage"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -3809,6 +3814,46 @@ fn knowledge_get() {
         encoded["source_modified_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:source_modified_at"
+    );
+    assert_eq!(
+        encoded["as_recorded"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.get:as_recorded"
+    );
+    assert_eq!(
+        encoded["passages"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:passages"
+    );
+    assert_eq!(
+        encoded["doc_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:doc_version"
+    );
+    assert_eq!(
+        encoded["recorded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:recorded_at"
+    );
+    assert_eq!(
+        encoded["since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:since"
+    );
+    assert_eq!(
+        encoded["superseded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:superseded_at"
+    );
+    assert_eq!(
+        encoded["restored_since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:restored_since"
+    );
+    assert_eq!(
+        encoded["history_coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:history_coverage"
     );
 }
 #[test]

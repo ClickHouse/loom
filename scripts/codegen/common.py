@@ -68,6 +68,9 @@ class OpFacts:
 
 # The request fields that ask an op to answer for another time.
 _TIME_FIELDS = ("known_as_of", "as_of")
+# A further request field that asks one op for a state other than today's: the answer
+# to it carries the block too.
+_OTHER_STATE_FIELDS = {"knowledge.get": ("revision",)}
 
 
 def _is_coverage(annotation: Any) -> bool:
@@ -78,8 +81,9 @@ def _is_coverage(annotation: Any) -> bool:
 
 def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     """Each served op whose answer carries the shared `Coverage` block, by name: the
-    request fields that ask it for another time (`known_as_of`, `as_of`, and `version`
-    where the input also has `known_as_of`) and the output field that holds the block.
+    request fields that ask it for another time (`known_as_of`, `as_of`, `version`
+    where the input also has `known_as_of`, and `revision` on `knowledge.get`) and the
+    output field that holds the block.
     The block is found by its type, since other outputs use the name `coverage` for
     something else. Every client raises when a request sent one of the fields and the
     answer has no block: a server that did not read the time fields served today's
@@ -98,6 +102,7 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
             continue
         if "known_as_of" in fields and "version" in asked:
             fields.append("version")
+        fields += [name for name in _OTHER_STATE_FIELDS.get(op.name, ()) if name in asked]
         out[op.name] = (tuple(fields), block)
     return out
 

@@ -45,6 +45,25 @@ def live_chunk_sql(
     return _live_chunk_sql(scope, alias)
 
 
+def live_chunk_at_sql(*, namespace: str, model: str = "", alias: str = "") -> str:
+    """`live_chunk_sql` read at a record time: the chunks of the ingestions written by
+    the stamp bound as `{k:UInt64}` and not retired by the second bound as
+    `{k_s:DateTime}`, which holds that stamp.
+
+    A chunk counts by `doc_version`, the stamp drawn just before its insert.
+    `doc_superseded_at IS NULL` holds at every time: an erasure is its only writer, and
+    what an erasure stamped is never read back. A retirement is recorded to the second,
+    so one stamped in the second asked counts as retired. `namespace` and `model` name
+    the statement's bound scope, as for `live_chunk_sql`."""
+    p = f"{alias}." if alias else ""
+    scope = f"org = {{org:String}} AND namespace = {{{namespace}:String}}"
+    if model:
+        scope += f" AND embedding_model = {{{model}:String}}"
+    return f"{p}doc_version <= {{k:UInt64}} AND " + _live_chunk_sql(
+        f"{scope} AND superseded_at <= {{k_s:DateTime}}", alias
+    )
+
+
 # Every namespace's retired ingestions: for the erasure census, the erasure health
 # count and the state probe, which read every namespace in one statement. A statement
 # that serves a request names its scope through `live_chunk_sql`.

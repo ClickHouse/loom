@@ -494,6 +494,53 @@ coverage sentence last. In the dashboard, a skill's page and the guide dialog sh
 "As recorded at": with a time set they show the revision of then, read-only, with
 "changed since" or "removed since".
 
+## Documents
+
+`knowledge.get` and `knowledge.search` take `known_as_of` and answer from the chunks
+of the ingestion that was live then. Documents have one clock, the record time, so
+neither takes `as_of`. `knowledge.get` also takes `revision`, which answers one
+ingestion by its number and is not combined with a time
+([reading a document at a past time](../knowledge.md#reading-a-document-at-a-past-time)).
+
+| Operation          | Answers at `known_as_of`                                  | Block              |
+| ------------------ | --------------------------------------------------------- | ------------------ |
+| `knowledge.get`    | The document's passages of the ingestion live then        | `history_coverage` |
+| `knowledge.search` | The best passages among those live then, in one namespace | `coverage`         |
+
+- **Levels.** A document not written since the time asked is answered whole
+  (`as_recorded: "exact"`). One written since is `identified`: the passages recorded
+  then, with today's title, tags and metadata, since the full text and the row of an
+  earlier ingestion are not stored. A mirrored copy keeps no history: it answers
+  `found: false` with the kind at `none`.
+- **What is today's.** `todays` names `access` on every answer; `title` and `tags` on
+  passages of an earlier ingestion; `ranking` and `vectors` on a search, which ranks
+  with the model, the statistics and the reranker in use now.
+- **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
+  `before_retained_history`: the time is before the namespace's oldest stored
+  ingestion. `retention_window`: the time is older than the chunk retention window or
+  the audit log's, so a chunk or a restore's record of then may be gone.
+  `below_precision`: a retirement is stamped in the second asked, the precision a
+  retirement is recorded to. `not_recorded`: a document in the answer was restored
+  after the time asked with no recorded delete time (`restored_since` on the document
+  or the hit), so it may have been deleted then. `cut`: more restore records follow the
+  time asked than one read takes. `pending`: the time is inside the settle window.
+- **Deleted and restored.** A document deleted at the time asked answers
+  `found: false`, and so does one whose delete was undone later: the record a
+  `knowledge.restore` writes holds the delete time and the version it restored. A
+  document deleted since is read by its address (`since: "deleted"`) and is not found
+  by a search.
+- **Erasure.** A chunk an erasure stamped is never returned, and while an erasure that
+  may cover a document is unfinished the document answers as one that does not exist.
+- **Refusals.** `known_as_of` with `revision` answers `AS_OF_AMBIGUOUS`; either with
+  `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
+  `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
+  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` and
+  `live_sources` answer `PAST_TIME_UNSUPPORTED`.
+
+A read at a time leaves the receipt today's read leaves and writes nothing else.
+`loom history document` and `loom history search --documents` print these answers with
+the coverage sentence last.
+
 ## What can be answered
 
 `namespace.history_coverage` (viewer) says what a read of a namespace at another time
@@ -521,26 +568,28 @@ A request names an instant or a period. `until` without `since`, `since` beside
 
 Each kind is answered at one level:
 
-| Kind            | Level        | Why the level is not exact           |
-| --------------- | ------------ | ------------------------------------ |
-| `memory`        | `exact`      |                                      |
-| `shared`        | `none`       | this kind is not read at a past time |
-| `documents`     | `none`       | this kind is not read at a past time |
-| `skills`        | `exact`      |                                      |
-| `guides`        | `exact`      |                                      |
-| `receipts`      | `none`       | this kind is not read at a past time |
-| `graph`         | `today_only` | the graph is read as projected today |
-| `conversations` | `none`       | this kind is not read at a past time |
-| `code`          | `none`       | this kind is not read at a past time |
-| `tracker`       | `none`       | this kind is not read at a past time |
+| Kind            | Level        | Why the level is not exact                              |
+| --------------- | ------------ | ------------------------------------------------------- |
+| `memory`        | `exact`      |                                                         |
+| `shared`        | `none`       | this kind is not read at a past time                    |
+| `documents`     | `identified` | the passages recorded then, with today's title and tags |
+| `skills`        | `exact`      |                                                         |
+| `guides`        | `exact`      |                                                         |
+| `receipts`      | `none`       | this kind is not read at a past time                    |
+| `graph`         | `today_only` | the graph is read as projected today                    |
+| `conversations` | `none`       | this kind is not read at a past time                    |
+| `code`          | `none`       | this kind is not read at a past time                    |
+| `tracker`       | `none`       | this kind is not read at a past time                    |
 
-`exact` is the content held then; `today_only` is today's state; `none` means no read
-of the past reads the kind. A kind at `none` is not a gap and does not make the block
+`exact` is the content held then; `identified` is the items held then with some of
+today's content; `today_only` is today's state; `none` means no read of the past reads
+the kind. A kind at `none` is not a gap and does not make the block
 incomplete.
 
 `retained_from` of `skills` is when the namespace's oldest stored act on a skill was
-recorded, and of `guides` when its oldest stored guide revision was written: one
-aggregate each, with no text. A caller who may not write to the namespace is dated from
+recorded, of `guides` when its oldest stored guide revision was written, and of
+`documents` when its oldest stored ingestion was recorded: one aggregate each, with no
+text. A caller who may not write to the namespace is dated from
 the oldest `publish` act, since the time of a draft is its writers' to read. A caller
 who may not read the namespace is given neither.
 
@@ -579,6 +628,8 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` or `live_sources`.                                                                                                                                                                                                       |
+| `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |
 | `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes` or `namespace.history_coverage`; on `namespace.history_coverage`, `until` without `since`, or `since` with `known_as_of` or `as_of`. |

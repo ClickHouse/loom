@@ -15,12 +15,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
 from server.core.datetimes import parse_iso_dt
+from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
 from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store import source_candidates
@@ -80,6 +81,9 @@ class HybridSearchQuery:
     shared_only: bool = False
     # Rank the vector leg by brute force even where a namespace has a vector index.
     brute_force: bool = False
+    # A search at a past record time: the stamp bound the legs read the chunks live at,
+    # in the one namespace of `namespaces`. None reads the chunks live now.
+    record_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -315,13 +319,6 @@ async def _where(q: HybridSearchQuery, ch: _CHClient) -> tuple[list[str], dict[s
 
 
 def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
-    where = [
-        "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
-        "embedding_model = {model:String}",
-        "embedding_dim > 0",
-        live_chunk_sql(namespaces="nss", model="model"),
-    ]
     params: dict[str, Any] = {
         "org": q.org,
         "nss": list(q.namespaces),
@@ -329,13 +326,31 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
+    if q.record_ns is None:
+        live = live_chunk_sql(namespaces="nss", model="model")
+    else:
+        (namespace,) = q.namespaces  # a search at a past time reads one namespace
+        live = live_chunk_at_sql(namespace="ns_at", model="model")
+        params |= {
+            "ns_at": namespace,
+            "k": q.record_ns,
+            "k_s": bound_time(q.record_ns).replace(microsecond=0, tzinfo=None),
+        }
+    where = [
+        "org = {org:String}",
+        "namespace IN {nss:Array(String)}",
+        "embedding_model = {model:String}",
+        "embedding_dim > 0",
+        live,
+    ]
     filters, bound = _filters(q)
     return where + filters, params | bound
 
 
 def filtered(q: HybridSearchQuery) -> bool:
-    """Whether the request narrows its namespaces' chunks by any filter."""
-    return bool(_filters(q)[0])
+    """Whether the request narrows its namespaces' chunks by any filter, or reads them
+    as they were live at a past time: a vector index holds the chunks live now."""
+    return q.record_ns is not None or bool(_filters(q)[0])
 
 
 def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
@@ -350,7 +365,9 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         where.append(f"{match}(tags, {{tags:Array(String)}})")
         params["tags"] = q.tags
     if q.since_seconds is not None:
-        cutoff = datetime.now(UTC) - timedelta(seconds=q.since_seconds)
+        # Counted back from the time a search at a past time reads at.
+        read_at = datetime.now(UTC) if q.record_ns is None else bound_time(q.record_ns)
+        cutoff = read_at - timedelta(seconds=q.since_seconds)
         where.append("ingested_at >= {since:DateTime}")
         params["since"] = cutoff
     # The source's date, under its own parameter names: `since` above is the write time,

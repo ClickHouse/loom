@@ -174,7 +174,7 @@ _NOT_READ = "this kind is not read at a past time"
 KIND_LEVELS: dict[Kind, tuple[Level, str | None]] = {
     "memory": ("exact", None),
     "shared": ("none", _NOT_READ),
-    "documents": ("none", _NOT_READ),
+    "documents": ("identified", "the passages recorded then, with today's title and tags"),
     "skills": ("exact", None),
     "guides": ("exact", None),
     "receipts": ("none", _NOT_READ),

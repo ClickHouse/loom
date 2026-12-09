@@ -24,6 +24,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   ApiError,
+  type Coverage,
   listKnowledge,
   deleteKnowledge,
   restoreKnowledge,
@@ -85,6 +86,7 @@ import { PlaceTitleLink, TopLevelPlaces } from "./LibraryHierarchy";
 import { type DocumentDrop, expandedKey, LibraryTree } from "./LibraryTree";
 import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
+import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
@@ -93,6 +95,7 @@ import { EmptyState } from "../components/EmptyState";
 import { KnowledgeGaps } from "./KnowledgeGaps";
 import { QueryHistorySources } from "./QueryHistorySources";
 import { useAcrossRead } from "./useAcrossRead";
+import { NOT_ANSWERED, PastTimeControl, usePastTime } from "../components/PastTimeControl";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { oneOf } from "../lib/oneOf";
 import { parseSearchQuery, toggleQueryToken } from "../lib/memoriesSearch";
@@ -351,7 +354,12 @@ export function Documents() {
     return collections.error ? { reason: NO_LIST_TO_ADD, waits: false } : { reason: ADD_WAITS, waits: true };
   };
   const add = addReason();
-  const writeReason = add?.reason ?? null;
+  // The record time the search and the document panel read at (`?known_as_of=`). While
+  // one is set the page changes nothing: every write is unavailable.
+  const [time, setTime] = usePastTime();
+  const then = time.knownAsOf;
+  const [passagesCoverage, setPassagesCoverage] = useState<Coverage | null>(null);
+  const writeReason = then ? PAST_READ_ONLY : (add?.reason ?? null);
   // Known to be unable to add, rather than not known yet: the empty state's words.
   const knownReadOnly = !!add && !add.waits;
   // Shared sources require the same admin standing as credential rotation. An admin claim
@@ -844,13 +852,19 @@ export function Documents() {
     // An answer for an open the page has since left (another place shown) is dropped.
     const opened = ++openSeq.current;
     try {
-      const docPromise = getKnowledge(at, r.source_uri).catch((e) => {
-        if (opened === openSeq.current) toastError("Open failed", e, { read: true });
-        return null;
-      });
-      const blobPromise = r.has_blob
-        ? fetchKnowledgePreview(at, r.source_uri).catch(() => null)
-        : Promise.resolve(null);
+      // At a record time the passages of then are read, and never the original file.
+      const docPromise = getKnowledge(at, r.source_uri, then ? { knownAsOf: then } : {})
+        .then((d) => {
+          // No block: today's document from a server that did not read the time.
+          if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
+          return d;
+        })
+        .catch((e) => {
+          if (opened === openSeq.current) toastError("Open failed", e, { read: true });
+          return null;
+        });
+      const blobPromise =
+        r.has_blob && !then ? fetchKnowledgePreview(at, r.source_uri).catch(() => null) : Promise.resolve(null);
       const [d, blob] = await Promise.all([docPromise, blobPromise]);
       if (opened !== openSeq.current) {
         if (blob?.url) URL.revokeObjectURL(blob.url);
@@ -858,6 +872,23 @@ export function Documents() {
       }
       setPreviewDoc(d);
       setPreviewFile(blob);
+    } finally {
+      if (opened === openSeq.current) setPreviewLoading(false);
+    }
+  };
+  // One revision of the open document, chosen in the panel's list.
+  const openRevision = async (revision: number) => {
+    const r = previewEntry;
+    if (!r) return;
+    const opened = ++openSeq.current;
+    setPreviewLoading(true);
+    try {
+      const d = await getKnowledge(placeOf(r), r.source_uri, { revision });
+      if (opened !== openSeq.current) return;
+      if (!d.history_coverage) throw new Error(NOT_ANSWERED);
+      setPreviewDoc(d);
+    } catch (e) {
+      if (opened === openSeq.current) toastError("Open failed", e, { read: true });
     } finally {
       if (opened === openSeq.current) setPreviewLoading(false);
     }
@@ -1006,14 +1037,14 @@ export function Documents() {
   const reasonFor = useCallback(
     (r: KnowledgeEntry): string | null => {
       const ns = r.namespace || identity.namespace;
-      if (ns === identity.namespace) return writeReason;
+      if (then || ns === identity.namespace) return writeReason;
       const c = byName.get(ns);
       if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c)) : null;
       // With a collection shown, `viewerHere` does not wait for the namespace's role: this does.
       if (ns === picked.namespace) return roleRead.loading || !whoami ? ROLE_LOADING : viewerHere;
       return null;
     },
-    [identity.namespace, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
+    [identity.namespace, then, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
   );
   // Only rows whose place takes the writes can be selected: the selection holds bulk writes.
   const rowKeys = useMemo(
@@ -1155,6 +1186,17 @@ export function Documents() {
   // without re-firing on them or rendering every row again.
   const handlers = useRef({ onOpen, onDownload, onDelete, openByUri, onMove, startDrag });
   handlers.current = { onOpen, onDownload, onDelete, openByUri, onMove, startDrag };
+  // The open document is read again when the time changes: the panel never shows one
+  // time's answer under another.
+  const openAt = useRef(then);
+  useEffect(() => {
+    if (openAt.current === then) return;
+    openAt.current = then;
+    if (previewEntry) void handlers.current.onOpen(previewEntry);
+  }, [then, previewEntry]);
+  // The answer the panel shows for a time or a revision, and whether it shows one at all.
+  const pastDoc = previewDoc?.history_coverage ? previewDoc : null;
+  const pastPanel = !!then || !!pastDoc;
 
   const aggregateStats = useMemo(() => {
     if (!rows) return null;
@@ -1737,13 +1779,29 @@ export function Documents() {
       </div>
       {scopeLine}
       {readNotes}
+      <div className="mb-3">
+        <PastTimeControl
+          recordOnly
+          time={time}
+          onChange={setTime}
+          coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
+        />
+        {then && (
+          <p className="mt-1 text-xs text-text-muted">
+            Find a passage and an opened document read at this time. The list below is today's.
+          </p>
+        )}
+      </div>
 
       {/* Inside the documents: a passage, cited by revision and place, opens its document. */}
       {canFindPassages && passagesOpen && (
         <div ref={passagesBox}>
           <LibraryPassages
             identity={{ org: identity.org, namespace: passagesIn?.[0] ?? identity.namespace }}
-            namespaces={passagesIn?.slice(1) ?? []}
+            // A search at a time reads the one namespace.
+            namespaces={then ? [] : (passagesIn?.slice(1) ?? [])}
+            knownAsOf={then}
+            onCoverage={setPassagesCoverage}
             waiting={passagesIn === null && !failed}
             unavailable={
               passagesIn === null && failed
@@ -1752,7 +1810,7 @@ export function Documents() {
             }
             notSearched={passagesLeftOut}
             placeLabel={across ? placeLabel : undefined}
-            everywhere={across}
+            everywhere={across && !then}
             navEnabled={!dialogOpen && keysIn === "passages"}
             onHitsShown={setPassageHitsShown}
             onOpen={openPassage}
@@ -2036,8 +2094,18 @@ export function Documents() {
             </div>
           )}
         </div>
+        {pastPanel && previewLoading && <Loading label="Loading the document" className="h-24" />}
+        {pastPanel && !previewLoading && pastDoc && <DocumentAtTime doc={pastDoc} />}
+        {pastPanel && !previewLoading && !pastDoc && (
+          <p className="rounded-lg bg-surface-2 p-4 text-sm text-text-muted">
+            The document could not be read at the time set.
+          </p>
+        )}
         {/* Sized to what the dialog leaves after its header and footer, so only the pane scrolls. */}
-        <div className="h-[max(12rem,calc(75vh-14rem))] overflow-hidden rounded-lg bg-surface-2 relative">
+        <div
+          hidden={pastPanel}
+          className="h-[max(12rem,calc(75vh-14rem))] overflow-hidden rounded-lg bg-surface-2 relative"
+        >
           {previewLoading && <Loading label="Loading preview" className="absolute inset-0" />}
           {/* Only passive types reach here (previewKind): text as a text node, which nothing
                   parses, and images as <img>. Nothing else is drawn from the file's bytes. */}
@@ -2118,7 +2186,7 @@ export function Documents() {
             </div>
           )}
         </div>
-        <div className="mt-4 border-t border-border">
+        <div hidden={pastPanel} className="mt-4 border-t border-border">
           <button
             type="button"
             aria-expanded={showText}
@@ -2138,7 +2206,7 @@ export function Documents() {
               Document not found — it may have been deleted in another tab.
             </div>
           )}
-          {previewEntry && previewDoc?.found && (
+          {previewEntry && previewDoc?.found && !pastPanel && (
             // Keyed by the document: another one opened starts with an empty form.
             <CheckQuote
               key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
@@ -2149,6 +2217,15 @@ export function Documents() {
             />
           )}
         </div>
+        {previewEntry && (
+          <DocumentRevisions
+            key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+            place={{ org: identity.org, namespace: placeOf(previewEntry).namespace }}
+            sourceUri={previewEntry.source_uri}
+            shown={pastDoc && !then ? (pastDoc.revision ?? null) : null}
+            onChoose={(revision) => void openRevision(revision)}
+          />
+        )}
       </Modal>
       {tablesFor && (
         <DatasetsDialog

@@ -454,6 +454,7 @@ class Scenario:
         self.past_time_list_across()
         self.past_time_search_across()
         self.past_time_skills_across()
+        self.past_time_documents_across()
         self.memory_changes_across()
         self.schema_checks_wait_for_the_fleet()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -549,6 +550,41 @@ class Scenario:
             self.check(
                 "known_as_of" in (old.get("ignored_args") or []),
                 f"N-1 answers {op} with known_as_of with no coverage and names the field",
+            )
+
+    def past_time_documents_across(self) -> None:
+        """A document read and a document search at another time on each build. N answers
+        with its block: `history_coverage` on `knowledge.get`, whose `coverage` says how
+        much of the text came back, and `coverage` on `knowledge.search`. A base build
+        that reads only today's documents refuses `known_as_of` or names it in
+        `ignored_args`, and returns no block, which is how a caller tells that the time
+        asked was not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        reads = (
+            ("knowledge.get", {"source_uri": "doc://mixed-version-notes"}, "history_coverage"),
+            ("knowledge.search", {"query": "by N"}, "coverage"),
+        )
+        for op, named, block in reads:
+            body = {**scope, **named, "known_as_of": asked}
+            new = self.call("N", op, body)
+            self.check(
+                isinstance(new.get(block), dict),
+                f"N answers {op} with known_as_of with a {block} block",
+            )
+            try:
+                old = self.call("N-1", op, body)
+            except AssertionError as refusal:
+                self.check(
+                    "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 refuses {op} with known_as_of only as a time field it cannot read",
+                )
+                continue
+            if isinstance(old.get(block), dict):
+                continue
+            self.check(
+                "known_as_of" in (old.get("ignored_args") or []),
+                f"N-1 answers {op} with known_as_of with no {block} and names the field",
             )
 
     def past_time_list_across(self) -> None:

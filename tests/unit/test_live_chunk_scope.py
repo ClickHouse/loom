@@ -300,3 +300,17 @@ def test_a_retired_version_in_another_namespace_does_not_hide_a_live_one() -> No
         documents_repo._live_chunk_counts("o", [("a", "doc"), ("a", "old"), ("b", "doc")], ch)
     )
     assert counts == {("a", "doc"): 1}
+
+
+def test_the_predicate_at_a_time_bounds_the_stamp_and_the_retirement() -> None:
+    """Fails when a read at a record time counts an ingestion written after it, counts
+    one retired after it as retired, or reads another namespace's retirements."""
+    from server.knowledge.domain.live_chunks import live_chunk_at_sql
+
+    sql = live_chunk_at_sql(namespace="ns", model="model", alias="c")
+    assert sql.startswith("c.doc_version <= {k:UInt64} AND c.doc_superseded_at IS NULL AND ")
+    assert sql.endswith(
+        "FROM loom.chunk_supersessions WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND embedding_model = {model:String} AND superseded_at <= {k_s:DateTime})"
+    )
+    assert "embedding_model = " not in live_chunk_at_sql(namespace="ns")

@@ -89,6 +89,30 @@ def test_an_administrative_act_is_held_to_its_own_bar() -> None:
     assert verdict("memory.promote", client, server)["verdict"] == "pass"
     assert verdict("memory.promote", client, server)["bar"] == "administrative act"
     assert verdict("memory.update", client, server)["verdict"] == "fail"
+    assert verdict("knowledge.restore", client, server)["bar"] == "administrative act"
+
+
+def test_the_plan_restores_each_document_it_added_and_deleted() -> None:
+    # Fails when a restore is planned on a document that is live, when the deletes that
+    # prepare it are measured, or when a restore's body carries the document's text.
+    steps = {slot: calls for slot, _concurrency, calls in write_parity.plan(5000, 100)}
+    added = [call["source_uri"] for call in steps["knowledge.add/sequential"]]
+    slots = list(steps)
+    assert slots[-3:] == [
+        "knowledge.add/sequential",
+        "knowledge.delete",
+        "knowledge.restore/sequential",
+    ]
+    assert "knowledge.delete" in write_parity.UNMEASURED
+    for slot, op in (
+        ("knowledge.delete", "knowledge.delete"),
+        ("knowledge.restore/sequential", "knowledge.restore"),
+    ):
+        assert [(call["op"], call["source_uri"]) for call in steps[slot]] == [
+            (op, uri) for uri in added
+        ]
+        body = write_parity.request_body(steps[slot][0], {})
+        assert set(body) == {"org", "namespace", "source_uri"}
 
 
 def test_rig_invalid_when_noise_over_limit() -> None:

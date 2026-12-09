@@ -223,6 +223,23 @@ async def newest_documents(
     )
 
 
+async def one_document(
+    org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The document at `source_uri`, live or deleted, as `newest_documents` reads a row,
+    with `superseded_at`; empty when the namespace has none there."""
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
+               superseded_at, {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
+               {_COVERAGE_COLUMNS}
+        {_DOCS} AND source_uri = {{uri:String}}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace, "uri": source_uri},
+    )
+
+
 async def document_chunks(
     org: str, namespace: str, source_uris: list[str], model: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

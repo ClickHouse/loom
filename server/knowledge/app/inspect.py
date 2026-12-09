@@ -38,9 +38,10 @@ from contextlib import nullcontext
 from typing import Any, cast
 
 from server.core import pg
-from server.core.datetimes import naive_utc_now, to_naive_utc_second
+from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.core.errors import BACKEND_NOT_NOW
+from server.core.past_time import bound_time
 from server.embedding import get_embedder
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app.namespace_audit import handle_namespace_audit
@@ -55,6 +56,7 @@ from server.knowledge.api.models_inspect import (
     DocumentCount,
     DocumentDecisions,
     DocumentFinding,
+    DocumentRevision,
     DocumentTotals,
     ExtractionCoverage,
     ExtractionTotals,
@@ -73,6 +75,7 @@ from server.knowledge.app.ingest_run import JOB_LEASE_S
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
+from server.knowledge.store import past_time as past_store
 from server.knowledge.store import pg_documents
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
@@ -846,7 +849,70 @@ class _Inspect:
             if chunks is not None:
                 doc.chunks = _document_chunks(c)
             out.append(doc)
+        await self.revisions(out)
         return out
+
+    async def revisions(self, listed: list[InspectDocument]) -> None:
+        """Set each listed document's `revisions`: its ingestions, newest first, at most
+        `REVISIONS_LISTED`, each with when it was retired. A failed read leaves them
+        null, and a document that has more is counted in `skipped`."""
+        i = self.inp
+        uris = [d.source_uri for d in listed]
+
+        async def read() -> tuple[list[dict[str, Any]], dict[tuple[str, int], Any]]:
+            rows = await past_store.document_ingestions(i.org, i.namespace, uris)
+            return rows, await past_store.retirements(i.org, i.namespace, uris)
+
+        found = await self.guarded("revisions", read, None)
+        if found is None:
+            return
+        rows, retired = found
+        cut = 0
+        for doc in listed:
+            own = [r for r in rows if str(r["source_uri"]) == doc.source_uri]
+            cut += len(own) > past_store.REVISIONS_LISTED
+            doc.revisions = [
+                DocumentRevision(
+                    doc_version=int(r["doc_version"]),
+                    revision=int(r["revision"]),
+                    recorded_at=bound_time(int(r["doc_version"])),
+                    retired_at=(
+                        None
+                        if (at := retired.get((doc.source_uri, int(r["doc_version"])))) is None
+                        else as_aware_utc(at)
+                    ),
+                    passages=int(r["passages"]),
+                )
+                for r in own[: past_store.REVISIONS_LISTED]
+            ]
+        if cut:
+            self.skipped.append(
+                f"revisions: cut at {past_store.REVISIONS_LISTED} for {cut} documents"
+            )
+
+    async def one(self) -> list[InspectDocument]:
+        """The one document the request names, live or deleted, with its revisions."""
+        i = self.inp
+        rows = await self.guarded(
+            "listed", lambda: store.one_document(i.org, i.namespace, i.source_uri), None
+        )
+        if not rows:
+            return []
+        r = rows[0]
+        doc = InspectDocument(
+            source_uri=str(r["source_uri"]),
+            title=str(r["title"]),
+            format=str(r["doc_format"]),
+            source_scheme=str(r["source_scheme"]),
+            version=int(r["version"]),
+            revision=int(r["revision"]),
+            ingestion_id=str(r["ingestion_id"]),
+            ingested_at=r["ingested_at"],
+            extraction=_extraction(r),
+            deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
+        )
+        await self.revisions([doc])
+        return [doc]
 
     async def served(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the
@@ -984,7 +1050,47 @@ def _document_chunks(c: dict[str, Any] | None) -> DocumentChunks:
     )
 
 
+# The sections a report of one document leaves unread.
+_NAMESPACE_SECTIONS = (
+    "documents",
+    "chunks",
+    "decisions",
+    "findings",
+    "ingestions",
+    "extraction",
+    "ingest_findings",
+    "memory_findings",
+)
+
+
+async def _document_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+    """The report of the one document `source_uri` names: `listed` holds it alone, with
+    its revisions, and every other section is left unread and named in `skipped`. A
+    mirrored copy is not read."""
+    run = _Inspect(input)
+    computed_at = naive_utc_now()
+    await run.unpublished()
+    listed = await run.one()
+    for name in _NAMESPACE_SECTIONS:
+        run.skipped.append(f"{name}: not read for one document")
+    return KnowledgeInspectOutput(
+        org=input.org,
+        namespace=input.namespace,
+        computed_at=computed_at,
+        documents=DocumentTotals(),
+        chunks=ChunkTotals(),
+        decisions=DecisionTotals(definition=DECISIONS_DEFINITION, refs=_DECISIONS_REFS),
+        listed=listed,
+        ingestions=IngestionTotals(worker_enabled=settings.knowledge_ingest_enabled),
+        extraction=ExtractionTotals(),
+        coverage=run.rules.coverage,
+        skipped=run.skipped,
+    )
+
+
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+    if input.source_uri:
+        return await _document_inspect(input)
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else nullcontext():
         output = await _ordinary_inspect(input)

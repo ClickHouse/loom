@@ -7,7 +7,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { type Identity, type KnowledgeHit, type SyncedFrom, searchKnowledge } from "../api";
+import {
+  type Coverage,
+  type Identity,
+  type KnowledgeHit,
+  type SyncedFrom,
+  searchKnowledge,
+  searchKnowledgeAt,
+} from "../api";
+import { NOT_ANSWERED, SINCE } from "../components/PastTimeControl";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ExternalLink } from "../components/ui/ExternalLink";
@@ -19,6 +27,7 @@ import { humanizeError } from "../lib/errorWords";
 import { citation } from "../lib/locator";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
+import { MAYBE_DELETED } from "./DocumentAtTime";
 
 // The passages a search lists first, and how many more each "Show more" adds.
 const TOP_K = 10;
@@ -91,6 +100,8 @@ export function LibraryPassages({
   notSearched = 0,
   placeLabel,
   navEnabled,
+  knownAsOf = null,
+  onCoverage,
   onHitsShown,
   onOpen,
 }: {
@@ -109,6 +120,10 @@ export function LibraryPassages({
   placeLabel?: (namespace: string) => string;
   /** The arrows move through the hits (off while a dialog is open). */
   navEnabled: boolean;
+  /** The record time the search reads at; null searches the documents as they are now. */
+  knownAsOf?: string | null;
+  /** Told the coverage of the answer on screen; null when it has none. */
+  onCoverage?: (coverage: Coverage | null) => void;
   /** Told whether hits show, so the list below hands its row keys over to them. */
   onHitsShown: (shown: boolean) => void;
   /** Open the document a hit is from, in the place it is in. */
@@ -153,7 +168,13 @@ export function LibraryPassages({
   const want = useRef<string | null>(null);
   // A search asked for while the places were still being read.
   const parked = useRef(false);
-  const placesKey = [identity.org, everywhere ? "everywhere" : "here", identity.namespace, ...namespaces].join("\n");
+  const placesKey = [
+    identity.org,
+    everywhere ? "everywhere" : "here",
+    knownAsOf ?? "",
+    identity.namespace,
+    ...namespaces,
+  ].join("\n");
   const search = async (q: string, topK: number) => {
     if (!q) return;
     want.current = q;
@@ -173,7 +194,17 @@ export function LibraryPassages({
     const ctrl = new AbortController();
     searching.current = ctrl;
     try {
-      const found = await searchKnowledge(identity, q, topK, { signal: ctrl.signal, namespaces });
+      let found: KnowledgeHit[];
+      if (knownAsOf) {
+        const then = await searchKnowledgeAt(identity, q, topK, knownAsOf, { signal: ctrl.signal });
+        // No block: today's passages from a server that did not read the time.
+        if (!then.coverage) throw new Error(NOT_ANSWERED);
+        if (!ctrl.signal.aborted) onCoverage?.(then.coverage);
+        found = then.results;
+      } else {
+        found = await searchKnowledge(identity, q, topK, { signal: ctrl.signal, namespaces });
+        if (!ctrl.signal.aborted) onCoverage?.(null);
+      }
       if (!ctrl.signal.aborted) {
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
         const added = found.some((h) => !before.has(hitKey(h)));
@@ -247,6 +278,8 @@ export function LibraryPassages({
                       h.section,
                       cited,
                       matched.length ? `matched ${matched.join(", ")}` : "",
+                      h.since === "changed" ? SINCE.changed.text : "",
+                      h.restored_since ? MAYBE_DELETED : "",
                     ]
                       .filter(Boolean)
                       .join(", ")}
@@ -263,6 +296,10 @@ export function LibraryPassages({
                         <span className="text-text-muted">in {placeLabel(h.namespace)}</span>
                       )}
                       {cited && <Badge size="sm" state="neutral" text={cited} />}
+                      {h.since === "changed" && (
+                        <Badge size="sm" state={SINCE.changed.state} text={SINCE.changed.text} />
+                      )}
+                      {h.restored_since && <Badge size="sm" state="warning" text={MAYBE_DELETED} />}
                       {matched.map((k) => (
                         <Badge key={k} size="sm" state="neutral" text={k} />
                       ))}
@@ -301,7 +338,10 @@ export function LibraryPassages({
       <div className="space-y-3">
         <p id={`${PASSAGES_PANEL_ID}-hint`} className="text-xs text-text-muted">
           {/* No claim of what it searches while the places could not be read. */}
-          {!unavailable && `${hint(everywhere, waiting, namespaces.length + 1, notSearched)} `}
+          {!unavailable &&
+            (knownAsOf
+              ? "Searches the passages this library held at the time set. "
+              : `${hint(everywhere, waiting, namespaces.length + 1, notSearched)} `)}
           Each passage is cited by the revision it was read from and its place.
         </p>
         <form

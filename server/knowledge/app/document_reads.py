@@ -463,9 +463,13 @@ def _outline_output(
 
 
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Fetch an ordinary document or one current, admitted source copy."""
-    from server.knowledge.app import source_access, source_documents
+    """Fetch an ordinary document or one current, admitted source copy; with
+    `known_as_of` or `revision`, the namespace's own document as recorded then
+    (`past_time.get_past`)."""
+    from server.knowledge.app import past_time, source_access, source_documents
 
+    if input.known_as_of is not None or input.revision is not None:
+        return await past_time.get_past(input)
     plan = await source_access.prepare(input.org, [input.namespace])
     row = await _ordinary_get_row(input)
     if row is not None or not plan.marked:

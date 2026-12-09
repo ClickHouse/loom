@@ -515,11 +515,20 @@ it (409). One that commits and cannot publish is undone and answers 503. A purge
 also takes back the restored head and its delivery, and waits out that delivery's lease
 before it deletes the ClickHouse row.
 
+Restore writes its own audit row, and waits for it, before its first write. The delete's
+retirement rows are the only other record of when the document was deleted, and the
+restore removes them, so the row holds that time and the version the restore writes: a
+read at a record time between the two answers the document as deleted ([reading a
+document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
+A restore whose row cannot be written answers 503 and writes nothing. A process that
+stops after the row and before the write leaves a row naming a version no document
+carries: the document is still deleted and reads so at every time since its delete. A
+restore that is taken back leaves its row too, and the interval it names is the one the
+document was deleted for before the chunks came back.
+
 A restore whose caller goes away (the client disconnects, the request is cancelled)
-before it answers still runs to its end under the claim and takes itself back, since no
-audit row would record it; its undo finishes before the claim is given up. A caller that
-goes away after the restore answered, while the transport writes its audit row, can leave
-the restore standing with no audit row, as any audited write can.
+before it answers still runs to its end under the claim and takes itself back; its undo
+finishes before the claim is given up.
 
 What it cannot take back:
 

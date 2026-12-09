@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,6 +40,15 @@ from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 
 T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
+
+# The ingestion stamps of docs/b.md, as nanoseconds: the live one and the one before it.
+V_LIVE = 1_767_312_000_000_000_000
+V_FIRST = 1_767_225_600_000_000_000
+INGESTIONS = [
+    {"source_uri": "docs/b.md", "doc_version": V_LIVE, "revision": 3, "passages": 4},
+    {"source_uri": "docs/b.md", "doc_version": V_FIRST, "revision": 0, "passages": 2},
+]
+RETIREMENTS = {("docs/b.md", V_FIRST): T1}
 MODEL = "embed-a"
 
 
@@ -330,6 +339,10 @@ class Stubs:
         }
         for name in self.answers:
             monkeypatch.setattr(store, name, self._stub(name))
+        # The two reads behind a listed document's revisions.
+        self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
+        for name in ("document_ingestions", "retirements"):
+            monkeypatch.setattr(ki.past_store, name, self._stub(name))
         self.decisions: Any = DECISIONS
         self.audit: Any = _audit()
         self.scope = WHOLE_NAMESPACE
@@ -378,6 +391,66 @@ def test_the_op_is_a_read_only_viewer_op_a_narrowed_token_may_call() -> None:
     op = OPERATIONS_BY_NAME["knowledge.inspect"]
     assert op.read_only and op.maturity == "experimental" and not op.audit
     assert honours_read_scope("knowledge.inspect")
+
+
+@pytest.mark.asyncio
+async def test_a_listed_document_carries_its_ingestions_newest_first(stubs: Stubs) -> None:
+    """Fails when a retired ingestion reads as live, when a document with no stored
+    ingestion reads as unknown, or when a failed read lists none instead of null."""
+    out = await ki.handle_knowledge_inspect(_inp())
+    b, v2 = out.listed
+    assert [r.model_dump() for r in b.revisions or []] == [
+        {
+            "doc_version": V_LIVE,
+            "revision": 3,
+            "recorded_at": datetime(2026, 1, 2, tzinfo=UTC),
+            "retired_at": None,
+            "passages": 4,
+        },
+        {
+            "doc_version": V_FIRST,
+            "revision": 0,
+            "recorded_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "retired_at": T1.replace(tzinfo=UTC),
+            "passages": 2,
+        },
+    ]
+    assert v2.revisions == [] and b.deleted_at is None
+    assert stubs.calls["document_ingestions"] == [("o", "ns", ["docs/b.md", "docs/b.md#v2"], {})]
+    assert not [line for line in out.skipped if line.startswith("revisions")]
+    # More than the bound: the newest are listed and the report says how many were cut.
+    many = [{**INGESTIONS[0], "doc_version": V_LIVE - n} for n in range(51)]
+    stubs.answers["document_ingestions"] = many
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert len(out.listed[0].revisions or []) == 50
+    assert "revisions: cut at 50 for 1 documents" in out.skipped
+    stubs.answers["document_ingestions"] = RuntimeError("down")
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [d.revisions for d in out.listed] == [None, None]
+    assert "revisions: RuntimeError" in out.skipped
+
+
+@pytest.mark.asyncio
+async def test_a_report_of_one_document_reads_no_other_section(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report of one document reads the namespace's totals, lists another
+    document, or shows a deleted document as live."""
+    row = {**NEWEST[0], "superseded_at": T1}
+
+    async def one_document(org: str, ns: str, uri: str) -> list[dict[str, Any]]:
+        stubs.calls.setdefault("one_document", []).append((org, ns, uri))
+        return [row] if uri == "docs/b.md" else []
+
+    monkeypatch.setattr(store, "one_document", one_document)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
+    (doc,) = out.listed
+    assert (doc.source_uri, doc.deleted_at) == ("docs/b.md", T1.replace(tzinfo=UTC))
+    assert [r.doc_version for r in doc.revisions or []] == [V_LIVE, V_FIRST]
+    assert set(stubs.calls) == {"one_document", "document_ingestions", "retirements"}
+    assert out.skipped and all(line.endswith(": not read for one document") for line in out.skipped)
+    none = await ki.handle_knowledge_inspect(_inp(source_uri="docs/none.md"))
+    assert none.listed == []
 
 
 @pytest.mark.asyncio
