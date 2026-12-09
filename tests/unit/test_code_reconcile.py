@@ -706,8 +706,103 @@ async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_keeps_
     assert find_kw["unindexable"] == {"old": "b0"} and find_kw["in_scope"]("dev/x.py")
     assert heals == [["src/a.cpp"], ["dev/x.py", "logo.bin"]], "stale first, then the budget left"
     detail = json.loads(repo.state["reconcile"]["detail"])
-    assert detail["missing"] == 3 and detail["backfilled"] == 1
+    assert detail["missing"] == 1 and detail["backfilled"] == 1
     assert detail["unindexable"] == {"old": "b0", "logo.bin": "b2"}
+
+
+@pytest.mark.asyncio
+async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(monkeypatch):
+    """A first index whose unruly files are all refused records no heal debt: each was
+    taken on, answered, and kept in `unindexable`."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 5)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+
+    def _Cfg(*_a: Any, **_k: Any) -> Any:
+        return repo_config(
+            org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
+        )
+
+    class _Found:
+        stale: list[str] = []
+        stale_count, paths_total, commits_distinct, commits_checked = 0, 10, 1, 1
+        commits_failed, truncated, took_ms = 0, False, 1
+        missing = {"logo.bin": "b1", "model.gguf": "b2"}
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        return HealResult(files=len(paths), attempted=len(paths), skipped_paths=list(paths))
+
+    repo = _Repo([])
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch(
+            "server.embedding.embedder.get_embedder",
+            new=lambda: type("E", (), {"model_name": "m"})(),
+        ),
+    ):
+        await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert detail["missing"] == 0, "a refused file was answered, not left owed"
+    assert detail["unindexable"] == {"logo.bin": "b1", "model.gguf": "b2"}
+    assert detail["backfilled"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_missing_count_keeps_only_the_paths_the_backfill_did_not_take_on(monkeypatch):
+    """The backfill tries `paths[:limit]`; the count is what that left untried, not the
+    whole missing population."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 2)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+
+    def _Cfg(*_a: Any, **_k: Any) -> Any:
+        return repo_config(
+            org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
+        )
+
+    class _Found:
+        stale: list[str] = []
+        stale_count, paths_total, commits_distinct, commits_checked = 0, 10, 1, 1
+        commits_failed, truncated, took_ms = 0, False, 1
+        missing = {"a.py": "b1", "b.py": "b2", "c.py": "b3", "d.py": "b4"}
+
+    taken: list[list[str]] = []
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        taken.append(list(paths))
+        return HealResult(files=len(paths), attempted=len(paths))
+
+    repo = _Repo([])
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch(
+            "server.embedding.embedder.get_embedder",
+            new=lambda: type("E", (), {"model_name": "m"})(),
+        ),
+    ):
+        await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert taken == [["a.py", "b.py"]], "the budget, not the whole missing set"
+    assert detail["missing"] == 2, "the four found less the two the pass took on"
+    assert detail["unindexable"] == {}
 
 
 def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(

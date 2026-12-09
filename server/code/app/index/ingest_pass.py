@@ -607,6 +607,14 @@ async def _backfill_missing(
     return backfilled, refused, kept
 
 
+def _owed_after_backfill(found: int, backfilled: Any) -> int:
+    """The missing paths still owed: the backfill settled every path it took on and did
+    not fail, so only the untried and the failed stay counted."""
+    if backfilled is None:
+        return found
+    return max(0, found - (backfilled.attempted - backfilled.errors))
+
+
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -721,7 +729,8 @@ async def _maybe_reconcile(
                     "chunks_moved": healed.chunks_moved if healed else 0,
                     "symbols_moved": healed.symbols_moved if healed else 0,
                     "heal_errors": healed.errors if healed else 0,
-                    "missing": len(found.missing),
+                    # A refused file was taken on and answered; only untried and failed stay owed.
+                    "missing": _owed_after_backfill(len(found.missing), backfilled),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": unindexable,
                     "dependents_drained": drained.files if drained else 0,
