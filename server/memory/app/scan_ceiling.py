@@ -13,7 +13,12 @@ beside its answer and is judged on what was kept: an expired count until the new
 nothing when there is none yet (after a start, or once the namespace's count was evicted).
 At most `namespace_scan_size_max_counts` counts run at once per process; a write that finds
 that many running skips its refresh. `namespace.audit` reports the same ceiling from the
-same count (`vector_rows`, finding `namespace_over_scan_ceiling`)."""
+same count (`vector_rows`, finding `namespace_over_scan_ceiling`).
+
+The same count bounds a memory.search or memory.search_trace that reads the whole
+namespace: past `search_scope_ceiling_rows` it answers 422 SCOPE_TOO_LARGE (`refuse_search`).
+The search never waits for the count either, so a process's first such search, or one after
+a failed count, serves."""
 
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ from typing import Any
 from server.auth.context import org_quota_key
 from server.core.background import detached_task
 from server.core.ch import set_query_tag, set_quota_key
+from server.core.errors import ScopeTooLargeError
 from server.memory.store import embeddings
 from server.observability import degradations
 from server.settings import settings
@@ -77,13 +83,9 @@ def _refreshed(key: tuple[str, str], task: asyncio.Task[None]) -> None:
         del _refreshing[key]
 
 
-def flag_write(org: str, namespace: str) -> None:
-    """Note `namespace_over_scan_ceiling` on this write's `degraded` when the kept count of
-    the namespace's vector rows is past the ceiling; refresh a missing or expired count
-    beside the answer."""
-    ceiling = int(settings.namespace_scan_ceiling_rows)
-    if ceiling <= 0:
-        return
+def _kept_rows(org: str, namespace: str) -> int | None:
+    """The kept count of the namespace's vector rows, or None when there is none yet;
+    refresh a missing or expired count beside the answer."""
     key = (org, namespace)
     kept = _counts.get(key)
     stale = kept is None or time.monotonic() - kept[0] >= settings.namespace_scan_size_ttl_s
@@ -92,13 +94,42 @@ def flag_write(org: str, namespace: str) -> None:
         and key not in _refreshing
         and len(_refreshing) < settings.namespace_scan_size_max_counts
     ):
-        # Shared by every writer of the namespace: no caller's context, charged to the org.
+        # Shared by every caller of the namespace: no caller's context, charged to the org.
         task = detached_task(refresh(org, namespace), name="scan-ceiling-count")
         _refreshing[key] = task
         task.add_done_callback(functools.partial(_refreshed, key))
-    if kept is not None and kept[1] > ceiling:
+    return None if kept is None else kept[1]
+
+
+def flag_write(org: str, namespace: str) -> None:
+    """Note `namespace_over_scan_ceiling` on this write's `degraded` when the kept count of
+    the namespace's vector rows is past the ceiling."""
+    ceiling = int(settings.namespace_scan_ceiling_rows)
+    if ceiling <= 0:
+        return
+    rows = _kept_rows(org, namespace)
+    if rows is not None and rows > ceiling:
         degradations.partial(
             "memory.search",
             "namespace_over_scan_ceiling",
             f"the namespace is past {ceiling} vector rows; its exact scan slows",
+        )
+
+
+def refuse_search(org: str, namespace: str) -> None:
+    """Raise SCOPE_TOO_LARGE when the kept count of the namespace's vector rows is past
+    `search_scope_ceiling_rows`. The caller decides that its search reads the whole
+    namespace; no count yet serves."""
+    ceiling = int(settings.search_scope_ceiling_rows)
+    if ceiling <= 0:
+        return
+    rows = _kept_rows(org, namespace)
+    if rows is not None and rows > ceiling:
+        raise ScopeTooLargeError(
+            f"The namespace holds more than {ceiling} vector rows, too many to search whole. "
+            "Narrow the search with read_scope (own_user with user_id, own_session with "
+            "session_id), user_id, session_id or session_ids, or an agent under scope private.",
+            field="read_scope",
+            vector_rows=rows,
+            ceiling=ceiling,
         )

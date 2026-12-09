@@ -30,6 +30,7 @@ import { Loading, TagList } from "./ui";
 import { toast, toastError } from "./Toast";
 import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { readsAsQuestion } from "../lib/readsAsQuestion";
+import { humanizeError } from "../lib/errorWords";
 import { ASK_PLACEHOLDER, SEARCH_PLACEHOLDER, offersAsk } from "../lib/searchAsk";
 import { MAX_MESSAGE_CHARS, pageContext, withContext } from "../views/assistant/pageContext";
 
@@ -102,6 +103,8 @@ export function HeaderSearch({
   const [recent, setRecent] = useState<MemoryListEntry[]>([]);
   const [hits, setHits] = useState<HeaderHit[]>([]);
   const [searching, setSearching] = useState(false);
+  // Why the memory search failed, shown in place of its hits; a new query clears it.
+  const [memoryError, setMemoryError] = useState<string | null>(null);
   const [docs, setDocs] = useState<KnowledgeEntry[]>([]);
   const [profileSections, setProfileSections] = useState<ProfileEntry[]>([]);
   // A row opens under the header's namespace, so the rows read in another are not this
@@ -308,6 +311,7 @@ export function HeaderSearch({
   const memoryTags = parsed.tags.join("\u0000");
   useAbortableEffect(
     (signal, live) => {
+      setMemoryError(null);
       if (!identity?.namespace || memoryQuery.length < MEMORY_MIN_CHARS) {
         setHits([]);
         setSearching(false);
@@ -338,8 +342,10 @@ export function HeaderSearch({
               }),
             );
           })
-          .catch(() => {
-            if (live()) setHits([]);
+          .catch((e) => {
+            if (!live()) return;
+            setHits([]);
+            setMemoryError(humanizeError(e, { bare: true, read: true }));
           })
           .finally(() => {
             if (live()) setSearching(false);
@@ -626,8 +632,12 @@ export function HeaderSearch({
   const status = (
     <>
       {/* With Ask AI offered, a miss is no dead end: no "No matches" or filter tips. */}
+      {q.length > 0 && memoryError && (
+        <div className="pb-1.5 text-xs text-text-muted">Memory search failed ({memoryError}).</div>
+      )}
       {q.length > 0 &&
         !hasResults &&
+        !memoryError &&
         (memoryPending ? <Searching /> : !cardShown && !askRowShown && <NoResults q={q} />)}
 
       {hasResults && (

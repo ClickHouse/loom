@@ -3466,14 +3466,22 @@ class MemorySettings(BaseModel):
     # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
     # `degraded` and namespace.audit flags it; 0 = off.
     namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Vector rows (every memory_embeddings row of the namespace, about two a memory) past
+    # which a memory.search or memory.search_trace that reads the whole namespace answers
+    # 422 SCOPE_TOO_LARGE; 0 = off. Apart from `namespace_scan_ceiling_rows`, which only
+    # flags writes and may be set lower.
+    search_scope_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Seconds each process keeps a namespace's vector row count for the
-    # `namespace_scan_ceiling_rows` flag before counting again.
+    # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
+    # counting again.
     namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
     # Namespaces whose vector row count each process keeps for the
-    # `namespace_scan_ceiling_rows` flag; past it the oldest count goes.
+    # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it
+    # the oldest count goes.
     namespace_scan_size_max_namespaces: Annotated[int, LIVE] = Field(default=4096, gt=0)
-    # Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per
-    # process; a write that finds this many skips its refresh.
+    # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
+    # `search_scope_ceiling_rows` bound running at once per process; a write or search that
+    # finds this many skips its refresh.
     namespace_scan_size_max_counts: Annotated[int, LIVE] = Field(default=8, gt=0)
     # Label-propagation communities over the entity co-occurrence graph, per
     # namespace, into loom.entity_communities (read by namespace.taxonomy and

@@ -21,12 +21,14 @@ from server.memory.api.models_search import (
     _SearchTraceHit,
     _SearchTraceLogRow,
 )
+from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation
 from server.memory.app.search.embed import _bounded_query_embed
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
+from server.memory.domain.search_sql import reads_whole_namespace
 
 
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
@@ -54,6 +56,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
+    if reads_whole_namespace(input):
+        scan_ceiling.refuse_search(input.org, input.namespace)
     # The org's scan share is checked before the query embedding.
     tenant_slots.check_vector_scan(input.org)
     embedder = get_embedder()

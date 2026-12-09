@@ -5,6 +5,7 @@ import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
 import { listKnowledge, listMemories, searchMemory } from "../api";
+import { ApiError } from "../lib/errors";
 
 // The header search is a WAI-ARIA combobox: focus stays in the input while ↑↓ move the
 // highlighted option, which the input names through aria-activedescendant.
@@ -281,6 +282,23 @@ describe("HeaderSearch", () => {
     await user.type(input, "coffee");
     const best = await screen.findByRole("group", { name: "Best matches" });
     expect(within(best).getAllByText(/^a · /).length).toBeGreaterThan(0);
+  });
+
+  it("shows why the memory search was refused, not an empty list, until the next query", async () => {
+    const refusal = "The namespace holds more than 1000000 vector rows, too many to search whole.";
+    vi.mocked(searchMemory).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: refusal, detail: { field: "read_scope" } }),
+    );
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    expect(await screen.findByText(`Memory search failed (${refusal}).`)).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
+    await user.type(input, "s");
+    expect(await screen.findByRole("group", { name: "Best matches" })).toBeInTheDocument();
+    expect(screen.queryByText(/Memory search failed/)).not.toBeInTheDocument();
   });
 
   it("highlights options with the arrow keys and opens the highlighted one on Enter", async () => {
