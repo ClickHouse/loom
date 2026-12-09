@@ -332,25 +332,12 @@ export function callLimit(sessionId, input, cwd, env = process.env) {
   const held = readSessionState(ROW, sessionId);
   const row = held.row;
   if (!row?.path || pathUnder(held.root, cwd) === null || input.run_in_background) return 0;
-  return runsWhole(input.command, row.path) ? longer(neededSeconds(row.seconds) * 1000, input, env) : 0;
-}
-
-/** The most a shell call can ask for, in ms (`BASH_MAX_TIMEOUT_MS`, else 600 s). */
-const mostTimeout = (env = process.env) =>
-  Math.min(
-    envNumber("BASH_MAX_TIMEOUT_MS", MAX_CALL_TIMEOUT_SECONDS * 1000, { min: 1, env }),
-    MAX_CALL_TIMEOUT_SECONDS * 1000,
-  );
-
-/** `needed`, a timeout in ms, where the shell call of `input` is to be given
- *  it, else 0: it is more than the default 120 s, a call can ask for that
- *  much (`mostTimeout`), and the call has less, by its own `timeout` or with
- *  none by the session's default (`BASH_DEFAULT_TIMEOUT_MS`, else 120 s). */
-export function longer(needed, input, env = process.env) {
-  if (!(needed > CALL_TIMEOUT_SECONDS * 1000 && needed <= mostTimeout(env))) return 0;
+  const needed = neededSeconds(row.seconds) * 1000;
+  const most = envNumber("BASH_MAX_TIMEOUT_MS", MAX_CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  if (!(needed > CALL_TIMEOUT_SECONDS * 1000 && needed <= Math.min(most, MAX_CALL_TIMEOUT_SECONDS * 1000))) return 0;
   const has =
     Number(input.timeout) || envNumber("BASH_DEFAULT_TIMEOUT_MS", CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
-  return has < needed ? needed : 0;
+  return has < needed && runsWhole(input.command, row.path) ? needed : 0;
 }
 
 /** The line a prompt carries. It is made of the claim's parts and never of

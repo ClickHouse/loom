@@ -159,7 +159,7 @@ receives on stdout.
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                     | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_RUN_LEDGER=off`              |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                        | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_NAMESPACE_HEALTH=off`        |
 | PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; one code.outline, code.symbol or tracker.duplicate_check before a deny; deny text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_CODE_SHUNT=off`              |
-| PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row and the command cost row the session's prompt kept; gives a call that runs the test cost row's file whole, or a command of the command cost row, the timeout its line names, where a call can ask for it                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_TEST_REPORT=off`             |
+| PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row the session's prompt kept; gives a call that runs that file whole the timeout the line names, where a call can ask for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_TEST_REPORT=off`             |
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id       | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse Read\|Grep\|Bash, in loom-record                  | loom-file-context     | tool_*, cwd, session_id, agent_id      | JSON additionalContext                              | memory.for_file for each file of the checkout the call read that this agent context has not been shown: at most three per call, 40 per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response               | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_MENTOR_HINTS=off`            |
@@ -282,7 +282,7 @@ record: the run and its usage counters.
 | loom-session-memory   | memory                                                                                                                      |
 | loom-session-start    | memory (pack, tag, task, brief, collections and recording lines, the command conventions state); code (scope, map)          |
 | loom-test-gate        | code                                                                                                                        |
-| loom-test-limit       | memory: reads the test cost row and the command cost row the session's prompt kept and sends nothing                        |
+| loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
 | loom-usage            | ledger                                                                                                                      |
 | loom-validate-gate    | memory                                                                                                                      |
@@ -668,11 +668,7 @@ in.
   way to read a file.
   A second handler of the same group starts **loom-test-limit** before a
   Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
-  command that names both starts both scripts. That script also gives a
-  call of a command the command cost row holds the timeout the command
-  needs (**loom-record, command cost**, below). The host starts it for no
-  other command, so a slow command that does not name `pytest` is told in
-  the line and its call is left as it is.
+  command that names both starts both scripts.
   In a loom-indexed repo, a whole-file Read or `cat` of
   a file longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
   file's declarations (lines, qualified name, header) from one code.outline
@@ -1278,20 +1274,20 @@ they had already run; none had the flag on its first <program> run.` The
   lines need a Claude Code session on a POSIX host, with or without the test
   report.
   **The command cost line.** Below those lines, or first where there are
-  none, the same prompt carries one line for the two costliest commands of
-  the repository's command cost row (**loom-record, command cost**, below)
-  whose folder and paths the checkout holds:
+  none, the same prompt carries one line for the two costliest calls of the
+  repository's command cost row (**loom-record, command cost**, below):
 
   ```text
-  Command cost in this repository (measured in earlier sessions, flags left out): `cargo test` can take about 310 s. A call of it may need a timeout of about 470000 ms, more than the default 120000 ms.
+  Command cost in this repository (measured in earlier sessions). A shell call that ran `cargo test` can take about 310 s; it may need a timeout of about 470000 ms, more than the default 120000 ms.
   ```
 
-  A command names the timeout a call of it may need where that is over the
-  default, one and a half times its measure, and ends
+  A call names the timeout it may need where that is over the default, one
+  and a half times its measure, and ends
   `more than the longest a call can ask for, 600000 ms` where no call can
-  ask for it. A command the row holds only a timeout for reads
-  `ran past a shell call timeout of <ms> ms.` (`renderCommand` in
-  lib/command-cost.mjs). The line gives measures and no instruction. The
+  ask for it. A call the row holds only a timeout for reads
+  `ran past a timeout of <ms> ms.` (`renderCall` in lib/command-cost.mjs).
+  The line gives measures and no instruction, and no call's timeout is
+  changed for it. The
   row is a `memory.get` by key of its own, sent with the other two, and the
   line is made of the row's parts and never of its text. A read of the row
   drops the calls the session noted before it: they are another
@@ -2140,35 +2136,37 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     `interrupted` in the response) or moved to the background (a
     `backgroundTaskId` with no `timedOutAfterMs`), and one that took under
     60 s and reached no timeout that long are not noted.
-  - **One command.** A call is read as the command conventions read one
-    (`commandsOf` in lib/command-flags.mjs) and is noted where it holds
-    one simple command after the `cd` that may start it, with no redirect
-    to a file: the call's time is then that command's. Later stages of its
-    pipeline are left out, and a line end, a `;` or a comment line around
-    the command adds none. A pytest run of one test file in a session that
-    has the test report is the test cost row's, and is not noted. The
-    folder is the checkout's own, as a path under its root; after a `cd`
-    to a relative path it is that path from the payload's folder where a
-    folder is there, or the payload's folder where it ends in that path,
-    and the call is not noted where both hold or neither, where the path
-    climbs to a parent, or where the folder's path holds a character a
-    path word does not or is over 120 characters (`plainDir`).
-  - **The name.** The program, at most two bare words after it
-    (lower-case letters, digits and `:_-`) and the paths: `cargo test`,
-    `npm run build`, `go test ./...`, `python -m pytest tests/unit`. The
-    program is a bare name the command conventions count, or a build tool,
-    a package runner or an interpreter they leave out (`RUNNERS`); `python
--m <module>` stands as the program. A flag, alone or with a number as
-    its value, a lone `--` and a number are no part of the name: two calls
-    that differ in them are one command. A path holds a `.` or a `/` and
-    only letters, digits and `._/@+-`, is relative and climbs to no
-    parent; `.`, `./...` and `//...` name every package. A call with any
-    other word has no name and is not noted, and neither is one whose bare
-    word or path follows a flag with no value of its own, which may be that
-    flag's value (`tsc -p tsconfig.json`, `pytest -x tests/unit`).
+  - **The call's programs.** The time is the call's, and a call often
+    holds more than one command: an edit, a type check and a test run, or
+    a build and an echo of its status. A call is read as the command
+    conventions read one (`commandsOf` in lib/command-flags.mjs), each of
+    its simple commands by the first stage of its pipeline, and each
+    command is one of three (`lead`). A quick one adds nothing: a shell
+    builtin (`echo`, `export`, `source`, `test`), a program that reads or
+    moves files, a git command that works on the checkout alone (`status`,
+    `diff`, `log`, `show`, `add`, `stash`, `checkout`, `restore`, `branch`,
+    `rev-parse`, `apply`, `reset`), and `python` given its script inline
+    (`-c`, `-`, a here-document). A timed one is named: a bare program
+    name the command conventions count, or a build tool or a package
+    runner they leave out (`RUNNERS`), with at most two bare words that
+    follow it at once (lower-case letters, digits and `:_-`):
+    `cargo test`, `npm run build`, `make check`. `python -m <module>` stands as
+    the program, and a program written as a path is named by the path's
+    last part (`./gradlew test` is `gradlew test`). Flags, paths and every
+    later word are left out. Any other command is of unknown cost: a
+    wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter given a
+    script file, a program that acts outside the checkout (`docker`,
+    `ssh`, `git fetch`), `sleep` and `wait`. The call is named by its
+    distinct timed programs in order of their text (`leadsOf`), and is not
+    noted where it is not read, holds a command of unknown cost, puts a
+    part in the background with `&`, or names no timed program or more
+    than three. A call that ran pytest in a session that has the test
+    report is the test cost row's, and is not noted. The call ran in the
+    checkout of the row the session read: the payload's folder and the
+    folder the call's `cd` leads to from it are both the checkout's own.
   - **The state.** One line a noted call in the session's private state
-    (`loom-command-cost-<session>.jsonl`): the folder, the name, the
-    seconds and whether the call reached its timeout. A call adds a line
+    (`loom-command-cost-<session>.jsonl`): the names of its timed
+    programs, the seconds and whether the call reached its timeout. A call adds a line
     and rewrites none.
   - **The row.** At SessionEnd `loom-session-memory` hands one
     `memory.set` to the flusher (`commandsPost`), where the session ends in
@@ -2178,46 +2176,42 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     its programs as its entities. The value is one sentence:
 
     ```text
-    In the repository tagged repo:<id>, shell commands that take a minute or more: `cargo test` can take about 310 s; `npm run build` in web ran past a timeout of 120 s.
+    In the repository tagged repo:<id>, shell calls that take a minute or more: a call that ran `cargo test` can take about 310 s; a call that ran `npm run build` and `npm test` ran past a timeout of 120 s.
     ```
 
-    It holds four commands at most, each of 60 s or more, with the longest
-    time each took, whether its call failed or not. A longer call raises
-    the measure where it is more than a quarter and two seconds over it,
-    and a shorter one lowers nothing: a warm build and cached test results
-    end sooner. A timeout the command reached takes the measure's place
-    where it is longer, and a command that only reached its timeout is
-    held with that timeout. An entry whose folder or path the session's
-    checkout does not hold stays, since another branch may hold it. A new
-    command takes a free place, else the place of such an entry, else the
-    place of the row's cheapest where it costs over a quarter more
-    (`revised`). The write revises the row
+    It holds four entries at most, each a set of programs whose call took
+    60 s or more, with the longest time such a call took, whether it
+    failed or not. A longer call raises the measure where it is more than
+    a quarter and two seconds over it, and a shorter one lowers nothing: a
+    warm build and cached test results end sooner. A timeout a call
+    reached takes the measure's place where it is longer, and a set whose
+    calls only reached their timeout is held with that timeout. A new set
+    takes a free place, else the place of the row's cheapest entry where
+    it costs over a quarter more (`revised`). The write revises the row
     the session read (`if_match_sha256`) and is create-only (`absent`)
     after a miss; a row another session wrote since refuses it. A value
     that is not that sentence is left as it is and prints no line
-    (`parseClaim`); an entry of it whose command this version does not
+    (`parseClaim`); an entry of it with a program this version does not
     time is left out, and the next write drops it.
 
-  - **The timeout of a call.** hooks/loom-test-limit.mjs gives a call of
-    a command the row holds a measure of, in that command's folder and in
-    the foreground, one and a half times that measure (`commandLimit`),
-    under the conditions of a whole run's timeout: over 120 s, no more
-    than a call can ask for, and more than the call has. A command the row
-    holds only a timeout of is left as it is. The host starts that script
-    only for a command that names `pytest`.
-  - **What leaves the machine.** The commands' names, their folders under
-    the checkout and seconds, under the repository's id. A folder and a
-    path are sent only where the checkout's HEAD holds them, the path from
-    the command's folder (one bounded `git ls-tree`), and the row only
-    where the secret redaction leaves its text as it is.
-  - **What it does not do.** It times no call of two commands (`make build
-&& make test`), no command a wrapper or a script starts, and no program
-    named by a path (`./gradlew`). A command that never ends, such as a
+  - **What leaves the machine.** The names of each call's timed programs
+    and seconds, under the repository's id, and the row only where the
+    secret redaction leaves its text as it is. No path, folder or flag of
+    a command is sent.
+  - **What it does not do.** It does not say which of a call's programs
+    took the time: a call that ran a type check and a test run is told as
+    that pair, and the time of a quick command or an inline script is
+    charged to the call's programs. It notes no call with a substitution,
+    a loop, a shell keyword as a word (`echo done`), a wrapper, a script
+    file or a later `cd`, and reads no later stage of a pipeline. The same
+    programs in two folders, or with different flags or paths, are one
+    entry, which holds the longest. Nothing lowers an entry, so a measure
+    taken on a slow machine stays. A command that never ends, such as a
     development server, is held as one that ran past its timeout and can
-    take one of the line's two places. A bare word after the program is taken
-    as a subcommand: one that is a secret the redaction does not know
-    would be sent in the name. A session none of whose prompts read the
-    row stores nothing. It is Claude Code only, on a POSIX host.
+    take one of the line's two places. A bare word after the program is
+    taken as a subcommand: one that is a secret the redaction does not
+    know would be sent in the name. A session none of whose prompts read
+    the row stores nothing. It is Claude Code only, on a POSIX host.
   - **Switches and state.** Those of the command conventions:
     LOOM_TEST_REPORT=off and LOOM_PROMPT_CONTEXT=off stop the note and the
     line, LOOM_SESSION_MEMORY=off the note and the write, and code-only

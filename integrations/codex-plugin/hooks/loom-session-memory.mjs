@@ -31,7 +31,7 @@
 // with the repository's command conventions row: one memory.set of the counts
 // of the flags the session added to commands it had already run
 // (lib/command-flags.mjs), and with its command cost row: one memory.set of
-// what the session's slow shell commands took (lib/command-cost.mjs), both
+// what the session's slow shell calls took (lib/command-cost.mjs), both
 // under the same switches.
 //
 // Off-switch: LOOM_SESSION_MEMORY=off. LOOM_SESSION_MEMORY_EVERY_TURNS (40)

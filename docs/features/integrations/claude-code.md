@@ -105,9 +105,9 @@ end of this section are the exceptions. The plugin sends:
   that row with one `memory.get` at a bug report, unless it keeps the row it read in that
   checkout ([command conventions](#command-conventions); the same switches, and
   `LOOM_PROMPT_CONTEXT=off` stops the count too; Claude Code on a POSIX host only);
-- for a shell command that took a minute or more, its program, the bare words after it
-  and its paths, its folder under the checkout and seconds, to `memory.set` at the
-  session's end, as one memory row a repository; a session reads that row with one
+- for a shell call that took a minute or more, the names of the programs it ran, each
+  with the bare words after it, and seconds, to `memory.set` at the session's end, as
+  one memory row a repository; a session reads that row with one
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([command cost](#command-cost); the same switches; Claude Code on a POSIX host only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
@@ -1124,7 +1124,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | PostToolUse (Edit, Write, MultiEdit)                          | `loom-blast-radius.mjs`     | one line from `code.impact`: callers, tests reaching the change, co-change files not yet touched; on a file's first edit, the test gate's line beside it in place of the tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_BLAST_RADIUS=off`                                                                                                            |
 | PostToolUse (Bash, PowerShell)                                | `loom-test-gate.mjs`        | for a file the command changed that has a test of its own, that test's command and what the index knows of it (`code.test_gate`); once per file and per test per session, on the tool result; nothing for a file with no such test or after a command that only reads ([the test gate](#the-test-gate))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_TEST_GATE=off`                                                                                                               |
 | PostToolUse, PostToolUseFailure (Bash)                        | `loom-test-report.mjs`      | after a test command whose output names no failure's reason, a digest of the result file its pytest run wrote: totals and failures grouped by message; no request; it notes what a pytest run of one test file cost for the session's end ([the test report](#the-test-report))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_TEST_REPORT=off`                                                                                                             |
-| PreToolUse (Bash, for a command that names `pytest`)          | `loom-test-limit.mjs`       | gives a shell call that runs the repository's slow test file whole the timeout its test cost line named, and a call of a command the command cost row holds the timeout that line named, where a call can ask for it and the call has a shorter one; the command is unchanged; no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_TEST_REPORT=off`                                                                                                             |
+| PreToolUse (Bash, for a command that names `pytest`)          | `loom-test-limit.mjs`       | gives a shell call that runs the repository's slow test file whole the timeout its test cost line named, where a call can ask for it and the call has a shorter one; the command is unchanged; no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_TEST_REPORT=off`                                                                                                             |
 | UserPromptSubmit                                              | `loom-record.mjs`           | the prompt's one process: runs `loom-prompt-pack`, `loom-prompt-rows` and `loom-prompt-recall` in the hook and prints their context as one answer, writes the run's begin to the session's run state, and hands the prompt's recording scripts (`loom-run`, the namespace audit) to a detached process                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | each script's own                                                                                                                  |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | `loom-record.mjs`           | the event's one process: runs the scripts the session waits for in the hook (the PostToolUse rows above, each for its tools, the test report after a failed call too, and the Stop gates below) and prints their answers as one, and runs the event's recording scripts (the other rows for those events) in one process: detached after a tool call the capture script records something of, at Stop and at SessionEnd, so the session does not wait for their requests and the client cannot cancel them, and in the hook itself before a compaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | each script's own                                                                                                                  |
 | PostToolUse, PostToolUseFailure (any tool)                    | `loom-capture.mjs`          | one episodic observation per tool call (`observe.record`); a failed call is typed `error`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | none                                                                                                                               |
@@ -2447,82 +2447,90 @@ A build, a type check or a test run can take minutes, and nothing in the reposit
 so. A session that does not know starts the command with the default timeout of a shell
 call, has it ended or moved to the background there, and spends model requests waiting
 for it. With the memory plane on and session memory not switched off, the plugin notes
-what each slow shell command took, with no model call, and a later session in the
+what each slow shell call took, with no model call, and a later session in the
 repository is told before it starts one. It does so in a Claude Code session on a POSIX
 host, in any checkout with a remote (or with `LOOM_REPO_REMOTE` set): the session needs
-no test report and no code index. A pytest run of one test file in a session that has
-the test report is the test cost row's ([what a whole run costs](#what-a-whole-run-costs)).
+no test report and no code index. A call that ran pytest in a session that has the test
+report is the test cost row's ([what a whole run costs](#what-a-whole-run-costs)).
 
-**What is read.** After each shell command, failed or not, the launcher reads the time
-the host says the call ran (`duration_ms` in the hook's payload, which leaves out a
+**What is read.** After each shell call, failed or not, the launcher reads the time the
+host says the call ran (`duration_ms` in the hook's payload, which leaves out a
 permission prompt) and whether the call reached its timeout: the host moved it to the
 background there, or ended it and says so in the failure's text. A call is noted when it
-took 60 s or reached a timeout that long and is one simple command, after the `cd` that
-may start it, with no redirect to a file: the call's time is then that command's. Later
-stages of its pipeline (`| tail -20`) are left out. A call in the background, one the
-person stopped or moved to the background, one the host gave no time for and one whose
-`cd` climbs to a parent folder are not noted.
+took 60 s or reached a timeout that long. A call in the background, one the person
+stopped or moved to the background, one the host gave no time for and one that ran
+outside the checkout are not noted.
 
-**How a command is named.** By its program, at most two bare words after it and its
-paths, in the folder it ran in: `cargo test`, `npm run build` in `web`, `go test ./...`,
-`python -m pytest tests/unit`. Flags and numbers are left out, so two calls that differ
-only in them are one command. The program is a bare name. `git`, `docker`, `curl`, a
-database client, a shell and a wrapper such as `sudo` are not timed, and neither is a
-path such as `./gradlew`. A build tool, a package runner and an interpreter are timed
-whatever they start, a script that deploys or publishes included (`make deploy`,
-`npm publish`). A call with any other word (a flag with a text value, an absolute path
-or one that climbs to a parent) has no name and is not noted. Neither is one whose bare
-word or path follows a flag that carries no value of its own, since the word may be that
-flag's value: `tsc -p tsconfig.json` and `pytest -x tests/unit` have no name, and
-`pytest tests/unit -x` is `pytest tests/unit`. A folder is named where its path holds
-only letters, digits and `._/@+-`.
+**How a call is named.** By the programs it ran whose time is the repository's. The time
+is the call's, and a call often holds more than one command: an edit, a type check and a
+test run, or a build and an echo of its status. Each command of the call is one of three:
+
+- **Quick**, whatever the repository, and no part of the name: a shell builtin (`echo`,
+  `export`, `source`), a program that reads or moves files, a git command that works on
+  the checkout alone (`git status`, `git diff`, `git checkout`), and `python` given its
+  script inline (`-c`, `-`, a here-document).
+- **Timed**, and named by its program and at most two bare words that follow it at once:
+  `cargo test`, `npm run build`, `make check`, `uv run pytest`. `python -m <module>`
+  stands as the program, and a program written as a path is named by the path's last
+  part (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
+  out, so two calls that differ only in them are one. A build tool and a package runner
+  are timed whatever they start, a script that deploys or publishes included
+  (`make deploy`, `npm publish`).
+- **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
+  given a script file, `docker`, `ssh`, `curl`, a database client, a git command that
+  reaches a remote, `sleep`. The call's time may be that command's, so the call is not
+  noted.
+
+A call is named by its distinct timed programs, three at most: `python -m mypy` and
+`python -m pytest` for a call that ran both. A call that is not read (a substitution, a
+loop, a shell keyword as a word, a later `cd`), that puts a part in the background with
+`&`, or that ran no timed program is not noted. Only the first stage of a pipeline is
+read (`| tail -20` is left out).
 
 **The row.** At the session's end one `memory.set` stores the repository's row, key
 `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>` and `command-cost`,
-with at most four commands of 60 s or more:
+with at most four entries of 60 s or more:
 
 ```text
-In the repository tagged repo:<id>, shell commands that take a minute or more: `cargo test` can take about 310 s; `npm run build` in web ran past a timeout of 120 s.
+In the repository tagged repo:<id>, shell calls that take a minute or more: a call that ran `cargo test` can take about 310 s; a call that ran `npm run build` and `npm test` ran past a timeout of 120 s.
 ```
 
-The row keeps the longest time a command took, whether its call failed or not. A longer
-call raises the measure where it is over a quarter more, and a shorter one lowers
-nothing: a build that finds its outputs made and a test run that finds its results
-cached end sooner, and the next cold run takes the long time again. A command that only
-ever reached its timeout is held with that timeout until a call of it ends after longer.
-A measure that has since become too high stays until a costlier command takes its place:
-a new command takes a free place, else the place of an entry whose folder or path the
-session's checkout does not hold, else the place of the cheapest where it costs over a
-quarter more. The write revises the row the session read and fails where another session
-wrote it since. A bug report in another checkout drops the calls the session noted
-before it.
+The row keeps the longest time a call of the same programs took, whether it failed or
+not. A longer call raises the measure where it is over a quarter more, and a shorter one
+lowers nothing: a build that finds its outputs made and a test run that finds its results
+cached end sooner, and the next cold run takes the long time again. A set of programs
+whose calls only ever reached their timeout is held with that timeout until one ends
+after longer. A measure that has since become too high stays until a costlier call takes
+its place: a new set of programs takes a free place, else the place of the cheapest entry
+where it costs over a quarter more. The write revises the row the session read and fails
+where another session wrote it since. A bug report in another checkout drops the calls
+the session noted before it.
 
-**The line.** A bug report carries one line for the row's two costliest commands, under
-the command conventions lines:
+**The line.** A bug report carries one line for the row's two costliest calls, under the
+command conventions lines:
 
 ```text
-Command cost in this repository (measured in earlier sessions, flags left out): `cargo test` can take about 310 s. A call of it may need a timeout of about 470000 ms, more than the default 120000 ms.
+Command cost in this repository (measured in earlier sessions). A shell call that ran `cargo test` can take about 310 s; it may need a timeout of about 470000 ms, more than the default 120000 ms.
 ```
 
 The timeout is one and a half times the measure, and the line names it where it is over
-the default. `loom-test-limit.mjs` gives a call of a command the row holds a measure of
-that timeout, where a call can ask for that much, as it does for a whole run of the test
-cost row's file. A command the row holds only a timeout of has no known cost, and its
-call is left as it is. Claude Code starts that script only for a command that names
-`pytest`: a slow command of another program is told in the line and its call is left as
-it is.
+the default. The line gives measures and no instruction, and the plugin changes no
+call's timeout for it.
 
-**What leaves the machine.** The commands' names, their folders under the checkout and
-seconds, under the repository's id. A folder and a path are sent only where the
-checkout's HEAD holds them, and the row only where the secret redaction leaves its text
-as it is.
+**What leaves the machine.** The names of each call's timed programs and seconds, under
+the repository's id, and the row only where the secret redaction leaves its text as it
+is. No path, folder or flag of a command is sent.
 
-**What it does not do.** It times no call of two commands (`make build && make test`), no
-command a wrapper or a script starts, and no program named by a path. A command that
-never ends, such as a development server, is held as one that ran past its timeout and
-can take one of the line's two places. A bare word after the program is taken as a
-subcommand: one that is a secret the redaction does not know would be sent in the name.
-A Claude Code that gives hooks no `duration_ms` notes nothing.
+**What it does not do.** It does not say which of a call's programs took the time: a call
+that ran a type check and a test run is told as that pair, and the time of a quick
+command or an inline script is charged to the call's programs. The same programs in two
+folders, or with different flags or paths, are one entry, which holds the longest. It
+notes no call with a wrapper or a script file, so a repository whose slow command is
+`bash scripts/test.sh` gets no line. A command that never ends, such as a development
+server, is held as one that ran past its timeout and can take one of the line's two
+places. A bare word after the program is taken as a subcommand: one that is a secret the
+redaction does not know would be sent in the name. A Claude Code that gives hooks no
+`duration_ms` notes nothing.
 
 The switches are the command conventions': `LOOM_TEST_REPORT=off` and
 `LOOM_PROMPT_CONTEXT=off` each stop the note and the line, `LOOM_SESSION_MEMORY=off` the

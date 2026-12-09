@@ -315,8 +315,9 @@ function commandWords(part) {
 
 /** The simple commands of `text`, a shell call without its here-document
  *  bodies and comments: the words of each one's first stage from its program
- *  on, whether it is `read`, and the folder the `cd` that starts the call
- *  changed to (`cwd`); null for a call that is not read. */
+ *  on, whether it is `read`, whether a `&` puts a part of it in the
+ *  `background`, and the folder the `cd` that starts the call changed to
+ *  (`cwd`); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
   if (open === null || /\$[{[]/.test(text) || /[(){}]|[^ \t\n]\[/.test(open) || OPEN_PIPE.test(open)) return null;
@@ -333,7 +334,8 @@ function simpleCommands(text) {
   if ([cwd, ...parts].some(refused) || (cwd && open.replaceAll("&&", "").includes("&"))) return null;
   return parts.map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
-    return { words: commandWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd };
+    const background = unquotedText(part).includes("&");
+    return { words: commandWords(stage), read: !/[&<>]/.test(unquotedText(stage)), background, cwd };
   });
 }
 

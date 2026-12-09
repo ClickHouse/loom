@@ -1,7 +1,7 @@
 // The one memory row a repository has of a kind, as a session reads it at a
 // bug report and revises it at its end: what a test run costs
 // (lib/test-cost.mjs), the command conventions (lib/command-flags.mjs) and
-// what a slow shell command costs (lib/command-cost.mjs).
+// what a slow shell call costs (lib/command-cost.mjs).
 //
 // The session keeps the row it read, a miss too, in its private state. A
 // later prompt in the checkout sends no read, and the session's end knows

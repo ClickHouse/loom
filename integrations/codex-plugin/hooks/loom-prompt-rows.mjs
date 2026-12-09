@@ -36,8 +36,8 @@
 // program and the ones that ran the program (lib/command-flags.mjs).
 //
 // The command cost line, in the same sessions: the two costliest shell
-// commands that earlier sessions in the repository measured at a minute or
-// more, with the seconds each takes and the shell call timeout it needs
+// calls that earlier sessions in the repository measured at a minute or
+// more, with the seconds each takes and the timeout it may need
 // (lib/command-cost.mjs).
 //
 // Each row is one `memory.get`, and the three are sent together. The session
