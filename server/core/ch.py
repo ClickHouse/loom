@@ -722,6 +722,21 @@ def shared_work() -> Iterator[None]:
         _best_effort_var.reset(token)
 
 
+@contextmanager
+def _service_identity() -> Iterator[None]:
+    """Neither the coordination session nor the analyst's login, for a statement the
+    client sends for the service itself: the analyst's grants cover its own tables and
+    caps, never `loom._migrations`, so the schema guard's ledger read would be refused
+    there and the guard would fail open for the rest of its TTL."""
+    session = _coordination_session.set(None)
+    analyst = _analyst_var.set(None)
+    try:
+        yield
+    finally:
+        _analyst_var.reset(analyst)
+        _coordination_session.reset(session)
+
+
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
     """The 503 for a statement ClickHouse ran short of shared memory for, counted, with
     ClickHouse's line logged when one is due: the answer carries none of it."""
@@ -1473,18 +1488,15 @@ class CHClient:
         # whose refusal would leave the guard idle for every request until its next refresh.
         session = _coordination_session.get()
         if session is None:
-            with shared_work():
+            with shared_work(), _service_identity():
                 await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             return
         try:
             session.check(self)
-            # The advisory ledger refresh uses the global client, outside the proof.
-            token = _coordination_session.set(None)
-            try:
-                with shared_work():
-                    await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
-            finally:
-                _coordination_session.reset(token)
+            # The advisory ledger refresh uses the global client, outside the proof and
+            # outside the analyst's login.
+            with shared_work(), _service_identity():
+                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             session.check(self)
         except BaseException:
             session.closed = True
