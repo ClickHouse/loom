@@ -23,7 +23,11 @@ def _inp(**kw):
 
 def _key(inp, **kw):
     base = dict(
-        embedding_model="text-embedding-3-large", rerank="", token_budget=3000, recent_dirs=[]
+        embedding_model="text-embedding-3-large",
+        rerank="",
+        token_budget=3000,
+        recent_dirs=[],
+        thresholds=(0.3, 0.2, 0.6),
     )
     base.update(kw)
     return memo.key_for(inp, **base)
@@ -45,6 +49,11 @@ def test_key_ignores_attribution_and_whitespace_but_not_shape() -> None:
     assert k != _key(_inp(), token_budget=1200)
     assert k != _key(_inp(), recent_dirs=["src/Parsers"])
     assert _key(_inp(), recent_dirs=["b", "a"]) == _key(_inp(), recent_dirs=["a", "b"])
+    # the thresholds the search applies: a calibration row moves the explanation, the abstain
+    # verdict and the confidence the memo would replay
+    assert k != _key(_inp(), thresholds=(0.52, 0.47, 0.78))
+    assert k != _key(_inp(), thresholds=(0.3, 0.2, 0.7))
+    assert k == _key(_inp(), thresholds=(0.30000001, 0.2, 0.6))
 
 
 def test_another_build_or_ranking_setting_computes_its_own_answer(
