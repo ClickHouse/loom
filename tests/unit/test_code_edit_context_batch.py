@@ -332,6 +332,11 @@ def test_changed_lines_of_one_definition_read_it_once():
         ("resolved", [1]),
         ("not_found", []),
     ]
+    # nearest first: close ends at 40, get-x at 20
+    assert [c["qualified_name"] for c in out.edit_targets[3].candidates] == [
+        "pkg.a.x::close_reader",
+        GET_IN_X["qualified_name"],
+    ]
 
 
 @pytest.mark.parametrize("owner_has_examples", [True, False])

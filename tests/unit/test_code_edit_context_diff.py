@@ -470,8 +470,8 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
 
 
 def test_runs_past_the_listed_bound_are_counted(monkeypatch) -> None:
-    """The call takes the bound plus DIFF_NAMES_LISTED runs, so no more than that many
-    names are listed, and counts the runs past them."""
+    """The call takes the bound plus DIFF_NAMES_LISTED runs, lists at most
+    DIFF_NAMES_LISTED names and counts the runs past them."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     count = 8 + DIFF_NAMES_LISTED + 5
     out = run_edit_context(

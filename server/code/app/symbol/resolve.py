@@ -96,8 +96,8 @@ def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-    inside = [(hi - lo, i) for i, (lo, hi) in enumerate(map(_extent, rows)) if lo <= line <= hi]
-    return [rows[i] for _, i in sorted(inside)]
+    inside = [row for row in rows if (span := _extent(row))[0] <= line <= span[1]]
+    return sorted(inside, key=lambda row: _extent(row)[1] - _extent(row)[0])
 
 
 def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
@@ -154,7 +154,7 @@ def near_line_candidates(
     spans = [_extent(row) for row in rows]
     # Ties keep the rows' order: the last rows of `by_end` below a line are the earliest.
     by_end = sorted(range(len(rows)), key=lambda i: (spans[i][1], -i))
-    by_start = sorted(range(len(rows)), key=lambda i: (spans[i][0], i))
+    by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
     ends = [spans[i][1] for i in by_end]
     starts = [spans[i][0] for i in by_start]
     candidates: dict[int, list[dict[str, Any]]] = {}
