@@ -12,7 +12,7 @@ _ID = r"[a-z_][a-z0-9_]{0,62}"
 # A key is a column or one text field of a jsonb column, such as `(row->>'updated_at')`.
 _KEY = rf"(?:{_ID}|\({_ID}->>'{_ID}'\))"
 # A key may name the C collation; the catalog check asks C of every text key.
-_COLUMN = rf'{_KEY}(?:\s+COLLATE\s+"C")?'
+_COLLATED_KEY = rf'{_KEY}(?:\s+COLLATE\s+"C")?'
 # A partial index's predicate, on one line, words separated by single spaces. It holds no
 # `;` or `"`, and a `-` only in `->>`, so no second statement or comment can follow it.
 _WORD = r"(?:[A-Za-z0-9_()<>=':]|->>)+"
@@ -25,7 +25,7 @@ _DECLARATION = re.compile(
 _CREATE = re.compile(
     rf"CREATE\s+INDEX\s+CONCURRENTLY\s+(?P<name>{_ID})\s+ON\s+"
     rf"(?P<schema>{_ID})\.(?P<table>{_ID})\s+USING\s+btree\s*"
-    rf"\((?P<columns>{_COLUMN}(?:\s*,\s*{_COLUMN})*)\)"
+    rf"\((?P<columns>{_COLLATED_KEY}(?:\s*,\s*{_COLLATED_KEY})*)\)"
     rf"(?:\s+WHERE\s+(?P<predicate>{_PREDICATE}))?\s*;\s*"
 )
 

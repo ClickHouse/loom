@@ -759,11 +759,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   the newer copies it passes cost index entries, not heads: an old session's pick of a key
   with 10,000 copies reads about 100 buffers in 0.4 ms. A failed pick raises as any Postgres
   read does, and the request's credit is not written. The pick can name a head whose
-  delivery is still owed. The usage fold finds a credited row in `loom.memory`, so a fold
-  pass that runs before the delivery skips the credit. Each pass starts from the earliest
-  total whose recall, evidence or last recall is ahead of its row, so a skipped recall or
-  evidence credit lands on the first pass after the delivery. A skipped `used`,
-  `used_cited` or `harm` credit lands the next time the row's totals move.
+  delivery is still owed. The usage fold raises the counters in
+  `loom.memory_usage_counters` at once, since they need only the live head the pick named.
+  Its ClickHouse writes, the counters in `loom.memory` and the boost in
+  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  before the delivery skips them. Each pass starts from the earliest total whose recall,
+  evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
+  credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
+  or `harm` credit, which moves only the boost, lands the next time the row's totals move.
 - **The index's cost.** Its key and predicate read `row`, so every write that changes `row`
   is not a heap-only update: a revision of an existing head and a redaction's scrub each
   write new entries in `memory_current`'s indexes. The usage fold writes its counters in
