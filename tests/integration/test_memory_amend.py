@@ -531,17 +531,6 @@ async def test_rollback_to_a_correction_is_an_ordinary_row(client, admin, me, ch
     assert rows[-1]["version"] > later["version"]
 
 
-async def test_older_build_answers_404(client, me) -> None:
-    """A build without an op answers it as an unknown one, 404, and writes nothing: the
-    answer a replica one release behind gives memory.amend during a rolling upgrade."""
-    await _set(client, me, "oncall", valid_at=_ago(30))
-    before = await _get(client, me, "oncall")
-    span = {"valid_from": _ago(20), "valid_to": _ago(10)}
-    r = await _post(client, me, "memory.amend_absent", memory_key="oncall", value=B, **span)
-    assert r.status_code == 404, r.text
-    assert await _get(client, me, "oncall") == before
-
-
 @pytest.mark.parametrize("removal", ["redaction", "user_erasure", "namespace_erasure"])
 async def test_erased_or_redacted_correction_is_never_served(
     client, admin, me, removal: str

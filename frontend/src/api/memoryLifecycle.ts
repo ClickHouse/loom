@@ -129,8 +129,8 @@ export async function redactMemoryVersion(
   );
 }
 
-/** The answer of memory.amend. The two versions are int64 epoch ns: read them as written
- *  only through their text, never as numbers. */
+/** The answer of memory.amend, without its two versions: they are int64 epoch ns, which a
+ *  JavaScript number rounds, and the form reads neither. */
 export interface AmendAnswer {
   amended: boolean;
   reason: string;

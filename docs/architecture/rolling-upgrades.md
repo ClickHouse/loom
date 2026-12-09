@@ -2636,6 +2636,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate holds the rollout. `tests/unit/test_auth_routes.py`,
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
      N's side, and the mixed-version gate does not check this rule.
+
 144. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
      `conflicts.resolve`, `confirmations` on `memory.definitions.disputes`, migration
      `163_conflict_allowlist_confirmed.sql`): N stores the content hash of each

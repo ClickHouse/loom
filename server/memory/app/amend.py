@@ -130,7 +130,7 @@ async def _correction_row(
         input.value if sha != head.content_sha256 else None,
         high=sensitivity == "high",
     )
-    row = memory_repo.build_revision_row(
+    return memory_repo.build_revision_row(
         head,
         {
             "value": serialized,
@@ -142,14 +142,12 @@ async def _correction_row(
             "valid_to": end,
             "actor": writer_actor(fallback=head.actor),
             "source_class": source_class_for(default="asserted", source_trace=input.source_trace),
+            "source_trace": amend_trace(input.source_trace),
             "sensitivity": sensitivity,
             "tags": tags,
             **({} if entities is None else {"entities": stored_entities(entities, declared=False)}),
         },
     )
-    # On the built row: the builder's carry rule drops the marker.
-    row["source_trace"] = amend_trace(input.source_trace)
-    return row
 
 
 def _head_copy(head: MemoryRow, *, version: int, end: datetime) -> tuple[dict[str, Any], bool]:
