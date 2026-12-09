@@ -400,6 +400,19 @@ def _window(registration: Registration | None, now: datetime) -> Window | None:
     return Window(days, registration is None or _passed(registration.created_at, days, now))
 
 
+async def window_days(org: str, namespace: str) -> int | None:
+    """The days of the retention window in force on `namespace`'s memory (`_window`),
+    None for no window. `namespace.rollback` refuses an `as_of` before the window's
+    start, reads no version past the window, and leaves a head the window has passed
+    when the history does not say the head changed."""
+    with sequential_reads():
+        _, _, registration = await store.bounds_and_heads(
+            org, namespace, [], 0, scope=request_scope()
+        )
+    window = _window(registration, utc_now())
+    return None if window is None else window.days
+
+
 def _fence_of(erasures: Iterable[tuple[str, str]], namespace: str) -> Fence:
     """The fence of the ledger's rows that may reach `namespace`, each a
     `(scope_type, scope_value)`."""

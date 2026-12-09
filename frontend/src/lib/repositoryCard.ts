@@ -2,6 +2,7 @@ import type { CodeRepoSummary } from "../api";
 import { joinState, type JoinState } from "./joinActions";
 import {
   freshnessOf,
+  heldRole,
   namespaceState,
   type TrackerFreshness,
   type TrackerNamespaceState,
@@ -151,7 +152,7 @@ export interface RecordFacet {
   restricted: boolean;
   joined: RecordNamespace[];
   pending: RecordNamespace[];
-  /** `member_role: admin` on one of the namespaces. */
+  /** Admin held (`heldRole`) on one of the namespaces. */
   maintained: boolean;
 }
 
@@ -192,7 +193,7 @@ export function buildRecordFacet(
     restricted: namespaces.length > 0 && namespaces.every((n) => n.scope === "private"),
     joined: namespaces.filter((n) => n.state === "member"),
     pending: namespaces.filter((n) => n.state === "pending"),
-    maintained: namespaces.some((n) => n.ns.member_role === "admin"),
+    maintained: namespaces.some((n) => heldRole(n.ns) === "admin"),
   };
 }
 

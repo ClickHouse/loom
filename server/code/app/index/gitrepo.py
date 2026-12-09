@@ -1410,50 +1410,59 @@ def blob_sha(data: bytes) -> str:
     return h.hexdigest()
 
 
-async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
-    """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
-    metadata only (no blob is read). ~30k paths in well under a second on
-    the ClickHouse mirror."""
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    # `<mode> <type> <object>\t<path>`: the default record, whose path -z leaves
-    # verbatim (a --format %(path) is still quoted)
+def _tree_blobs(out: str) -> dict[str, str]:
+    """path -> object id for the blob records of a `-z` `ls-tree -r`: `<mode> <type>
+    <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type is
+    left out: a gitlink is a submodule's pointer, not a file any read here can read,
+    and `blob_ids_at` leaves the same path out of its map."""
     blobs: dict[str, str] = {}
     for record in nul_fields(out):
         meta, _, path = record.partition("\t")
         fields = meta.split()
-        if len(fields) == 3 and path:
+        if len(fields) == 3 and fields[1] == "blob" and path:
             blobs[path] = fields[2]
     return blobs
 
 
-async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:
-    """All blob paths at a commit, optionally filtered to path prefixes."""
+async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
+    """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
+    metadata only (no blob is read). ~30k paths in well under a second on
+    the ClickHouse mirror. A path holding a gitlink is not a blob and is absent."""
     out = await _git(
         git_dir,
         "ls-tree",
         "-r",
         "-z",
-        "--name-only",
         "--end-of-options",
         _rev(sha),
         timeout_s=settings.code_git_fetch_timeout_s,
     )
-    paths = nul_fields(out)
+    return _tree_blobs(out)
+
+
+async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:
+    """The blob paths at a commit, optionally filtered to path prefixes. A path holding a
+    gitlink is not a file at that commit and is left out, the answer `blob_ids_at` gives
+    it: a name alone cannot tell a submodule's pointer from a source file."""
+    out = await _git(
+        git_dir,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--end-of-options",
+        _rev(sha),
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
+    paths = list(_tree_blobs(out))
     if prefixes:
         paths = [p for p in paths if p.startswith(prefixes)]
     return paths
 
 
 async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
-    """Exact blob paths present at a pinned revision, with no blob reads."""
+    """Exact blob paths present at a pinned revision, with no blob reads. A reply short
+    of the request raises GitError: a caller that treats a missing path as proof the
+    file is gone must never read a failed read as one."""
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 

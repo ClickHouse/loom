@@ -32,6 +32,7 @@ from server.core.errors import LoomServerError
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app.worklist import open_reports
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.domain.definition_disputes import BOTH_STAND
@@ -151,6 +152,7 @@ async def _definition_disputes(
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
     "definition_dispute": _definition_disputes,
+    "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
 }
@@ -158,7 +160,7 @@ LISTERS: dict[str, Lister] = {
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out.
-ANY_CALLER: frozenset[str] = frozenset({"definition_dispute", "review", "skill_draft"})
+ANY_CALLER: frozenset[str] = frozenset({"definition_dispute", "report", "review", "skill_draft"})
 
 
 async def _rows(

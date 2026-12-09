@@ -1418,6 +1418,9 @@ class CodeSettings(BaseModel):
     # Most `{`, `[` and `,` bytes one apply round of a compiler-tier delta parses: its
     # memory bound; one value over it fails the pass (code-index-operations.md).
     code_scip_delta_round_max_nodes: Annotated[int, LIVE] = Field(default=3_000_000, ge=1)
+    # True fails the compiler-tier pass on a document that fails to parse or convert;
+    # false skips and logs it, and its file's compiler rows stay, marked stale.
+    code_scip_stop_on_failed_document: bool = False
     # C++ full re-index: seeds an entry the delta has no watermark for, and
     # re-indexes each entry every `code_scip_full_every_hours` (heals deltas
     # that hit the TU cap). One entry per pass, under its entry lock.
@@ -6014,7 +6017,8 @@ class StorageSettings(BaseModel):
     retention_audit_log_days: int = 0
     # Days `loom.agent_events` rows are kept; 0 = forever.
     retention_agent_events_days: int = 0
-    # Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it.
+    # Days a memory key and its version history are kept, from the key's first write;
+    # 0 = forever. The Postgres authority refuses it.
     retention_memory_days: int = 0
     # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority
     # refuses it.

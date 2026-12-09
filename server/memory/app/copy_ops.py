@@ -10,7 +10,6 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth.context import current_auth
 from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -19,7 +18,7 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteInput,
     MemoryCrossPromoteOutput,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of
@@ -305,7 +304,7 @@ async def handle_memory_cross_promote(
         value=serialized_value,
         from_memory_id=input.from_memory_id,
         from_namespace=input.from_namespace,
-        actor=writer_actor(),
+        actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
     # No vector is written here: the copy's stub queues it for the embedding worker.
@@ -424,7 +423,7 @@ async def handle_memory_copy_to(
         value=serialized_value,
         from_memory_id=getattr(src, "memory_id", None),
         from_namespace=input.from_namespace,
-        actor=writer_actor(),
+        actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
     # No vector is written here: the copy's stub queues it for the embedding worker.
@@ -456,12 +455,14 @@ async def handle_memory_copy_to(
 
 
 def _resolve_subject_local() -> str:
-    """Return the caller's subject from the auth ContextVar, or raise if absent."""
+    """The caller's subject (`acting_subject`: the token's, or the single user of a
+    single-user server only this machine reaches); refuses a caller with none."""
+    from server.auth.single_user import acting_subject
     from server.core.errors import ValidationError
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return auth.subject
+    subject = acting_subject()
+    if subject:
+        return subject
     raise ValidationError(
-        "cross_promote requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
+        "copying between namespaces needs an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
     )

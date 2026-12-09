@@ -1610,6 +1610,10 @@ settings:
   # memory bound; one value over it fails the pass (code-index-operations.md). [live]
   # code_scip_delta_round_max_nodes: 3000000
 
+  # True fails the compiler-tier pass on a document that fails to parse or convert;
+  # false skips and logs it, and its file's compiler rows stay, marked stale. [restart]
+  # code_scip_stop_on_failed_document: false
+
   # C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes
   # each entry every `code_scip_full_every_hours` (heals deltas that hit the TU cap).
   # One entry per pass, under its entry lock. [restart]
@@ -5814,8 +5818,8 @@ settings:
   # Days `loom.agent_events` rows are kept; 0 = forever. [restart]
   # retention_agent_events_days: 0
 
-  # Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it.
-  # [restart]
+  # Days a memory key and its version history are kept, from the key's first write; 0 =
+  # forever. The Postgres authority refuses it. [restart]
   # retention_memory_days: 0
 
   # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority

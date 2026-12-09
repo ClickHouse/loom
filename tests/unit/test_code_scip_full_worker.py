@@ -339,7 +339,7 @@ def full_run(tmp_path, monkeypatch):
     def disk_usage(path):
         return SimpleNamespace(free=state.free)
 
-    async def apply(*args):
+    async def apply(*args, **_):
         published.write_text("candidate generation")
         return "applied"
 
