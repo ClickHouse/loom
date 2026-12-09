@@ -937,9 +937,10 @@ async def _run_first_row(
     so `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written;
     `moved` says it may have mapped a source file's lines onto rows of another revision. A
     test file the PR deletes or renames away is no test to run, and its row is neither
-    listed nor counted. A read that raised only keeps the brief unstored, and a refused one
-    leaves the row out."""
-    if not (paths or diff):
+    listed nor counted. A diff git read empty sends no request: the gate would list the
+    tests of every function of the files sent without lines. A read that raised only keeps
+    the brief unstored, and a refused one leaves the row out."""
+    if inp.diff_empty or not (paths or diff):
         return None, []
     try:
         gate = await call(

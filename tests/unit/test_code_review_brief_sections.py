@@ -740,8 +740,9 @@ class _ImpactCalls(_Calls):
 @pytest.mark.asyncio
 async def test_a_merge_whose_diff_git_read_empty_does_not_settle_on_whole_files() -> None:
     """A merge whose changes were on its branch already changed no line: impact is sent
-    none of its files, which it would seed whole, and the brief answers `unsettled` with
-    `paths:diff_empty`, never `gaps` on functions the merge did not touch."""
+    none of its files, which it would seed whole, the test gate is not called, and the
+    brief answers `unsettled` with `paths:diff_empty`, never `gaps` on functions the merge
+    did not touch."""
     inp = dataclasses.replace(_inputs(), diff="")
     assert inp.diff_empty and not dataclasses.replace(inp, diff_unread=True).diff_empty
     # what impact answers a request with no file and no diff
@@ -753,6 +754,8 @@ async def test_a_merge_whose_diff_git_read_empty_does_not_settle_on_whole_files(
     assert secs["paths"]["causes"] == ["diff_empty"] and rb.failed_reads(secs) == []
     impact = next(body for op, body in calls.calls if op == "code.impact")
     assert impact["files"] == [] and impact["diff"] == ""
+    # the test gate would list the tests of every function of the files too
+    assert all(op != "code.test_gate" for op, _ in calls.calls)
     # with the rationale settled too, so only the sections built here decide
     got, why = rb.brief_verdict({**secs, rb.RATIONALE: {"verdict": "none"}})
     assert got == "unsettled" and "paths:diff_empty" in why
@@ -1433,7 +1436,7 @@ async def test_the_tests_to_run_first_say_cut_when_the_gate_read_a_cut_change() 
     assert (await _run_first_of(_answering(causes=["truncated"])))["cut"] is True
     assert (await _run_first_of(calls, moved=True))["cut"] is True
     # a brief built from its changed paths alone cannot tell the files the PR deletes
-    unread = dataclasses.replace(_inputs(), diff="")
+    unread = dataclasses.replace(_inputs(), diff="", diff_unread=True)
     assert (await _run_first_of(calls, unread, paths=["src/a.py"], diff=""))["cut"] is True
     assert "cut" not in await _run_first_of(_answering(tests_capped=True))
     read = await _run_first_of(calls, paths=[*wide[:50], "tests/unit/test_x.py"])

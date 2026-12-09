@@ -372,7 +372,7 @@ async def _rebuild(
     held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
     held = _HELD_REBUILDS.get(held_key)
     if held is not None:
-        return _stale_served(stale, *held)
+        return _stale_served(stale, held.cause, held.notes)
     # held before the first await, so a read arriving meanwhile builds nothing; the hold
     # ends with the build, or is replaced by the one the build returns
     _HELD_REBUILDS.put(held_key, _Hold(REBUILD_RUNNING, []))
@@ -445,7 +445,7 @@ async def _rebuild_under_hold(
             hold = _Hold(PLACEMENT_PENDING, [])
         else:
             hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED])
-        return _stale_served(stale, *hold), hold
+        return _stale_served(stale, hold.cause, hold.notes), hold
     # only a merged PR's rebuild gets here: an open one that finds nothing notes why
     return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
 

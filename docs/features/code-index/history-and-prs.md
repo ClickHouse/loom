@@ -716,11 +716,13 @@ past it can name a test added since. A test file the PR deletes or renames away 
 to run: with the diff, its row among those the brief reads is neither listed nor counted.
 The row is advice no verdict rests on: a read of the gate that raised keeps the brief
 unstored, and a refused read, or a gate that lists and counts no test, leaves the row out. A
-gate that names no `must_run` test, or only deleted ones, but counts other tests or the
-leads it cut gives a row with no tests, their count in `others_left_out` and a `note` that
-no test is tied to the change itself, or, when it counts `must_run` files past the rows the
-brief reads, how many are left out with none listed. A brief stored with no `run_first` row
-says nothing of the tests to run first: `code.test_gate` lists them.
+brief whose diff git read empty has no row: the gate would list the tests of every function
+of the files it was sent. A gate that names no `must_run` test, or only deleted ones, but
+counts other tests or the leads it cut gives a row with no tests, their count in
+`others_left_out` and a `note` that no test is tied to the change itself, or, when it counts
+`must_run` files past the rows the brief reads, how many are left out with none listed. A
+brief stored with no `run_first` row says nothing of the tests to run first:
+`code.test_gate` lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
