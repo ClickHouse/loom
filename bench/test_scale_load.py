@@ -356,6 +356,10 @@ def test_parts_refuses_a_pace_or_size_of_zero(
         with pytest.raises(SystemExit):
             scale_load.main(["parts", "--publishers", "2", "--out", "p.json", flag, value])
         assert f"{value} is out of range" in capsys.readouterr().err
+    # a value that is not a number is named by the type it should have been
+    with pytest.raises(SystemExit):
+        scale_load.main(["parts", "--publishers", "1.5", "--out", "p.json"])
+    assert "invalid int value: '1.5'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["fleet", "parts"])
@@ -438,8 +442,12 @@ def test_a_partition_sample_is_each_tables_peak_partition_active_parts_and_merge
         },
         "merges": {"memory": 2, "audit_log": 1},
     }
-    # clickhouse-local runs no merge to leave out, so the mutations filter is pinned
-    assert len(ch.sqls) == 2 and "AND NOT is_mutation" in ch.sqls[1]
+    # clickhouse-local runs no merge to count, so the merges statement is pinned: every loom
+    # table's, mutations left out
+    assert len(ch.sqls) == 2 and ch.sqls[1] == (
+        "SELECT table, count() FROM system.merges WHERE database = 'loom' AND NOT is_mutation "
+        "GROUP BY table"
+    )
 
 
 def test_the_backlog_peak_and_merges_count_the_runs_start() -> None:
@@ -896,7 +904,11 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     # are read from `memory_versions`: `loom.memory` keeps one insert's head of a key alone.
     events = _parts_run(monkeypatch, tmp_path).events
     batch = [
-        next(e[1] for e in events if isinstance(e, tuple) and e[0] == kind)
+        next(
+            e[1]
+            for e in events
+            if isinstance(e, tuple) and e[0] == kind and "numbers(0, 4)" in e[1]
+        )
         for kind in ("memory_sql", "vector_sql")
     ]
     ch = _LocalCH(tmp_path / "ch")
@@ -920,15 +932,11 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     } == {("scale-parts-t", "big", "agent0", "-", "-")}
     # one id a key, no two keys alike; every version's stamps and hash its own
     assert len({k["id"] for k in keys}) == 4 and {k["unstamped"] for k in keys} == {0}
+    # 1 to 4 versions a key, not one each
+    lengths = {len(k["stamps"]) for k in keys}
+    assert len(lengths) > 1 and lengths <= {1, 2, 3, 4}
     # created at the run's clock, as a flush's rows are, each version a minute and a version
     # step after the one before
-    # 1 to 4 versions a key, not one each
-    assert len({len(k["stamps"]) for k in keys}) > 1 and {len(k["stamps"]) for k in keys} <= {
-        1,
-        2,
-        3,
-        4,
-    }
     (made,) = {k["made"] for k in keys}
     assert 1000 <= made < 1000 + 3600  # the fake clock's, not the host's
     for k in keys:
@@ -960,17 +968,23 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         path=ch.path,
     )
     assert heads == [{"n": 4, "at_head": 4}]
-    # every loom table's active parts: the batch's one a table, and three audit parts over
-    # two months' partitions; no merge is running
-    for ts in ("2026-01-01", "2026-01-02", "2026-02-01"):
+    # every loom table's active parts: the batch's one a table, and three audit parts, one a
+    # month's partition so none can merge; no merge is running
+    for ts in ("2026-01-01", "2026-02-01", "2026-03-01"):
         ch.command(f"INSERT INTO loom.audit_log (org, ts) VALUES ('scale-parts-t', '{ts}')")
     sample = _partition_sample(ch)
     assert sample["merges"] == {}
     assert sample["parts"]["memory"] == {"max_in_partition": 1, "active": 1}
     assert sample["parts"]["memory_embeddings"] == {"max_in_partition": 1, "active": 1}
-    assert sample["parts"]["audit_log"] == {"max_in_partition": 2, "active": 3}
-    # ids from the org and the key number: another org's same keys share none
-    ch.command(batch[0].replace("'scale-parts-t'", "'scale-parts-u'"))
+    assert sample["parts"]["audit_log"] == {"max_in_partition": 1, "active": 3}
+    # ids from the org and the key number apart: another org's same keys share none, nor do
+    # an org's key 10 and key 0 of the org named after it with a 1
+    for org, keys_sql in (("u", "numbers(0, 4)"), ("v", "numbers(10, 2)"), ("v1", "numbers(0, 1)")):
+        ch.command(
+            batch[0]
+            .replace("'scale-parts-t'", f"'scale-parts-{org}'")
+            .replace("numbers(0, 4)", keys_sql)
+        )
     shared = clickhouse_local.run(
         [],
         "SELECT count() AS n FROM (SELECT memory_id FROM loom.memory GROUP BY memory_id "
@@ -978,13 +992,11 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         path=ch.path,
     )
     assert shared == [{"n": 0}]
-    # `published` counts the org's keys alone, a key's later versions once
-    ch.command(
-        batch[0]
-        .replace("'scale-parts-t'", "'scale-parts-v'")
-        .replace("numbers(0, 4)", "numbers(100, 2)")
-    )
-    assert [published(ch, f"scale-parts-{o}") for o in "tuv"] == [4, 4, 2]
+    # `published` counts the org's keys alone, a key published twice (a flush and then the
+    # delivery worker) once
+    ch.command(batch[0])
+    orgs = ("t", "u", "v", "v1")
+    assert [published(ch, f"scale-parts-{o}") for o in orgs] == [4, 4, 2, 1]
 
 
 def test_the_parts_run_reports_its_window_rates_and_backlog(

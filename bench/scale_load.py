@@ -1416,6 +1416,7 @@ def _number[T: (int, float)](kind: Callable[[str], T], zero: bool = False) -> Ca
             raise argparse.ArgumentTypeError(f"{text} is out of range")
         return value
 
+    parse.__name__ = getattr(kind, "__name__", "number")  # argparse names a bad type by it
     return parse
 
 
