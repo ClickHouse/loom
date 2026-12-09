@@ -105,6 +105,14 @@ export interface KnowledgeSource {
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
+  /** Only on a source worker's registration: how it reads, its refresh interval and how
+   *  many resources it selected, as the server answers every reader of the place. Null or
+   *  absent on any other source, and on a registration the server cannot read. */
+  worker?: {
+    mode: "live" | "snapshot" | "selected_refresh";
+    interval_seconds?: number | null;
+    resource_count?: number;
+  } | null;
 }
 
 /** The mining switch's label, on the add form and the item editor. */
@@ -287,6 +295,11 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
       `Someone reads a copy only if they can see this ${noun} and the provider's permissions, as Loom last listed them, also admit them.`,
   ],
   ["owner_only", (noun) => `Only the source's owner reads the copies, whoever can see this ${noun}.`],
+  [
+    "current_team_access",
+    (noun) =>
+      `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
+  ],
 ]);
 
 const UNAVAILABLE_WORDS = new Map([
@@ -295,6 +308,11 @@ const UNAVAILABLE_WORDS = new Map([
     "mirrored_sources_off",
     "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
   ],
+  [
+    "worker_copies_off",
+    "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
+  ],
+  ["worker_paused", "Nobody can read this source while it is paused."],
 ]);
 
 const LIMIT_WORDS = new Map([
@@ -307,8 +325,10 @@ const LIMIT_WORDS = new Map([
 const PERMISSION_POLICIES = ["source_permission_checked", "owner_only"];
 
 /** The one place a rule's codes become sentences. It words only what the answer carries:
- *  no rule, `not_stated` and a code this dashboard does not know never read as a known rule. */
-export function accessRuleWords(rule: AccessRule | null | undefined, noun: PlaceNoun): AccessRuleWords {
+ *  no rule, `not_stated` and a code this dashboard does not know never read as a known rule.
+ *  `worker`: the rule is a source worker's registration's, which selects exact resources,
+ *  keeps a copy only in some modes and has no permission listing. */
+export function accessRuleWords(rule: AccessRule | null | undefined, noun: PlaceNoun, worker = false): AccessRuleWords {
   if (!rule || rule.reader_policy === "not_stated")
     return {
       stated: false,
@@ -320,11 +340,18 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
     };
   const code = rule.reader_policy;
   const known = POLICY_WORDS.get(code);
-  const policy = known
-    ? known(noun)
-    : code === "unavailable"
-      ? (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
-      : "This server states a rule this dashboard does not know.";
+  // A live registration keeps no copy for the sentence to name.
+  const liveOwner = worker && code === "owner_only" && rule.stores_copy === false;
+  const policy = liveOwner
+    ? `Only the source's owner reads it, whoever can see this ${noun}.`
+    : known
+      ? known(noun)
+      : code === "unavailable"
+        ? worker && rule.reason === "mirrored_sources_off"
+          ? // The registration this reason stops is a live one, which keeps no copy.
+            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+          : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
+        : "This server states a rule this dashboard does not know.";
   return {
     stated: known !== undefined || code === "unavailable",
     policy,
@@ -336,9 +363,10 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
         ),
       ),
     ],
-    token: PERMISSION_POLICIES.includes(code)
-      ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
-      : "",
+    token:
+      !worker && PERMISSION_POLICIES.includes(code)
+        ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
+        : "",
     copy:
       rule.stores_copy === true
         ? "Loom keeps a copy of each document."
@@ -349,9 +377,47 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       rule.later_matches === true
         ? "Documents that match later are imported too."
         : rule.later_matches === false
-          ? "Only the files selected are imported."
+          ? worker
+            ? "Only the selected resources; nothing is added later."
+            : "Only the files selected are imported."
           : "",
   };
+}
+
+/** Seconds as their largest whole unit: "5 minutes", "6 hours", "1 day". */
+function intervalWords(seconds: number): string {
+  const units = [
+    [86_400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
+    [1, "second"],
+  ] as const;
+  const [size, unit] = units.find(([each]) => seconds % each === 0) ?? [1, "second"];
+  const n = seconds / size;
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/** How a source worker's registration reads, beside its kind on the source's row: its
+ *  mode, a refreshed selection's interval, and that a copy is stored when the access
+ *  rule says one is kept. "" for any other source, a registration the server answered
+ *  no block for, and a mode this dashboard does not know. */
+export function workerModeWords(
+  s: Pick<KnowledgeSource, "kind" | "worker" | "worker_subject" | "managed_by" | "access_rule">,
+): string {
+  if (!isWorkerSource(s) || isAssignedSource(s) || !s.worker) return "";
+  const copy = s.access_rule?.stores_copy === true ? ", copy stored" : "";
+  switch (s.worker.mode) {
+    case "live":
+      return "read live";
+    case "snapshot":
+      return `snapshot${copy}`;
+    case "selected_refresh": {
+      const every = s.worker.interval_seconds;
+      return `refreshed${every ? ` every ${intervalWords(every)}` : ""}${copy}`;
+    }
+    default:
+      return "";
+  }
 }
 
 /** A source's Permissions row: a warning badge, "" for none, and its sentence. */

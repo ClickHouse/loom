@@ -6,6 +6,7 @@ import {
   accessRuleWords,
   detailsHidden,
   evidenceWords,
+  isAssignedSource,
   isWorkerSource,
   kindLabel,
   sourceConfigText,
@@ -59,7 +60,8 @@ export function SourceDetailsDialog({
   const worker = !!detail && isWorkerSource(detail);
   const hidden = !!detail && (detailsHidden(detail) || worker);
   const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
-  const rule = accessRuleWords(detail?.access_rule, noun);
+  // A source worker's registration reads selected resources, live or from a copy.
+  const rule = accessRuleWords(detail?.access_rule, noun, worker && !!detail && !isAssignedSource(detail));
   const evidence = detail ? evidenceWords(detail) : null;
   // The provider answers a connected source's owner live only when the server verified
   // them and the source is served, which is when the provider's permissions decide who
