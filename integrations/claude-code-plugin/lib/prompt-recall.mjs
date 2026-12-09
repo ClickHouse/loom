@@ -568,10 +568,12 @@ function givenToEnd({ text, cite }) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * `own` are keys of rows the plugin hands the session by its own lines (the
- * repository's test cost and command conventions): a record under one is
- * left out, and a plane adds at most `most` records, so the rows asked for
- * in their place add none.
+ * `ownRows` are the citations of rows the plugin hands the session in its own
+ * lines (the repository's test cost and command conventions): a record under
+ * one is left out. The other records are read `perSearch` at most, in the
+ * pack's order, from the memories and decisions together, which are the hits
+ * of one search, and as many from the procedures: a pack asked for more hits
+ * in the rows' place gives no more records than one asked for `perSearch`.
  * Returns {text, seen, whole}; "" when no record is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
  * added with all of their text (givenToEnd): not one that is cut, left to the
@@ -581,7 +583,14 @@ function givenToEnd({ text, cite }) {
 export function renderRecall(
   res,
   seen,
-  { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false, defer = () => "", own = [], most = Infinity } = {},
+  {
+    cap = 3,
+    maxChars = DEFAULT_MAX_CHARS,
+    holds = () => false,
+    defer = () => "",
+    ownRows = [],
+    perSearch = Infinity,
+  } = {},
 ) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
@@ -597,7 +606,7 @@ export function renderRecall(
   const changes = res.section_meta?.memories?.session_changes || {};
   const held = new Map();
   const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
-  const handed = (cite) => Boolean(cite) && own.includes(cite.slice(cite.indexOf("/") + 1));
+  const left = { hits: perSearch, procedures: perSearch };
   const parts = [];
   let first = null; // the first record a prompt would get, for when none fits
   for (const b of res.blocks || []) {
@@ -605,8 +614,11 @@ export function renderRecall(
     const { lead, cites, items } = blockItems(b);
     const seenBlock = cites.length && cites.every((c) => seenSet.has(c));
     const memories = b.section === "memories";
-    const records = items
-      .filter((item) => !handed(item.cite) && (item.cite ? !seenSet.has(item.cite) : !seenBlock))
+    const search = b.section === "procedures" ? "procedures" : "hits";
+    const asked = items.filter((item) => !ownRows.includes(item.cite)).slice(0, left[search]);
+    left[search] -= asked.length;
+    const records = asked
+      .filter((item) => (item.cite ? !seenSet.has(item.cite) : !seenBlock))
       .map((item) => {
         const record = promptRecord(item, memories ? changes[item.cite] : null, holdsOnce);
         const file = memories && item.cite && record?.text === item.text ? defer(item.cite) : "";
@@ -620,7 +632,6 @@ export function renderRecall(
       .filter(Boolean);
     const part = { tag: b.label || b.section, memories, lead, lines: [], own: false };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
-      if (part.lines.length >= most) break;
       const own = record.cite ? [record.cite] : cites;
       // The key a cut record is read whole by: its citation, else its label's.
       const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
@@ -50,10 +51,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
     LOOM_HOOK_DEBUG: "on",
     ...switches,
   });
-  /** Start `hook` for `event` with `payload` as the session's next call. */
-  const start = (hook, event, payload) =>
+  /** Start `hook` for `event` with `payload` as the session's next call, as `client` runs it (none: Claude Code). */
+  const start = (hook, event, payload, client = "") =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [hook, event], { cwd: tmp, env });
+      const child = spawn(process.execPath, [hook, event, ...(client ? [client] : [])], { cwd: tmp, env });
       let out = "";
       let err = "";
       child.on("error", reject);
@@ -473,7 +474,7 @@ test("a record of another repository that has a file at the same path is recalle
   assert.match(recalled(await other.run(QUESTIONS[0])), /dropped the last row of a file with no final newline/);
 });
 
-test("in a checkout the recall asks for the repository's two rows more and leaves them out", async (t) => {
+test("the recall leaves out the repository's rows that the session has in the plugin's own lines", async (t) => {
   const origin = "https://git.example/acme/app.git";
   const repo = repoIdentity(origin).id;
   const pack = {
@@ -491,17 +492,24 @@ test("in a checkout the recall asks for the repository's two rows more and leave
       },
     ],
   };
-  const { requests, run, tmp } = await fixture(t, pack);
-  execFileSync("git", ["init", "-q"], { cwd: tmp });
-  execFileSync("git", ["remote", "add", "origin", origin], { cwd: tmp });
-  const context = recalled(await run("why did this test fail?"));
-  assert.match(context, /- fixed the loader/);
-  assert.doesNotMatch(context, /140 s|ran mypy/);
-  assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [5, 800]);
-});
-
-test("outside a repository the recall asks for its three rows", async (t) => {
-  const { requests, run } = await fixture(t, PACK);
-  await run("why did this test fail?");
-  assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [3, 600]);
+  /** What a first prompt of a session in a checkout of the repository gets, and the hits it asked for. */
+  const asked = async (prompt, { client = "", report = false, switches = {} } = {}) => {
+    const { requests, start, tmp } = await fixture(t, pack, "first", { LOOM_REPO_REMOTE: origin, ...switches });
+    execFileSync("git", ["init", "-q"], { cwd: tmp });
+    if (report) {
+      const state = sessionStatePath("test-report", "session", { tmp });
+      fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
+    }
+    const context = recalled(await start(HOOK, "UserPromptSubmit", { prompt }, client));
+    return [requests[0].body.top_k, requests[0].body.token_budget, context.match(/^- .*/gm).join(" | ")];
+  };
+  const bug = "the loader raises an error on a file with no final newline";
+  const all = "- a whole run takes 140 s | - of 5 sessions, 4 ran mypy with a flag | - fixed the loader";
+  // A bug report of a Claude Code session: the command conventions row, and the test cost row where it has the report.
+  assert.deepEqual(await asked(bug, { report: true }), [5, 600, "- fixed the loader"]);
+  assert.deepEqual(await asked(bug), [4, 600, "- a whole run takes 140 s | - fixed the loader"]);
+  // No line of the rows hook: another client, a prompt that is no bug report, the test report off.
+  assert.deepEqual(await asked(bug, { client: "codex", report: true }), [3, 600, all]);
+  assert.deepEqual(await asked("which test should I run?", { report: true }), [3, 600, all]);
+  assert.deepEqual(await asked(bug, { report: true, switches: { LOOM_TEST_REPORT: "off" } }), [3, 600, all]);
 });

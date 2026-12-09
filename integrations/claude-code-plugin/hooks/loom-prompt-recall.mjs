@@ -19,8 +19,9 @@
 //   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above (the install
 //                                      option `prompt_context`)
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
-//   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane, beside the repository's own rows
-//   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget, beside their room
+//   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane, beside the repository rows the
+//                                      session has in the plugin's own lines
+//   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
 //                                      out, and the first is cut to the cap, at a sentence,
 //                                      when none fits
@@ -31,6 +32,7 @@ import {
   envNumber,
   envSwitch,
   gitToplevel,
+  hookClient,
   pathUnder,
   planeEnabled,
   postBounded,
@@ -43,9 +45,8 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { flagsKey } from "../lib/command-flags.mjs";
 import { holdPromptRecords } from "../lib/file-context.mjs";
-import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
+import { codeLookup, memoryRequested, pickAsked, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
 import {
   acceptPack,
   DEFAULT_MAX_CHARS,
@@ -56,7 +57,7 @@ import {
   renderRecall,
 } from "../lib/prompt-recall.mjs";
 import { readCache } from "../lib/repo-scope.mjs";
-import { costKey } from "../lib/test-cost.mjs";
+import { conventionsOn, seenReport, testReportOn } from "../lib/test-report.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -69,9 +70,6 @@ const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
 const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200 }));
-
-// The room one of the plugin's own repository rows takes in the pack, in tokens.
-const OWN_ROW_TOKENS = 100;
 
 // context.pack's `deadline_ms` takes no more than a minute.
 const MAX_DEADLINE_MS = 60000;
@@ -108,6 +106,29 @@ function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
   if (!codeNamespace) return undefined;
   const isFile = (place) => place.code_namespace === codeNamespace && checkoutFile(root, String(place.path));
   return (cite) => leftToFileHook(places[cite], prompt, isFile);
+}
+
+/** The citations of the repository's rows that this prompt's session has in the
+ *  plugin's own lines (hooks/loom-prompt-rows.mjs), under that hook's conditions:
+ *  a bug report of a Claude Code session with an id, in a checkout whose
+ *  repository has an id, with the test report on; the test cost row where the
+ *  session has the report, the command conventions row where the session is told
+ *  them (`conventionsOn`). The rows are memories of the namespace the recall
+ *  searches and match every prompt about the repository: the pack is asked for
+ *  one hit more for each, and the recall leaves them out (renderRecall). A row
+ *  that gives no line (lib/test-cost.mjs, lib/command-flags.mjs) is left out
+ *  too. The libraries are loaded only for such a prompt. */
+async function rowsInOwnLines(payload, prompt, token, scope) {
+  const sessionId = payload.session_id;
+  if (hookClient() !== "claude-code" || !testReportOn() || !sessionId || !scope.repo?.id) return [];
+  if (!pickAsked(codeLookup(prompt, token), token) || !gitToplevel(payload.cwd || process.cwd())) return [];
+  const [{ costKey }, { flagsKey }] = await Promise.all([
+    import("../lib/test-cost.mjs"),
+    import("../lib/command-flags.mjs"),
+  ]);
+  return [seenReport(sessionId) && costKey(scope), conventionsOn() && flagsKey(scope)]
+    .filter(Boolean)
+    .map((key) => `memory:${scope.namespace}/${key}`);
 }
 
 export function firstPromptDone(sessionId) {
@@ -151,20 +172,13 @@ async function main() {
 
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
-  // The repository's test cost and command rows are memories of this namespace and match
-  // every prompt about the repository; the session gets them in the plugin's own lines. The
-  // pack is asked for a row and its room more for each, and the recall leaves them out.
-  const own = [costKey(scope), flagsKey(scope)].filter(Boolean);
+  const ownRows = await rowsInOwnLines(payload, prompt, token, scope);
   // One number for both ends: the hook stops waiting at `bound`, and the server
   // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
   const res = await postBounded(
     "context.pack",
-    recallBody(scope, payload, prompt, {
-      budget: BUDGET + OWN_ROW_TOKENS * own.length,
-      topK: TOP_K + own.length,
-      deadlineMs: bound,
-    }),
+    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K + ownRows.length, deadlineMs: bound }),
     { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
   );
   if (!acceptPack(res, MIN_CONF)) {
@@ -187,8 +201,9 @@ async function main() {
     maxChars: MAX_CHARS,
     holds,
     defer,
-    own,
-    most: TOP_K,
+    ownRows,
+    // A pack asked for the rows' hits too gives the records one asked for TOP_K would.
+    perSearch: ownRows.length ? TOP_K : Infinity,
   });
   writeJsonFile(sp, nextSeen);
   // A record given whole here is not printed again at a read of its file.

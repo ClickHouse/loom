@@ -959,30 +959,69 @@ test("recallBody carries the hook's bound as the pack's deadline, and none when 
   assert.equal("deadline_ms" in recallBody(scope, {}, "q"), false);
 });
 
-test("a row the plugin hands in its own lines is left out of the recall, and a plane adds no more records than asked", () => {
-  const rows = ["repo:abc/test-cost/pytest", "repo:abc/command-flags/shell"];
-  const lines = [
-    "- a whole run takes 140 s",
-    "- of 5 sessions, 4 ran mypy with a flag",
-    "- fixed the loader",
-    "- b",
-    "- c",
-    "- d",
-  ];
-  const cites = [...rows, "k1", "k2", "k3", "k4"].map((key) => `memory:ns/${key}`);
+test("a row the plugin hands in its own lines is left out of the recall by its citation", () => {
+  const rows = ["repo:abc/test-cost/pytest", "repo:abc/command-flags/shell"].map((key) => `memory:ns/${key}`);
+  const lines = ["- a whole run takes 140 s", "- of 5 sessions, 4 ran mypy with a flag", "- fixed the loader"];
   const pack = {
     section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
-    blocks: [{ section: "memories", label: "recall.memories", rendered: lines.join("\n"), citations: cites }],
+    blocks: [
+      {
+        section: "memories",
+        label: "recall.memories",
+        rendered: lines.join("\n"),
+        citations: [...rows, "memory:ns/k1"],
+      },
+    ],
   };
-  const { text, seen } = renderRecall(pack, [], { own: rows, most: 3 });
-  assert.match(text, /\n- fixed the loader\n- b\n- c\n<\/loom-recalled-data/);
-  assert.deepEqual(seen, cites.slice(2, 5));
+  const { text, seen } = renderRecall(pack, [], { ownRows: rows, perSearch: 1 });
+  assert.match(text, /ends it\.\n- fixed the loader\n<\/loom-recalled-data/);
+  assert.deepEqual(seen, ["memory:ns/k1"]);
   // A pack that holds nothing but those rows adds no block.
-  const only = {
+  const only = { ...pack, blocks: [{ ...pack.blocks[0], rendered: lines.slice(0, 2).join("\n"), citations: rows }] };
+  assert.equal(renderRecall(only, [], { ownRows: rows, perSearch: 1 }).text, "");
+  // A row under the same key in another namespace, and any row where none is handed, is a record like any other.
+  const other = {
     ...pack,
-    blocks: [{ ...pack.blocks[0], rendered: lines.slice(0, 2).join("\n"), citations: cites.slice(0, 2) }],
+    blocks: [{ ...pack.blocks[0], citations: ["memory:team/repo:abc/test-cost/pytest", rows[1], "memory:ns/k1"] }],
   };
-  assert.equal(renderRecall(only, [], { own: rows, most: 3 }).text, "");
-  // Without `own` the rows are records like any other.
+  assert.match(
+    renderRecall(other, [], { ownRows: rows, perSearch: 2 }).text,
+    /- a whole run takes 140 s\n- fixed the loader\n</,
+  );
   assert.match(renderRecall(pack, []).text, /140 s/);
+});
+
+test("a pack asked for more hits than the recall reads gives the records of the first ones only", () => {
+  const block = (section, label, keys) => ({
+    section,
+    label,
+    rendered: keys.map((key) => `- ${key} text`).join("\n"),
+    citations: keys.map((key) => `${section === "memories" ? "memory" : section.slice(0, -1)}:ns/${key}`),
+  });
+  const shown = (pack, seen = [], options = {}) =>
+    (renderRecall(pack, seen, { perSearch: 3, ...options }).text.match(/^- \S+/gm) || []).join(" ");
+  const five = {
+    // m2 states code before a change the checkout is not known to hold: it follows the rest.
+    section_meta: {
+      memories: { retrieval_confidence: 0.8, session_changes: { "memory:ns/m2": { commit: "b".repeat(40) } } },
+    },
+    blocks: [block("memories", "recall.memories", ["m1", "m2", "m3", "m4", "m5"])],
+  };
+  assert.equal(shown(five), "- m1 - m3 - m2");
+  // A record the session has seen, and one with no room, is not made up for by a later hit.
+  assert.equal(shown(five, ["memory:ns/m1"]), "- m3 - m2");
+  const long = structuredClone(five);
+  long.blocks[0].rendered = long.blocks[0].rendered.replace("m3 text", `m3 ${"x".repeat(2000)}`);
+  assert.equal(shown(long), "- m1 - m2");
+  // Memories and decisions are the hits of one search; the procedures are another's.
+  const planes = {
+    section_meta: five.section_meta,
+    blocks: [
+      block("memories", "recall.memories", ["m1", "m3"]),
+      block("decisions", "governance.decisions", ["d1", "d2", "d3"]),
+      block("procedures", "skill.procedures", ["p1", "p2", "p3", "p4"]),
+    ],
+  };
+  assert.equal(shown(planes), "- m1 - m3 - d1 - p1 - p2 - p3");
+  assert.equal(shown(planes, [], { perSearch: Infinity }), "- m1 - m3 - d1 - d2 - d3 - p1 - p2 - p3 - p4");
 });
