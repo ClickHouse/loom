@@ -375,12 +375,16 @@ first (per request `presupposition_rule`). Cited keys get a `used_cited` usage e
 ranking follows use.
 
 When the retrieved memories hold a definition whose name another definition of the
-namespace also holds, the answer states every definition the caller may read and prefers
-none. The answering model is given each other definition under its own key, marked as
-disputed, as an alternative for another team or product, or as applying too, and is told
-that a later date does not make one definition replace another. The same holds for a
-definition that could not be compared, which includes every definition a token narrowed
-to one user or session reads. This policy is fixed: no setting or request field changes
+namespace also holds, the answering model is told to state each definition it is given
+and to prefer none. It is given the other definitions the hit's
+`use_guidance.definition_dispute` lists (at most three, each cut at 600 characters), each
+under its own key, marked as disputed, as an alternative for another team or product, or
+as applying too, is told when that list is incomplete, and is told that a later date does
+not make one definition replace another. The same holds for a `conflicted` definition
+and for one that could not be compared, which includes every definition a token narrowed
+to one user or session reads. Another definition that is an unattested `external` row is
+given by its key, without its text, while `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`
+is on. This policy is fixed: no setting or request field changes
 it. `memory.ask` adds no field for it: read the dispute from the hits
 (`results[].use_guidance.dispute` and `definition_dispute`, described under
 [using retrieved guidance](./history-and-provenance.md#using-retrieved-guidance)), which

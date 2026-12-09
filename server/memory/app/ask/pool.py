@@ -806,19 +806,28 @@ def _unmarked(search_input: Any) -> Any:
     return own
 
 
-async def _mark_definitions(run: _AskRun, *, timeout_s: float = 0.2) -> None:
+async def _mark_definitions(run: _AskRun) -> None:
     """Mark the definitions of the filled pool: whether another live definition of the
     namespace holds one of their names with different text, and those claims. One read
     for the whole ask, which runs no statement for a pool with no definition of the
     namespace. A definition that joins the window later reads `unknown`."""
-    from server.memory.app.search.dispute_mark import apply_marks, read_marks
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S, apply_marks, read_marks
+    from server.memory.domain.probation import row_is_probationary
 
     hits = [h for h in run.ranked if isinstance(h, _MemorySearchHit)]
     # A hit of the ask's own searches is fresh: the head that holds its body was read.
     served = {
         i: h._guidance_head_version for i, h in enumerate(hits) if h._guidance_head_version > 0
     }
-    apply_marks(hits, await read_marks(run.search_input, hits, served, timeout_s=timeout_s))
+    marks = await read_marks(run.search_input, hits, served, timeout_s=MARK_TIMEOUT_S)
+    apply_marks(hits, marks)
+    # Probation: a claim that would be held out of the pool as a hit is named to the
+    # answering model without its text.
+    if run.settings.memory_ask_exclude_unverified_external:
+        for i, mark in marks.items():
+            hits[i]._ask_withheld_claims = frozenset(
+                head.memory_key for head in mark.heads if row_is_probationary(head)
+            )
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:

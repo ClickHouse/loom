@@ -14,7 +14,12 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
-from server.memory.app.search.dispute_mark import Mark, apply_marks, read_marks
+from server.memory.app.search.dispute_mark import (
+    MARK_TIMEOUT_S,
+    Mark,
+    apply_marks,
+    read_marks,
+)
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain.code_change import UNLINKED, worst
@@ -222,7 +227,7 @@ async def attach_search_guidance(
     hits: list[_MemorySearchHit],
     *,
     parked: bool = False,
-    timeout_s: float = 0.2,
+    timeout_s: float = MARK_TIMEOUT_S,
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
 ) -> list[_MemorySearchHit]:

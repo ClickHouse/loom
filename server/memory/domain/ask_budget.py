@@ -21,7 +21,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.memory.domain.ask_definitions import claim_chars, is_definition, other_claims
+from server.memory.domain.ask_definitions import (
+    CUT_LINE,
+    claim_chars,
+    claims_cut,
+    is_definition,
+    other_claims,
+)
 
 # Measured chars-per-token rates (Markdown 4.23; Python 4.20; JSON 4.75).
 CHARS_PER_TOKEN_PROSE = 4.2
@@ -43,8 +49,9 @@ def estimate_memory_tokens(m: Any) -> int:
 def window_tokens(memories: list[Any]) -> list[int]:
     """Tokens each memory adds to the window of the memories before it: its line, and
     under a definition a line for each other definition of its names that is no row so
-    far. A definition that such a line was printed for takes that line back: it is
-    printed once, as its row (`ask_definitions.window_claims`)."""
+    far, and one line when those claims are cut. A definition that such a line was
+    printed for takes that line back: it is printed once, as its row
+    (`ask_definitions.window_claims`)."""
     costs: list[int] = []
     rows: set[str] = set()
     printed: dict[str, int] = {}  # by a claim's key: the tokens of the lines printed for it
@@ -61,6 +68,8 @@ def window_tokens(memories: list[Any]) -> list[int]:
                 )
                 printed[other.memory_key] = printed.get(other.memory_key, 0) + line
                 cost += line
+            if claims_cut(m):
+                cost += int(round(len(CUT_LINE) / CHARS_PER_TOKEN_PROSE))
         costs.append(cost)
     return costs
 
@@ -92,4 +101,9 @@ def trim_to_token_budget(
     return list(memories[:keep]), spent, len(memories) - keep
 
 
-__all__ = ["CHARS_PER_TOKEN_PROSE", "estimate_memory_tokens", "trim_to_token_budget"]
+__all__ = [
+    "CHARS_PER_TOKEN_PROSE",
+    "estimate_memory_tokens",
+    "trim_to_token_budget",
+    "window_tokens",
+]

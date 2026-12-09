@@ -21,6 +21,11 @@ from server.memory.domain.use_guidance import DefinitionDisputeDetail, OtherClai
 
 # What stands for the text of a claim whose body the response does not carry.
 _NO_TEXT = "(text not shown)"
+# Printed under a definition whose dispute object is incomplete: it lists the first
+# `OTHER_CLAIMS` other definitions, each cut at `OTHER_BODY_CHARS`.
+CUT_LINE = (
+    "[undated] (definition; other definitions of this name, or part of their text, are not shown)"
+)
 
 
 def is_definition(m: Any) -> bool:
@@ -37,21 +42,35 @@ def _detail(m: Any) -> DefinitionDisputeDetail | None:
 
 
 def other_claims(m: Any) -> list[OtherClaim]:
-    """The other definitions of its names a definition row carries; none for any other
-    row."""
+    """The other definitions of its names a definition row carries, as the ask reads
+    them: one the ask holds out of its pool (`_ask_withheld_claims`) without its text.
+    None for any other row."""
     detail = _detail(m) if is_definition(m) else None
-    return list(detail.others) if detail is not None else []
+    if detail is None:
+        return []
+    withheld = getattr(m, "_ask_withheld_claims", None) or ()
+    return [
+        other.model_copy(update={"body": None}) if other.memory_key in withheld else other
+        for other in detail.others
+    ]
+
+
+def claims_cut(m: Any) -> bool:
+    """Whether a definition row's other claims are not all of them, or not whole."""
+    detail = _detail(m) if is_definition(m) else None
+    return detail is not None and detail.incomplete
 
 
 def holds_definitions_of_one_name(window: list[Any]) -> bool:
     """Whether a window may hold more than one definition of a name: one of its
-    definitions lists other claims, or was not compared (its dispute reads `unknown`, or
-    it has no guidance). A definition proven alone in its names is not one."""
+    definitions lists other claims, or was not proven alone (its dispute reads anything
+    but `none`, or it has no guidance). A definition proven alone in its names is not
+    one."""
     for m in window:
         if not is_definition(m):
             continue
         guidance = getattr(m, "use_guidance", None)
-        if guidance is None or getattr(guidance, "dispute", "unknown") == "unknown":
+        if guidance is None or getattr(guidance, "dispute", "unknown") != "none":
             return True
         if other_claims(m):
             return True
@@ -85,6 +104,8 @@ class WindowClaims:
     row_marks: dict[int, str] = field(default_factory=dict)
     # By a definition's position: the claims printed under it, each with its mark.
     printed: dict[int, list[tuple[OtherClaim, str]]] = field(default_factory=dict)
+    # The positions of the definitions whose other claims are cut (`claims_cut`).
+    cut: set[int] = field(default_factory=set)
 
     def bodies(self) -> list[str]:
         """Each printed claim's key and text: parts of the request's fence nonce."""
@@ -96,12 +117,13 @@ class WindowClaims:
 
     def lines(self, at: int, nonce: str) -> list[str]:
         """The lines printed under the definition at `at`, each claim's text fenced
-        under its own key."""
-        return [
+        under its own key, and last the line that says the claims are cut."""
+        lines = [
             f"[undated] [{other.memory_key}] (definition; {mark}) "
             f"{_NO_TEXT if other.body is None else fence(other.memory_key, other.body, nonce)}"
             for other, mark in self.printed.get(at, ())
         ]
+        return [*lines, CUT_LINE] if at in self.cut else lines
 
 
 def window_claims(window: list[Any]) -> WindowClaims:
@@ -116,12 +138,14 @@ def window_claims(window: list[Any]) -> WindowClaims:
         detail = _detail(window[i])
         if detail is None:
             continue
-        for other in detail.others:
+        for other in other_claims(window[i]):
             mark = _mark(detail, str(window[i].memory_key), other)
             if other.memory_key in rows:
                 claims.row_marks.setdefault(rows[other.memory_key], mark)
             else:
                 claims.printed.setdefault(i, []).append((other, mark))
+        if detail.incomplete:
+            claims.cut.add(i)
     return claims
 
 
@@ -131,20 +155,36 @@ def claim_chars(other: OtherClaim) -> int:
 
 
 def evidence_rows(window: list[Any], cited: list[str]) -> list[Any]:
-    """The rows an answer's citations rest on: the window rows it cites, in window
-    order, and with each cited definition the other claims of its names, each as a row
-    of its key and text. A claim cited by its own key is one too."""
+    """The rows an answer's citations rest on: the window rows it cites and, after each
+    cited definition, the other claims of its names, each once: the window row of a
+    claim that is one, else a row of the claim's key and text. A claim that is no
+    window row and is cited by its own key is one too."""
     want = set(cited)
-    shown = {str(getattr(m, "memory_key", "") or "") for m in window}
+    rows: dict[str, Any] = {}
+    for m in window:
+        rows.setdefault(str(getattr(m, "memory_key", "") or ""), m)
     out: list[Any] = []
+    handed: set[int] = set()  # the window rows in `out`, by identity
+    printed: set[str] = set()  # the claims in `out` that are no window row, by key
+
+    def hand(row: Any) -> None:
+        if id(row) not in handed:
+            handed.add(id(row))
+            out.append(row)
+
     for m in window:
         key = str(getattr(m, "memory_key", "") or "")
         if key in want:
-            out.append(m)
+            hand(m)
         for other in other_claims(m):
-            if other.memory_key in shown or other.body is None:
-                continue
-            if key in want or other.memory_key in want:
-                shown.add(other.memory_key)
+            if other.memory_key in rows:
+                if key in want:
+                    hand(rows[other.memory_key])
+            elif (
+                other.body is not None
+                and other.memory_key not in printed
+                and (key in want or other.memory_key in want)
+            ):
+                printed.add(other.memory_key)
                 out.append(SimpleNamespace(memory_key=other.memory_key, content_excerpt=other.body))
     return out

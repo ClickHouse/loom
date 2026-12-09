@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
@@ -22,6 +23,7 @@ from server.memory.app.ask import pool, rendering, synthesis
 from server.memory.app.ask.prompts import _DEFINITIONS_NOTE, _SUPERSESSION_NOTE, _SYNTH_SYSTEM
 from server.memory.app.ask.result import _keys_cited
 from server.memory.app.search import dispute_mark, guidance
+from server.memory.domain.ask_definitions import CUT_LINE
 from server.memory.domain.precedents import Evidence, Precedent
 from server.memory.domain.prompt_fence import new_nonce
 from server.memory.store import ask_precedents as repo
@@ -118,6 +120,7 @@ async def test_the_reader_gets_every_claim_and_the_note_to_prefer_none(
     assert user.index("[definition/a] (definition)") < user.index(other)
     assert system.endswith(f" {_DEFINITIONS_NOTE}")
     assert "prefer none" in _DEFINITIONS_NOTE
+    assert CUT_LINE not in user, "every other definition is shown whole"
 
 
 async def test_the_note_overrides_the_trust_the_most_recent_sentence(
@@ -145,9 +148,13 @@ async def test_the_latest_word_note_is_not_added_beside_a_definition_with_other_
     [hit] = await _attach(_definition(A, THIRTY))
     system, _ = await _prompt(LATEST, hit)
     assert _DEFINITIONS_NOTE in system and _SUPERSESSION_NOTE not in system
+    # The question's "current" lists the window newest first; that order decides nothing.
+    assert system.endswith(" The memories are listed NEWEST FIRST.")
+    assert "the first entries are the current state" not in system
     # The same question over a row that is no definition keeps the latest-word note.
     system, _ = await _prompt(LATEST, _plain("m1", "the definition is under review"))
     assert _SUPERSESSION_NOTE in system and _DEFINITIONS_NOTE not in system
+    assert system.endswith(" NEWEST FIRST; the first entries are the current state.")
 
 
 async def test_alternatives_are_stated_with_their_scope(namespace: dict[str, Any]) -> None:
@@ -225,6 +232,76 @@ async def test_a_claim_with_no_text_is_named_unfenced(namespace: dict[str, Any])
         "[undated] [definition/b] (definition; DISPUTED with definition/a) (text not shown)" in user
     )
     assert "<<memory definition/b" not in user
+
+
+async def test_a_cut_list_of_claims_is_named_in_the_window(namespace: dict[str, Any]) -> None:
+    """Fails when the reader is given some of a name's other definitions, or the start
+    of a long one, as if they were all of them, or when the line that says so is not
+    counted in the window's size."""
+    from server.memory.domain.ask_budget import CHARS_PER_TOKEN_PROSE, window_tokens
+
+    more = {
+        f"definition/{c}": {"term": "Active User", "body": f"Signed in during the last {n} days."}
+        for c, n in (("c", 7), ("d", 14), ("e", 60), ("f", 180))
+    }
+    _put(namespace, (A, THIRTY), (B, NINETY), *more.items())
+    [hit] = await _attach(_definition(A, THIRTY))
+    assert len(_dispute(hit).others) == 3 and _dispute(hit).incomplete
+    _, user = await _prompt(QUESTION, hit)
+    nonce = _nonce(user)
+    # After the last claim printed under the definition, and outside every fence.
+    assert user.count(CUT_LINE) == 1
+    assert f"<</memory {nonce}>>\n\n{CUT_LINE}" in user
+    assert user.index(CUT_LINE) > user.rindex(f"<</memory {nonce}>>")
+    assert "definition/e" not in user and "definition/f" not in user
+
+    whole = _definition(A, THIRTY)
+    whole.use_guidance = _guidance(hit).model_copy(
+        update={"definition_dispute": _dispute(hit).model_copy(update={"incomplete": False})}
+    )
+    line_tokens = round(len(CUT_LINE) / CHARS_PER_TOKEN_PROSE)
+    assert window_tokens([hit])[0] - window_tokens([whole])[0] == line_tokens
+
+    # One other definition, longer than the text a hit carries of it.
+    namespace["heads"].clear()
+    long = {**NINETY, "body": "Signed in during the last 90 days. " * 40}
+    _put(namespace, (A, THIRTY), (B, long))
+    [hit] = await _attach(_definition(A, THIRTY))
+    assert _dispute(hit).incomplete and len(_dispute(hit).others[0].body) == 600
+    _, user = await _prompt(QUESTION, hit)
+    assert user.count(CUT_LINE) == 1 and long["body"] not in user
+
+
+async def test_a_cached_answer_is_keyed_by_each_claim_its_prompt_prints(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when the provider call over a window that prints another definition's text
+    is cached under the window's rows alone: `memory.redact` and a user erasure delete
+    cached text by the keys the cache row lists."""
+    import contextvars
+
+    from server.llm.cache import current_window_keys
+
+    seen: list[tuple[str, ...]] = []
+
+    class _Keyed(_LLM):
+        async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+            seen.append(current_window_keys())
+            return await super().complete(system, user, max_tokens, **kw)
+
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    [hit] = await _attach(_definition(A, THIRTY))
+    llm = _Keyed()
+    await synthesis._synthesize(llm, QUESTION, [_plain("m1", "sign-in is per account"), hit])
+    assert NINETY["body"] in llm.calls[-1][1]
+    assert seen == [("m1", A, B)]
+
+    # The judge and the selector run under the keys the ask publishes for its pool.
+    def published() -> tuple[str, ...]:
+        synthesis._publish_window_keys([hit])
+        return current_window_keys()
+
+    assert contextvars.copy_context().run(published) == (A, B)
 
 
 async def test_a_claim_that_is_also_a_window_row_is_printed_once_with_the_mark(
@@ -418,6 +495,68 @@ async def test_the_verdict_stage_reads_both_claims_as_evidence(
     assert handed == [[(A, json.dumps(THIRTY)), (B, NINETY["body"])]]
     assert out.consistency == "entailed" and not out.consistency_note
 
+    # Both definitions are rows of the window and the answer cites one of them: the
+    # other is handed as its row.
+    ask_env.window = lambda: [_definition(A, THIRTY), _definition(B, NINETY)]
+    ask_env.llm.text = (
+        "An active user signed in during the last 30 days; another definition says the "
+        "last 90 days [definition/a]."
+    )
+    out = await _ask()
+    assert out.source == "synthesized" and out.memory_keys == [A]
+    assert handed[-1] == [(A, json.dumps(THIRTY)), (B, json.dumps(NINETY))]
+    assert out.consistency == "entailed" and not out.consistency_note
+
+
+async def test_an_unverified_external_claim_is_named_without_its_text(
+    namespace: dict[str, Any], ask_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the text of a definition the ask holds out of its pool, external and
+    attested by nobody, reaches the answering model or the evidence check as another
+    claim of a served definition."""
+    handed: list[list[str]] = []
+
+    async def judge(llm: Any, question: str, answer: str, cited: list[Any]) -> Any:
+        handed.append([r.memory_key for r in cited])
+        return answer_consistency.Verdict(label="entailed", p_entail=1.0)
+
+    monkeypatch.setattr(answer_consistency, "check", judge)
+    monkeypatch.setattr(settings, "memory_ask_consistency_check", True)
+    monkeypatch.setattr(settings, "memory_ask_consistency_mode", "inline")
+    assert settings.memory_ask_exclude_unverified_external
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), source_class="external")
+    out = await _ask()
+    _, user = ask_env.llm.calls[-1]
+    assert NINETY["body"] not in user and "<<memory definition/b" not in user
+    assert (
+        "[undated] [definition/b] (definition; DISPUTED with definition/a) (text not shown)" in user
+    )
+    assert handed == [[A]]
+    # The hit serves the claim as `memory.search` does.
+    [hit] = out.results
+    assert hit.use_guidance.definition_dispute.others[0].body == NINETY["body"]
+
+    # An attestation that binds the claim's content lets it speak.
+    digest = served_content_sha256(NINETY)
+    _put(
+        namespace,
+        (B, NINETY),
+        source_class="external",
+        content_sha256=digest,
+        verified_by="human:reviewer",
+        verified_sha256=digest,
+        version=2,
+    )
+    await _ask()
+    assert NINETY["body"] in ask_env.llm.calls[-1][1] and handed[-1] == [A, B]
+
+    # So does a deployment that holds no external row out of its asks.
+    monkeypatch.setattr(settings, "memory_ask_exclude_unverified_external", False)
+    _put(namespace, (B, NINETY), source_class="external", version=3)
+    await _ask()
+    assert NINETY["body"] in ask_env.llm.calls[-1][1] and handed[-1] == [A, B]
+
 
 async def test_such_a_window_neither_reuses_nor_stores_a_precedent(
     namespace: dict[str, Any], ask_env: SimpleNamespace
@@ -607,6 +746,22 @@ async def test_an_unread_mark_adds_the_note_and_no_latest_word_note(
     system, _ = ask_env.llm.calls[-1]
     assert _DEFINITIONS_NOTE in system and _SUPERSESSION_NOTE not in system
     assert "use_guidance: dispute_mark_unread (TimeoutError)" in degradations.current()
+    assert ask_env.inserts == []
+
+    # A conflicted definition reads `unresolved` whatever the mark read: with no other
+    # claim listed it is not proven alone in its names.
+    def conflicted() -> _MemorySearchHit:
+        hit = _definition(A, THIRTY)
+        hit.status = "conflicted"
+        return hit
+
+    _put(namespace, (A, THIRTY), status="conflicted")
+    ask_env.window = lambda: [conflicted()]
+    out = await _ask(query=LATEST)
+    [hit] = out.results
+    assert hit.use_guidance.dispute == "unresolved" and hit.use_guidance.definition_dispute is None
+    system, _ = ask_env.llm.calls[-1]
+    assert _DEFINITIONS_NOTE in system and _SUPERSESSION_NOTE not in system
     assert ask_env.inserts == []
 
 
