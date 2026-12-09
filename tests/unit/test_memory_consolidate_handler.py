@@ -888,7 +888,6 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
 async def test_a_canonical_over_a_merged_key_goes_above_it_with_every_merged_row_as_a_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-
     cluster = _two_row_cluster()
     over = next(r for r in cluster if r["memory_key"] == "dog_food")
     head = _existing(over["memory_id"], "dog_food")  # as the cluster read it, at 5
@@ -1039,7 +1038,6 @@ async def test_a_commit_the_merge_cannot_stand_behind_leaves_the_cluster(
 async def test_a_merged_key_in_another_session_is_retired_beside_a_canonical_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-
     cluster = _two_row_cluster()
     for r in cluster:
         r["session_id"] = "s1"
@@ -1445,7 +1443,6 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
 async def test_a_merged_row_held_since_the_read_is_left_live_and_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-
     cluster = _two_row_cluster()
     moved = next(r for r in cluster if r["memory_key"] == "dog_name")
     dropped: list[tuple[str, str, int]] = []

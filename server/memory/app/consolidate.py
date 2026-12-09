@@ -623,6 +623,18 @@ async def _summary_target(
     raise _KeyTaken(canonical_key)
 
 
+def _unmerged_by(error: Exception, canonical_key: str) -> _Unmerged | None:
+    """The commit's refusal of the summary as the cluster's drop, or None for an error the
+    caller re-raises."""
+    if isinstance(error, AdmissionContendedError | MemoryErased):
+        return _HeldSince(canonical_key)
+    if isinstance(error, ChecksRequiredError):
+        return _ChecksRequired(canonical_key)
+    if isinstance(error, ValidationError) and error.extra.get("reason") == "forgotten":
+        return _Forgotten()
+    return None
+
+
 async def _write_canonical(
     ch: Any,
     input: MemoryConsolidateInput,
@@ -639,9 +651,8 @@ async def _write_canonical(
     embedded raises `_EmbedFailed`, before anything is written. A merged row at the key
     changed since the read raises `_HeldSince`; under Postgres, a merged row deleted,
     rewritten, redacted or erased before the commit raises it too. A summary that repeats
-    a value a forget or an erasure refused raises `_Forgotten`, ahead of the `_HeldSince`
-    of a deleted, rewritten or redacted merged row; an erased one still raises
-    `_HeldSince`."""
+    a value a forget or an erasure refused raises `_Forgotten`, though an erased merged row
+    at the summary's key still raises `_HeldSince`."""
     try:
         policy = await blacklist_guard.enforce_rows(
             [{"org": input.org, "namespace": input.namespace, "value": canonical_value}]
@@ -735,14 +746,10 @@ async def _write_canonical(
                 policy=policy,
                 on_commit=answer.mark_committed,
             )
-    except (AdmissionContendedError, MemoryErased) as e:
-        raise _HeldSince(canonical_key) from e
-    except ChecksRequiredError as e:
-        raise _ChecksRequired(canonical_key) from e
-    except ValidationError as e:
-        if e.extra.get("reason") != "forgotten":
+    except (AdmissionContendedError, MemoryErased, ChecksRequiredError, ValidationError) as e:
+        if (unmerged := _unmerged_by(e, canonical_key)) is None:
             raise
-        raise _Forgotten() from e
+        raise unmerged from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
     if _canonical_member(cluster, canonical_key) is not None:
