@@ -833,30 +833,26 @@ async def fetch_pull_heads(
 
 async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
-    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent."""
+    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A read
+    git fails answers {} and is noted (`git_mirror: refs_unread`)."""
     try:
         out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    except GitError as e:
-        _note_unread("refs_unread", e)
+    except GitError as e:  # a ref the mirror lacks is no error: this read failed
+        degradations.partial("git_mirror", "refs_unread", e)
         return {}
     tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
-    """`git merge-base a b`, '' when unrelated or unknown."""
+    """`git merge-base a b`, '' when unrelated or unknown; a read git fails is also
+    noted (`git_mirror: merge_base_unread`)."""
     try:
         return (await _git(git_dir, "merge-base", _rev(a), _rev(b))).strip()
     except GitError as e:
-        _note_unread("merge_base_unread", e)
+        if e.returncode != 1:  # 1 is git's answer: no common ancestor
+            degradations.partial("git_mirror", "merge_base_unread", e)
         return ""
-
-
-def _note_unread(effect: str, err: GitError) -> None:
-    # git's exit code is an answer (no such ref, unrelated history); no exit code is a
-    # read that did not finish, which the caller would otherwise take for that answer
-    if err.returncode is None:
-        degradations.partial("git_mirror", effect, err)
 
 
 async def diff_name_only(

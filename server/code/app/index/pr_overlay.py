@@ -486,10 +486,6 @@ async def load_pr_overlay(
         return ov
     ov.diff, _ = cut_diff(raw, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
-    try:
-        ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
-    except gitrepo.GitError:
-        ov.changed_paths = list(ov.hunks)
 
     async def from_mirror(path: str) -> bytes | None:
         # a file over the cap raises BlobTooLarge, which `_capped_read` catches
@@ -498,6 +494,12 @@ async def load_pr_overlay(
         )
 
     with degradations.unit():
+        try:
+            ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
+        except gitrepo.GitError as e:
+            # the hunks miss deleted, binary and cut files: listed, and not cached
+            degradations.partial("git_mirror", "overlay_paths_unread", e)
+            ov.changed_paths = list(ov.hunks)
         await _parse_post_image(
             repo,
             org,
