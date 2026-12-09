@@ -353,11 +353,13 @@ async def test_a_cursor_names_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
     key and no count."""
     import base64
 
-    _Store(monkeypatch, _FOUR)
+    # Names with a character no part of a cursor is written in (a MAC in hex, a time,
+    # a sealed token in URL-safe base64): finding one in it is never chance.
+    _Store(monkeypatch, [_key("bob@home", "k/1"), _key("carol@home", "k/2")])
     first = await changes.handle_memory_changes(_input(limit=1))
     assert first.next_cursor is not None
     text = base64.urlsafe_b64decode(first.next_cursor.encode()).decode()
-    assert "k1" not in text and "bob" not in text and "added" not in text
+    assert "k/1" not in text and "bob@home" not in text and '"added"' not in text
 
 
 async def test_bounds_are_checked_before_anything_is_read(

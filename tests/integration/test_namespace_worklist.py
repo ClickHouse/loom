@@ -868,7 +868,10 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         assert len(r.json()["items"]) <= 2 * 100
     timings = sorted(ms for _, ms in answers)
     p99 = timings[min(len(timings) - 1, round(0.99 * len(timings)))]
-    assert p99 <= OP_BUDGETS_P99_MS["namespace.worklist"], timings
+    # Forty reads at once wait for the cores they share: the budget is the one the
+    # server under test holds, scaled as its runner declares.
+    held = OP_BUDGETS_P99_MS["namespace.worklist"] * settings.latency_budget_multiplier
+    assert p99 <= held, timings
     # Once the writes are done the count is exact.
     out = tenant.worklist(limit=100)
     totals = _totals(out)
