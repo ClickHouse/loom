@@ -7819,6 +7819,12 @@
           "type": "integer",
           "description": "How long a namespace's registry class is kept in the process cache."
         },
+        "transcript_export_max_content_chars": {
+          "default": 8000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction."
+        },
         "trusted_callers": {
           "default": "",
           "type": "string",

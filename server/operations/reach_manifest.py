@@ -267,6 +267,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "conversation.import": ("sdk_method",),
     "conversation.list": (
         "sdk_method",
         "dashboard",
@@ -529,6 +530,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.ingest": (

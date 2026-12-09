@@ -900,6 +900,12 @@ The coverage sweep gives the turns an extraction's first pass cited nowhere a se
 | `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_MAX` | `int` | `16` | live | Most size segment windows per session; past it the last window takes the remainder (windows grow past `memory_extract_size_segment_turns` turns first). |
 | `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_CHARS` | `int` | `60000` | live | Size segment windows also start past this many characters of message content, whatever the message count; a window closes early once its turns carry this much (an agent transcript with tool results runs ~190K chars a session at the median). 0 disables the character budget (turn budget only). |
 
+### Transcript export import
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_TRANSCRIPT_EXPORT_MAX_CONTENT_CHARS` | `int` | `8000` |  | Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction. |
+
 ### Observed events
 
 | Variable | Type | Default | Live | Meaning |
