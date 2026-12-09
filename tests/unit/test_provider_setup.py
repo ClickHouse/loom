@@ -34,6 +34,7 @@ def test_a_named_local_model_takes_its_own_width(model: str, width: int) -> None
     [
         {"model": "test-model"},
         {"model": "local:bge-large"},
+        {"model": "local:"},
         {"model": "local", "base_url": "http://127.0.0.1:8080/v1"},
         {"model": "local", "send_dimensions": True},
     ],

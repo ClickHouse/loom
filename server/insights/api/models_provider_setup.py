@@ -68,9 +68,7 @@ class EmbeddingSetup(SetupModel):
         self.base_url = self.base_url.strip().rstrip("/")
         if self.provider == "local":
             name, _, alias = self.model.partition(":")
-            if name != "local" or (alias or DEFAULT_LOCAL_EMBEDDING_MODEL) not in (
-                LOCAL_EMBEDDING_MODELS
-            ):
+            if self.model != "local" and (name != "local" or alias not in LOCAL_EMBEDDING_MODELS):
                 choices = ", ".join(f"local:{a}" for a in LOCAL_EMBEDDING_MODELS)
                 raise ValueError(f"A local embedding model is local or one of {choices}")
             if self.base_url or self.send_dimensions:
