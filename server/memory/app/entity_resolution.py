@@ -20,6 +20,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
 from server.memory.domain.graph_quality import (
     canonical_entity_text,
+    entity_spellings,
     identifier_key,
     identifier_kind,
     identifier_mismatch,
@@ -606,7 +607,8 @@ async def lookup_canonical_entities(
     namespaces: list[str],
     entity_texts: list[str],
 ) -> list[str]:
-    """Return raw canonical texts plus namespace-local resolved aliases."""
+    """Return raw canonical texts plus namespace-local resolved aliases, and the other
+    spellings of those texts that the namespace holds."""
 
     if len(entity_texts) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
@@ -614,14 +616,22 @@ async def lookup_canonical_entities(
     # one, and the bodies="unit" budget reads the list in order); resolved aliases
     # that were not mentioned follow, sorted.
     ordered: list[str] = []
+    others: list[str] = []
     for e in entity_texts:
-        c = canonical_entity_text(e)
-        if c and c not in ordered:
-            ordered.append(c)
-    mentions = sorted(ordered)
-    if not mentions:
+        spellings = entity_spellings(e)
+        if spellings and spellings[0] not in ordered:
+            ordered.append(spellings[0])
+        others += spellings[1:]
+    if not ordered:
         return []
-    out = set(mentions)
+    # The other spellings a stored node can have for a name (`entity_spellings`: "repo"
+    # for "repos", "toma" that an older version stored for "Tomas") are looked up as
+    # mentions in the same read: every write maps each entity it names, so a spelling
+    # the namespace holds comes back as its own canonical text (or its alias) and joins
+    # the filter right after the given names. One that no row holds stays out, so it
+    # neither dilutes the entity boost nor costs an entity read.
+    mentions = sorted({*ordered, *others})
+    out = set(ordered)
     try:
         rows = await ch.query_all(
             """
@@ -653,7 +663,8 @@ async def lookup_canonical_entities(
             out.add(canon)
     if len(out) > _MAX_EFFECTIVE_ENTITY_FILTER:
         raise VectorInputTooLargeError("entity alias expansion exceeds 256 names")
-    return ordered + sorted(out - set(ordered))
+    held = [s for s in dict.fromkeys(others) if s in out and s not in ordered]
+    return ordered + held + sorted(out - set(ordered) - set(held))
 
 
 def apply_entity_resolution(raw: str, resolved: dict[str, str] | None) -> str:

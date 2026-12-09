@@ -82,7 +82,9 @@ async def test_alias_lookup_keeps_cited_order_scope_and_sorted_new_aliases() -> 
     assert call.params == {
         "org": "o",
         "namespaces": ["a", "z"],
-        "mentions": ["aurora", "bart", "noah"],
+        # Then the other spellings of the names ("aurora" has none: the noun lexicon stores
+        # it singular); none is held here, so none joins the filter.
+        "mentions": ["aurora", "bart", "barts", "noah", "noahs"],
     }
     assert "org = {org:String}" in call.sql
     assert "namespace IN {namespaces:Array(String)}" in call.sql
@@ -187,3 +189,57 @@ async def test_ordinary_alias_backend_failure_retains_existing_raw_order() -> No
 
     assert result == ["noah", "aurora"]
     assert len(ch.calls) == 1
+
+
+async def test_a_spelling_the_namespace_holds_joins_the_filter_after_the_given_names() -> None:
+    # The lexicon keeps "repos" (a word it does not know): rows can say "repo" or "repos",
+    # and "Tomas" can be a row an older version stored as "toma". Every write maps each
+    # entity it names, so the one alias read tells which spellings the namespace holds.
+    held = {"repo": "repo", "repos": "repos", "toma": "toma", "noah": "noah", "noahs": "noah"}
+
+    def canonical_of(sql: str, params: dict) -> list[dict]:
+        return [{"canonical_text": held[m]} for m in params["mentions"] if m in held]
+
+    ch = RecordingCH().on("FROM loom.entity_canonical_map", canonical_of)
+    for given, effective in (
+        (["repos"], ["repos", "repo"]),
+        (["Repo"], ["repo", "repos"]),
+        (["Tomas", "zed"], ["tomas", "zed", "toma"]),
+        (["repo", "repos"], ["repo", "repos"]),
+        (["noah"], ["noah"]),  # "noahs" is held as an alias of "noah"
+        (["bart"], ["bart"]),  # "barts" is held nowhere
+    ):
+        async with asyncio.timeout(5):
+            out = await lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=given)
+        assert out == effective, given
+    assert ch.calls[2].params["mentions"] == ["toma", "tomas", "zed"]  # "zed" is a noun
+    assert len(ch.calls) == 6, "one read per lookup, as before"
+
+
+@pytest.mark.parametrize(("aliases", "fits"), [(254, True), (255, False)])
+async def test_a_held_spelling_counts_toward_the_effective_bound(aliases: int, fits: bool) -> None:
+    names = [f"commit:alias{i:03d}" for i in range(aliases)]
+    ch = RecordingCH().on(
+        "FROM loom.entity_canonical_map",
+        [{"canonical_text": value} for value in ["repo", *names]],
+    )
+    lookup = lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=["repos"])
+    if fits:
+        async with asyncio.timeout(5):
+            assert await lookup == ["repos", "repo", *names]
+    else:
+        with pytest.raises(LoomServerError) as raised:
+            async with asyncio.timeout(5):
+                await lookup
+        assert raised.value.code == "VECTOR_INPUT_TOO_LARGE"
+    assert len(ch.calls) == 1
+
+
+async def test_a_failed_alias_read_keeps_the_given_names_without_other_spellings() -> None:
+    def unavailable(sql: str, params: dict) -> list[dict]:
+        raise RuntimeError("alias reader unavailable")
+
+    ch = RecordingCH().on("FROM loom.entity_canonical_map", unavailable)
+    async with asyncio.timeout(5):
+        out = await lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=["repos"])
+    assert out == ["repos"]
