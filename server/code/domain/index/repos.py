@@ -658,9 +658,10 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         if (indexer := _entry_indexer(e, ns, errors)) is None or proxy_identity is None:
             continue
-        # An externally indexed entry holds no clone: it claims no directory and is
-        # refused for none.
-        if indexer == "local" and _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+        # An externally indexed entry holds no clone, but entries on one `git_dir` are
+        # read as branches of one repository (`trunk_entry`, the blame siblings): its
+        # directory is checked as any entry's.
+        if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
             continue
         repos.append(
             RepoConfig(

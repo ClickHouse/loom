@@ -283,10 +283,11 @@ so the entry has no index: `code.index_status` reports `indexer: external` and, 
 - No repository job is owed to it. It does not count for the sandbox probe and
   `repo_jobs_unsandboxed`, for `code_repos_untriggered` or for `memory_links_behind`.
 - `git_dir` and `git_remote` are derived as for any entry, and nothing clones or reads
-  them. The entry holds no clone, so it is not skipped for a `git_dir` another entry
-  holds. The [sweep](#mirror-housekeeping) removes a mirror or checkout under
-  `LOOM_CODE_REPOS_ROOT` left from the time this deployment indexed the entry, as one no
-  entry names; one elsewhere stays until you remove it.
+  them. Entries on one `git_dir` are read as branches of one repository, so the entry is
+  skipped, as any entry is, when another holds its `git_dir` with another `git_remote`:
+  give one of the two a `git_dir` of its own. The [sweep](#mirror-housekeeping) removes
+  a mirror or checkout under `LOOM_CODE_REPOS_ROOT` left from the time this deployment
+  indexed the entry, as one no entry names; one elsewhere stays until you remove it.
 
 What would index the entry here, or read its mirror, refuses it:
 

@@ -121,25 +121,40 @@ def test_an_entry_names_its_indexer(monkeypatch: pytest.MonkeyPatch) -> None:
     assert repos.config_error_count() == 1
 
 
-def test_an_externally_indexed_entry_claims_no_clone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fork and its upstream derive one clone directory, and of two entries this
-    deployment indexes the second is skipped for it. An entry another instance indexes
-    holds no clone: in either order it neither claims the directory nor is refused."""
+def test_an_externally_indexed_entry_shares_a_directory_only_with_its_own_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fork and its upstream derive one clone directory, and the second of the two
+    entries is skipped for it, whichever of them another instance indexes: entries on one
+    `git_dir` are read as branches of one repository (`trunk_entry`), though an
+    externally indexed one holds no clone. A release branch of the same repository
+    shares the directory, whoever indexes it."""
     from server.code.domain.index import repos
 
     upstream = '{"namespace": "code-up", "repo": "acme/widgets"%s}'
     fork = '{"namespace": "code-fork", "repo": "other/widgets"%s}'
+    release = '{"namespace": "code-rel", "repo": "acme/widgets", "git_branch": "release/1"%s}'
     external = ', "indexer": "external"'
-    for first, second in ((upstream % "", fork % external), (upstream % external, fork % "")):
+    for first, second in (
+        (upstream % "", fork % ""),
+        (upstream % "", fork % external),
+        (upstream % external, fork % ""),
+        (upstream % external, fork % external),
+    ):
         monkeypatch.setattr(settings, "code_repos_json", f"[{first}, {second}]")
-        up, forked = configured_repos()
-        assert (up.namespace, forked.namespace) == ("code-up", "code-fork")
-        assert up.git_dir == forked.git_dir and up.git_remote != forked.git_remote
+        assert [r.namespace for r in configured_repos()] == ["code-up"]
+        (reason,) = repos.config_errors_for("code-fork")
+        assert "is held by code-up with another git_remote" in reason
+    for first, second in (
+        (upstream % "", release % external),
+        (upstream % external, release % ""),
+    ):
+        monkeypatch.setattr(settings, "code_repos_json", f"[{first}, {second}]")
+        up, rel = configured_repos()
+        assert (up.namespace, rel.namespace) == ("code-up", "code-rel")
+        assert up.git_dir == rel.git_dir and up.git_remote == rel.git_remote
+        assert repos.trunk_entry(rel, [up, rel]) is up
         assert repos.config_error_count() == 0
-    monkeypatch.setattr(settings, "code_repos_json", f"[{upstream % ''}, {fork % ''}]")
-    assert [r.namespace for r in configured_repos()] == ["code-up"]
-    (reason,) = repos.config_errors_for("code-fork")
-    assert "is held by code-up with another git_remote" in reason
 
 
 def test_an_entry_whose_namespace_could_name_a_tier_tree_is_skipped(
