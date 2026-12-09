@@ -62,8 +62,8 @@ artifact whose flag disagrees is refused. A field the contract does not name is 
 artifact by the SHA-256 of its own serialization, not the service's bytes.
 
 **Isolation in the reference extractor.** Every `/v1` call carries `Authorization: Bearer <token>`; the service
-refuses to start without a token of at least 16 characters. Each extraction runs in a child process, and before the
-child reads the source:
+refuses to start without a token of at least 16 characters. Each extraction runs in a child process, and on Linux,
+before the child reads the source:
 
 | The child                                | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -82,9 +82,27 @@ originals held in memory too. The slots are one by default: a child is readable 
 start until it makes itself non-dumpable, so a child a hostile source has taken over could open a concurrent child's
 source in that moment. Scale with service replicas, not slots. The kernel does not hold root, or a process with
 `CAP_SYS_RESOURCE` or `CAP_SYS_ADMIN`, to the process limit, so the service refuses to start as root or with either
-capability permitted. A child is not denied reads of the file system in its process: the container it runs in is what
-denies those. The service refuses to start on an architecture its socket filter does not cover. The settings are in
+capability permitted. In the image a child is not denied reads of the file system in its process: the container it runs
+in holds no file of anyone's. Where a supervisor runs it as a user with files of their own,
+`LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data, and each child applies a Landlock ruleset
+to itself before it reads the source: it reads only under the directories Python loads it from (the interpreter's and
+the environment's prefixes, the standard library, site-packages and the package's own directory, never a directory at or
+above the home directory or the private one, or inside the private one), `/usr`, `/lib`, `/lib64`, `/etc`, `/dev`,
+`/proc/self` and `/sys/devices/system/cpu`, writes only to `/dev/null`, and creates, removes or executes nothing. With
+that setting the service refuses to start on a kernel without Landlock (Linux 5.13 or later, with it in the kernel's
+`lsm=` list). The service refuses to start on an architecture its socket filter does not cover. A refused start writes
+why to stderr and exits 78 (`EX_CONFIG`), which a supervisor reads as a start that would refuse again. The settings are in
 [`extractor/README.md`](../../extractor/README.md).
+
+macOS has no seccomp, no-new-privileges or non-dumpable flag, and its kernel takes no address-space limit. There each
+child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the source: it refuses any network use, a new
+process (fork and exec), a Mach service lookup (DNS and the user directory among them), any file write, any read under
+the user's home directory outside the directories Python loads the child from (the same list as Linux's, so not every
+`sys.path` entry: an editable install puts its checkout there), and any read under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is. The CPU, file-size, core-dump and process
+limits hold as on Linux, and the service reads each child's physical footprint every 10 ms and kills one past
+`LOOM_EXTRACTOR_MEMORY_MB`. Another process's arguments and environment stay readable to a child there, so the service
+runs from an environment that holds only its own settings and token, as its supervisor starts
+it.
 
 ## The artifact
 
@@ -303,7 +321,8 @@ read is a failed unit, not the file; a failed page's outline headings still open
 map gives no Unicode character (a lone surrogate) is read as U+FFFD, with a warning naming its page. A PDF that opens
 only with a password is `unsupported_format`.
 
-**OCR.** The extractor image installs Tesseract's and Leptonica's libraries and Tesseract's English model
+**OCR.** The extractor image installs Tesseract's and Leptonica's libraries and Tesseract's English model (on a host,
+Debian's `libtesseract5` and `tesseract-ocr-eng`, or Homebrew's `tesseract` on a Mac, from either Homebrew prefix)
 (`LOOM_EXTRACTOR_OCR_LANGUAGES` names others the image holds; the service refuses to start when one is missing, and says
 once when the libraries are not installed); the extraction child loads them in its own process through ctypes
 (`extractor/loom_extractor/ocr.py`), as it may start no program, with OpenMP held to one thread, and on the first

@@ -3,7 +3,7 @@
 The service the Loom server sends an original to and gets its extraction
 artifact back from. Loom parses no original in its own process; this service
 does, one extraction per non-dumpable child process under memory, CPU and time
-limits, and holds no Loom or database credential. Linux only.
+limits, and holds no Loom or database credential. It runs on Linux and macOS.
 
 It parses Markdown, HTML, plain text, SQL, TOML, CSV, PDF, DOCX, PPTX, XLSX
 and, when pyarrow is installed, Parquet.
@@ -44,6 +44,7 @@ sudo sh -c 'export LOOM_EXTRACTOR_TOKEN="$(cat /etc/loom-extractor.token)" LOOM_
 | `LOOM_EXTRACTOR_OCR`                | `on`        | `off` reads no image with OCR, though the image installs it     |
 | `LOOM_EXTRACTOR_OCR_LANGUAGES`      | `eng`       | Tesseract models joined by `+` (`eng+deu`), each installed      |
 | `LOOM_EXTRACTOR_OCR_MAX_IMAGES`     | `30`        | the images OCR reads in one file; past them a page is partial   |
+| `LOOM_EXTRACTOR_PRIVATE_DIR`        | (none)      | a directory of the user's no extraction may read; see below     |
 
 The image (`extractor/Dockerfile`, built from the repository root; released as
 `ghcr.io/clickhouse/loom-extractor`) does this for you: the venv is root's, the
@@ -83,3 +84,13 @@ each child sets a seccomp filter under which it can make no socket, so it reache
 no address, and cannot use `ptrace` or `process_vm_*` on another process. A
 concurrent sibling is still writable through `/proc/<pid>/mem` until it makes
 itself non-dumpable, which is one more reason to keep one extraction at a time.
+On macOS each child applies a Seatbelt profile to itself instead, and the service
+holds it to `LOOM_EXTRACTOR_MEMORY_MB` by its physical footprint
+([document extraction](../docs/architecture/document-extraction.md#the-service-boundary)).
+
+Run as a user with files of their own, as a supervisor outside a container runs
+it, `LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data and
+keeps each extraction to reading what Python loads it from and the system's own
+files: a Landlock ruleset on Linux, under which the service refuses to start on
+a kernel without Landlock, and on macOS the Seatbelt profile, which also refuses
+that directory.

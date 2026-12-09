@@ -1,17 +1,16 @@
 """One extraction in a process of its own: `python -P -m loom_extractor.child
 <limits JSON>`, with the request as the first line of stdin (`{"format",
 "name", "options"}`) and the source bytes after it. Before it reads stdin
-the process sets no-new-privileges, makes itself non-dumpable, sets a seccomp
-filter under which it makes no socket, and limits itself (address space, CPU
-seconds, file size, no core dump, no new process); it writes the artifact
-JSON to stdout and exits 0, or writes `{"error": {"code", "message"}}` and
-exits 3.
+the process confines itself (`confine`) and limits itself (CPU seconds, file
+size, no core dump, no new process, and on Linux its address space); it writes
+the artifact JSON to stdout and exits 0, or writes `{"error": {"code",
+"message"}}` and exits 3.
 
 The service starts it in `/` with only `PYTHONPATH`, `PATH`, `LC_ALL` and the
 native libraries' thread and allocator settings (`service._NATIVE_ENV`) in its
 environment, so a parser does not see the service's token, and with the
 request off its command line, so no other local user sees the file's name.
-Linux only.
+It runs on Linux and macOS (`confine`).
 """
 
 from __future__ import annotations
@@ -20,10 +19,14 @@ import ctypes
 import errno
 import json
 import logging
+import os
 import platform
+import pwd
 import resource
+import site
 import struct
 import sys
+import sysconfig
 from typing import Any
 
 from loom_extractor import ocr
@@ -110,8 +113,169 @@ def no_sockets() -> None:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_SECCOMP) failed")
 
 
+def read_roots(private: str = "") -> list[str]:
+    """The directories Python loads this child from: the interpreter's and the
+    environment's prefixes, the standard library, site-packages and the child's
+    PYTHONPATH (where the service found this package). Not every `sys.path` entry: an
+    editable install puts its checkout there, `.env` included. A directory at or
+    above the home directory or `private` would open all of it again, and one inside
+    `private` a part of it (Landlock has no deny rule to close it), so none is."""
+    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    inside = os.path.realpath(private) if private else ""
+    closed = [home] + ([inside] if inside else [])
+    found = [sys.prefix, sys.base_prefix, *site.getsitepackages()]
+    found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
+    found += os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    paths = {os.path.realpath(p) for p in found if p}
+    return sorted(
+        r
+        for r in paths
+        if os.path.isdir(r)
+        and all(os.path.commonpath([r, c]) != r for c in closed)
+        and not (inside and os.path.commonpath([r, inside]) == inside)
+    )
+
+
+# What a macOS child is refused (Seatbelt; the kernel applies the last rule that
+# matches): any network use, a new process, a Mach service (the user directory,
+# DNS), writing a file, reading the user's home directory outside the directories
+# Python loads this child from (`read_roots`), and reading the private directory.
+_SEATBELT = """(version 1)
+(allow default)
+(deny network*)
+(deny process-fork)
+(deny process-exec)
+(deny mach-lookup)
+(deny file-write*)
+(deny file-read* (subpath {home}))
+(allow file-read* {roots})
+"""
+
+
+def _quoted(path: str) -> str:
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def seatbelt_profile(private: str = "") -> str:
+    """The Seatbelt profile `sandbox` applies; the private directory's deny comes
+    last, so a root that holds it does not open it."""
+    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    roots = " ".join(f"(subpath {_quoted(r)})" for r in read_roots(private))
+    profile = _SEATBELT.format(home=_quoted(home), roots=roots)
+    if private:
+        profile += f"(deny file-read* (subpath {_quoted(os.path.realpath(private))}))\n"
+    return profile
+
+
+def sandbox(private: str = "") -> None:
+    """macOS: a Seatbelt profile on this process (`seatbelt_profile`), kept for its
+    life; an extraction a hostile source takes over reaches no address, starts no
+    process, writes no file, and reads no file in the user's home directory (keys,
+    tokens) or in `private` (the supervisor's data directory, where it keeps its
+    key). Another process's arguments and environment stay readable to it (sysctl),
+    the service's included: the service runs from an environment that holds no
+    secret but its own token (its supervisor starts it so)."""
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    error = ctypes.c_char_p()
+    profile = seatbelt_profile(private).encode()
+    if lib.sandbox_init(profile, ctypes.c_uint64(0), ctypes.byref(error)) != 0:
+        message = (error.value or b"").decode(errors="replace")
+        lib.sandbox_free_error(error)
+        raise OSError(f"sandbox_init failed: {message}")
+
+
+# Landlock (Linux 5.13 and later): the same syscall numbers on x86_64 and aarch64.
+_LANDLOCK_CREATE_RULESET, _LANDLOCK_ADD_RULE, _LANDLOCK_RESTRICT_SELF = 444, 445, 446
+_LANDLOCK_CREATE_RULESET_VERSION = 1
+_LANDLOCK_RULE_PATH_BENEATH = 1
+_FS_EXECUTE, _FS_WRITE_FILE, _FS_READ_FILE, _FS_READ_DIR = 1, 1 << 1, 1 << 2, 1 << 3
+_FS_ABI1 = (1 << 13) - 1  # execute, write, read, and every remove and make right
+_FS_TRUNCATE = 1 << 14  # ABI 3
+if sys.platform == "linux":
+    _O_PATH = os.O_PATH  # a rule's directory, opened to be named, not read
+else:
+    _O_PATH = 0
+# What a confined Linux child may read beside `read_roots`: the system's libraries,
+# its configuration (the loader's cache, the locale, Tesseract's models under /usr),
+# devices (/dev/null, /dev/urandom), itself, and the CPU layout numpy and BLAS read.
+LINUX_READS = (
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/dev",
+    "/proc/self",
+    "/sys/devices/system/cpu",
+)
+
+
+def _syscall(nr: int, *args: object) -> int:
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    return int(libc.syscall(ctypes.c_long(nr), *args))
+
+
+def landlock_abi() -> int:
+    """The kernel's Landlock ABI version, or 0 when it has none (an older kernel, a
+    kernel built or booted without it, or a seccomp profile that refuses the call)."""
+    if sys.platform != "linux":
+        return 0
+    version = _syscall(_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    return max(version, 0)
+
+
+def restrict_reads(roots: list[str]) -> None:
+    """Linux: a Landlock ruleset on this process and all it starts, under which it
+    reads only under `roots`, writes only to /dev/null, and creates, removes or
+    executes nothing. Needs no-new-privileges (set first) and no privilege."""
+    abi = landlock_abi()
+    if abi < 1:
+        raise OSError("Landlock is not available: the kernel cannot confine reads")
+    handled = _FS_ABI1 | (_FS_TRUNCATE if abi >= 3 else 0)
+    attr = struct.pack("=Q", handled)  # struct landlock_ruleset_attr, handled_access_fs
+    ruleset = _syscall(_LANDLOCK_CREATE_RULESET, attr, ctypes.c_size_t(len(attr)), 0)
+    if ruleset < 0:
+        raise OSError(ctypes.get_errno(), "landlock_create_ruleset failed")
+    try:
+        rules = [(r, _FS_READ_FILE | _FS_READ_DIR) for r in roots]
+        rules.append(("/dev/null", _FS_READ_FILE | _FS_WRITE_FILE))
+        for path, access in rules:
+            try:
+                fd = os.open(path, _O_PATH | os.O_CLOEXEC)
+            except FileNotFoundError:
+                continue
+            try:
+                beneath = struct.pack("=Qi", access, fd)  # landlock_path_beneath_attr
+                if _syscall(_LANDLOCK_ADD_RULE, ruleset, _LANDLOCK_RULE_PATH_BENEATH, beneath, 0):
+                    raise OSError(ctypes.get_errno(), f"landlock_add_rule({path}) failed")
+            finally:
+                os.close(fd)
+        if _syscall(_LANDLOCK_RESTRICT_SELF, ruleset, 0) != 0:
+            raise OSError(ctypes.get_errno(), "landlock_restrict_self failed")
+    finally:
+        os.close(ruleset)
+
+
+def confine(private: str = "") -> None:
+    """On Linux: no-new-privileges, non-dumpable, with a `private` directory the
+    Landlock read allowlist (`restrict_reads`), and the socket filter; on macOS the
+    Seatbelt profile. Another system refuses to extract."""
+    if sys.platform == "darwin":
+        sandbox(private)
+        return
+    if sys.platform != "linux":
+        raise OSError(f"no confinement for {sys.platform}: the extractor runs on Linux or macOS")
+    no_new_privileges()
+    no_dump()
+    if private:
+        restrict_reads(read_roots(private) + list(LINUX_READS))
+    no_sockets()
+
+
 def _limit(memory_bytes: int, cpu_s: int) -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
+    # macOS refuses an address-space limit: the service holds the child to its memory there.
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s + 1))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -127,9 +291,7 @@ def _refuse(code: str, message: str) -> int:
 
 def main(argv: list[str]) -> int:
     limits = json.loads(argv[1])
-    no_new_privileges()
-    no_dump()
-    no_sockets()
+    confine(limits.get("private_dir", ""))
     _limit(limits["memory_bytes"], limits["cpu_s"])
     ocr.configure(**limits["ocr"])
     # sqlglot warns once per statement it falls back on, pypdf on each repair it
