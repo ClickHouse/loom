@@ -193,6 +193,36 @@ def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
     )
 
 
+# The ClickHouse workload a search's reads run in, with the slot wait its server accepts
+# (`server.core.ch_workloads`); None everywhere else.
+_workload_var: ContextVar[tuple[str, int] | None] = ContextVar("ch_workload", default=None)
+# A workload the server cannot schedule into: one with children (672) or, with
+# `throw_on_unknown_workload`, one it does not have (673).
+_WORKLOAD_UNUSABLE = (672, 673)
+# The workload's queue is full (745) or its slot wait ran out (1019).
+_WORKLOAD_FULL = (745, 1019)
+
+
+@contextmanager
+def search_workload(name: str, admission_timeout_ms: int = 0) -> Iterator[None]:
+    """Every read statement in this block names the workload `name` ('' sends none), and
+    `admission_timeout_ms` as its slot wait when above 0."""
+    token = _workload_var.set((name, admission_timeout_ms) if name else None)
+    try:
+        yield
+    finally:
+        _workload_var.reset(token)
+
+
+def _sent_workload(sql: str) -> tuple[str, int] | None:
+    """The workload this statement names: a read outside a coordination session, whose
+    proof is never queued behind a search."""
+    workload = _workload_var.get()
+    if workload is None or _coordination_session.get() is not None:
+        return None
+    return workload if is_read_statement(sql) else None
+
+
 # An `insights.query` statement runs as the analyst user with the request's
 # signed scope as custom settings (`server.insights.domain.analysis`). Set
 # only by `as_analyst`; None everywhere else.
@@ -776,9 +806,10 @@ def statement_settings(
     class also carries that class's settings from
     LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS (`priority`, `max_threads`, …) — the
     caller's own `extra` wins on a name it already sets, and neither setting
-    changes which rows the statement returns. A statement of a coordination
-    session carries none of them: a proof is never queued behind the reads of
-    a class above its caller's."""
+    changes which rows the statement returns. A read inside `search_workload`
+    also names that ClickHouse workload. A statement of a coordination session
+    carries none of them: a proof is never queued behind the reads of a class
+    above its caller's."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -809,6 +840,10 @@ def statement_settings(
     if tclass and session is None and is_read_statement(sql):
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
+    if workload := _sent_workload(sql):
+        out.setdefault("workload", workload[0])
+        if workload[1] > 0:
+            out.setdefault("workload_admission_timeout_ms", workload[1])
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
     if session is not None:
@@ -1671,9 +1706,35 @@ class CHClient:
             note_result_summary(res)
             return res
 
+        async def _scheduled(text: str) -> Any:
+            try:
+                return await self._with_retry(op_name, lambda: _q(text), cls="read")
+            except Exception as e:
+                workload = _sent_workload(text)
+                if workload is None:
+                    raise
+                code = error_code(e)
+                if code in _WORKLOAD_FULL:
+                    from server.core.errors import RateLimitedError
+
+                    raise RateLimitedError(
+                        "this org's searches are at their ClickHouse workload's limit; "
+                        "retry shortly"
+                    ) from e
+                if code not in _WORKLOAD_UNUSABLE:
+                    raise
+                from server.core import ch_workloads
+
+                ch_workloads.refused(workload[0], e)
+                token = _workload_var.set(None)
+                try:
+                    return await self._with_retry(op_name, lambda: _q(text), cls="read")
+                finally:
+                    _workload_var.reset(token)
+
         await self._guard_schema(op_name, sql, "read")
         try:
-            return await self._with_retry(op_name, lambda: _q(sql), cls="read")
+            return await _scheduled(sql)
         except Exception as e:
             if not is_unknown_quantized_setting(e):
                 raise
@@ -1691,7 +1752,7 @@ class CHClient:
                 quantized_setting.set_quantized_codes_supported(False)
             if stripped == sql:
                 raise
-            return await self._with_retry(op_name, lambda: _q(stripped), cls="read")
+            return await _scheduled(stripped)
 
     async def query_all(
         self,

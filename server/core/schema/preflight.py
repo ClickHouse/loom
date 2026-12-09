@@ -69,7 +69,9 @@ TELEMETRY_SYSTEM_TABLES = (
     "parts",
     "processes",
     "query_log",
+    "resources",
     "view_refreshes",
+    "workloads",
     "zookeeper_connection",
 )
 SYSTEM_TABLES = RUNNER_SYSTEM_TABLES + TELEMETRY_SYSTEM_TABLES

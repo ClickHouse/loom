@@ -99,15 +99,17 @@ def auth_account_lifecycle(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_search_scope_state() -> Iterator[None]:
     """The scope-size flag keeps each namespace's vector count per process, and a write
-    starts a count beside its answer; the vector-scan slots are counted per org. Each test
-    starts with none."""
-    from server.core import tenant_slots
+    starts a count beside its answer; the vector-scan slots are counted per org; the search
+    workloads a process may send are its last probe's. Each test starts with none."""
+    from server.core import ch_workloads, tenant_slots
     from server.memory.app import scan_ceiling
 
     scan_ceiling.reset()
+    ch_workloads.reset()
     tenant_slots._VECTOR_SCANS.clear()
     yield
     scan_ceiling.reset()
+    ch_workloads.reset()
     tenant_slots._VECTOR_SCANS.clear()
 
 

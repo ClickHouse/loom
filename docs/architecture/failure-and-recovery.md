@@ -480,6 +480,14 @@ the vector scans every other org waits on. Two bounds keep that cost per tenant
   `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
   reference](../reference/configuration.md).
 
+ClickHouse can also share the machine between org classes. With
+`LOOM_MEMORY_SEARCH_WORKLOADS` set, a search's reads name the workload its org maps to,
+which an admin creates with its weights and limits ([search
+workloads](../guides/performance-tuning.md#search-workloads),
+`server/core/ch_workloads.py`). A process sends one only while its last probe found it a
+leaf with a parent on every replica that has a CPU resource; otherwise, and once a server
+refuses a read for it, the slots above are the org's only bound.
+
 ### Measuring
 
 This page states no latency or throughput numbers; they depend on the ClickHouse

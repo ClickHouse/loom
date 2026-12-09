@@ -4224,6 +4224,16 @@ class MemorySearchSettings(BaseModel):
     # An org's requests scanning memory vectors past which a new one answers 429, across the
     # deployment (each process takes its share). 0 = no cap.
     memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
+    # JSON map {org: ClickHouse workload} a search's reads run in, "*" naming the one for
+    # every org not listed; {} = none. A workload the probe finds unusable is not sent.
+    memory_search_workloads: Annotated[str, JsonObject, LIVE] = "{}"
+    # Milliseconds a search read waits for its workload's query slot before it answers 429,
+    # sent to servers of 26.9 or later; 0 = not sent, so only the read's deadline bounds it.
+    memory_search_workload_admission_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=0)
+    # Seconds between two probes, in each process, of the workloads it may send.
+    memory_search_workload_probe_interval_s: Annotated[float, LIVE] = Field(
+        default=60.0, ge=5, le=3600
+    )
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
     # the search before lower-priority tiers. A control cutoff, not a return

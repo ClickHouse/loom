@@ -5815,6 +5815,24 @@
           "type": "number",
           "description": "Weight on the provenance term (source_class + verified); 0 = off, a strict no-op in every mode."
         },
+        "memory_search_workload_admission_timeout_ms": {
+          "default": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Milliseconds a search read waits for its workload's query slot before it answers 429, sent to servers of 26.9 or later; 0 = not sent, so only the read's deadline bounds it."
+        },
+        "memory_search_workload_probe_interval_s": {
+          "default": 60.0,
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "number",
+          "description": "Seconds between two probes, in each process, of the workloads it may send."
+        },
+        "memory_search_workloads": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON map {org: ClickHouse workload} a search's reads run in, \"*\" naming the one for every org not listed; {} = none. A workload the probe finds unusable is not sent."
+        },
         "memory_sensitive_on_expire": {
           "default": "anonymize",
           "enum": [

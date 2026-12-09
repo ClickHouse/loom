@@ -137,6 +137,53 @@ left of the call's own budget is not named: a `code.grep` lead gets more time fr
 Across a WAN, raise the bound to a few seconds once the multiplier is raised: a `code.grep`
 holds the bound back from its `lead` budget (1 s, scaled by the multiplier and overrides).
 
+## Search workloads
+
+ClickHouse's workload scheduling shares CPU and query slots between org classes. An admin
+creates the workloads once, in SQL; Loom sends a search's reads into the one
+`LOOM_MEMORY_SEARCH_WORKLOADS` maps the org to (`{org: workload}`, `"*"` for every other
+org). Declaring a CPU resource switches off the server's own thread limit, so one root puts
+it back, and only a leaf can be selected:
+
+```sql
+CREATE RESOURCE IF NOT EXISTS cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE IF NOT EXISTS query (QUERY);
+CREATE WORKLOAD IF NOT EXISTS all SETTINGS max_concurrent_threads_ratio_to_cores = 2;
+CREATE WORKLOAD IF NOT EXISTS default IN all;
+CREATE WORKLOAD IF NOT EXISTS loom_search IN all
+    SETTINGS max_concurrent_threads = 4, max_concurrent_queries = 8;
+CREATE WORKLOAD IF NOT EXISTS loom_search_gold IN loom_search SETTINGS weight = 3;
+CREATE WORKLOAD IF NOT EXISTS loom_search_std IN loom_search
+    SETTINGS weight = 1, max_waiting_queries = 32;
+```
+
+with `LOOM_MEMORY_SEARCH_WORKLOADS='{"acme": "loom_search_gold", "*": "loom_search_std"}'`.
+
+- Workloads and their limits are per host: run the statements on every replica (`ON
+  CLUSTER`, or `workload_zookeeper_path` in the server config). From 26.11 they need the
+  `CREATE RESOURCE` and `CREATE WORKLOAD` grants, which `CREATE` no longer includes. Loom's
+  user needs neither, only `SELECT` on `system.workloads` and `system.resources`, which
+  `loom ch-setup` grants.
+- Retune a leaf with `CREATE OR REPLACE WORKLOAD <leaf> IN <parent> SETTINGS ...`: its
+  running queries finish. Without `IN` the leaf becomes a root that nothing bounds. Adding a
+  child to a leaf, or dropping it, fails the queries running in it.
+- With CPU preemption on (the server's default), `max_concurrent_threads` is not a hard cap
+  once three or more queries run, as each keeps one thread. Bound search with
+  `max_concurrent_queries` as well: the cores it uses then stay within about 1.33 times the
+  larger of the two.
+- Each process probes every `LOOM_MEMORY_SEARCH_WORKLOAD_PROBE_INTERVAL_S` and sends a
+  workload only while every replica of `LOOM_CH_CLUSTER` has a CPU resource and holds the
+  workload as a leaf with a parent. Until then, and once a read is refused for it (a child
+  added, or a workload gone with `throw_on_unknown_workload` on), the process sends none and
+  the [vector-scan slots](../architecture/failure-and-recovery.md#search-cost-per-tenant)
+  are the org's only bound; the refused read runs again without it.
+- A full queue (`max_waiting_queries`) answers 429, and so does a wait for a query slot past
+  `LOOM_MEMORY_SEARCH_WORKLOAD_ADMISSION_TIMEOUT_MS`, which is sent to servers of 26.9 or
+  later; on older ones the read's class deadline (`LOOM_CH_TIMEOUT_READ_S`) bounds the wait.
+- Tested on 26.4.5.143 and 26.11.3.10. 26.4, Loom's own minimum, has everything this needs
+  but the slot wait. Prefer 26.8.19 or later on the 26.8 line, or 26.10 or later, which fix
+  a query hang under CPU scheduling with preemption on.
+
 ## Providers
 
 | Lever                        | Setting                                                                                                                           | Trade                                                                                                                                                                                                   |

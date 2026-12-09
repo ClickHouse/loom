@@ -7,8 +7,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.core import tenant_slots
-from server.core.ch import sequential_reads
+from server.core import ch_workloads, tenant_slots
+from server.core.ch import search_workload, sequential_reads
 from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app.search import past_time, pg_validation, term_leg
@@ -192,7 +192,18 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
     input, caller_hyde_explicit, _top_k_ceiling, search_budget = await _resolve_search_input(input)
     # The org's scan share is checked before the model calls below.
     tenant_slots.check_vector_scan(input.org)
+    # Every read below names the org's ClickHouse workload, the tasks it launches included,
+    # as a task copies the context it starts in.
+    with search_workload(*ch_workloads.for_org(input.org)):
+        return await _scheduled_pass(input, caller_hyde_explicit, _top_k_ceiling, search_budget)
 
+
+async def _scheduled_pass(
+    input: MemorySearchInput,
+    caller_hyde_explicit: bool,
+    _top_k_ceiling: int,
+    search_budget: SearchBudget,
+) -> MemorySearchOutput:
     # A reread re-enters on the capped input, where the cap lowers nothing: the ceiling the
     # caller was held to is this pass's.
     fresh_result = await _fresh_namespace_reread(input)
