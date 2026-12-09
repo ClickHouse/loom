@@ -2,11 +2,10 @@
 the org-scoped ones (token.mint, namespace.adopt, claim_release) need ORG_ADMIN
 pinned to the caller's own org. A per-namespace admin, flat or scoped, never
 passes, and neither does a scoped token or a third-party client's session holding
-PLATFORM_ADMIN, which counts it as writer, as `/v1/whoami`'s `wielded_roles` says; Loom's
-own sign-in session passes. Every route of the two admin
-routers and of the model-setup router (`/v1/admin/models`) is iterated, so a new one
-there cannot be missed;
-`/v1/admin/claim_release` checks inside its handler and has its own tests
+PLATFORM_ADMIN, which counts it as writer, as `/v1/whoami`'s `wielded_roles` says;
+Loom's own sign-in session passes. Every route of the two admin routers and of the
+model-setup router (`/v1/admin/models`) is iterated, so a new one there cannot be
+missed; `/v1/admin/claim_release` checks inside its handler and has its own tests
 below."""
 
 from __future__ import annotations

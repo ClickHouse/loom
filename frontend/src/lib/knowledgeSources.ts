@@ -6,6 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { listTimeTitle, parseChTime } from "./format";
+import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -935,8 +936,7 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
     s.identity?.org,
     s.whoami?.org,
     s.whoami?.subject,
-    s.whoami?.roles,
-    s.whoami?.wielded_roles,
+    s.whoami && wieldedRoles(s.whoami),
     s.whoami?.is_service_account,
   ]);
 }

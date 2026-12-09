@@ -124,7 +124,6 @@ function TrackerRow({
 }) {
   const status = trackerStatus(s);
   const whoami = useStore((st) => st.whoami);
-  // The roles the server counts: a platform_admin the token does not wield is no admin role.
   const verbs = trackerVerbs(s, org, whoami);
   const f = freshnessOf(s);
   const repos = [...new Set(s.namespaces.flatMap((n) => n.repos))];

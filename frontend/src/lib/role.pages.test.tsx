@@ -86,7 +86,12 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response(JSON.stringify({ rows: [], workers: {} }), { status: 200 })),
+    vi.fn(
+      async () =>
+        new Response(JSON.stringify({ rows: [], workers: {}, transfers: [], settings: [], changes: [] }), {
+          status: 200,
+        }),
+    ),
   );
 });
 afterEach(() => {

@@ -90,8 +90,9 @@ async def whoami(request: Request) -> dict[str, object]:
 
     When the request carries a valid bearer token, returns the verified
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
-    roles every check counts (`AuthorizationClaims.wielded_roles`): `roles`
-    with a `platform_admin` the token does not wield counted as `writer`.
+    flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
+    with a `platform_admin` the token does not wield counted as `writer`. A
+    token with `ns_roles` acts by those instead.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 

@@ -2590,7 +2590,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and the mixed-version gate does not check this rule.
 
 142. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
-     whoami lists, beside `roles` as minted, the roles every check counts, where a
+     whoami lists, beside `roles` as minted, the flat roles the checks count, where a
      `platform_admin` the token does not wield counts as `writer`
      ([who wields platform_admin](security.md#who-wields-platform_admin)), and N's
      dashboard decides its role checks on them. N-1 answers without the field, and N's

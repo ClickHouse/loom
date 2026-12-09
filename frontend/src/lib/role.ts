@@ -9,13 +9,13 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * - `hasAdminClaim`: the flat roles the server counts reach ADMIN, the flat role a
  *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
  *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
- * - `hasOrgAdminClaim`: the flat claim reaches ORG_ADMIN. The org-wide ops gate
+ * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. The org-wide ops gate
  *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN
  *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
  *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
  *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
  *   claim does not reach it.
- * - `hasPlatformAdminClaim`: the flat claim holds PLATFORM_ADMIN, the gate on the
+ * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
@@ -45,10 +45,9 @@ const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
 
 /** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` with a
  *  `platform_admin` the token does not wield counted as `writer`
- *  (`AuthorizationClaims.wielded_roles`). Without the field the minted `roles` decide: an
- *  older replica's answer, read as that replica's own dashboard reads it (the server still
- *  checks every call, so this only chooses what is offered), and the auth-off identity
- *  `App.tsx` builds, which stays platform admin through it. */
+ *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field, and
+ *  then the minted `roles` decide, as that replica's own dashboard reads them: the server
+ *  still checks every call, so this only chooses what is offered. */
 export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): string[] {
   return whoami.wielded_roles ?? whoami.roles ?? [];
 }
