@@ -184,10 +184,8 @@ async def test_no_memory_named_reads_nothing() -> None:
         async def query_all(self, sql: str, params: object = None) -> list:
             raise AssertionError("read")
 
-    assert await code_links.heads_by_identity("o", [], ch=_Recording(reads)) == []
-    assert (
-        await code_plane_reads.served_excerpts("o", ["n"], [], limit=3, ch=_Recording(reads)) == []
-    )
+    assert await code_links.heads_by_identity("o", [], ch=_CH()) == []
+    assert await code_plane_reads.served_excerpts("o", ["n"], [], limit=3, ch=_CH()) == []
 
 
 async def test_the_excerpt_read_keeps_the_best_rows_up_to_its_limit() -> None:
