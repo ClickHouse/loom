@@ -1228,7 +1228,9 @@ async def _read_batch(
     rest = [name for name in read if name not in near]
     by_name = near | await _read_edit_targets(input, rest, lookups, keys)
     if input.token_budget:
-        read, unread, by_name = _cut_to_budget(names, read, unread, by_name, input.token_budget)
+        read, unread, by_name = _cut_to_budget(
+            names, keys, read, unread, by_name, input.token_budget
+        )
     definitions, targets = _placed_definitions(requested, by_name)
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -1402,6 +1404,7 @@ def _cut_to_reads(
 
 def _cut_to_budget(
     names: list[str],
+    keys: dict[str, str],
     read: list[str],
     unread: list[str],
     by_name: dict[str, CodeSymbolOutput],
@@ -1409,14 +1412,16 @@ def _cut_to_budget(
 ) -> tuple[list[str], list[str], dict[str, CodeSymbolOutput]]:
     """A batch's `read` names cut to the first whose definitions and candidates fit in
     `token_budget` estimated tokens, a definition two reads return counted once, as
-    `_placed_definitions` places it once; the answer ends at the first name that does not
-    fit. Returns the names kept, `unread` with the names cut, in the order of `names`, and
-    the reads of the names kept."""
+    `_placed_definitions` places it once. The answer ends at the first name that does not
+    fit, but the first name is kept whatever its size, so names sent back always get an
+    answer, and so is a later name that shares a kept name's read (`_shared_read_key`),
+    which adds nothing. Returns the names kept, `unread` with the names cut, in the order
+    of `names`, and the reads of the names kept."""
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
 
     seen: set[str] = set()
     tokens = 0
-    kept = read
+    fits = len(read)
     for index, name in enumerate(read):
         result = by_name[name]
         for unit in result.definitions:
@@ -1426,9 +1431,11 @@ def _cut_to_budget(
                 tokens += estimate_unit_tokens(unit)
         tokens += estimate_json_tokens(result.candidates)
         if tokens > token_budget:
-            kept = read[:index]
+            fits = max(index, 1)
             break
-    left = set(read[len(kept) :]) | set(unread)
+    kept_keys = {keys[name] for name in read[:fits]}
+    kept = [name for name in read if keys[name] in kept_keys]
+    left = set(read) - set(kept) | set(unread)
     return kept, [name for name in names if name in left], {name: by_name[name] for name in kept}
 
 
@@ -1444,11 +1451,13 @@ async def _read_edit_targets(
     from server.code.app.enrich import share_edit_example_reads
 
     related = _edit_batch_names(input.names)  # once: a diff's batch holds thousands of runs
+    # `token_budget` drops whole reads (`_cut_to_budget`); each read keeps its full bodies
+    whole = input.model_copy(update={"token_budget": 0})
 
     async def read_target(name: str) -> CodeSymbolOutput:
         with code_span("edit_context.target"):
             return await _edit_context_for_target(
-                input, lookups[name], in_batch=True, related_test_names=related
+                whole, lookups[name], in_batch=True, related_test_names=related
             )
 
     first: dict[str, str] = {}

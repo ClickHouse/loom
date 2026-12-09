@@ -411,12 +411,12 @@ class CodeSymbolOutput(BaseModel):
     # a run that stands for later runs, of its definition or of a gone file, has a row whose
     # `last` is the last of them. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: up to 256 names it did not answer, in the diff's
-    # order, to send as `names`, eight per call, with the same `at_commit` and
-    # `token_budget`: one per definition it did not answer, by its first changed line, each
-    # run of a file past the ones it took and each run in no definition past `token_budget`
-    # (docs/features/code-index/operations.md). With `names` and a `token_budget`, the
-    # names past the budget. Off the wire otherwise.
+    # code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it
+    # did not answer, in the diff's or the batch's order, to send as `names`, eight per
+    # call, with the same `at_commit` and `token_budget`: one per definition it did not
+    # answer, by its first changed line, each run of a file past the ones it took and each
+    # run in no definition past `token_budget` (docs/features/code-index/operations.md).
+    # Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names it neither answered nor lists, the
     # runs in no definition past the bound among them; send a smaller diff for them. Off the

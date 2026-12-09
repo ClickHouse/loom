@@ -456,6 +456,31 @@ def test_a_token_budget_caps_the_names_sent_back() -> None:
     assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (2, 1)
 
 
+def test_a_first_read_past_the_budget_is_answered() -> None:
+    """A definition larger than the budget by itself is answered when it comes first, so
+    names sent back always get an answer, and the names after it are listed."""
+    names = [f"pkg/a/x.py:{10 * n + 1}" for n in range(1, 4)]
+    out = run_edit_context(EditRepo(_definitions(3)), names=names, token_budget=1)
+    assert [t.name for t in out.edit_targets] == names[:1]
+    assert [d.unit_id for d in out.definitions] == ["f1"]
+    assert out.names_not_read == names[1:]
+
+
+def test_a_name_sharing_a_kept_read_is_answered_past_the_cut() -> None:
+    """A name after the cut whose read a kept name shares costs nothing and is answered
+    with it, not listed to be read again."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    names = ["pkg/a/x.py:11", "pkg/a/x.py:21", "pkg/a/x.py:12"]
+    whole = run_edit_context(EditRepo(_definitions(2)), names=names)
+    sizes = {d.unit_id: estimate_unit_tokens(d) for d in whole.definitions}
+    budget = sizes["f1"] + sizes["f2"] // 2
+    out = run_edit_context(EditRepo(_definitions(2)), names=names, token_budget=budget)
+    assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:11", "pkg/a/x.py:12"]
+    assert [d.unit_id for d in out.definitions] == ["f1"]
+    assert out.names_not_read == ["pkg/a/x.py:21"]
+
+
 @pytest.mark.parametrize("one", [{"name": "a.py:1"}, {"clues": ["def f"]}])
 def test_a_token_budget_needs_a_diff_or_names(one) -> None:
     with pytest.raises(ValidationError, match="token_budget caps the answer of a diff or names"):

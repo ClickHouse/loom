@@ -312,12 +312,14 @@ the 256 names a response lists.
   each definition once.
 - Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
   definitions and candidates answered, in the diff's order, a definition two reads return
-  counted once. The answer ends at the first read that does not fit, which may be the
-  first, and the reads past it are listed in `names_not_read` with the others. Caller
-  lessons and read sources are not counted (`include_related_source: false` leaves the
-  read sources out), and every read up to the bound still runs. A `names` batch takes
-  `token_budget` the same way and lists the names past it in `names_not_read`; with
-  `name` or `clues` it is refused.
+  counted once. The first read is answered whatever its size, so a name sent back always
+  gets an answer. The answer ends at the first read after it that does not fit, and the
+  reads past it are listed in `names_not_read` with the others. Caller lessons and read
+  sources are not counted (`include_related_source: false` leaves the read sources out),
+  and every read up to the bound still runs. A `names` batch takes `token_budget` the
+  same way, answers a name past the cut with the definition of a kept name that shares
+  its read, and lists the other names past it in `names_not_read`; with `name` or
+  `clues` it is refused.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's
