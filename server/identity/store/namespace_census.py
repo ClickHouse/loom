@@ -2,16 +2,11 @@
 whether a name is in use with or without one, and which registered bench
 namespaces have gone idle.
 
-The SQL lives here so the `namespace_gc` worker, `loom namespaces-gc --worker-pass`
-and `loom namespaces-adopt` read the same statements. The invariants census in
-`server.observability.otel_probes` counts unregistered names in its own pass, and an
-integration test holds it equal to `UNREGISTERED_LIVE_SQL`. The in-use lookup for a
-name registered as new lives here beside them.
+tests/integration/test_state_census_one_pass.py holds the invariants gauge equal to
+`UNREGISTERED_LIVE_SQL`.
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
@@ -50,7 +45,9 @@ WHERE (org, namespace) IN bench
   AND tombstoned_at IS NULL
 GROUP BY org, namespace
 HAVING last_created < now() - INTERVAL {idle:UInt32} HOUR
-ORDER BY last_created, org, namespace"""
+ORDER BY last_created, org, namespace
+LIMIT {lim:UInt32}
+"""
 
 
 async def unregistered_live(
@@ -141,17 +138,15 @@ async def bench_gc_candidates(
     idle_hours: int,
     org: str | None = None,
     namespaces: tuple[str, ...] = (),
-    limit: int = 0,
+    limit: int,
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
     """Registered bench namespaces idle past `idle_hours` that still hold live memory,
     ordered by their newest live row, oldest first. `org` / `namespaces` narrow the
     scan (the CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
-    sql = BENCH_GC_CANDIDATES_SQL
-    params: dict[str, Any] = {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}
-    if limit > 0:
-        sql += "\nLIMIT {lim:UInt32}"
-        params["lim"] = limit
-    rows = await ch.query_all(sql, params)
+    rows = await ch.query_all(
+        BENCH_GC_CANDIDATES_SQL,
+        {"idle": idle_hours, "org": org or "", "nss": list(namespaces), "lim": limit},
+    )
     return [BenchGcCandidate.from_row(r) for r in rows]

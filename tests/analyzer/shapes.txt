@@ -1935,6 +1935,7 @@ b5cfdd2b8732	DELETE FROM loom.memory_embeddings WHERE (org = {org:String} AND sc
 b5e2a1f0e361	SELECT count() AS n FROM loom.memory_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
 b5e835a9912a	SELECT user_id FROM loom.conversations WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND thread_id = {tid:String} AND msg_id = {mid:String} AND is_saved AND tombstone
 b61e7e624c20	SELECT DISTINCT namespace, run_id FROM loom.agent_runs WHERE org = {org:String} AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}
+b624082bb2e7	WITH bench AS ( SELECT org, namespace FROM loom.namespaces FINAL WHERE kind = ? AND created_at < now() - INTERVAL {idle:UInt32} HOUR AND ({org:String} = ? OR org = {org:String}) AND (empty({nss:Array(
 b62bea2de7ee	SELECT count() AS n FROM loom.corrections WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 b64c710cdf18	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, ? AS value, ? AS value_text, ? AS value_json, confidence, version, pinned, created_at, updated_at, expires_at, va
 b6559a8e5adb	SELECT number, state, author, title, labels, opened_at, closed_at, updated_at, files, title_hits, file_hit FROM ( SELECT number, state, author, title, labels, opened_at, closed_at, updated_at, files,
@@ -2068,7 +2069,6 @@ c1dd61e21ceb	SELECT window_start, window_end, row_count, toString(rows_digest) A
 c1f9002b82f4	SELECT chunk_id, path, scope, kind, start_line, end_line, content, symbol_ids, context_description, arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(?, lexemes, ?), concat(?, tok, ?)), {to
 c1fc173ac609	SELECT pr_number, title, author, merged_at, files, linked_issues, (match(title, {revert_re:String}) OR positionCaseInsensitive(body_excerpt, ?) > ? ) AS is_revert FROM loom.code_pr_history FINAL WHERE
 c228994bcf35	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
-c23bdc67dfeb	WITH bench AS ( SELECT org, namespace FROM loom.namespaces FINAL WHERE kind = ? AND created_at < now() - INTERVAL {idle:UInt32} HOUR AND ({org:String} = ? OR org = {org:String}) AND (empty({nss:Array(
 c23ce268d788	SELECT DISTINCT start_line, end_line, content, kind, scope, symbol_ids, toString(indexed_commit) AS indexed_commit FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND
 c23f3a6975c8	ALTER TABLE loom.memory_embeddings UPDATE tombstoned_at = {now:DateTime} WHERE (org = {org:String} AND tombstoned_at IS NULL AND scope = ? AND (namespace, memory_key) IN {keys:Array(Tuple(String, Stri
 c266319cd4ad	SELECT count() AS n FROM loom.conversation_threads FINAL WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL

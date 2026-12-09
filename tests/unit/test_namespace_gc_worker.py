@@ -103,7 +103,7 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         _registered("ops", "lme-idle"),
         _memory("ops", "lme-idle", 2),
     )
-    found = await census.bench_gc_candidates(idle_hours=24, ch=ch)
+    found = await census.bench_gc_candidates(idle_hours=24, limit=10, ch=ch)
     # by newest live memory row, oldest first
     assert [(c.org, c.namespace, c.live_rows) for c in found] == [
         ("dev", "lme-marked", 2),
@@ -113,12 +113,14 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
     ]
     oldest = await census.bench_gc_candidates(idle_hours=24, limit=1, ch=ch)
     assert [(c.org, c.namespace) for c in oldest] == [("dev", "lme-marked")]
-    in_ops = await census.bench_gc_candidates(idle_hours=24, org="ops", ch=ch)
+    in_ops = await census.bench_gc_candidates(idle_hours=24, org="ops", limit=10, ch=ch)
     assert [(c.org, c.namespace) for c in in_ops] == [("ops", "lme-idle")]
-    named = await census.bench_gc_candidates(idle_hours=24, namespaces=("lme-idle",), ch=ch)
+    named = await census.bench_gc_candidates(
+        idle_hours=24, namespaces=("lme-idle",), limit=10, ch=ch
+    )
     assert [(c.org, c.namespace) for c in named] == [("dev", "lme-idle"), ("ops", "lme-idle")]
     both = await census.bench_gc_candidates(
-        idle_hours=24, org="ops", namespaces=("lme-idle",), ch=ch
+        idle_hours=24, org="ops", namespaces=("lme-idle",), limit=10, ch=ch
     )
     assert [(c.org, c.namespace) for c in both] == [("ops", "lme-idle")]
 

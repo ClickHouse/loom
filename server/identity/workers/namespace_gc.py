@@ -3,16 +3,18 @@
 The verb is one list-scoped, purging erasure saga per batch of throwaway
 namespaces; `loom namespaces-gc` runs it by hand, and this worker runs it so an
 operator need not remember to. Every namespace's first write creates a registry
-row with `kind = 'bench'` when its name is under a bench
-prefix, so the candidate set is not a prefix guess: it is the registry
-rows of kind bench that still hold live memory and have no write mark and no
-live memory row newer than `namespace_gc_idle_hours`.
+row with `kind = 'bench'` when its name is under a bench prefix, so the
+candidate set is not a prefix guess: it is the registry rows of kind bench
+that still hold live memory, were registered more than
+`namespace_gc_idle_hours` ago, and have no write mark and no live memory
+row within that window, so a name registered ahead of its first write is
+never a candidate.
 
 One pass submits at most `namespace_gc_sagas_per_pass` sagas of
-`namespace_gc_batch` namespaces each, by newest live row, oldest first, and awaits each
-(the saga polls its mutations by state, so a pass can run for
-the mutation wait budget). A saga that does not complete stops the pass;
-the ledger row says why and the next pass finds the same candidates.
+`namespace_gc_batch` namespaces each, the longest idle first, and awaits
+each (the saga polls its mutations by state, so a pass can run for the
+mutation wait budget). A saga that does not complete stops the pass; the
+ledger row says why and the next pass finds the same candidates.
 Nothing here reads a `retention_days`: a bench namespace is never on a TTL.
 """
 
