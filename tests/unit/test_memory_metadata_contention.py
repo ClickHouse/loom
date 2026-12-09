@@ -231,7 +231,7 @@ def test_postgres_exact_check_distinguishes_equal_version_rows(change):
     source = _row()
     stored = memory_repo.build_memory_version_row(source, **change)
     with pytest.raises(pg_memory.HeadMoved):
-        pg_memory.heads_unchanged({rows.identity_key(source): source}, exact=True)(
+        pg_memory.heads_unchanged({rows.identity_key(source): source})(
             rows.identity_key(source), stored
         )
 

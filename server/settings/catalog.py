@@ -28,7 +28,15 @@ from urllib.parse import urlsplit
 
 import httpx
 import idna
-from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from server.core import org_patterns
 from server.core.document_formats import route_key
@@ -44,6 +52,10 @@ from server.settings._env import (
     json_map_items,
 )
 from server.settings._live import LIVE
+
+# Validation context of a check of values already loaded (`Settings.validated`): what a
+# load said about them is not said again.
+RECHECK = "recheck"
 
 # ===== Assistant ==============================================================
 
@@ -222,7 +234,7 @@ class AuthSettings(BaseModel):
         return (v or "").strip() or "local"
 
     @model_validator(mode="after")
-    def _check_default_namespace(self) -> AuthSettings:
+    def _check_default_namespace(self, info: ValidationInfo) -> AuthSettings:
         """Reject unusable names before any data is written under one — but
         only in the mode that reads the setting.
 
@@ -265,6 +277,8 @@ class AuthSettings(BaseModel):
             return self
         if not self.auth_actually_required():
             raise ValueError(error)
+        if (info.context or {}).get(RECHECK):
+            return self  # the load warned
         logging.getLogger(__name__).warning(
             "%s — ignored because auth is enabled (the setting only steers "
             "auth-disabled deployments); fix or remove it from the env.",
@@ -1418,6 +1432,9 @@ class CodeSettings(BaseModel):
     # Most `{`, `[` and `,` bytes one apply round of a compiler-tier delta parses: its
     # memory bound; one value over it fails the pass (code-index-operations.md).
     code_scip_delta_round_max_nodes: Annotated[int, LIVE] = Field(default=3_000_000, ge=1)
+    # True fails the compiler-tier pass on a document that fails to parse or convert;
+    # false skips and logs it, and its file's compiler rows stay, marked stale.
+    code_scip_stop_on_failed_document: bool = False
     # C++ full re-index: seeds an entry the delta has no watermark for, and
     # re-indexes each entry every `code_scip_full_every_hours` (heals deltas
     # that hit the TU cap). One entry per pass, under its entry lock.
@@ -3521,9 +3538,10 @@ class MemorySettings(BaseModel):
     memory_attribute_tagging: bool = True
     # ---- copy rules ----
     # Scheduled and requested runs of copy rules: a run made with nobody signed in, on
-    # the authority of the rule's owner. Off refuses a service account's
-    # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
-    # owner still runs the rule by hand.
+    # the authority of the rule's owner. Off: the schedule's worker runs no rule from
+    # its next pass on, and a service account's `memory.copy_rule.run` is refused; an
+    # owner's consent to a schedule is still stored, and the owner still runs the rule
+    # by hand.
     copy_rule_runs_enabled: Annotated[bool, LIVE] = True
     # ---- code-linked memories ----
     # Link memories to the code they name (symbols and files of the repository
@@ -4453,16 +4471,16 @@ class ModelSettings(BaseModel):
     # provider's default model (gpt-6-luna / claude-sonnet-5-5 / qwen2.5:3b / fake-echo-1).
     llm_model: str = ""
     # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
-    assistant_model: str = ""
+    assistant_model: Annotated[str, LIVE] = ""
     # Price-table model used for assistant route aliases (for example a Bedrock
     # inference profile). Empty uses assistant_model, or for the `local` provider on a
     # server off the inference gateway the $0 `local` price. The operator verifies its rate.
     assistant_price_model: str = ""
     # Native streaming provider. Vertex uses Google Application Default Credentials.
     # Empty disables native model admission.
-    assistant_provider: Literal["", "anthropic", "openai", "bedrock", "vertex", "local", "fake"] = (
-        ""
-    )
+    assistant_provider: Annotated[
+        Literal["", "anthropic", "openai", "bedrock", "vertex", "local", "fake"], LIVE
+    ] = ""
     # Model to answer with when a client's provider is still unavailable after
     # its retries (429 / 5xx / transport / timeout) or rejected the request
     # (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are
@@ -5180,7 +5198,7 @@ class ProviderSettings(ModelSettings):
     vertex_location: str = ""
     # LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's
     # <host>:11434/v1, llama.cpp's server <host>:8080/v1).
-    local_llm_base_url: str = "http://localhost:11434/v1"
+    local_llm_base_url: Annotated[str, LIVE] = "http://localhost:11434/v1"
     # Model calls with no provider key: exchange an identity token (RFC 8693)
     # at this token endpoint of the gateway, and send the answer as the bearer
     # (server/llm/gateway.py). The gateway must trust the token's issuer. "" =

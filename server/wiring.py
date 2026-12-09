@@ -62,8 +62,10 @@ def wire() -> None:
             live_chunk_sql=LIVE_CHUNK_SQL_ALL,
             unembedded_memory_types=tuple(sorted(NON_SEARCHABLE_TYPES)),
             agent_label_kinds=AGENT_LABEL_EVENT_TYPES,
-            # read through the module at every probe: the registry snapshot moves
-            code_repos=lambda: repos.configured_repos(),
+            # read through the module at every probe: the registry snapshot moves. The
+            # lag probe starts git per entry, so an entry another Loom instance indexes
+            # is left out
+            code_repos=lambda: repos.local_repos(),
             repos_config_errors=lambda: repos.config_error_count(),
             compiler_tiers=TIERS,
             # the tiers the `code_tier_failing` problem reports, each with its grade

@@ -850,8 +850,8 @@ def _whole_subject(
     whole: MemoryCopyRuleRunOutput, stored: Mapping[str, Any], trigger: str
 ) -> dict[str, Any]:
     """The audit subject of a run that was made, from its whole answer: the subject of
-    `run_audit_subject`, and what started the run (`manual` or `request`), the trace its
-    proposals carry and the owner on whose authority it ran."""
+    `run_audit_subject`, and what started the run (`manual`, `request` or `schedule`),
+    the trace its proposals carry and the owner on whose authority it ran."""
     return {
         **_answer_subject(whole.model_dump(mode="json")),
         "trigger": trigger,

@@ -6,12 +6,13 @@ import {
   listCodeRepos,
   listCollections,
   listMine,
+  markNamespaceSeen,
   type CodeRepoSummary,
   type MyNamespaceEntry,
   type SharingSummary,
 } from "../api";
 import { useStore } from "../lib/state";
-import { invalidateShared } from "../lib/sharedReads";
+import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { Sharing } from "./Sharing";
 
 // A collection the caller holds a grant on is listed apart, by its title, and opens in
@@ -68,6 +69,7 @@ vi.mock("../api", async (importOriginal) => {
     listCodeRepos: vi.fn(async () => []),
     getMySharingSummary: vi.fn(async () => SUMMARY),
     isAuthDisabled: vi.fn(() => false),
+    markNamespaceSeen: vi.fn(async () => undefined),
     listCollections: vi.fn(async () => ({
       collections: [{ namespace: "col-r", parent: "", personal: false, role: "writer", title: "Research" }],
       next_cursor: null,
@@ -172,6 +174,94 @@ describe("Flow: collections", () => {
     expect(screen.getByText("across the 1 namespace and 2 collections you can read")).toBeInTheDocument();
     expect(screen.getByText("collection Research (col-a)")).toBeInTheDocument();
     expect(screen.getByText(/^collection research\s+\(col-b\)$/)).toBeInTheDocument();
+  });
+});
+
+describe("Flow: in your sessions", () => {
+  const stored = (more: Partial<MyNamespaceEntry>) =>
+    useStore.setState({ myNamespaces: [{ ...MINE[0], ...more }, MINE[1]] });
+  const teamRow = async () => {
+    const heading = await screen.findByRole("heading", { name: "What you're sharing" });
+    const section = heading.closest("section") as HTMLElement;
+    return within(section).getByText("team").closest(".rounded-xl") as HTMLElement;
+  };
+  const WORDING = /in your sessions|in this token's sessions/i;
+
+  beforeEach(() => vi.mocked(markNamespaceSeen).mockReset().mockResolvedValue(undefined));
+
+  it("a namespace not in your sessions says so and offers the action", async () => {
+    stored({ in_sessions: false, is_new: true });
+    render(<Sharing />);
+    const team = await teamRow();
+    expect(within(team).getByText("Not in your sessions.")).toBeInTheDocument();
+    expect(within(team).getByRole("button", { name: "Take it up" })).toBeInTheDocument();
+    // A collection is listed apart and says nothing of sessions.
+    const collections = screen.getByRole("heading", { name: "Collections" }).closest("section") as HTMLElement;
+    expect(within(collections).queryByText(WORDING)).toBeNull();
+    // What a token inherits is its creator's to take up: the line names them, with no action.
+    cleanup();
+    stored({ in_sessions: false, inherited: true });
+    render(<Sharing />);
+    const inherited = await teamRow();
+    expect(
+      within(inherited).getByText("Not in this token's sessions: the person who made the token takes it up."),
+    ).toBeInTheDocument();
+    expect(within(inherited).queryByRole("button", { name: "Take it up" })).toBeNull();
+  });
+
+  it("after take-up it lists what reaches the session", async () => {
+    stored({ in_sessions: false, is_new: true });
+    render(<Sharing />);
+    const team = await teamRow();
+    fireEvent.click(within(team).getByRole("button", { name: "Take it up" }));
+    expect(
+      await within(team).findByText("In your sessions: its guide and pinned memories at session start."),
+    ).toBeInTheDocument();
+    expect(markNamespaceSeen).toHaveBeenCalledWith("acme", "team");
+    expect(within(team).queryByRole("button", { name: "Take it up" })).toBeNull();
+    // The stored row says so for every other reader, and the next list read is a fresh one.
+    const row = useStore.getState().myNamespaces?.find((r) => r.namespace === "team");
+    expect([row?.in_sessions, row?.is_new]).toEqual([true, false]);
+    const reads = vi.mocked(listMine).mock.calls.length;
+    await sharedMine("acme");
+    expect(vi.mocked(listMine).mock.calls.length).toBe(reads + 1);
+  });
+
+  it("a null state prints neither line", async () => {
+    stored({ in_sessions: null });
+    render(<Sharing />);
+    const team = await teamRow();
+    expect(within(team).queryByText(WORDING)).toBeNull();
+    expect(within(team).queryByRole("button", { name: "Take it up" })).toBeNull();
+    // As a row from a server that serves no such field, and as no stored rows at all.
+    cleanup();
+    useStore.setState({ myNamespaces: null });
+    render(<Sharing />);
+    expect(within(await teamRow()).queryByText(WORDING)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Take it up" })).toBeNull();
+  });
+
+  it("a failed read shows the page's error and no wording", async () => {
+    stored({ in_sessions: false });
+    vi.mocked(getMySharingSummary).mockRejectedValueOnce(new Error("the summary is down"));
+    render(<Sharing />);
+    expect(await screen.findByText(/^Couldn't load activity: the summary is down/)).toBeInTheDocument();
+    expect(screen.queryByText(WORDING)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Take it up" })).toBeNull();
+  });
+
+  it("a failed take-up shows the error and keeps the line", async () => {
+    stored({ in_sessions: false });
+    vi.mocked(markNamespaceSeen).mockRejectedValueOnce(new Error("the visit was not recorded"));
+    render(<Sharing />);
+    const team = await teamRow();
+    fireEvent.click(within(team).getByRole("button", { name: "Take it up" }));
+    expect(await within(team).findByRole("alert")).toHaveTextContent(
+      /^Couldn't take it up: the visit was not recorded/,
+    );
+    expect(within(team).getByText("Not in your sessions.")).toBeInTheDocument();
+    await waitFor(() => expect(within(team).getByRole("button", { name: "Take it up" })).toBeEnabled());
+    expect(useStore.getState().myNamespaces?.find((r) => r.namespace === "team")?.in_sessions).toBe(false);
   });
 });
 

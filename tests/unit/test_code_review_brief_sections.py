@@ -714,6 +714,7 @@ def _inputs() -> rb.BriefInputs:
         title="Fix wrong ILIKE results (#117354)",
         changed_paths=PATHS,
         diff=DIFF,
+        diff_unread=False,
         parent_sha=PARENT,
         indexed_commit=SHA,
         path_prefixes=("src/", "tests/"),
@@ -734,6 +735,45 @@ class _ImpactCalls(_Calls):
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         out = await super().__call__(op, body)
         return {**out, **self.extra} if op == "code.impact" else out
+
+
+@pytest.mark.asyncio
+async def test_a_merge_whose_diff_git_read_empty_does_not_settle_on_whole_files() -> None:
+    """A merge whose changes were on its branch already changed no line: impact is sent
+    none of its files, which it would seed whole, the test gate is not called, and the
+    brief answers `unsettled` with `paths:diff_empty`, never `gaps` on functions the merge
+    did not touch."""
+    inp = dataclasses.replace(_inputs(), diff="")
+    assert inp.diff_empty and not dataclasses.replace(inp, diff_unread=True).diff_empty
+    # what impact answers a request with no file and no diff
+    calls = _ImpactCalls(touched_symbols=[], verdict="no_match")
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["causes"] == ["diff_empty"] and rb.failed_reads(secs) == []
+    impact = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact["files"] == [] and impact["diff"] == ""
+    # the test gate would list the tests of every function of the files too
+    assert all(op != "code.test_gate" for op, _ in calls.calls)
+    # with the rationale settled too, so only the sections built here decide
+    got, why = rb.brief_verdict({**secs, rb.RATIONALE: {"verdict": "none"}})
+    assert got == "unsettled" and "paths:diff_empty" in why
+
+
+@pytest.mark.asyncio
+async def test_a_merge_whose_diff_git_could_not_read_sends_impact_its_files() -> None:
+    """A diff git could not read is not an empty one: impact is sent the PR's files, and
+    the paths section names `diff_unread`, not `diff_empty`."""
+    inp = dataclasses.replace(_inputs(), diff="", diff_unread=True)
+    calls = _ImpactCalls()
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["causes"] == ["diff_unread"]
+    impact = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact["files"] == PATHS[: rb.SEED_FILES] and impact["diff"] == ""
 
 
 @pytest.mark.asyncio
@@ -1396,7 +1436,7 @@ async def test_the_tests_to_run_first_say_cut_when_the_gate_read_a_cut_change() 
     assert (await _run_first_of(_answering(causes=["truncated"])))["cut"] is True
     assert (await _run_first_of(calls, moved=True))["cut"] is True
     # a brief built from its changed paths alone cannot tell the files the PR deletes
-    unread = dataclasses.replace(_inputs(), diff="")
+    unread = dataclasses.replace(_inputs(), diff="", diff_unread=True)
     assert (await _run_first_of(calls, unread, paths=["src/a.py"], diff=""))["cut"] is True
     assert "cut" not in await _run_first_of(_answering(tests_capped=True))
     read = await _run_first_of(calls, paths=[*wide[:50], "tests/unit/test_x.py"])
@@ -3797,6 +3837,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 title=kw["title"],
                 changed_paths=kw["changed_paths"],
                 diff=DIFF,
+                diff_unread=False,
                 parent_sha=PARENT,
                 indexed_commit=SHA,
                 path_prefixes=kw["path_prefixes"],

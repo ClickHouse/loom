@@ -89,6 +89,7 @@ import { useTreeHeight } from "../lib/useTreeHeight";
 import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "../components/EmptyState";
@@ -2214,6 +2215,18 @@ export function Documents() {
               sourceUri={previewEntry.source_uri}
               revision={previewDoc.revision ?? 0}
               text={previewDoc.content ?? ""}
+            />
+          )}
+          {previewEntry && previewDoc?.found && (
+            // Keyed by the document, as the quote check is: another one opened reads its own.
+            <SchemaCheckSection
+              key={`schema-check:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+              place={placeOf(previewEntry)}
+              target={{ kind: "document", uri: previewEntry.source_uri }}
+              read={{
+                sha: previewDoc.content_sha256 || null,
+                write: { kind: "document", docId: previewDoc.doc_id ?? "", revision: previewDoc.revision ?? 0 },
+              }}
             />
           )}
         </div>

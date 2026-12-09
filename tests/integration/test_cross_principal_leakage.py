@@ -4787,6 +4787,78 @@ def test_a_forks_original_is_named_only_to_its_readers(
     assert original not in listed.text
 
 
+def test_a_forks_report_names_no_original_to_a_caller_without_a_role_on_it(
+    control_plane_url, mint_test_token
+) -> None:
+    """A published fork whose original, in a namespace named by a nonce, published a
+    second revision; that namespace holds a second skill. `skill.usage` of the fork's
+    namespace answers a reader of both namespaces `fork_original_changed`. A viewer and
+    an administrator of the fork's namespace alone are answered neither fork code, no
+    name of the original's namespace and no name of its second skill, whether they ask
+    for the namespace or for the fork by name: only a count of the fork not compared."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("skill-fork-usage")
+    original, target = f"orig-{_canary()}".lower(), f"to-{uuid.uuid4().hex[:8]}"
+    name, second = f"notes-{uuid.uuid4().hex[:8]}", f"second-{_canary()}".lower()
+    _published_skill(control_plane_url, org, original, name, "Tag it.")
+    _published_skill(control_plane_url, org, original, second, "Ship it.")
+    at = {"org": org, "namespace": target}
+    forker = mint_test_token(
+        org=org, namespaces=[target, original], roles=["writer"], subject="sa:forker"
+    )
+    people = {"subject": "reviewer@example.test", "org": org, "is_service_account": False}
+    admin = mint_token(**people, namespaces=[target], roles=["admin"])
+    viewer = mint_test_token(org=org, namespaces=[target], roles=["viewer"], subject="sa:v")
+    forked = _post(
+        control_plane_url, forker, "skill.fork", {**at, "from_namespace": original, "name": name}
+    )
+    assert forked.status_code == 200 and forked.json()["written"] is True, forked.text[:300]
+    approved = {"revision": 1, "approved_sha256": forked.json()["content_sha256"]}
+    decided = _post(
+        control_plane_url,
+        admin,
+        "skill.decide",
+        {**at, "name": name, "decision": "publish", **approved},
+    )
+    assert decided.status_code == 200, decided.text[:300]
+    # The original publishes revision 2.
+    there = {"org": org, "namespace": original}
+    text = f"---\nname: {name}\ndescription: How a release is cut.\n---\n\nTag it twice.\n"
+    saved = _post(
+        control_plane_url,
+        mint_token(subject="sa:w", org=org, namespaces=[original], roles=["writer"]),
+        "skill.save",
+        {**there, "files": [{"path": "SKILL.md", "text": text}], "expected_revision": 1},
+    )
+    assert saved.status_code == 200 and saved.json()["written"] is True, saved.text[:300]
+    approved = {"revision": 2, "approved_sha256": saved.json()["content_sha256"]}
+    decided = _post(
+        control_plane_url,
+        mint_token(**people, namespaces=[original], roles=["admin"]),
+        "skill.decide",
+        {**there, "name": name, "decision": "publish", **approved},
+    )
+    assert decided.status_code == 200, decided.text[:300]
+
+    # Positive control: a reader of both namespaces is told the original moved on.
+    both = _post(control_plane_url, forker, "skill.usage", at)
+    assert both.status_code == 200, both.text[:300]
+    assert [s["stale"] for s in both.json()["skills"]] == [["fork_original_changed"]], both.text
+    assert "Forks" not in both.json()["statement"]
+    for who, token in (("viewer", viewer), ("admin", admin)):
+        for body in (at, {**at, "name": name}):
+            r = _post(control_plane_url, token, "skill.usage", body)
+            assert r.status_code == 200, f"{who}: {r.text[:300]}"
+            assert "fork_original" not in r.text and "now serves another" not in r.text, who
+            assert original not in r.text and second not in r.text, f"{who}: {r.text[:300]}"
+            assert [s["name"] for s in r.json()["skills"]] == [name], who
+            assert r.json()["statement"].endswith(
+                "Forks whose original is in a namespace this token cannot read are not "
+                "compared with it: 1."
+            ), who
+
+
 def _past_time_calls(seed: _Seed, asked: str) -> list[tuple[str, dict[str, Any]]]:
     key = {"org": seed.org, "namespace": seed.ns_a, "agent": "a"}
     return [
