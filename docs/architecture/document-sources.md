@@ -529,6 +529,21 @@ turn ever ended so or the source has no state. Past the bound the
 `knowledge_source_retire` worker queues a retirement entry with `reason` `expired`, and
 the queue retires the copies as it does for a removal.
 
+A second, shorter bound withholds the copies and deletes nothing:
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 129,600 s (36 hours) at its default
+and never under 3,600 s, counted from the same time. The smaller of the two bounds
+applies. Past it `knowledge.search`, every answer ranked from its chunks and
+`knowledge.list` leave the source's copies out, as documents that do not exist. The rows
+are not changed, so the copies are served again once a turn ends without an error: by the
+next request on the process that took the worker's commit, and within 30 s on every
+other. The address decides: a document a member stored under the source's address prefix
+(`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
+stays stored. A process reads a namespace's assigned sources and their `verified_at` at
+most once in 30 s and compares them with the bound on every request, so a changed bound
+applies to the next request. A request that cannot read them leaves out every address
+under `source-doc:` in the namespaces it reads, and its `degraded` notes say
+`knowledge: copy_stamps_unread`.
+
 This is the one exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the

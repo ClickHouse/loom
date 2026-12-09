@@ -739,6 +739,12 @@ The source stays in the namespace with its name and status, and `sync.copies_exp
 says when its copies went. The dashboard's row says "Copies removed" with how long the
 connection went unchecked, until a turn ends after it.
 
+Search and the list of documents stop serving the copies earlier, and delete nothing:
+after `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at
+the default and never under one hour, or after the bound above when that is the smaller.
+They are served again when a turn ends without an error, and a document a member stored
+under the source's address prefix is withheld with them.
+
 The bound covers three cases:
 
 - A worker that stopped: nothing ends a turn, so nothing renews `verified_at`.

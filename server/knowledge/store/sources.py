@@ -641,6 +641,37 @@ async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = Non
     return row is not None
 
 
+class AssignedStamp(NamedTuple):
+    """An active assigned source as the check of its copies' freshness reads it: its
+    key, its id and when it was created."""
+
+    namespace: str
+    name: str
+    source_id: str
+    created_at: datetime
+
+
+async def assigned_in(
+    org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
+) -> list[AssignedStamp]:
+    """The active sources assigned to a worker subject in `namespaces` of `org`, by
+    namespace and name, `limit` at most: one read on the sorting key prefix
+    `(org, namespace)`, under the predicate of `holds_assigned`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, toString(source_id) AS source_id, created_at FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params={"org": org, "names": namespaces, "limit": limit},
+    )
+    return [
+        AssignedStamp(
+            str(r["namespace"]), str(r["name"]), str(r["source_id"]), as_aware_utc(r["created_at"])
+        )
+        for r in rows
+    ]
+
+
 async def assigned_to(
     org: str, namespace: str, subject: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:

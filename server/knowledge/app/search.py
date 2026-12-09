@@ -17,6 +17,7 @@ from typing import Any, Protocol, TypedDict
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -242,7 +243,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
     filters. Returns top-K by cosineDistance ascending.
     """
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
 
     sql = f"""
         SELECT
@@ -299,6 +300,18 @@ def _provenance(row: dict[str, Any]) -> _Provenance:
         "session_id": str(row.get("session_id") or "-"),
         "source_class": str(row.get("source_class") or ""),
     }
+
+
+async def _where(q: HybridSearchQuery, ch: _CHClient) -> tuple[list[str], dict[str, Any]]:
+    """The scope and filters of a statement that reads the request's namespaces'
+    chunks, without the copies of an assigned source nobody verified within the bound
+    (`copy_freshness`). Every such statement takes its WHERE from here, so none can
+    read without the check."""
+    where, params = _common_where(q)
+    withheld = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql(params)
+    if withheld:
+        where.append(withheld)
+    return where, params
 
 
 def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
@@ -417,7 +430,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     if not q.tokens:
         return RecentPage([])
     ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
     sql, params = source_candidates.recent_statement(
         where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
     )
@@ -472,7 +485,7 @@ async def answered_before(
     if q.after is None or not addresses or not q.tokens:
         return []
     ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
     sql, params = source_candidates.answered_statement(
         where, {**params, "toks": q.tokens}, after=q.after, addresses=addresses
     )
@@ -503,7 +516,7 @@ async def keys_search(
     if not q.keys:
         return []
     ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
     params["keys"] = list(q.keys)
     where.append("hasAny(keys, {keys:Array(String)})")
     sql = f"""

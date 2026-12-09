@@ -24,6 +24,7 @@ from unittest import mock
 import httpx
 import pytest
 
+from tests.integration._eventually import withheld_within_cache_life
 from tests.integration._resources import unique_org
 from tests.integration.test_assigned_source_ch import _aged, _row
 from tests.integration.test_source_worker_turn_ch import (
@@ -135,6 +136,14 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
         assert got.status_code == 200, got.text[:300]
         return bool(got.json()["found"])
 
+    def live() -> list[str]:
+        rows = ch_client.query(
+            "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND superseded_at IS NULL ORDER BY source_uri",
+            parameters={"org": org, "ns": HOME},
+        ).result_rows
+        return [row[0] for row in rows]
+
     def state() -> dict[str, Any]:
         (row,) = ch_client.query(
             "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -159,27 +168,30 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
     ch = get_client()
     try:
         await ch.connect()
-        # Inside the bound a pass queues nothing and every copy is served.
+        # Verified an hour ago, every copy is served.
+        verified(timedelta(hours=1))
+        assert {*copies, inside, outside} <= hits() and all(held(uri) for uri in copies)
+
+        # An hour inside the copy age bound a pass queues nothing and every copy is
+        # stored; past the withhold bound search finds none of them, nor the member's
+        # document at an address of the source.
         verified(bound - timedelta(hours=1))
         with _pass_over(entry):
             await cleanup.run_once()
         assert not await queue.pending(entry)
-        assert set(copies) <= hits() and all(held(uri) for uri in copies)
+        assert await withheld_within_cache_life(lambda: hits() == {outside})
+        assert live() == sorted([*copies, inside, outside])
         assert state()["detail"]["last_full_at"]
 
-        # Past it the pass queues the entry and retires the copies the sync wrote.
+        # Past the copy age bound the pass queues the entry and retires the copies the
+        # sync wrote. The member's document at an address of the source is stored and
+        # not found while nobody has verified the source.
         verified(bound + timedelta(hours=1))
         with _pass_over(entry):
             await cleanup.run_once()
         assert await queue.pending(entry)
-        assert not set(copies) & hits() and not any(held(uri) for uri in copies)
-        assert {inside, outside} <= hits() and held(inside) and held(outside)
-        live = ch_client.query(
-            "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND superseded_at IS NULL ORDER BY source_uri",
-            parameters={"org": org, "ns": HOME},
-        ).result_rows
-        assert [row[0] for row in live] == sorted([inside, outside])
+        assert hits() == {outside} and not any(held(uri) for uri in copies)
+        assert live() == sorted([inside, outside])
 
         # The source stays registered and says when its copies went; no turn starts
         # while the entry waits for an upload still in flight.
@@ -191,7 +203,8 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
         assert waits.status_code == 200 and waits.json()["status"] == "none", waits.text[:300]
 
         # Past the entry's age the worker clears it; the next turn lists everything and
-        # counts no copy against the cap, and what it uploads is found again.
+        # counts no copy against the cap, and what it uploads is found again, with the
+        # member's document, once the turn ends without an error.
         await queue.write(_aged(entry), pending=True)
         with _pass_over(entry):
             await cleanup.run_once()
@@ -206,7 +219,16 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
             {**at, "name": "notes", "claim": again["claim"], **_upload("page-1", text)},
         )
         assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
-        assert put.json()["source_uri"] == copies[0] and copies[0] in hits()
+        assert put.json()["source_uri"] == copies[0] and hits() == {outside}
+        ended = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.commit",
+            {**at, "name": "notes", "claim": again["claim"], "seq": 1, "done": True}
+            | {"listing": "complete"},
+        )
+        assert ended.status_code == 200, ended.text[:300]
+        assert hits() == {copies[0], inside, outside}
     finally:
         await ch.disconnect()
         if pg.enabled():

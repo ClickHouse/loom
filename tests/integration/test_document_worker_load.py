@@ -63,7 +63,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
-from tests.integration._eventually import overrides_adopted
+from tests.integration._eventually import overrides_adopted, withheld_within_cache_life
 from tests.integration._resources import unique_org
 
 SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "80"))
@@ -645,8 +645,10 @@ async def test_every_source_imports_expires_and_imports_again(
     """Fails when a source's first turn does not import its documents, a second claim of
     a source in its turn is answered one, a poll is refused, a copy or a chunk of one
     survives its source's expiry, a member's own document inside or outside a source's
-    key range does not, a drain of the queue needs more passes than it is given or a
-    pass outruns its bound, or an expired source's next turn is not a full import."""
+    key range does not, a member's document inside an expired source's key range is
+    found before that source's next turn ends without an error or is not found after
+    it, a drain of the queue needs more passes than it is given or a pass outruns its
+    bound, or an expired source's next turn is not a full import."""
     if "LOOM_LOAD_SOURCES" not in os.environ:
         # At one page of the queue or less no drain reads a second page across passes.
         assert SOURCES > queue.PAGE_SIZE
@@ -683,10 +685,14 @@ async def test_every_source_imports_expires_and_imports_again(
         assert _copies(ch_client, org) == (0, 0), retired
         assert _live(ch_client, org) == (own, own)
         assert _entries(ch_client, org) == SOURCES
+        # A member's document inside an expired source's key range is stored (`_live`
+        # above) and not found until the source's next turn ends without an error.
         for source in sample:
-            assert _found(control_plane_url, mint_test_token, source) == {
-                uri for home, uri in own if home == source.namespace
-            }
+            assert await withheld_within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    _found(control_plane_url, mint_test_token, source) == {"ledgers/signal.md"}
+                )
+            )
         waits = await _turn(call, sources[0], DOCUMENTS)
         assert waits.outcome == "none"  # no turn while an upload may still be in flight
 

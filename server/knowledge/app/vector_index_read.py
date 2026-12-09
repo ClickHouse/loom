@@ -208,7 +208,7 @@ async def _whole_page(
     if len(candidates) < min(count, rows):
         return None  # a partition was dropped since the builds counted `rows`
     nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
-    where, params = search._common_where(dataclasses.replace(q, namespaces=namespaces))
+    where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
     keys = list(nearest)

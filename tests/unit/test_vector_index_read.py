@@ -819,3 +819,41 @@ def test_the_org_state_read_is_one_row_a_namespace_of_that_org(tmp_path: Path) -
     assert 30_000 <= state.build_age_ms < 90_000
     assert not state.refusal(model="m", width=8, below_age_ms=10**12)
     assert state.refusal(model="m", width=8, below_age_ms=state.build_age_ms) == "unverified"
+
+
+async def test_the_keyed_read_leaves_out_a_withheld_sources_copies(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read through an index serves a copy the scan would withhold: the
+    keyed read on `loom.chunks` carries the term and its values, and a page the term
+    cuts short is answered by the scan, which carries them too."""
+    from server.knowledge.app import copy_freshness
+
+    source = "11111111-1111-4111-8111-111111111111"
+    held = copy_freshness.Withheld(pairs=frozenset({("docs", source)}))
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        assert (org, tuple(namespaces)) == (ORG, ("docs",))
+        return held
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    _hold(_state())
+    near = [_candidate(f"source-doc:{source}:page", 0.1), _candidate("doc://b", 0.2)]
+    ch = _CH(candidates=near, live=[("docs", "doc://b", 0, 1)])
+
+    hits, _report = await _search(_q(), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://b"]
+    sql, params, _settings = ch.of("keyed")
+    assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
+    assert params["wh_pairs"] == [("docs", source)] and params["wh_prefix"] == "source-doc:"
+
+    # A page of withheld copies alone is no page: the scan answers, under the same term.
+    full = [_candidate(f"source-doc:{source}:{n}", 0.1 + n / 1000) for n in range(80)]
+    scanning = _CH(candidates=full, live=[], scan=[_scanned("doc://b", 0.2)])
+    hits, report = await _search(_q(), scanning)
+    assert [h.source_uri for h in hits] == ["doc://b"]
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+    sql, params, _settings = scanning.of("scan")
+    assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
+    assert params["wh_pairs"] == [("docs", source)]
