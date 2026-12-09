@@ -4,8 +4,11 @@ resolve, and this says so once instead of each install failing on its own.
 
     python3 scripts/gates/lite_engine.py            # exit 1 when it is not published
     python3 scripts/gates/lite_engine.py --report   # a warning, exit 0, a PyPI outage too
+    python3 scripts/gates/lite_engine.py --release  # a warning, exit 0; a PyPI outage exits 1
 
-In a GitHub Actions step it also sets the step output `published` (true or false).
+In a GitHub Actions step it also sets the step output `published`: true, false, or
+unknown when PyPI did not answer. A release fails on unknown, since what waits on Lite
+would be held with the run green; re-running its failed jobs asks again.
 Standard library only: it runs before any environment is installed.
 """
 
@@ -52,19 +55,21 @@ def _output(published: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    report = "--report" in argv
+    release = "--release" in argv
+    report = release or "--report" in argv
     version = pinned()
     try:
         found = published(version)
     except OSError as e:  # an outage, or an answer other than 200 or 404 (HTTPError)
         if not report:
             raise
-        _output("unknown")  # neither: a release holds what waits on Lite
+        _output("unknown")
+        level = "error" if release else "warning"
         print(
-            f"::warning title=PyPI did not answer::whether chdb-core {version} is on PyPI "
+            f"::{level} title=PyPI did not answer::whether chdb-core {version} is on PyPI "
             f"is not known: {e}"
         )
-        return 0
+        return 1 if release else 0
     _output(str(found).lower())
     if found:
         print(f"chdb-core {version} is on PyPI")

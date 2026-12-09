@@ -410,7 +410,7 @@ signature](#a-failed-tag-or-signature) recovers.
 
 **Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes. The crate is the exception: `cargo publish` packs it again from the tag's source and the lockfile `rust-package` resolved, and a crate version crates.io already has is skipped, so a change under `sdk/rust/` reaches crates.io only with a new crate version.
 
-**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK and once the chdb-core release Lite pins is on PyPI, and a tag whose run fails before then publishes neither. The `pypi`, `pypi-lite` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
+**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK and once the chdb-core release Lite pins is on PyPI, and a tag whose run fails before then publishes neither. When PyPI does not answer `lite`'s check for that chdb-core release, the job fails and the Python SDK waits with it: re-running the run's failed jobs asks again. The `pypi`, `pypi-lite` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
 
 ### A failed tag or signature
 

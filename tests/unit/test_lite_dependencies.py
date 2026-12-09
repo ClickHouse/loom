@@ -71,20 +71,24 @@ def test_lite_pins_the_engine_release_the_preflight_names_and_says_when_pypi_lac
     assert capsys.readouterr().out.startswith(
         f"::error title=chdb-core {chdb.MIN_CHDB_CORE} is not on PyPI::"
     )
-    assert lite_engine.main(["--report"]) == 0  # a pull request's or a dry run's warning
+    assert lite_engine.main(["--report"]) == 0  # a pull request's warning
+    assert lite_engine.main(["--release"]) == 0  # a release before it: no Lite, no wait
     monkeypatch.setattr(lite_engine, "published", lambda version: True)
     assert lite_engine.main([]) == 0
-    assert output.read_text().split() == ["published=false"] * 2 + ["published=true"]
+    assert output.read_text().split() == ["published=false"] * 3 + ["published=true"]
 
     def outage(version: str) -> bool:
         raise urllib.error.URLError("temporary failure in name resolution")
 
-    # A PyPI outage warns in a report and fails a strict check: it proves nothing.
+    # A PyPI outage warns in a report and fails a strict check: it proves nothing. A
+    # release fails on it too, or the run would end green with its SDK held.
     monkeypatch.setattr(lite_engine, "published", outage)
     capsys.readouterr()
     assert lite_engine.main(["--report"]) == 0
     assert capsys.readouterr().out.startswith("::warning title=PyPI did not answer::")
-    assert output.read_text().split()[-1] == "published=unknown"
+    assert lite_engine.main(["--release"]) == 1
+    assert capsys.readouterr().out.startswith("::error title=PyPI did not answer::")
+    assert output.read_text().split()[-2:] == ["published=unknown"] * 2
     with pytest.raises(urllib.error.URLError):
         lite_engine.main([])
 
@@ -106,9 +110,11 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     (engine,) = [s for s in jobs["engine"]["steps"] if s.get("id") == "engine"]
     assert engine["run"] == 'python3 scripts/gates/lite_engine.py "$MODE"'
     # A warning everywhere but a manual run of lite.yml itself, whose integration job
-    # needs the engine: a release before it is published publishes no Lite instead.
+    # needs the engine: a release before it is published publishes no Lite instead,
+    # and fails only when PyPI does not answer.
     assert engine["env"]["MODE"] == (
-        "${{ (github.event_name != 'workflow_dispatch' || inputs.release) && '--report' || '' }}"
+        "${{ inputs.release && '--release' "
+        "|| github.event_name != 'workflow_dispatch' && '--report' || '' }}"
     )
     assert jobs["integration"]["needs"] == "engine"
     assert jobs["smoke"]["if"] == "${{ needs.engine.outputs.published == 'true' }}"

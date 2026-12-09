@@ -396,9 +396,9 @@ class AsyncChdbClient:
         first block's own statement with a plain INSERT, which would drop the guard. So
         the rows go to a temporary table on one connection, and the statement selects
         them from it: the guard is judged when that statement starts, as on a server.
-        Each of its statements carries the caller's `query_id` as `QUERY_ID`, so a cancelled
-        caller's insert is killed at any step and the carry finds it running
-        (`server.core.rmt_carry`); one cancelled while staging never runs the INSERT."""
+        Each of its statements carries the caller's `query_id` as `QUERY_ID`, so a kill
+        and the carry find the one running (`server.core.rmt_carry`), and a caller
+        cancelled while its rows are staged never runs the INSERT."""
         settings, query_id = _with_query_id(settings)
         statement = _Statement(query_id)
         return await self._run(

@@ -265,7 +265,9 @@ silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older 
 below `pyarrow`'s. The `lite` workflow first checks that the chdb-core release Lite pins
 is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves before it is:
 until then it warns, the smoke does not run, and a release publishes no Lite and does
-not hold the Python SDK for it; a manual run, for the integration suite on Lite, fails.
+not hold the Python SDK for it; a manual run, for the integration suite on Lite, fails,
+and so does a release's check when PyPI does not answer, which holds the SDK until its
+failed jobs are re-run.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
 3.13, and runs `scripts/gates/lite_smoke.py`. It publishes nothing itself: the release

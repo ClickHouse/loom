@@ -55,8 +55,9 @@ on:
         type: boolean
         default: false
     outputs:
-      # Whether the chdb-core release Lite pins is on PyPI: until it is, a release
-      # publishes no Lite and does not hold the Python SDK for it.
+      # Whether the chdb-core release Lite pins is on PyPI (true or false): until it is,
+      # a release publishes no Lite and does not hold the Python SDK for it. When PyPI
+      # does not answer, a release's engine check fails.
       engine_published:
         value: ${{ jobs.engine.outputs.published }}
   schedule:
@@ -95,7 +96,7 @@ jobs:
       - name: Is that chdb-core release on PyPI
         id: engine
         env:
-          MODE: ${{ (github.event_name != 'workflow_dispatch' || inputs.release) && '--report' || '' }}
+          MODE: ${{ inputs.release && '--release' || github.event_name != 'workflow_dispatch' && '--report' || '' }}
         run: python3 scripts/gates/lite_engine.py "$MODE"
       - name: Which smoke cells run
         id: cells
