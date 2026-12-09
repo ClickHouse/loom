@@ -139,10 +139,13 @@ async def shared_load[K: Hashable](
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
+        from server.core import ch_workloads
         from server.core.ch import shared_context
 
-        # shared: the read runs outside the starter's best-effort block
-        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+        # Shared: the read runs outside the starter's best-effort block and org's workload.
+        context = shared_context()
+        context.run(ch_workloads.WORKLOAD.set, "")
+        task = asyncio.get_running_loop().create_task(start(), context=context)
         loading[key] = (task, writes)
         _running.add(task)
         task.add_done_callback(functools.partial(_loaded, loading, key))

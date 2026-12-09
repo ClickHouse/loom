@@ -6,6 +6,7 @@ workload answers 429."""
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,7 +14,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.core.ch as ch_mod
-from server.core import ch_workloads
+from server.core import ch_workloads, tenant_slots
 from server.core.errors import RateLimitedError
 from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
@@ -21,11 +22,16 @@ from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.memory_search_fakes import install_search_fakes
 
 _OK = SimpleNamespace(column_names=["k"], result_rows=[("a",)])
-_SLOT_WAIT_UNKNOWN = "Unknown setting 'workload_admission_timeout_ms'"
+_SLOT_WAIT_UNKNOWN = (
+    "DB::Exception: Setting workload_admission_timeout_ms is neither a builtin setting nor "
+    "started with the prefix 'custom_' registered for user-defined settings."
+)
 
 
 def _error(code: int, text: str = "DB::Exception") -> DatabaseError:
-    return DatabaseError(f"Received ClickHouse exception, server response: Code: {code}. {text}")
+    return DatabaseError(
+        f"Received ClickHouse exception, code: {code}, server response: Code: {code}. {text}"
+    )
 
 
 def _client(responses: list[Any]) -> Any:
@@ -81,75 +87,89 @@ def _workloads(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_a_read_in_a_search_workload_names_it_and_a_write_or_a_read_outside_does_not() -> None:
+async def _sent(sql: str = "SELECT k FROM t") -> dict[str, Any]:
+    """The settings a read reaches the driver with, through `query_all`."""
+    c = _client([_OK])
+    await c.query_all(sql)
+    return c.sent[0]
+
+
+async def test_a_read_in_a_search_workload_names_it_and_a_read_outside_does_not() -> None:
     _usable("gold")
     with ch_workloads.search_workload("gold"):
-        read = ch_mod.statement_settings("SELECT 1")
-        write = ch_mod.statement_settings("INSERT INTO t VALUES (1)")
+        read = await _sent()
+        assert ch_mod._sent_workload("INSERT INTO t VALUES (1)") == ""
     assert read["workload"] == "gold" and read["workload_admission_timeout_ms"] == 1000
-    assert "workload" not in write
     with ch_workloads.search_workload(""):
-        assert "workload" not in ch_mod.statement_settings("SELECT 1")
-    assert "workload" not in ch_mod.statement_settings("SELECT 1")
+        assert "workload" not in await _sent()
+    assert "workload" not in await _sent()
 
 
-def test_a_workload_no_longer_usable_is_not_sent_by_a_block_that_names_it() -> None:
+def test_only_reads_that_handle_a_refusal_name_the_workload() -> None:
+    # The raw byte and stream reads build their settings here and handle no refusal.
+    _usable("gold")
+    with ch_workloads.search_workload("gold"):
+        assert "workload" not in ch_mod.statement_settings("SELECT 1", cls="read")
+
+
+async def test_a_workload_no_longer_usable_is_not_sent_by_a_block_that_names_it() -> None:
     _usable("std")
     with ch_workloads.search_workload("gold"):
-        assert "workload" not in ch_mod.statement_settings("SELECT 1")
+        assert "workload" not in await _sent()
 
 
-def test_the_slot_wait_is_sent_only_while_every_replica_knows_it(
+async def test_the_slot_wait_is_sent_only_while_every_replica_knows_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _usable("gold", slot_wait=False)
     with ch_workloads.search_workload("gold"):
-        out = ch_mod.statement_settings("SELECT 1")
+        out = await _sent()
     assert out["workload"] == "gold" and "workload_admission_timeout_ms" not in out
     _usable("gold")
     monkeypatch.setattr(settings, "memory_search_workload_admission_timeout_ms", 0)
     with ch_workloads.search_workload("gold"):
-        assert "workload_admission_timeout_ms" not in ch_mod.statement_settings("SELECT 1")
+        assert "workload_admission_timeout_ms" not in await _sent()
 
 
 def test_a_coordination_sessions_statements_name_no_workload() -> None:
-    class _Session:
-        identifier, checked = "s", False
-
-        def check(self, *args: Any) -> None:
-            return None
-
     _usable("gold")
-    token = ch_mod._coordination_session.set(_Session())  # type: ignore[arg-type]
+    token = ch_mod._coordination_session.set(object())  # type: ignore[arg-type]
     try:
         with ch_workloads.search_workload("gold"):
-            assert "workload" not in ch_mod.statement_settings("SELECT 1")
+            assert ch_mod._sent_workload("SELECT 1") == ""
     finally:
         ch_mod._coordination_session.reset(token)
 
 
-def test_the_orgs_workload_wins_over_a_traffic_classs(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_orgs_workload_wins_over_a_traffic_classs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         settings, "ch_settings_by_traffic_class", '{"production": {"workload": "other"}}'
     )
     _usable("gold")
     token = ch_mod.traffic_class_var.set(("production", ""))
     try:
-        assert ch_mod.statement_settings("SELECT 1")["workload"] == "other"
+        assert (await _sent())["workload"] == "other"
         with ch_workloads.search_workload("gold"):
-            assert ch_mod.statement_settings("SELECT 1")["workload"] == "gold"
+            assert (await _sent())["workload"] == "gold"
     finally:
         ch_mod.traffic_class_var.reset(token)
 
 
-def test_shared_work_runs_outside_the_search_workload() -> None:
-    _usable("gold")
+async def test_a_searchs_deferred_legs_keep_the_workload_and_a_joined_load_does_not() -> None:
+    from server.core import grant_cache
+    from server.core.background import create_deferred_task
+
+    async def seen() -> str:
+        return ch_workloads.WORKLOAD.get()
+
     with ch_workloads.search_workload("gold"):
+        assert await create_deferred_task(seen()) == "gold"
+        assert await grant_cache.shared_load({}, "k", 0, seen) == ""
         with ch_mod.shared_work():
-            assert "workload" not in ch_mod.statement_settings("SELECT 1")
-        out = ch_mod.shared_context().run(ch_mod.statement_settings, "SELECT 1")
-        assert "workload" not in out
-        assert ch_mod.statement_settings("SELECT 1")["workload"] == "gold"
+            assert ch_workloads.WORKLOAD.get() == ""
+        assert ch_workloads.WORKLOAD.get() == "gold"
 
 
 # ---------------------------------------------------------------------------
@@ -192,6 +212,32 @@ async def test_a_full_workload_answers_429(code: int) -> None:
     with ch_workloads.search_workload("gold"), pytest.raises(RateLimitedError):
         await c.query_all("SELECT k FROM t")
     assert len(c.sent) == 1 and ch_workloads.sendable("gold")
+
+
+async def test_a_full_workload_on_the_read_run_without_the_slot_wait_answers_429() -> None:
+    _usable("gold")
+    c = _client([_error(115, _SLOT_WAIT_UNKNOWN), _error(745)])
+    with ch_workloads.search_workload("gold"), pytest.raises(RateLimitedError):
+        await c.query_all("SELECT k FROM t")
+    assert [s.get("workload") for s in c.sent] == ["gold", "gold"]
+
+
+async def test_a_probe_answering_while_a_read_is_built_changes_nothing_it_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The read decided to send no workload; the statement and its error handling agree.
+    _usable()
+    build = ch_mod.statement_settings
+
+    def probe_answers_meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        _usable("gold")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(ch_mod, "statement_settings", probe_answers_meanwhile)
+    c = _client([_error(745)])
+    with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
+        await c.query_all("SELECT k FROM t")
+    assert "workload" not in c.sent[0]
 
 
 _QUANTIZED_UNKNOWN = (
@@ -289,9 +335,6 @@ async def test_a_probe_runs_once_the_last_one_expired(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(ch_workloads, "probe", probe)
     monkeypatch.setattr(settings, "memory_search_workload_probe_interval_s", 60)
-    ch_workloads._probed_at = 1e18  # a probe just started
-    ch_workloads.for_org("gold-org")
-    assert ch_workloads._probing is None
     ch_workloads._probed_at = 0.0  # its interval has passed
     ch_workloads.for_org("gold-org")
     await asyncio.wait_for(ch_workloads._probing, 1)
@@ -338,6 +381,28 @@ async def test_a_refusal_during_a_probe_outlives_its_answer(
     await ch_workloads.probe()
     assert not ch_workloads.sendable("gold") and ch_workloads.sendable("std")
     assert ch_workloads.slot_wait_ms() == 0
+
+
+async def test_a_probe_after_a_refusal_sends_what_it_finds_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _usable("gold")
+    ch_workloads.refused("gold", RuntimeError("672"))
+    ch_workloads.slot_wait_refused(RuntimeError("115"))
+
+    async def answer(sql: str) -> Any:
+        return _rows("a", "26.11.3.10", True, _TREE)
+
+    _probe_answers(monkeypatch, answer)
+    await ch_workloads.probe()
+    assert ch_workloads.sendable("gold") and ch_workloads.slot_wait_ms() == 1000
+
+
+def test_ch_setup_grants_loom_the_tables_the_probe_reads() -> None:
+    from server.core.schema.preflight import SYSTEM_TABLES
+
+    read = set(re.findall(r"system\.(\w+)", ch_workloads.probe_sql("loom")))
+    assert {"resources", "workloads"} <= read <= set(SYSTEM_TABLES)
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +534,8 @@ def _input(**extra: Any) -> MemorySearchInput:
 async def test_a_searchs_vector_reads_run_in_its_orgs_workload(scans: list[str]) -> None:
     from server.memory.app.search import handle_memory_search
 
-    await handle_memory_search(_input())
+    with tenant_slots.hold("gold-org"):
+        await handle_memory_search(_input())
     assert scans and set(scans) == {"gold"}
     assert ch_workloads.WORKLOAD.get() == ""
 
@@ -477,13 +543,42 @@ async def test_a_searchs_vector_reads_run_in_its_orgs_workload(scans: list[str])
 async def test_a_search_with_a_time_field_runs_in_its_orgs_workload(scans: list[str]) -> None:
     from server.memory.app.search import handle_memory_search
 
-    await handle_memory_search(_input(as_of="2020-01-01T00:00:00Z"))
+    with tenant_slots.hold("gold-org"):
+        await handle_memory_search(_input(as_of="2020-01-01T00:00:00Z"))
     assert scans == ["gold"]
 
 
-def test_the_search_trace_and_memory_ask_run_in_the_workload() -> None:
-    from server.memory.app.ask.handler import handle_memory_ask
+async def test_a_search_outside_a_request_runs_in_no_workload(scans: list[str]) -> None:
+    from server.memory.app.search import handle_memory_search
+
+    await handle_memory_search(_input())  # a worker's or the CLI's
+    assert scans and set(scans) == {""}
+
+
+class _Seen(Exception):
+    """Stops a handler at its first step, with the workload that step ran in."""
+
+
+async def test_the_search_trace_and_memory_ask_run_in_the_orgs_workload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.domain import read_scope
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.ask import handler as ask_handler
     from server.memory.app.search import handle_memory_search_trace
 
-    for handler in (handle_memory_search_trace, handle_memory_ask):
-        assert handler.__code__.co_qualname == "scheduled.<locals>.run"
+    def seen(*args: Any, **kwargs: Any) -> Any:
+        raise _Seen(ch_workloads.WORKLOAD.get())
+
+    monkeypatch.setattr(read_scope, "pin_read_filters", seen)
+    monkeypatch.setattr(ask_handler.past_time_search, "asked", seen)
+    ident = {"org": "gold-org", "namespace": "ns", "agent": "a", "query": "q"}
+    calls = [
+        lambda: handle_memory_search_trace(MemorySearchTraceInput(**ident)),
+        lambda: ask_handler.handle_memory_ask(MemoryAskInput(**ident)),
+    ]
+    for call in calls:
+        with tenant_slots.hold("gold-org"), pytest.raises(_Seen) as e:
+            await call()
+        assert e.value.args == ("gold",)

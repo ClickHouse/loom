@@ -11,15 +11,17 @@ root is bounded by nothing. Each process probes that every
 `memory_search_workload_probe_interval_s`, beside the search that finds the last probe
 expired, and a search never waits for it. Until a probe answers, after a failed one, and for
 an org mapped to no workload, a search sends none and the org's vector-scan slots
-(`server.core.tenant_slots`) are its only bound.
+(`server.core.tenant_slots`) are its only bound. A search outside a request (a worker's, the
+CLI's) sends none either, as it takes no slot.
 
-Whether to send the workload, and its slot wait, is judged as each statement is sent
-(`server.core.ch`). A read the server refuses for its workload (672: the workload gained a
-child; 673: it is gone and the server throws on unknown workloads) stops this process
-sending that workload until the next probe that starts after it, and the read runs once more
-without it; a read refused for the slot wait setting (115, a server older than 26.9) stops
-the slot wait the same way. A full queue (745) or a slot wait past
-`memory_search_workload_admission_timeout_ms` (1019) answers 429."""
+Whether to send the workload, and its slot wait, is judged as each read is sent through
+`query_one`, `query_all` or `query_columns` (`server.core.ch`), which handle its refusals. A
+read the server refuses for its workload (672: the workload gained a child; 673: it is gone
+and the server throws on unknown workloads) stops this process sending that workload until
+the next probe that starts after it, and the read runs once more without it; a read refused
+for the slot wait setting (115, a server older than 26.9) stops the slot wait the same way.
+A full queue (745) or a slot wait past `memory_search_workload_admission_timeout_ms` (1019)
+answers 429."""
 
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.background import detached_task
 from server.core.ch_errors import error_code
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, version_key
@@ -80,10 +83,13 @@ def search_workload(name: str) -> Iterator[None]:
 
 def scheduled[**P, R](handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Run a memory search op, whose first argument is its input, in the workload of the org
-    it reads; the tasks it starts copy the context, and so the workload."""
+    it reads; the tasks it starts copy the context, and so the workload. A search outside a
+    request (a worker's, the CLI's) runs in none, as it takes no vector-scan slot."""
 
     @functools.wraps(handler)
     async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        if not tenant_slots.in_request():
+            return await handler(*args, **kwargs)
         with search_workload(for_org(str(args[0].org))):  # type: ignore[attr-defined]
             return await handler(*args, **kwargs)
 
@@ -202,8 +208,8 @@ async def probe() -> None:
     _probed_at = time.monotonic()
     _refused_since.clear()
     _slot_wait_refused = False
-    client = get_client()
     try:
+        client = get_client()
         try:
             rows = await client.query_all(probe_sql(settings.ch_cluster))
         except Exception as e:

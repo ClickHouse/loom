@@ -49,7 +49,7 @@ from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import OverloadedError
+from server.core.errors import OverloadedError, RateLimitedError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.traffic_context import traffic_class_var
@@ -712,16 +712,16 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` or `bulk_share()` block or
-    its search workload, for a task whose work outlives the block or is shared beyond it: a
-    load other requests join, a deferred write. Its statements hold none of a best-effort
-    claim's slots, are never refused for them and keep no deadline of the claim's, and take
-    no slot of the pool's share; a `statement_timeout()` around the block (a claim's bound)
-    still applies."""
+    """A copy of the current context without its `best_effort()` or `bulk_share()` block, for
+    a task whose work outlives the block or is shared beyond it: a load other requests join,
+    a deferred write. Its statements hold none of a best-effort claim's slots, are never
+    refused for them and keep no deadline of the claim's, and take no slot of the pool's
+    share; a `statement_timeout()` around the block (a claim's bound) still applies. It keeps
+    the search workload, which a search's deferred legs read in; a load other requests join
+    clears it (`grant_cache.shared_load`)."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
-    ctx.run(ch_workloads.WORKLOAD.set, "")
     return ctx
 
 
@@ -784,7 +784,7 @@ def _with_request_query_id(out: dict[str, Any]) -> dict[str, Any]:
 
 
 def statement_settings(
-    sql: str, extra: dict[str, Any] | None = None, cls: str | None = None
+    sql: str, extra: dict[str, Any] | None = None, cls: str | None = None, workload: str = ""
 ) -> dict[str, Any]:
     """`query_settings()` for one statement plus the class deadline as `max_execution_time`
     (the caller's own value wins); with LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST the digest
@@ -795,9 +795,10 @@ def statement_settings(
     A read statement (SELECT / WITH) issued under a traffic class also carries that class's
     settings from LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS (`priority`, `max_threads`, …) — the
     caller's own `extra` wins on a name it already sets, and neither setting changes which
-    rows the statement returns. A read of a memory search op also names its org's ClickHouse
-    workload (`ch_workloads`), over a class's. A statement of a coordination session carries
-    none of them: a proof is never queued behind the reads of a class above its caller's."""
+    rows the statement returns. `workload` names the org's ClickHouse workload (`ch_workloads`)
+    over a class's, for a read whose caller handles its refusals. A statement of a
+    coordination session carries none of them: a proof is never queued behind the reads of a
+    class above its caller's."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -828,7 +829,7 @@ def statement_settings(
     if tclass and session is None and is_read_statement(sql):
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
-    if workload := _sent_workload(sql):
+    if workload:
         # The org's workload wins over a traffic class's, so its refusals are its own.
         out["workload"] = workload
         if wait_ms := ch_workloads.slot_wait_ms():
@@ -1685,11 +1686,11 @@ class CHClient:
         more without the fragment. The codec path is a speed-up; a read that
         fails for want of it is the wrong trade."""
 
-        async def _q(text: str) -> Any:
+        async def _q(text: str, workload: str) -> Any:
             res = await self._statement_client().query(
                 text,
                 parameters=params or {},
-                settings=statement_settings(text, settings, cls="read"),
+                settings=statement_settings(text, settings, cls="read", workload=workload),
                 **_reader_auth(),
             )
             note_result_summary(res)
@@ -1698,14 +1699,12 @@ class CHClient:
         async def _scheduled(text: str) -> Any:
             workload = _sent_workload(text)
             try:
-                return await self._with_retry(op_name, lambda: _q(text), cls="read")
+                return await self._with_retry(op_name, lambda: _q(text, workload), cls="read")
             except Exception as e:
                 code = error_code(e)
                 if not workload:
                     raise
                 if code in _WORKLOAD_FULL:
-                    from server.core.errors import RateLimitedError
-
                     raise RateLimitedError(
                         "ClickHouse turned this org's search away for load (its workload's "
                         "queue or slot wait, or the server's CPU); retry shortly"
@@ -1716,8 +1715,8 @@ class CHClient:
                     ch_workloads.slot_wait_refused(e)
                 else:
                     raise
-                # The statement is built again without what the server refused.
-                return await self._with_retry(op_name, lambda: _q(text), cls="read")
+                # Built again without what the server refused, so this ends.
+                return await _scheduled(text)
 
         await self._guard_schema(op_name, sql, "read")
         try:

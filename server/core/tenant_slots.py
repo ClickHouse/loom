@@ -145,6 +145,11 @@ def _request_scans() -> _RequestScans | None:
     return scans
 
 
+def in_request() -> bool:
+    """Whether a request is running here, rather than a worker or the CLI."""
+    return _request_scans() is not None
+
+
 def check_vector_scan(org: str) -> None:
     """Refuse now what the request's first scan of `org` would refuse, so a search spends no
     model call (query enrichment, HyDE, the query embedding) on a request its scan then
