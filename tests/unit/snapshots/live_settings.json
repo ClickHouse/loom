@@ -384,6 +384,7 @@
  "pg_acquire_wait_ms",
  "pg_payload_restore_horizon_minutes",
  "pg_publish_interval_ms",
+ "pg_sweep_rescan_seconds",
  "policy_namespace_rows_ttl_seconds",
  "provider_check_timeout_s",
  "read_receipts_enabled",

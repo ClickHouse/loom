@@ -17,6 +17,20 @@
   export periods is dropped (`loom.pg.backlog_reading_age_s` says how old each is), so when
   the time between two passes' starts (a pass and the interval after it) passes two
   export periods, no point is exported until the next pass reads.
+- The retention workers' gauges (`server.workers.pg_sweep`), each a reading of the last
+  retention pass under the same two-export-period rule: by swept table,
+  `loom.pg.sweep_backlog_age_s` (seconds since the first row the sweep would delete
+  from its cursor became deletable, 0 for none) and `loom.pg.sweep_rescan_age_s`
+  (seconds since the sweep last completed a walk from the head of its index, read from
+  its stored cursor; none before the first); from each pass's statistics read, by
+  table, `loom.pg.table.dead_tuples`, `loom.pg.table.dead_tuple_ratio` (over
+  `pg_class.reltuples`; none before the table's first vacuum or analyse),
+  `loom.pg.table.vacuum_age_seconds` (none with no vacuum on record) and
+  `loom.pg.table.xid_age`; and from the memory worker's, `loom.pg.database.xid_age`,
+  `loom.pg.database.mxid_age`, `loom.pg.database.oldest_xmin_age` {holder} and
+  `loom.pg.database.catalog_xmin_age`. Their reading ages, `loom.pg.sweep_reading_age_s`
+  {table} and `loom.pg.stats_reading_age_s` {worker}, are exported without the cut, so a
+  process whose readings stopped exports a growing age instead of nothing.
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
   (`observability.audit`, `pg_publish`), under either authority. Memory rows and search
@@ -61,22 +75,112 @@ def backlog_from(row: Any, cap: int) -> Backlog:
     return Backlog(min(pending, cap), min(parked, cap), oldest, max(pending, parked) > cap)
 
 
+@dataclass(frozen=True)
+class TableStats:
+    dead_tuples: int
+    # None before the table's first vacuum or analyse (reltuples -1).
+    dead_tuple_ratio: float | None
+    # None with no vacuum on record since the statistics started.
+    vacuum_age_s: float | None
+    xid_age: int
+
+
+def table_stats_from(row: Any) -> TableStats:
+    """A `pg.table_stats` row. The ratio is over `reltuples`, which a failover keeps, not
+    `n_live_tup`, which restarts near 0 with the statistics."""
+    dead, reltuples = int(row["dead_tuples"]), float(row["reltuples"])
+    return TableStats(
+        dead,
+        None if reltuples < 0 else dead / max(reltuples, 1.0),
+        None if row["vacuum_age"] is None else float(row["vacuum_age"]),
+        int(row["xid_age"]),
+    )
+
+
+# The holders of the xmin horizon `pg.database_stats` reads.
+HOLDERS = ("backend", "replication_slot", "prepared_xact")
+
+
+@dataclass(frozen=True)
+class DatabaseStats:
+    xid_age: int
+    mxid_age: int
+    # Transaction ids by holder (HOLDERS), 0 for one that holds none.
+    oldest_xmin_age: dict[str, int]
+    catalog_xmin_age: int
+
+
+def database_stats_from(row: Any) -> DatabaseStats:
+    return DatabaseStats(
+        int(row["xid_age"]),
+        int(row["mxid_age"]),
+        {h: int(row[h]) for h in HOLDERS},
+        int(row["catalog_xmin_age"]),
+    )
+
+
+# Each reading with the monotonic time it was taken, by its label.
 _readings: dict[str, tuple[Backlog, float]] = {}
+_sweep_backlogs: dict[str, tuple[float, float]] = {}
+# The wall time of each sweep's last completed rescan, from its cursor.
+_sweep_rescans: dict[str, tuple[float, float]] = {}
+_tables: dict[str, tuple[TableStats, float]] = {}
+_database: dict[str, tuple[DatabaseStats, float]] = {}
+# When each retention worker last read the statistics (nothing but the time).
+_stats_reads: dict[str, tuple[None, float]] = {}
 _lock = threading.Lock()
 
 
-def set_backlog(source: str, reading: Backlog) -> None:
-    """Publish a source's reading for the gauges."""
+def _put[R](readings: dict[str, tuple[R, float]], key: str, reading: R) -> None:
     with _lock:
-        _readings[source] = (reading, time.monotonic())
+        readings[key] = (reading, time.monotonic())
 
 
-def fresh_readings() -> dict[str, tuple[Backlog, float]]:
+def _fresh[R](readings: dict[str, tuple[R, float]]) -> dict[str, tuple[R, float]]:
     """The readings younger than two export periods, each with its age in seconds."""
     limit = 2 * float(settings.otel_metrics_export_interval_s)
     now = time.monotonic()
     with _lock:
-        return {s: (r, now - at) for s, (r, at) in _readings.items() if now - at <= limit}
+        return {k: (r, now - at) for k, (r, at) in readings.items() if now - at <= limit}
+
+
+def _ages(readings: dict[str, tuple[Any, float]]) -> dict[str, float]:
+    """The age of every reading, however old."""
+    now = time.monotonic()
+    with _lock:
+        return {k: now - at for k, (_, at) in readings.items()}
+
+
+def set_backlog(source: str, reading: Backlog) -> None:
+    """Publish a source's reading for the gauges."""
+    _put(_readings, source, reading)
+
+
+def set_sweep_backlog(table: str, age_s: float) -> None:
+    _put(_sweep_backlogs, table, age_s)
+
+
+def set_sweep_rescan(table: str, done_at: float) -> None:
+    """The wall time (epoch seconds) of the sweep's last completed rescan."""
+    _put(_sweep_rescans, table, done_at)
+
+
+def set_table_stats(table: str, stats: TableStats) -> None:
+    _put(_tables, table, stats)
+
+
+def set_database_stats(stats: DatabaseStats) -> None:
+    _put(_database, "", stats)
+
+
+def stats_read(worker: str) -> None:
+    """`worker` has just read the statistics."""
+    _put(_stats_reads, worker, None)
+
+
+def fresh_readings() -> dict[str, tuple[Backlog, float]]:
+    """The backlog readings younger than two export periods, each with its age in seconds."""
+    return _fresh(_readings)
 
 
 def fresh_backlog() -> dict[str, Backlog]:
@@ -202,4 +306,102 @@ def register(meter: Any) -> None:
         callbacks=[_ages],
         description="Seconds since the backlog reading of each source was taken",
         unit="s",
+    )
+    _register_retention(meter)
+
+
+def _register_retention(meter: Any) -> None:
+    """The retention workers' gauges."""
+    from opentelemetry.metrics import Observation
+
+    def gauge(name: str, unit: str, description: str, points: Any) -> None:
+        def callback(_options: Any) -> Any:
+            return [Observation(v, attrs) for v, attrs in points() if v is not None]
+
+        meter.create_observable_gauge(
+            name=name, callbacks=[callback], description=description, unit=unit
+        )
+
+    def by_table(field: str) -> Any:
+        return lambda: [(getattr(r, field), {"table": t}) for t, (r, _) in _fresh(_tables).items()]
+
+    def database(value: Any) -> Any:
+        return lambda: [value(r) for r, _ in _fresh(_database).values()]
+
+    gauge(
+        "loom.pg.sweep_backlog_age_s",
+        "s",
+        "Seconds since the first row a retention sweep would delete from its cursor became "
+        "deletable, by table; 0 for none",
+        lambda: [(age, {"table": t}) for t, (age, _) in _fresh(_sweep_backlogs).items()],
+    )
+    gauge(
+        "loom.pg.sweep_rescan_age_s",
+        "s",
+        "Seconds since a retention sweep last completed a walk from the head of its index, "
+        "by table",
+        lambda: [
+            (max(0.0, time.time() - done), {"table": t})
+            for t, (done, _) in _fresh(_sweep_rescans).items()
+        ],
+    )
+    gauge(
+        "loom.pg.sweep_reading_age_s",
+        "s",
+        "Seconds since each table's retention backlog was last read, however old",
+        lambda: [(age, {"table": t}) for t, age in _ages(_sweep_backlogs).items()],
+    )
+    gauge(
+        "loom.pg.stats_reading_age_s",
+        "s",
+        "Seconds since each retention worker last read the vacuum statistics, however old",
+        lambda: [(age, {"worker": w}) for w, age in _ages(_stats_reads).items()],
+    )
+    gauge("loom.pg.table.dead_tuples", "1", "Dead rows of a swept table", by_table("dead_tuples"))
+    gauge(
+        "loom.pg.table.dead_tuple_ratio",
+        "1",
+        "Dead rows of a swept table over its row estimate (pg_class.reltuples)",
+        by_table("dead_tuple_ratio"),
+    )
+    gauge(
+        "loom.pg.table.vacuum_age_seconds",
+        "s",
+        "Seconds since a swept table's last vacuum",
+        by_table("vacuum_age_s"),
+    )
+    gauge(
+        "loom.pg.table.xid_age",
+        "1",
+        "Age of a swept table's oldest unfrozen transaction id",
+        by_table("xid_age"),
+    )
+    gauge(
+        "loom.pg.database.xid_age",
+        "1",
+        "Age of the database's oldest unfrozen transaction id; Postgres stops writes near 2^31",
+        database(lambda r: (r.xid_age, {})),
+    )
+    gauge(
+        "loom.pg.database.mxid_age",
+        "1",
+        "Age of the database's oldest unfrozen multixact id",
+        database(lambda r: (r.mxid_age, {})),
+    )
+    gauge(
+        "loom.pg.database.oldest_xmin_age",
+        "1",
+        "Transaction ids since the oldest one each holder (backend|replication_slot|"
+        "prepared_xact) holds the database's vacuum horizon at; 0 for none",
+        lambda: [
+            (age, {"holder": h})
+            for r, _ in _fresh(_database).values()
+            for h, age in r.oldest_xmin_age.items()
+        ],
+    )
+    gauge(
+        "loom.pg.database.catalog_xmin_age",
+        "1",
+        "Transaction ids since the oldest catalog_xmin a replication slot holds; 0 for none",
+        database(lambda r: (r.catalog_xmin_age, {})),
     )

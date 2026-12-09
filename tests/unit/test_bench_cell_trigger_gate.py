@@ -567,7 +567,7 @@ def test_invalid_throughput_cannot_become_passing_number(value):
 
 @pytest.mark.asyncio
 async def test_actual_production_worker_body_runs_five_times_with_unchanged_batch(monkeypatch):
-    from server.core import idempotency, pg
+    from server.core import pg
     from server.llm import customer
     from server.memory.app import pg_delivery as publish
     from server.memory.store import pg_memory
@@ -587,13 +587,7 @@ async def test_actual_production_worker_body_runs_five_times_with_unchanged_batc
         return 2, 0
 
     monkeypatch.setattr(publish, "publish_claims", publish_claims)
-    for module, name in (
-        (idempotency, "sweep_expired"),
-        (pg_memory, "sweep_erasure_evidence"),
-        (pg_memory, "sweep_settled"),
-        (publish, "publish_audit_outbox"),
-    ):
-        monkeypatch.setattr(module, name, AsyncMock(return_value=0))
+    monkeypatch.setattr(publish, "publish_audit_outbox", AsyncMock(return_value=0))
     times = iter([0, 2_000_000_000])
     monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: next(times))
     events = []

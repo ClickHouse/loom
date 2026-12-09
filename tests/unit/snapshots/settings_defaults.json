@@ -1165,6 +1165,7 @@
  "pg_request_lease_seconds": 5,
  "pg_restore_batch_rows": 500,
  "pg_statement_timeout_ms": 5000,
+ "pg_sweep_rescan_seconds": 600,
  "platform_admins": "",
  "policy_cache_ttl_seconds": 30,
  "policy_max_window_seconds": 86400,
