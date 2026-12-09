@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from server.core.errors import ValidationError
 from server.insights.api.models_provider_setup import ProviderSetupInput, ProviderValidation
 from server.insights.app import provider_activation as activation
 
@@ -74,6 +75,18 @@ async def test_validation_uses_persisted_credentials_before_replica_refresh(
     checked_keys = activation.validate_providers.await_args.args[1]
     assert checked_keys["anthropic"] == "new-key"
     assert checked_keys["openai"] == "environment-key"
+
+
+@pytest.mark.asyncio
+async def test_a_local_embedder_is_not_saved_yet(dependencies) -> None:
+    setup = setup_input(embedding={"provider": "local", "model": "local"})
+    with pytest.raises(ValidationError) as error:
+        await activation.save_configuration(setup)
+    assert error.value.status_code == 422
+    assert "LOOM_EMBEDDING_MODEL" in error.value.message
+    activation.validate_providers.assert_not_awaited()
+    activation.seal_configuration.assert_not_called()
+    activation.write_configuration.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -234,6 +234,7 @@ def source_hash(root, output):
     for relative in (
         "Dockerfile",
         "pyproject.toml",
+        "hatch_build.py",
         "uv.lock",
         "README.md",
         "server",
@@ -268,7 +269,7 @@ def build_context(root, destination, output=None):
     )
     (destination / "Dockerfile").write_text(prefix + "\n" + fragment)
     shutil.copyfile(root / HERE / "requirements.txt", destination / "controller-requirements.txt")
-    for relative in ("pyproject.toml", "uv.lock", "README.md", "server", "sdk"):
+    for relative in ("pyproject.toml", "hatch_build.py", "uv.lock", "README.md", "server", "sdk"):
         for path in files(root, relative, output):
             target = destination / path.relative_to(root)
             target.parent.mkdir(parents=True, exist_ok=True)
