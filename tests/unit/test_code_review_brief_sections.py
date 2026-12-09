@@ -4168,6 +4168,16 @@ class _LedgerUnreadCalls(_Calls):
         return await super().__call__(op, body)
 
 
+class _NewSideUnreadCalls(_Calls):
+    """An impact whose read of the new side failed, which it reports as a cause only."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.impact":
+            out = {**out, "causes": [*(out.get("causes") or []), "new_side_failed"]}
+        return out
+
+
 async def _tracker_unavailable(
     org: str, ns: str, pr: int, syms: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -4182,6 +4192,10 @@ def _fail_blame(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _note_ledger_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     wired["call"] = _LedgerUnreadCalls()
+
+
+def _new_side_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _NewSideUnreadCalls()
 
 
 def _tracker_down(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4205,6 +4219,10 @@ def _capped(out: CodeReviewBriefOutput) -> bool:
     return "not_claimed:1" in out.sections["tests"]["causes"]
 
 
+def _new_side_failed(out: CodeReviewBriefOutput) -> bool:
+    return out.sections["symbols"]["failed"] == ["code.impact:new_side_failed"]
+
+
 def _truncated(out: CodeReviewBriefOutput) -> bool:
     return any(section["truncated"] for section in out.sections.values())
 
@@ -4220,6 +4238,7 @@ _PR = {"pr_number": 117354}
         pytest.param(_fail_blame, _PR, False, None, id="section_raised"),
         pytest.param(_note_ledger_unread, _PR, False, None, id="sub_op_note"),
         pytest.param(_tracker_down, _PR, False, None, id="tracker_unavailable"),
+        pytest.param(_new_side_unread, _PR, False, _new_side_failed, id="failed_without_note"),
         pytest.param(_trunk_unread, _PR, False, None, id="rationale_unread"),
         pytest.param(_cap_coverage, _PR, True, _capped, id="caps_only"),
         pytest.param(None, {**_PR, "token_budget": 50}, True, _truncated, id="token_cut"),
@@ -4246,7 +4265,8 @@ async def test_complete_is_true_only_when_a_brief_is_served_with_nothing_degrade
     out = await h.handle_code_review_brief(CodeReviewBriefInput(**inp))
     body = response_body(OPERATIONS_BY_NAME["code.review_brief"], {}, out)
     assert out.complete is complete and body["complete"] is complete
-    assert complete is (out.source != "missing" and "degraded" not in body)
+    served = out.source != "missing"
+    assert complete is (served and "degraded" not in body and not rb.failed_reads(out.sections))
     if shows is not None:
         assert shows(out)
 

@@ -1466,7 +1466,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `source` | `Literal['precomputed', 'built', 'built_from_mirror', 'missing']` | precomputed (the ingest built it) \| built (this call built it from the ledger's row) \| built_from_mirror (no ledger row; the files, and the title when the tracker record has none, came from the mirror at the named merge commit, else at the… |
 | `ledger` | `Literal['', 'present', 'absent']` | what the ledger said: present (this build read its row) \| absent (this or the stored build came from the mirror because the ledger had no row) \| "" (not consulted: the ingest built the row) |
 | `stored` | `bool` | True when this call built the brief and stored it |
-| `complete` | `bool` | True when a brief was served and the response has no `degraded` entry |
+| `complete` | `bool` | True when a brief was served, the response has no `degraded` entry and no section lists a `failed` read; a cap or token cut leaves it true |
 | `provenance` | `dict[str, Any]` | A mirror-built brief's disclosure — source, ledger, merge_commit (mirror_first_parent: placed by PR number on the first-parent chain \| named_commit: the commit the read or the stored row named), files, title (tracker \| mirror), tracker… |
 | `overlay` | `bool` | On the wire only for `open: true`. |
 | `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |

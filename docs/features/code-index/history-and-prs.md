@@ -321,11 +321,12 @@ values are tried in this order:
   rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
-`complete` is true when a brief was served and the response has no `degraded`. A missing
-brief is not complete, nor is a stale brief served in place of a rebuild, whether or not the
-rebuild ran. A cap or a token cut leaves it true: a cap names what it left out in its
-section's causes, and a token cut marks the section `truncated`. The request ledger row
-records `out_complete` as `'true'` or `'false'`; a row an older build wrote has neither.
+`complete` is true when a brief was served, the response has no `degraded` and no section
+lists a `failed` read, one a later build may make included. A missing brief is not complete,
+nor is a stale brief served in place of a rebuild, whether or not the rebuild ran. A cap or
+a token cut leaves it true: a cap names what it left out in its section's causes, and a
+token cut marks the section `truncated`. The request ledger row records `out_complete` as
+`'true'` or `'false'`; a row an older build wrote has neither.
 
 The brief caps its fan-out: coverage claims for the first six touched definitions and
 four settings, regression records for the first six touched definitions (a name in two

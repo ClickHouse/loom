@@ -833,11 +833,11 @@ async def fetch_pull_heads(
 
 async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
-    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A read
-    git fails answers {} and is noted (`git_mirror: refs_unread`)."""
+    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
+    failed read answers {} and is noted (`git_mirror: refs_unread`)."""
     try:
         out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    except GitError as e:  # a ref the mirror lacks is no error: this read failed
+    except GitError as e:  # for-each-ref exits 0 for a missing ref: this read failed
         degradations.partial("git_mirror", "refs_unread", e)
         return {}
     tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
@@ -845,8 +845,8 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
-    """`git merge-base a b`, '' when unrelated or unknown; a read git fails is also
-    noted (`git_mirror: merge_base_unread`)."""
+    """`git merge-base a b`; '' when unrelated (exit 1) and when the read fails, which
+    is also noted (`git_mirror: merge_base_unread`)."""
     try:
         return (await _git(git_dir, "merge-base", _rev(a), _rev(b))).strip()
     except GitError as e:
