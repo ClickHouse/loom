@@ -100,6 +100,22 @@ describe("The Library at a record time", () => {
     history.replaceState(null, "", "/");
   });
 
+  it("opens the record time from the Library toolbar", async () => {
+    render(<Documents />);
+    await settle();
+    const control = screen.getByRole("button", { name: "Another time" });
+    expect(control).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("As recorded at")).not.toBeInTheDocument();
+
+    fireEvent.click(control);
+    expect(control).toHaveAttribute("aria-expanded", "true");
+    fireEvent.change(screen.getByLabelText("As recorded at"), { target: { value: THEN } });
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+
+    expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe(THEN);
+    expect(screen.getByLabelText("As recorded at")).toHaveValue(THEN);
+  });
+
   // Fails if the panel's read leaves the time out or fetches the original file, if a
   // document changed or restored since is drawn unmarked, if today's title is not named
   // as today's, or if the panel of then offers a write.

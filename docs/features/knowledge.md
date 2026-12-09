@@ -2758,9 +2758,9 @@ at most 50: `doc_version`, `revision`, `recorded_at`, `retired_at` (null while l
 title, the marks and the passages, `--revision <n>` one revision, and `--revisions`
 the list; `loom history search <query> --documents --known-as-of <time>` prints a hit a
 line. Each ends with the coverage sentence and exits 3 under `--fail-incomplete` when
-the block is missing or has a gap. In the dashboard, the Library shows "As recorded
-at": with a time set, **Find a passage** and a document's panel read at that time, the
-panel marks a document "changed since", "deleted since" or "may have been deleted
+the block is missing or has a gap. In the Library, open **Another time** and set
+**As recorded at**. **Find a passage** and a document's panel read at that time.
+The panel marks a document "changed since", "deleted since" or "may have been deleted
 then", and the write actions are unavailable. The panel lists the document's
 **Revisions**; choosing one opens it.
 
