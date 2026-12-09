@@ -114,6 +114,26 @@ async def test_stale_suggestion_does_not_consume_current_pair(
     assert checked == (["d" * 64, "c" * 64] if stale_first else ["c" * 64])
 
 
+@pytest.mark.asyncio
+async def test_candidate_error_does_not_hide_a_later_current_suggestion(monkeypatch) -> None:
+    from server.memory.app import conflicts_ops
+
+    current = _item({"row_hash": "c" * 64}, "winner", "loser", "a" * 64, "b" * 64)
+    stale = {**current, "suggestion_hash": "d" * 64}
+
+    async def accept(_input, item):
+        if item.suggestion_hash == "d" * 64:
+            raise OSError("temporary lookup failure")
+        return conflicts_ops._bulk_accept_result(item, "resolved")
+
+    monkeypatch.setattr(conflicts_ops, "_accept_bulk_item", accept)
+    output = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(org="o", namespace="n", items=[stale, current, current])
+    )
+    assert [item.status for item in output.results] == ["failed", "resolved", "failed"]
+    assert output.results[2].reason == "Duplicate item"
+
+
 @pytest.mark.parametrize("mode", ["no_delete", "read_only"])
 def test_bulk_accept_rechecks_loser_deletion_lock_at_write_fence(mode: str) -> None:
     from server.memory.app.conflicts_ops import _bulk_loser_is_locked
@@ -183,7 +203,19 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
         ("changed-winner", "changed-loser"): changed_record,
     }
 
+    lookup_attempts = 0
+    winner_lookups = 0
+
     async def latest_audit(org: str, ns: str, mid: str, peer: str):
+        nonlocal lookup_attempts, winner_lookups
+        if {mid, peer} == {"winner", "loser"}:
+            winner_lookups += 1
+            if lookup_fails and winner_lookups == 1:
+                raise OSError("first candidate lookup unavailable")
+        if {mid, peer} == {"other", "peer"}:
+            lookup_attempts += 1
+            if not lookup_fails:
+                return None
         if lookup_fails and {mid, peer} == {"other", "peer"}:
             raise OSError("audit lookup unavailable")
         return records.get((mid, peer))
@@ -255,6 +287,12 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
             valid_at=None,
         ),
     }
+    rows["other"] = SimpleNamespace(
+        **{**vars(rows["winner"]), "memory_id": "other", "memory_key": "k5"}
+    )
+    rows["peer"] = SimpleNamespace(
+        **{**vars(rows["loser"]), "memory_id": "peer", "memory_key": "k6"}
+    )
     monkeypatch.setattr(
         memory_repo, "get_by_id", lambda memory_id, **kwargs: _async_value(rows.get(memory_id))
     )
@@ -309,7 +347,7 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     )
 
     assert [r.status for r in out.results] == [
-        "stale",
+        "failed" if lookup_fails else "stale",
         "resolved",
         "failed",
         "failed" if lookup_fails else "stale",
@@ -318,10 +356,11 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     assert (out.requested, out.resolved, out.stale, out.failed) == (
         5,
         1,
-        2 if lookup_fails else 3,
-        1 + int(lookup_fails),
+        1 if lookup_fails else 3,
+        3 if lookup_fails else 1,
     )
     assert len(called) == 1
+    assert lookup_attempts == 1
     assert out.results[4].reason == "Resolver suggestion changed"
     assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"
     assert called[0][1] == {"winner": sha_a, "loser": sha_b}

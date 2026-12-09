@@ -496,8 +496,10 @@ async def handle_conflicts_bulk_accept(
         if pair in seen:
             results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
             continue
+        checked = False
         try:
             result = await _accept_bulk_item(input, item)
+            checked = True
         except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
             from server.memory.store.pg_memory import AdmissionContendedError
 
@@ -509,7 +511,7 @@ async def handle_conflicts_bulk_accept(
         results.append(result)
         # Only a candidate checked under the pair locks can consume the pair.
         # A stale direction or hash must not hide a later current suggestion.
-        if result.status != "stale":
+        if checked and result.status != "stale":
             seen.add(pair)
     return ConflictsBulkAcceptOutput(
         results=results,
