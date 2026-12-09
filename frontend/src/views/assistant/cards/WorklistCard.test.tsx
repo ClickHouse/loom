@@ -879,7 +879,7 @@ describe("Assistant: the worklist card", () => {
   });
 
   // Fails when a report opens another tab, another report, or an address the Reports tab
-  // does not read.
+  // does not read, and when a link's name leaves out its visible text, the report's kind.
   it("opens a report on the Reports tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -890,10 +890,12 @@ describe("Assistant: the worklist card", () => {
     });
     const [about, bare] = rowsOf(card, "Reports");
     await userEvent.click(
-      within(about).getByRole("button", { name: "Open the report about policy/refunds in the Review queue" }),
+      within(about).getByRole("button", {
+        name: "Open the incorrect report about policy/refunds in the Review queue",
+      }),
     );
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "reports", report: "r-41" } });
-    // A report that names no target is opened by its kind.
+    // A report that names no target is opened by its kind alone.
     await userEvent.click(within(bare).getByRole("button", { name: "Open the missing report in the Review queue" }));
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "reports", report: "r-42" } });
     expect(await axeViolations(card)).toEqual([]);

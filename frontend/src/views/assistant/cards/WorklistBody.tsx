@@ -77,9 +77,10 @@ const KINDS: Record<string, KindSpec> = {
         ? {
             view: "admin:review_queue",
             query: { tab: "reports", report: e.ref },
-            name: e.target_key
-              ? `Open the report about ${e.target_key} in the Review queue`
-              : `Open the ${reportKindLabel(e.label).toLowerCase()} report in the Review queue`,
+            // The name holds the link's visible text, the report's kind in words.
+            name: `Open the ${reportKindLabel(e.label).toLowerCase()} report${
+              e.target_key ? ` about ${e.target_key}` : ""
+            } in the Review queue`,
           }
         : null,
     // The Reports tab's words for a report's kind and state.
