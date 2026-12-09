@@ -123,25 +123,37 @@ def no_sockets() -> None:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_SECCOMP) failed")
 
 
-def import_roots(pythonpath: str) -> set[str]:
-    """The directories Python loads a child from: the interpreter's and the
-    environment's prefixes, the standard library, site-packages and the child's
-    `pythonpath` (where the service found this package). Not every `sys.path` entry:
-    an editable install puts its checkout there, `.env` included."""
-    found = [sys.prefix, sys.base_prefix, *site.getsitepackages()]
+def _prefixes() -> list[str]:
+    return [sys.prefix, sys.base_prefix]
+
+
+def module_roots(pythonpath: str) -> set[str]:
+    """The directories a child imports modules from: the standard library,
+    site-packages and the child's `pythonpath` (where the service found this package).
+    Not every `sys.path` entry: an editable install puts its checkout there, `.env`
+    included."""
+    found = [*site.getsitepackages(), *pythonpath.split(os.pathsep)]
     found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
-    found += pythonpath.split(os.pathsep)
     return {r for r in (os.path.realpath(p) for p in found if p) if os.path.isdir(r)}
+
+
+def import_roots(pythonpath: str) -> set[str]:
+    """The directories Python loads a child from: `module_roots` and the
+    interpreter's and the environment's prefixes."""
+    prefixes = {os.path.realpath(p) for p in _prefixes()}
+    return module_roots(pythonpath) | {p for p in prefixes if os.path.isdir(p)}
 
 
 def read_roots(private: str = "") -> list[str]:
     """The `import_roots` this child reads. A directory at or above the home
-    directory or `private` would open all of it again, and one inside `private` a
-    part of it (Landlock has no deny rule to close it), so none is; the service
-    refuses a `private` that holds a root (`__main__.refuse_unconfinable`)."""
+    directory would open all of it again, so none is, nor one inside `private`. On
+    Linux none at or above `private` either, as Landlock has no deny rule to close
+    it; macOS denies `private` last (`seatbelt_profile`) and keeps such a root. The
+    service refuses a `private` that holds a root, and on Linux one inside a root
+    (`__main__.refuse_unconfinable`)."""
     home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     inside = os.path.realpath(private) if private else ""
-    closed = [home] + ([inside] if inside else [])
+    closed = [home] + ([inside] if inside and sys.platform != "darwin" else [])
     return sorted(
         r
         for r in import_roots(os.environ.get("PYTHONPATH", ""))

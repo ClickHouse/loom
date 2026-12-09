@@ -1,8 +1,8 @@
 """LOOM_DEFAULT_NAMESPACE — the auth-disabled default namespace.
 
 The setting feeds three consumers: the dashboard's boot snippet
-(window.__LOOM_DEFAULT_NAMESPACE, which the SPA's auth-off identity
-synthesis reads as the one namespace that mode serves), the auth-off
+(window.__LOOM_DEFAULT_NAMESPACE, the namespace the SPA opens by default
+with auth off), the auth-off
 `loom.namespaces` bootstrap (provisioned like a real account: row + admin
 grant for the single-user subject), and the MCP/SDK caller-default
 resolver (`_caller_defaults`), which must land agent writes in the same
@@ -352,8 +352,8 @@ async def test_warning_scan_failure_does_not_unset_cache(  # type: ignore[no-unt
 async def test_bootstrap_warns_about_stranded_namespaces_on_insert(  # type: ignore[no-untyped-def]
     bootstrap, monkeypatch, caplog
 ) -> None:
-    """Renaming the default strands the old namespace's data: reachable by
-    SDK/MCP, invisible in the dashboard. Say so on the boot that (re)provisions the row —
+    """Renaming the default moves where calls that name no namespace land, away from the
+    old namespace's data. Say so on the boot that (re)provisions the row —
     exactly when the operator who changed the setting is watching."""
     import logging
 

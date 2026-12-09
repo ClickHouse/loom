@@ -100,7 +100,7 @@ export function conversation(turns: Turn[], question: string, context: AskContex
 }
 
 interface ChatState {
-  /** Whose conversations these are; null until the panel knows (or with auth off). */
+  /** Whose conversations these are; null until the panel knows (or for a whoami that names no subject). */
   owner: Owner | null;
   /** The conversation shown; null for a new one nothing has been asked in. */
   id: string | null;
@@ -281,11 +281,12 @@ export function storedChanged(): void {
 }
 
 /** The owner the conversations are keyed by: the person, the org, the token's read scope
- *  and read user. Behind a proxy, whoami's subject (no token). With auth off, none: nothing
- *  is stored. */
+ *  and read user. Behind a proxy, or with auth off (the server's single user), whoami's
+ *  subject: there is no token. */
 export function ownerOf(whoami: ReturnType<typeof useStore.getState>["whoami"]): Owner | null {
-  if (isAuthDisabled() || !whoami?.subject) return null;
-  if (isProxyMode()) return { subject: whoami.subject, org: whoami.org ?? "", scope: "-", user: "-" };
+  if (!whoami?.subject) return null;
+  if (isProxyMode() || isAuthDisabled())
+    return { subject: whoami.subject, org: whoami.org ?? "", scope: "-", user: "-" };
   const scope = tokenReadScope(storedToken());
   return {
     subject: whoami.subject,
