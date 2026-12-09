@@ -585,7 +585,8 @@ async def test_a_delegated_token_lists_its_own_standing_and_the_role_its_gate_ad
     monkeypatch.setattr(
         repos, "configured_repos", lambda: [_cfg(ns) for ns in (MASTER, BRANCH, LOWER, PRIVATE)]
     )
-    monkeypatch.setattr(nc, "is_restricted_cached", lambda _org, _ns: False)
+    snapshot: set[str] = set()  # what the gate's classification restricts
+    monkeypatch.setattr(nc, "is_restricted_cached", lambda _org, ns: ns in snapshot)
     held = {
         "ann": [
             (MASTER, "active", "admin"),
@@ -632,19 +633,23 @@ async def test_a_delegated_token_lists_its_own_standing_and_the_role_its_gate_ad
         (ORG, PRIVATE): "member",
     }
 
-    def listed(key: str, restricted: bool = False, auth: AuthInfo = token) -> tuple[str, str]:
+    def listed(key: str, auth: AuthInfo = token) -> tuple[str, str]:
         k = (ORG, key)
-        return repos_mod._my_status(auth, state, k), repos_mod._my_role(auth, state, k, restricted)
+        return repos_mod._my_status(auth, state, k), repos_mod._my_role(auth, state, k)
 
     # The creator's admin, within a writer claim; no grant of the token's own to leave.
     assert listed(MASTER) == ("none", "writer")
     assert listed(BRANCH) == ("none", "")
     # The token's own grant, which a leave ends, admits nothing where the creator holds none.
     assert listed(LOWER) == ("member", "")
+    # The directory row restricts PRIVATE before the gate's snapshot does: the gate admits
+    # the creator's grant within the claim, and so does the role.
+    assert listed(PRIVATE) == ("member", "writer")
     # A restricted entry the claim names: the creator's grant and its own, the lower.
-    assert listed(PRIVATE, True) == ("member", "viewer")
+    snapshot.add(PRIVATE)
+    assert listed(PRIVATE) == ("member", "viewer")
     unnamed = replace(token, namespaces=("*",))
-    assert listed(PRIVATE, True, unnamed) == ("member", "")
+    assert listed(PRIVATE, unnamed) == ("member", "")
 
     # A refused closed entry is listed where the token holds its own row, so its leave
     # reaches that row; hidden where neither it nor its creator holds one.

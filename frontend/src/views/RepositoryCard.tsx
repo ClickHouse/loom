@@ -723,12 +723,15 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     if (c.head.indexed_at && c.head.git_head) parts.push(`indexed ${listTime(c.head.indexed_at)}`);
     if (c.joinedCount > 0) parts.push(`you read ${c.joinedCount} of ${n}`);
     else if (c.pendingCount > 0) parts.push(`${c.pendingCount} branch${c.pendingCount === 1 ? "" : "es"} requested`);
-    else parts.push(c.branches.some(leavable) ? STATE_META.held.word : "not joined");
+    // Held only when nothing is left to join, so the line never contradicts a Join.
+    else parts.push(c.joinable.length === 0 && c.branches.some(leavable) ? STATE_META.held.word : "not joined");
   } else if (card.record) {
     const r = card.record;
     if (r.freshness) parts.push(`${fmtInt(r.freshness.issues)} issues`, `${fmtInt(r.freshness.prs)} PRs`);
     else if (r.unconfigured) parts.push(`${RECORD_NOUN}: no credential`);
-    const held = r.namespaces.some((n) => n.state === "held");
+    const held =
+      r.namespaces.some((n) => n.state === "held") &&
+      !r.namespaces.some((n) => n.state === "open" || n.state === "approval");
     parts.push(
       r.joined.length > 0 ? "reading" : r.pending.length > 0 ? "requested" : held ? STATE_META.held.word : "not joined",
     );
@@ -776,8 +779,9 @@ function actionMenu(
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
     // A delegated token's own admin grant counts only on a restricted repository and within
-    // an admin claim; elsewhere its gate reads its creator's alone.
-    const asks = !whoami?.delegated || (c.restricted && hasAdminClaim(whoami));
+    // an admin claim; elsewhere its gate reads its creator's alone. A held trunk already has
+    // its own grant, and what refuses it a raise does not change.
+    const asks = !whoami?.delegated || (c.restricted && hasAdminClaim(whoami) && branchState(c.primary) !== "held");
     if (asks && !c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });
   } else if (card.record) {

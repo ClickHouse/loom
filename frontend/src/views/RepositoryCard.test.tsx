@@ -414,6 +414,14 @@ describe("RepositoryCard: the row", () => {
     const restricted = { ...capped, classification: "restricted" as const };
     expect(await asks([restricted], { ...delegated, roles: ["admin"] })).toBe(true);
     expect(await asks([restricted], { ...delegated, roles: ["writer"] })).toBe(false);
+    // A held trunk: its own grant is there already, and what refuses it is not its role.
+    const held = { ...restricted, my_role: "" as const, my_status: "member" as const, readable: false };
+    expect(
+      await asks([held, branch({ namespace: "b", branch: "25.8", join_policy: "approval" })], {
+        ...delegated,
+        roles: ["admin"],
+      }),
+    ).toBe(false);
     expect(await asks([capped], { ...delegated, delegated: false })).toBe(true);
   });
 
@@ -681,6 +689,10 @@ describe("RepositoryCard: the branch table", () => {
   it("a card whose branches are all held has no verb, and still offers Leave all", async () => {
     const user = userEvent.setup();
     const held = { my_status: "member" as const, my_role: "" as const, readable: false };
+    // Beside a branch to join, the line says what the Join does.
+    mount([branch(held), branch({ namespace: "b", branch: "25.8" })], []);
+    expect(screen.getByText(/^2 branches · .* · not joined$/)).toBeInTheDocument();
+    cleanup();
     const { code, card } = mount([branch(held), branch({ ...held, namespace: "b", branch: "25.8" })], []);
     expect(screen.getByText(/^2 branches · .* · joined, not readable$/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Actions for ClickHouse/ClickHouse" }));
