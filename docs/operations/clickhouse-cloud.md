@@ -120,6 +120,14 @@ Replicas added past the chart's count by anything else are outside the sum.
   `Postgres durability: cannot see pg_stat_replication; standbys are unverified`, and
   `standby` reads `null`. The WARNING is the reliable sign; `standby` is also `null` when
   its read fails or takes longer than 2 s.
+- The document vector index uses two server settings of the ClickHouse service,
+  `vector_similarity_index_cache_size` and
+  `max_build_vector_similarity_index_thread_pool_size`
+  ([document vector index](deployment.md#document-vector-index)). They are the
+  service's, and Loom's user cannot change them. Loom reads the cache size and refuses
+  `hnsw` for a namespace whose graph would not fit in 80% of it beside the graphs
+  already served, so the cache bounds how many chunks a service can index. No namespace
+  has an index until its administrator sets the method.
 
 ## Rotating the password and the CA
 

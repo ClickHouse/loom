@@ -8238,4 +8238,42 @@ impl crate::Client {
         self.call("knowledge.suites.results", &request, options)
             .await
     }
+    /// Call `knowledge.vector_search_status`.
+    pub async fn knowledge_vector_search_status(
+        &self,
+        request: crate::VectorSearchStatusInput,
+    ) -> Result<crate::VectorSearchStatusOutput, crate::Error> {
+        self.knowledge_vector_search_status_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_status` with per-request options and metadata.
+    pub async fn knowledge_vector_search_status_with_options(
+        &self,
+        request: crate::VectorSearchStatusInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchStatusOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_status", &request, options)
+            .await
+    }
+    /// Call `knowledge.vector_search_set`.
+    pub async fn knowledge_vector_search_set(
+        &self,
+        request: crate::VectorSearchSetInput,
+    ) -> Result<crate::VectorSearchSetOutput, crate::Error> {
+        self.knowledge_vector_search_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_set` with per-request options and metadata.
+    pub async fn knowledge_vector_search_set_with_options(
+        &self,
+        request: crate::VectorSearchSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_set", &request, options)
+            .await
+    }
 }

@@ -6876,6 +6876,80 @@ export interface KnowledgeUpsertOutput {
   source_uri?: string;
 }
 
+export interface KnowledgeVectorSearchSetInput {
+  org: string;
+  namespace: string;
+  method: "brute_force" | "hnsw";
+  dry_run?: boolean;
+}
+
+export interface VectorSearchEstimate {
+  storage_bytes: number;
+  memory_bytes: number;
+  build_seconds: number;
+}
+
+export interface VectorSearchReference {
+  chunks: number;
+  dims: number;
+  recall_hnsw: number;
+  recall_brute_force: number;
+  p95_hnsw_ms: number;
+  p95_brute_force_ms: number;
+}
+
+export interface KnowledgeVectorSearchSetOutput {
+  method: "brute_force" | "hnsw";
+  state: "off" | "building" | "ready" | "failed";
+  serving: boolean;
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  detail?: string;
+  embedding_model: string;
+  embedding_dim: number;
+  chunks_live: number;
+  chunks_indexed?: number;
+  dead_share?: number;
+  parts?: number;
+  checked_recall?: number | null;
+  built_at?: string | null;
+  verified_at?: string | null;
+  index_bytes?: number;
+  memory_bytes?: number;
+  estimate: VectorSearchEstimate;
+  reference?: VectorSearchReference | null;
+  eligible: boolean;
+  refusal?: string;
+  changed?: boolean;
+}
+
+export interface KnowledgeVectorSearchStatusInput {
+  org: string;
+  namespace: string;
+}
+
+export interface KnowledgeVectorSearchStatusOutput {
+  method: "brute_force" | "hnsw";
+  state: "off" | "building" | "ready" | "failed";
+  serving: boolean;
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  detail?: string;
+  embedding_model: string;
+  embedding_dim: number;
+  chunks_live: number;
+  chunks_indexed?: number;
+  dead_share?: number;
+  parts?: number;
+  checked_recall?: number | null;
+  built_at?: string | null;
+  verified_at?: string | null;
+  index_bytes?: number;
+  memory_bytes?: number;
+  estimate: VectorSearchEstimate;
+  reference?: VectorSearchReference | null;
+  eligible: boolean;
+  refusal?: string;
+}
+
 export interface LearningsListInput {
   org: string;
   namespace: string;
@@ -14050,6 +14124,8 @@ export type OpName =
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
+  | "knowledge.vector_search_set"
+  | "knowledge.vector_search_status"
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
@@ -14505,6 +14581,8 @@ export interface OpMap {
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
+  "knowledge.vector_search_set": { input: KnowledgeVectorSearchSetInput; output: KnowledgeVectorSearchSetOutput };
+  "knowledge.vector_search_status": { input: KnowledgeVectorSearchStatusInput; output: KnowledgeVectorSearchStatusOutput };
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
@@ -14960,6 +15038,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
+  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -15198,4 +15278,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 452;
+export const GENERATED_OP_COUNT = 454;

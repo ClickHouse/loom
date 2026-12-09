@@ -461,7 +461,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         with traced("embed.compute.query", model=embedder.model_name):
             query_vec = await embedder.embed(input.query)
     endpoint = "" if recent else _rerank_endpoint(input)
-    pool = settings.knowledge_search_rerank_top if endpoint else 0
+    pool = _rerank_pool(endpoint)
     dropped = _Dropped()
     search = _namespaces_search(
         input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
@@ -612,6 +612,11 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
     return endpoint
 
 
+def _rerank_pool(endpoint: str) -> int:
+    """The fused hits the reranker `endpoint` reorders; 0 with no reranker."""
+    return settings.knowledge_search_rerank_top if endpoint else 0
+
+
 async def _rerank(
     endpoint: str,
     query: str,
@@ -736,6 +741,29 @@ async def _unanswered(org: str, legs: LegPools, hits: list[ChunkHit]) -> list[Ch
     return [h for h in hits if (h.namespace, h.source_uri) not in answered]
 
 
+def page_rows(input: KnowledgeSearchInput, pool: int) -> int:
+    """The rows a search asks its legs for. Collapsing sections folds sibling chunks
+    after the statement: ask for more, so the page still fills. `pool` is a reranker's
+    head when one applies (0 when none does): the legs fetch at least that many, not
+    that many times three."""
+    if input.order == "recent":
+        # One row per document version comes back and one hit per document is served:
+        # three times the page leaves room for the versions the head check drops and
+        # for a document's other live versions.
+        return input.top_k * 3
+    return max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+
+
+def default_vector_leg_rows(org: str, namespace: str) -> int:
+    """The rows the vector leg of a search of the namespace is asked for when the
+    request sets no field but its query: the page of `page_rows`, with the reranker
+    this caller's search takes, as a hybrid search widens its fused legs."""
+    from server.knowledge.app.search_legs import fused_rows
+
+    asked = KnowledgeSearchInput(org=org, namespace=namespace, query="")
+    return fused_rows(page_rows(asked, _rerank_pool(_rerank_endpoint(asked))))
+
+
 def _namespaces_search(
     input: KnowledgeSearchInput,
     embedder: Embedder,
@@ -763,16 +791,8 @@ def _namespaces_search(
     # The exact-key leg runs in hybrid mode, fused with the other two.
     keys = query_keys(input.query) if input.search_mode == "hybrid" else []
 
-    # Collapsing sections folds sibling chunks after the statement: ask for more,
-    # so the page still fills. `pool` is a reranker's head when one applies (0 when
-    # none does): the legs fetch at least that many, not that many times three.
-    page_k = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+    page_k = page_rows(input, pool)
     recent = input.order == "recent"
-    if recent:
-        # One row per document version comes back and one hit per document is served:
-        # three times the page leaves room for the versions the head check drops and
-        # for a document's other live versions.
-        page_k = input.top_k * 3
     dated = date_range(input.since, input.until)
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:

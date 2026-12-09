@@ -2334,6 +2334,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.vector_search_status",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.vector_search_set",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
 ];
 
 /// Each operation whose answer carries the coverage block: the request fields
@@ -37048,6 +37062,310 @@ impl KnowledgeUpsertInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeUpsertOutput>, crate::CallFailure> {
         client.call("knowledge.upsert", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputMethod {
+    #[serde(rename = "brute_force")]
+    BruteForce,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputState {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "merging")]
+    Merging,
+    #[serde(rename = "page_size")]
+    PageSize,
+    #[serde(rename = "filtered")]
+    Filtered,
+    #[serde(rename = "unverified")]
+    Unverified,
+    #[serde(rename = "erasure")]
+    Erasure,
+    #[serde(rename = "fleet_upgrading")]
+    FleetUpgrading,
+    #[serde(rename = "recall_check_failed")]
+    RecallCheckFailed,
+    #[serde(rename = "cache_too_small")]
+    CacheTooSmall,
+    #[serde(rename = "disabled")]
+    Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchEstimate {
+    pub storage_bytes: Integer,
+    pub memory_bytes: Integer,
+    pub build_seconds: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchReference {
+    pub chunks: Integer,
+    pub dims: Integer,
+    pub recall_hnsw: f64,
+    pub recall_brute_force: f64,
+    pub p95_hnsw_ms: f64,
+    pub p95_brute_force_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchSetOutput {
+    pub method: VectorSearchSetOutputMethod,
+    pub state: VectorSearchSetOutputState,
+    pub serving: bool,
+    #[serde(default = "default_vector_search_set_output_reason")]
+    pub reason: VectorSearchSetOutputReason,
+    #[serde(default = "default_vector_search_set_output_detail")]
+    pub detail: String,
+    pub embedding_model: String,
+    pub embedding_dim: Integer,
+    pub chunks_live: Integer,
+    #[serde(default = "default_vector_search_set_output_chunks_indexed")]
+    pub chunks_indexed: Integer,
+    #[serde(default = "default_vector_search_set_output_dead_share")]
+    pub dead_share: f64,
+    #[serde(default = "default_vector_search_set_output_parts")]
+    pub parts: Integer,
+    #[serde(default = "default_vector_search_set_output_checked_recall")]
+    pub checked_recall: Option<f64>,
+    #[serde(default = "default_vector_search_set_output_built_at")]
+    pub built_at: Option<String>,
+    #[serde(default = "default_vector_search_set_output_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_vector_search_set_output_index_bytes")]
+    pub index_bytes: Integer,
+    #[serde(default = "default_vector_search_set_output_memory_bytes")]
+    pub memory_bytes: Integer,
+    pub estimate: VectorSearchEstimate,
+    #[serde(default = "default_vector_search_set_output_reference")]
+    pub reference: Option<VectorSearchReference>,
+    pub eligible: bool,
+    #[serde(default = "default_vector_search_set_output_refusal")]
+    pub refusal: String,
+    #[serde(default = "default_vector_search_set_output_changed")]
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetInputMethod {
+    #[serde(rename = "brute_force")]
+    BruteForce,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub method: VectorSearchSetInputMethod,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl VectorSearchSetInput {
+    pub fn new(method: VectorSearchSetInputMethod) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            method,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<VectorSearchSetOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.vector_search_set", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputMethod {
+    #[serde(rename = "brute_force")]
+    BruteForce,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputState {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "merging")]
+    Merging,
+    #[serde(rename = "page_size")]
+    PageSize,
+    #[serde(rename = "filtered")]
+    Filtered,
+    #[serde(rename = "unverified")]
+    Unverified,
+    #[serde(rename = "erasure")]
+    Erasure,
+    #[serde(rename = "fleet_upgrading")]
+    FleetUpgrading,
+    #[serde(rename = "recall_check_failed")]
+    RecallCheckFailed,
+    #[serde(rename = "cache_too_small")]
+    CacheTooSmall,
+    #[serde(rename = "disabled")]
+    Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchStatusOutput {
+    pub method: VectorSearchStatusOutputMethod,
+    pub state: VectorSearchStatusOutputState,
+    pub serving: bool,
+    #[serde(default = "default_vector_search_status_output_reason")]
+    pub reason: VectorSearchStatusOutputReason,
+    #[serde(default = "default_vector_search_status_output_detail")]
+    pub detail: String,
+    pub embedding_model: String,
+    pub embedding_dim: Integer,
+    pub chunks_live: Integer,
+    #[serde(default = "default_vector_search_status_output_chunks_indexed")]
+    pub chunks_indexed: Integer,
+    #[serde(default = "default_vector_search_status_output_dead_share")]
+    pub dead_share: f64,
+    #[serde(default = "default_vector_search_status_output_parts")]
+    pub parts: Integer,
+    #[serde(default = "default_vector_search_status_output_checked_recall")]
+    pub checked_recall: Option<f64>,
+    #[serde(default = "default_vector_search_status_output_built_at")]
+    pub built_at: Option<String>,
+    #[serde(default = "default_vector_search_status_output_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_vector_search_status_output_index_bytes")]
+    pub index_bytes: Integer,
+    #[serde(default = "default_vector_search_status_output_memory_bytes")]
+    pub memory_bytes: Integer,
+    pub estimate: VectorSearchEstimate,
+    #[serde(default = "default_vector_search_status_output_reference")]
+    pub reference: Option<VectorSearchReference>,
+    pub eligible: bool,
+    #[serde(default = "default_vector_search_status_output_refusal")]
+    pub refusal: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchStatusInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+}
+impl Default for VectorSearchStatusInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl VectorSearchStatusInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<VectorSearchStatusOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.vector_search_status", &self, options)
+            .await
     }
 }
 
@@ -79001,6 +79319,81 @@ fn default_knowledge_upsert_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_upsert_output_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_set_output_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_set_output_chunks_indexed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_set_output_dead_share() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_vector_search_set_output_parts() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_set_output_checked_recall() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_built_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_index_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_set_output_memory_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_set_output_reference() -> Option<VectorSearchReference> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_refusal() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_set_output_changed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_vector_search_status_output_reason() -> VectorSearchStatusOutputReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_status_output_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_status_output_chunks_indexed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_status_output_dead_share() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_vector_search_status_output_parts() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_status_output_checked_recall() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_built_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_index_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_status_output_memory_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_status_output_reference() -> Option<VectorSearchReference> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_refusal() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_learning_entry_supporter_sessions() -> Integer {

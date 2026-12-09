@@ -716,6 +716,11 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+    # What the op that sets a namespace's method writes, and reads before it does.
+    await V.write_method(ORG, NS, "hnsw", actor="user:x", ch=ch)
+    await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.other_graph_bytes(ORG, NS, ch=ch)
+    await V.oldest_clickhouse_version(ch=ch)
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -724,7 +729,9 @@ _INDEX_BUILD_ROWS = rows_by_substring(
     {
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
-        "FROM system.parts": [{"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0}],
+        "FROM system.parts": [
+            {"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0, "disk_bytes": 0}
+        ],
         "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
         "is_done = 0": [],
         "system.mutations": [
