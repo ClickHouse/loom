@@ -1616,9 +1616,12 @@ Rollback restores heads, not exact state. `version` is a wall-clock stamp, so th
 at T is the largest version at or before T. The cutoff is computed with integer
 epoch arithmetic, preserving each datetime microsecond without floating-point rounding.
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
-With a retention window in force, a live head first written longer ago than the window,
-with no version at or before T, is left out of the plan: the window removed its history,
-so nothing shows it was written after T (`window_days` in `memory/app/past_time.py`).
+With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before
+the window's start is refused: every version of a key leaves one window after the key's
+first write, so no version from before the start is retained. The plan reads no version
+past the window, whether or not a merge has removed its row, and leaves out a live head
+first written longer ago than the window: its history is gone, and it was written before
+T.
 Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).

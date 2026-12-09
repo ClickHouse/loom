@@ -48,6 +48,13 @@ async def earliest_version(org: str, namespace: str, *, ch: Any) -> int:
         return await store.earliest_version_in_namespace(org, namespace, ch=ch)
 
 
+async def window_days(org: str, namespace: str) -> int | None:
+    """The days of the retention window in force on the namespace's memory, None for no
+    window. No version written before the window's start is retained, so the handler
+    refuses an instant before it."""
+    return await past_time.window_days(org, namespace)
+
+
 def _history_reads() -> contextlib.AbstractContextManager[None]:
     """Under Postgres, from a replica that has what was just published."""
     from server.core.ch import sequential_reads
@@ -62,12 +69,13 @@ async def change_rows(
     *,
     memory_keys: list[str] | None,
     limit: int,
+    retention_days: int | None,
     ch: Any,
 ) -> list[dict[str, Any]]:
     """Keys whose head differs from their head as of `version_at` (up to `limit + 1`).
-    A live key whose history the retention window in force removed is not one of them:
-    the plan would read it as written after `version_at` and remove it."""
-    retention_days = await past_time.window_days(org, namespace)
+    `retention_days` is the window in force (`window_days`): a version past it is not
+    read, and a live key whose history it removed is not one of the keys, since the plan
+    would read it as written after `version_at` and remove it."""
     with _history_reads():
         return await store.rollback_change_rows(
             org,

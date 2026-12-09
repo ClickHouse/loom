@@ -16,7 +16,7 @@ reports the plan without writing.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from server.core.ch import get_client
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -51,6 +51,15 @@ async def handle_namespace_rollback(
     as_of = input.as_of if input.as_of.tzinfo else input.as_of.replace(tzinfo=UTC)
     if as_of > now:
         raise ValidationError("as_of is in the future; a rollback targets a past instant")
+    # Every version of a key leaves one window after the key's first write, so no version
+    # from before the window's start is retained: a plan for such an instant could
+    # reinstate nothing, and could not tell a key written after it from one that was not.
+    retention_days = await memory_rollback.window_days(input.org, input.namespace)
+    if retention_days and as_of < now - timedelta(days=retention_days):
+        raise ValidationError(
+            f"as_of is before the {retention_days}-day retention window of "
+            f"{input.org}/{input.namespace}: no version from before the window is retained"
+        )
     # Inclusive to the microsecond: a version recorded inside `as_of`'s microsecond is kept.
     version_at = record_bound_ns(as_of)
 
@@ -77,6 +86,7 @@ async def handle_namespace_rollback(
         version_at,
         memory_keys=input.memory_keys,
         limit=input.max_keys,
+        retention_days=retention_days,
         ch=ch,
     )
     truncated = len(rows) > input.max_keys

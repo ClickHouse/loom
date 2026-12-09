@@ -396,15 +396,18 @@ async def test_head_kept_by_its_expiry_has_no_history(client, me, ch_client, app
 
 
 @pytest.mark.destructive
+@pytest.mark.parametrize("merged", [True, False], ids=["rows-removed", "rows-still-stored"])
 async def test_rollback_leaves_a_key_whose_history_the_window_removed(
     admin,  # noqa: F811 — the imported fixture
     me,
     ch_client,
     apply_windows,
+    merged: bool,
 ) -> None:
     """A live key past the window holds no version at or before any instant, as a key
     written after `as_of` does: `namespace.rollback` leaves it as it is and still plans
-    the removal of a key written after `as_of`."""
+    the removal of a key written after `as_of`. The plan is the same while the versions
+    past the window are still stored: it reads none of them."""
     now = _now()
     first = now - AGED
     _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
@@ -415,18 +418,52 @@ async def test_rollback_leaves_a_key_whose_history_the_window_removed(
     _put(ch_client, me, "revised", "second", now - timedelta(minutes=10), created_at=first)
     _put(ch_client, me, "young", "inside the window", now - timedelta(days=2))
     _put(ch_client, me, "new", "written after the instant", now - timedelta(minutes=10))
-    await apply_windows([_override(me)])
-    _expire(ch_client)
-    assert sorted(_versions(ch_client, me)) == ["new", "young"]
-    body = {
-        "org": me["org"],
-        "namespace": me["namespace"],
-        "as_of": (now - timedelta(hours=1)).isoformat(),
-    }
-    r = await _post(admin, "namespace.rollback", body)
+    ch_client.command(f"SYSTEM STOP MERGES {TABLE}")
+    try:
+        await apply_windows([_override(me)])
+        if merged:
+            ch_client.command(f"SYSTEM START MERGES {TABLE}")
+            _expire(ch_client)
+        stored = ["new", "young"] if merged else ["kept", "new", "revised", "young"]
+        assert sorted(_versions(ch_client, me)) == stored
+        body = {
+            "org": me["org"],
+            "namespace": me["namespace"],
+            "as_of": (now - timedelta(hours=1)).isoformat(),
+        }
+        r = await _post(admin, "namespace.rollback", body)
+        assert r.status_code == 200, r.text
+        plan = r.json()
+        assert [s["memory_key"] for s in plan["sample"]] == ["new"], plan
+        assert (plan["remove"], plan["reinstate"]) == (1, 0), plan
+    finally:
+        ch_client.command(f"SYSTEM START MERGES {TABLE}")
+
+
+async def test_rollback_to_before_the_window_is_refused(
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+) -> None:
+    """No version from before the window's start is retained, so `namespace.rollback`
+    refuses such an instant: its plan could reinstate nothing, and would leave a key
+    first written after the instant once the window had passed that key. An instant
+    inside the window is planned, and leaves the keys the window has passed."""
+    now = _now()
+    _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
+    _put(ch_client, me, "old", "past its window", now - AGED)
+    _put(ch_client, me, "later", "past it too", now - timedelta(days=OVERRIDE_DAYS + 5))
+    _put(ch_client, me, "young", "inside the window", now - timedelta(days=2))
+    body = {"org": me["org"], "namespace": me["namespace"]}
+    before = (now - timedelta(days=OVERRIDE_DAYS + 10)).isoformat()
+    r = await _post(admin, "namespace.rollback", {**body, "as_of": before})
+    assert r.status_code == 422, r.text
+    assert f"{OVERRIDE_DAYS}-day retention window" in r.text
+    inside = (now - timedelta(days=OVERRIDE_DAYS - 1)).isoformat()
+    r = await _post(admin, "namespace.rollback", {**body, "as_of": inside})
     assert r.status_code == 200, r.text
     plan = r.json()
-    assert [s["memory_key"] for s in plan["sample"]] == ["new"], plan
+    assert [s["memory_key"] for s in plan["sample"]] == ["young"], plan
     assert (plan["remove"], plan["reinstate"]) == (1, 0), plan
 
 

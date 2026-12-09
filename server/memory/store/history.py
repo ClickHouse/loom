@@ -343,9 +343,10 @@ async def rollback_change_rows(
     reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. Rows where both
     versions agree are excluded in SQL. `retention_days` is the retention
-    window in force on the namespace's memory: a head first written longer
-    ago than the window, with no version at or before `version_at`, is
-    excluded too."""
+    window in force on the namespace's memory: a version past it is not
+    read, whether or not a merge has removed its row, and a head first
+    written longer ago than the window, with no version at or before
+    `version_at`, is excluded too."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
@@ -353,9 +354,10 @@ async def rollback_change_rows(
         params["keys"] = list(memory_keys)
     # The window removes the versions of a key it has passed: such a head with no version
     # at `version_at` is not shown to have been written after it, and is left as it is.
-    kept = ""
+    kept = retained = ""
     if retention_days:
         kept = " AND NOT (version_at = 0 AND created_at + INTERVAL {days:UInt32} DAY <= now())"
+        retained = " AND created_at + INTERVAL {days:UInt32} DAY > now()"
         params["days"] = int(retention_days)
     return await ch.query_all(
         f"""
@@ -374,7 +376,7 @@ async def rollback_change_rows(
                    max(version) AS version_at
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND version <= {{v:UInt64}}{key_filter}
+              AND version <= {{v:UInt64}}{key_filter}{retained}
             GROUP BY agent, user_id, session_id, memory_key
         ) AS at USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
