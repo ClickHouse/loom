@@ -109,8 +109,8 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.schema_checks.set: one declared column, so its model accepts the body and
     # the answer is the gate's.
     "objects": {list: [{"database": "canary", "table": "canary", "column": "canary"}]},
-    # memory.amend: a period that is over, so its model accepts the body and the answer
-    # is the gate's.
+    # memory.amend: its period's two ends as times, so its model accepts the body and the
+    # answer is the gate's (the period is over, which only the handler checks).
     "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
     "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
 }
