@@ -63,6 +63,20 @@ _HEX = "abcdef0123456789"  # a commit sha, a batch id and a plain string at once
 _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
+    # A cluster hash is 64 lower-case hex characters, and a cluster holds two members.
+    "memory.consolidate_apply": {
+        "clusters": [
+            {
+                "cluster_hash": "a" * 64,
+                "canonical_key": "k",
+                "canonical_value": "v",
+                "members": [
+                    {"memory_key": key, "memory_id": key, "content_sha256": "a" * 64}
+                    for key in ("k1", "k2")
+                ],
+            }
+        ]
+    },
     "run.grade": {"run_id": "r", "grade": "pass"},
     "run.reliance": {"run_id": "r"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},

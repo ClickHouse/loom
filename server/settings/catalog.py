@@ -6210,15 +6210,20 @@ class StorageSettings(BaseModel):
     # a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the pg_delivery and knowledge_pg_delivery workers).
+    # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
+    # sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
-    # Seconds between delivery passes while there is work.
+    # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
-    # Seconds between delivery passes that found nothing.
+    # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one delivery pass publishes; also the expired deletion evidence and settled
-    # knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks.
+    # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
+    # and the revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
+    # Seconds between a retention sweep's walks from the head of its index, which find the
+    # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
+    # older time, a delivery settled after its lease).
+    pg_sweep_rescan_seconds: Annotated[int, LIVE] = Field(default=600, ge=60)
     # The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse
     # backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md).
     pg_payload_clear_enabled: bool = False
@@ -7124,6 +7129,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
+    # At most 50 clusters, each a candidate read, one embedding, one summary and its
+    # members' tombstones; no cluster starts after 30 s and the last one started ends.
+    "memory.consolidate_apply": 35000,
     # A save is a claim, three point reads and one insert, four reads for a new rule,
     # which also counts the namespace's live rules; a list one FINAL read of at most 100
     # rows on the full sort-key prefix.

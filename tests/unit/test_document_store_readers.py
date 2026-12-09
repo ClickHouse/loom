@@ -84,6 +84,7 @@ READS: dict[str, frozenset[str]] = {
         {
             "backlog",
             "committed_revision",
+            "erasure_evidence_age",
             "head_hashes",
             "head_lists",
             "head_page",
@@ -95,6 +96,7 @@ READS: dict[str, frozenset[str]] = {
             "parked_count",
             "publication_may_land",
             "serving",
+            "settled_age",
             "unpublished",
         }
     ),
@@ -299,6 +301,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
+    "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
 
 # Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),

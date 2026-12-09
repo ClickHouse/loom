@@ -2988,7 +2988,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
      step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
      new rollup, and the mixed-version gate does not check this rule.
-161. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
+     `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
+     dry run; no migration): N-1 does not have the op and answers it as an unknown
+     operation, and its dry run carries no `cluster_hash`, so a client offers no apply
+     from a preview N-1 served. A preview N served is applied only by a replica on N:
+     while both builds serve, a client sends the apply again until a replica on N
+     answers, and a refused call writes nothing. The chosen clusters are a new op and not
+     a field of `memory.consolidate` because N-1 would ignore the field and merge every
+     cluster. The hash is keyed with the deployment's root secret, which both builds hold,
+     and nothing is stored for a preview: no gate holds the rollout and a rollback leaves
+     nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
+     merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+162. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      `include_content`, `keys` and `request_id` on `run.reliance`; `served_key` on
      `run.list`). N-1 inserts a receipt without the column, so a read about a past time

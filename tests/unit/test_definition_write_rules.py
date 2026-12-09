@@ -66,6 +66,8 @@ def test_consolidation_reads_no_definition() -> None:
         "definition": DEFINITION,
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "ids": [],  # a preview's read: no id and no key named
+        "keys": [],
     }
     rows = run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
     assert [r["memory_key"] for r in rows] == ["arr_note"]

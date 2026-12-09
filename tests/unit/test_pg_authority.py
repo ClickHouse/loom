@@ -1269,7 +1269,6 @@ async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
 async def test_the_delivery_worker_claims_its_batch_and_idles_without_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.core import idempotency
     from server.memory.workers import pg_delivery as worker
     from server.settings import settings
 
@@ -1283,14 +1282,7 @@ async def test_the_delivery_worker_claims_its_batch_and_idles_without_postgres(
         asked.append(limit)
         return []
 
-    async def _sweep(limit: int) -> int:
-        asked.append(limit)
-        return 0
-
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
-    monkeypatch.setattr(idempotency, "sweep_expired", _sweep)
-    monkeypatch.setattr(pg_memory, "sweep_erasure_evidence", _sweep)
-    monkeypatch.setattr(pg_memory, "sweep_settled", _sweep)
 
     async def _claim_outbox(limit: int) -> tuple[list[object], float]:
         asked.append(limit)
@@ -1298,8 +1290,8 @@ async def test_the_delivery_worker_claims_its_batch_and_idles_without_postgres(
 
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
     assert (await worker.run_pass()).claimed == 0
-    # claims, idempotency keys, evidence, settled deliveries, the audit outbox
-    assert asked == [7, 7, 7, 7, 7]
+    # claims, the audit outbox; the sweeps are the retention worker's
+    assert asked == [7, 7]
     assert settings.pg_delivery_enabled and settings.pg_delivery_idle_interval_seconds > 0
 
 
@@ -2720,23 +2712,6 @@ async def test_an_admission_publishes_at_most_its_help_rows_of_another_writers_b
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
     assert await pg_delivery.deliver_namespace("o", "n") == 0
     assert asked == [(7, ("o", "n"), None)]
-
-
-@pytest.mark.asyncio
-async def test_erasure_evidence_is_swept_after_its_hours(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import pg
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "pg_erasure_evidence_hours", 6)
-    seen: list[tuple[object, ...]] = []
-
-    async def _fetchval(sql: str, *args: object) -> int:
-        seen.append(args)
-        return 3
-
-    monkeypatch.setattr(pg, "fetchval", _fetchval)
-    assert await pg_memory.sweep_erasure_evidence(50) == 3
-    assert seen == [(6, 50)]
 
 
 @pytest.mark.asyncio
