@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.authz import unwielded_note
 from server.core.errors import AuthInsufficientError, unverified_class
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -61,15 +62,19 @@ def refusal(
     namespace is refused before the grant read that fails, so a different answer would tell
     it from one that does not exist. `noted`: the refusal says why a `platform_admin` the
     token holds counts as writer (`authz.wielding_admits`, which tells no namespace's kind
-    to a caller that cannot read it)."""
+    to a caller that cannot read it). A mirror's or a code store's name, which no grant
+    admits, keeps the gate's reason and gets no way in."""
     subject = auth.subject if auth is not None else ""
     where = f"{org}/{namespace}" if org else namespace
-    msg = (
-        f"No access: {subject or 'this token'} cannot read the index {where}. Every "
-        f"code/tracker tool on it, on any Loom connection using this credential, will refuse "
-        f"the same way — do not retry; fall back to local grep/Read. To get access: "
-        f"{_ways_in(subject, namespace)}."
-    )
+    if is_reserved_name(namespace):
+        msg = RESERVED_REFUSED
+    else:
+        msg = (
+            f"No access: {subject or 'this token'} cannot read the index {where}. Every "
+            f"code/tracker tool on it, on any Loom connection using this credential, will "
+            f"refuse the same way — do not retry; fall back to local grep/Read. To get access: "
+            f"{_ways_in(subject, namespace)}."
+        )
     return {
         "error": unwielded_note(msg, noted),
         "code": AuthInsufficientError.code,
