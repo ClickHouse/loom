@@ -1,0 +1,899 @@
+"""The apply of a shipped index (`server.code.app.index.paths_apply`) and its worker.
+
+A staged batch of path snapshots is merged into the entry's index tables through the
+key-diffs the built-in ingest uses: the rows are this deployment's (its org, namespace,
+label and versions), a chunk that only moved keeps its vector, a chunk the entry lacks is
+embedded here, a row the snapshot lacks is tombstoned, and a replay writes no row. A
+batch larger than a pass continues at its cursor, a delta applies only on its base, and
+what a failure leaves depends on whether it clears on its own."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import dataclasses
+import gzip
+import json
+import time
+import uuid
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.app.index import bootstrap, erasing
+from server.code.app.index import paths_apply as apply
+from server.code.domain.extract.extractor_stamp import (
+    LANGUAGE_FAMILIES,
+    STAGES,
+    extractor_stamp,
+    language_stamps,
+    stage_stamps,
+)
+from server.code.domain.extract.lang_reference import (
+    UNEMBEDDED_BY_DESIGN,
+    UNEMBEDDED_EMBED_EXCLUDE,
+)
+from server.code.domain.index import path_snapshot as fmt
+from server.code.domain.index import repos, tier_health
+from server.code.workers import paths_apply as worker
+from server.core.errors import BackendUnavailableError
+from server.llm import customer
+from server.settings import settings
+from tests.unit import code_paths_kit as kit
+from tests.unit.claims_fake import FakeLockTable
+
+ORG, NS, MODEL = kit.ORG, kit.NS, kit.MODEL
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+TABLES = (
+    "code_files",
+    "code_chunks",
+    "code_symbols",
+    "code_edges",
+    "code_call_sites_unresolved",
+    "code_caller_guards",
+    "code_test_facets",
+)
+
+
+class _Embedder:
+    """Records the texts it is asked to embed; `down` makes every call fail."""
+
+    model_name = MODEL
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+        self.down = False
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.texts.extend(texts)
+        if self.down:
+            raise RuntimeError("the provider is down")
+        return [[float(len(t)), 0.5] for t in texts]
+
+
+class _Clock:
+    """`time` for the apply: the budget check reads `monotonic`, which stays at 0 for
+    `rounds` checks and is past every budget after."""
+
+    def __init__(self) -> None:
+        self.rounds: float = float("inf")
+        self.checks = 0
+
+    def monotonic(self) -> float:
+        self.checks += 1
+        return 0.0 if self.checks <= self.rounds else 1e12
+
+    def time(self) -> float:
+        return time.time()
+
+    def allow(self, rounds: float) -> None:
+        self.rounds, self.checks = rounds, 0
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """One externally indexed entry, acme/code-x, over an in-memory repository: no
+    namespace is being erased, no org is switched off, the lease table is free, and the
+    apply embeds with `embedder` (none: stubs)."""
+    entries = [
+        {"org": ORG, "namespace": NS, "repo": "acme/x", "indexer": "external"},
+        {"org": ORG, "namespace": "code-here", "repo": "acme/here"},
+    ]
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_self_service_enabled": False,  # the operator's entries alone
+        "code_repos_json": json.dumps(entries),
+        "code_repo": "",
+        "code_paths_apply_enabled": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    env = SimpleNamespace(
+        store=kit.MemoryStore(),
+        embedder=None,
+        erased=set(),
+        switched_off=set(),
+        registered=[],
+        clock=_Clock(),
+        locks=FakeLockTable(),
+    )
+
+    async def being_erased(org: str, ns: str) -> bool:
+        return (org, ns) in env.erased
+
+    async def switched_off(org: str) -> bool:
+        return org in env.switched_off
+
+    async def ensure_registered(cfg: Any) -> bool:
+        env.registered.append(cfg.label)
+        return False
+
+    async def refresh_db_repos() -> None:
+        return None
+
+    monkeypatch.setattr(erasing, "being_erased", being_erased)
+    monkeypatch.setattr(customer, "switched_off", switched_off)
+    monkeypatch.setattr(worker, "ensure_registered", ensure_registered)
+    monkeypatch.setattr(worker, "CodeRepo", lambda: env.store)
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", refresh_db_repos)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(apply, "bootstrap_embedder", lambda: env.embedder)
+    monkeypatch.setattr(apply, "time", env.clock)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: env.locks)
+    yield env
+    bootstrap.reset_embed_breaker()  # a test that stubbed every chunk opened it
+
+
+def _cfg(ns: str = NS) -> Any:
+    cfg = repos.repo_for_namespace(ORG, ns)
+    assert cfg is not None
+    return cfg
+
+
+def _variant(cfg: Any, **changes: Any) -> Any:
+    """The entry with other settings, as an operator would configure it."""
+    return dataclasses.replace(cfg, **changes)
+
+
+def _id(n: int) -> str:
+    return str(uuid.UUID(int=n))
+
+
+def _ship(env: Any, n: int, records: list[fmt.PathSnapshot], **overrides: Any) -> str:
+    """Stage batch `n` holding `records`, as an upload leaves it: a complete snapshot at
+    commit C unless the overrides name a `base_sha` or another `commit_sha`."""
+    at = overrides.pop("at", n)
+    part_chars = overrides.pop("part_chars", fmt.MAX_PART_CHARS)
+    cfg = overrides.pop("cfg", None) or _cfg()
+    head, payloads = kit.parts(records, cfg=cfg, part_chars=part_chars, **overrides)
+    env.store.stage(_id(n), head, payloads, at=at)
+    return _id(n)
+
+
+async def _apply(env: Any, batch_id: str, **kw: Any) -> str:
+    cfg = kw.pop("cfg", None) or _cfg()
+    batch = await env.store.get_paths_batch(ORG, NS, batch_id)
+    return await apply.apply_batch(env.store, cfg, batch, stop_after=1.0, **kw)
+
+
+def _file(path: str, *names: str, commit: str = C, shift: int = 0) -> fmt.PathSnapshot:
+    """A path holding one two-line function per name, the first `shift` lines down."""
+    record = kit.snapshot(path, *((n, f"def {n}():\n    return '{n}'\n") for n in names))
+    moved = [
+        c.model_copy(
+            update={
+                "start_line": c.start_line + shift,
+                "end_line": c.end_line + shift,
+                "indexed_commit": commit,
+            }
+        )
+        for c in record.chunks
+    ]
+    symbols = [
+        s.model_copy(
+            update={
+                "start_line": s.start_line + shift,
+                "end_line": s.end_line + shift,
+                "indexed_commit": commit,
+            }
+        )
+        for s in record.symbols
+    ]
+    assert record.file is not None
+    file = record.file.model_copy(update={"indexed_commit": commit, "loc": record.file.loc + shift})
+    return record.model_copy(update={"chunks": moved, "symbols": symbols, "file": file})
+
+
+async def _shipped_back(store: kit.MemoryStore, path: str) -> fmt.PathSnapshot:
+    """The path's live rows read as an indexer instance reads its own, as a record."""
+    (file,) = await store.live_files_for_path(ORG, NS, path)
+    return fmt.record_of(
+        path,
+        file,
+        await store.live_chunks_for_path(ORG, NS, path, MODEL),
+        await store.live_symbols_for_path(ORG, NS, path, "treesitter"),
+        await store.live_edges_for_path(ORG, NS, path, "treesitter"),
+        await store.live_call_misses_for_path(ORG, NS, path),
+        await store.live_call_guards_for_path(ORG, NS, path),
+        await store.live_facets_for_path(ORG, NS, path),
+    )
+
+
+def _health(env: Any) -> tier_health.TierHealth | None:
+    value = env.store.state_of(ORG, NS).get("tier_health:ingest", ("", ""))[0]
+    return tier_health.parse("ingest", value)
+
+
+# -- one path snapshot ------------------------------------------------------------------
+
+
+async def test_a_new_path_is_written_to_the_seven_tables_as_this_deployments_rows(
+    env: Any,
+) -> None:
+    record = kit.store_record()  # built from another instance's rows, under its own org
+    counters: dict[str, int] = {}
+    assert await _apply(env, _ship(env, 1, [record]), counters=counters) == "applied"
+
+    store = env.store
+    for table in TABLES:
+        (row,) = store.live(table, ORG, NS)
+        assert (row["org"], row["namespace"], row["path"]) == (ORG, NS, kit.PATH), table
+        assert row["version"] > 0 and row["created_at"] is not None, table
+    (chunk,) = store.live("code_chunks", ORG, NS)
+    # the served label, and a stub without an embedder
+    assert chunk["embedding_model"] == MODEL
+    assert (chunk["embedding"], chunk["embedding_dim"], chunk["embed_attempts"]) == ([], 0, 0)
+    assert chunk["embed_last_error"] == ""
+    assert store.live("code_symbols", ORG, NS)[0]["tier"] == "treesitter"
+    assert store.live("code_edges", ORG, NS)[0]["tier"] == "treesitter"
+    # every shipped column is the record's
+    assert await _shipped_back(store, kit.PATH) == record
+    assert counters == {"paths": 1, "embedded": 0, "embed_stubs": 1}
+
+    batch = store.batch(_id(1))
+    assert (batch["status"], batch["paths_applied"], batch["error"]) == ("applied", 1, "")
+    assert batch["applied_at"] is not None and batch["created_at"] is not None
+
+
+async def test_a_moved_chunk_keeps_its_vector_and_gets_its_new_span(env: Any) -> None:
+    env.embedder = _Embedder()
+    first = _ship(env, 1, [_file("src/a.py", "f", "g", commit=A)], commit_sha=A)
+    assert await _apply(env, first) == "applied"
+    before = {r["scope"]: r for r in env.store.live("code_chunks", ORG, NS)}
+    assert before["f"]["embedding"] and before["f"]["embedding_dim"] == 2
+    asked, written = len(env.embedder.texts), len(env.store.written("code_chunks"))
+
+    # a line was added above both functions: the same chunks, one line down, at commit B
+    moved = _file("src/a.py", "f", "g", commit=B, shift=1)
+    delta = _ship(env, 2, [moved], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    assert len(env.embedder.texts) == asked, "a chunk that only moved is not embedded again"
+    after = {r["scope"]: r for r in env.store.live("code_chunks", ORG, NS)}
+    rewritten = env.store.written("code_chunks")[written:]
+    assert sorted(r["scope"] for r in rewritten) == ["f", "g"]
+    for scope, row in after.items():
+        was = before[scope]
+        assert row["version"] > was["version"]
+        span = {"start_line": was["start_line"] + 1, "end_line": was["end_line"] + 1}
+        assert row == was | span | {"indexed_commit": B, "version": row["version"]}
+    assert await _shipped_back(env.store, "src/a.py") == moved
+
+
+async def test_a_row_the_snapshot_lacks_is_tombstoned_and_a_deleted_path_is_retired(
+    env: Any,
+) -> None:
+    first = [_file("src/a.py", "f", "g", commit=A), kit.store_record()]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    assert len(env.store.live("code_chunks", ORG, NS, path="src/a.py")) == 2
+
+    # `g` left the file, and the other file was deleted
+    delta = [_file("src/a.py", "f", commit=A), fmt.deleted_record(kit.PATH)]
+    assert await _apply(env, _ship(env, 2, delta, commit_sha=B, base_sha=A)) == "applied"
+    assert [r["scope"] for r in env.store.live("code_chunks", ORG, NS)] == ["f"]
+    assert [r["name"] for r in env.store.live("code_symbols", ORG, NS)] == ["f"]
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/a.py"]
+    for table in ("code_edges", "code_call_sites_unresolved", "code_caller_guards"):
+        assert env.store.live(table, ORG, NS) == [], table
+    # the tombstones mirror the rows they retire
+    gone = [r for r in env.store.written("code_chunks") if r["tombstoned_at"] is not None]
+    assert sorted(r["scope"] for r in gone) == ["add", "g"]
+    assert all(r["content"] and r["org"] == ORG for r in gone)
+
+
+async def test_replaying_a_batch_writes_no_row(env: Any) -> None:
+    records = [kit.store_record(), _file("src/a.py", "f", "g")]
+    assert await _apply(env, _ship(env, 1, records)) == "applied"
+    written = len(env.store.inserts)
+    assert written > 0
+
+    # the same records again, as a complete snapshot and as a delta from the commit
+    for n, how in ((2, {}), (3, {"base_sha": C})):
+        assert await _apply(env, _ship(env, n, records, **how)) == "applied"
+        assert len(env.store.inserts) == written, how
+    assert env.store.batch(_id(3))["paths_applied"] == 2
+
+
+@pytest.mark.parametrize("order", ["loser first", "gainer first"])
+async def test_a_symbol_that_moved_between_two_files_of_a_round_stays_live(
+    env: Any, order: str
+) -> None:
+    """A symbol's key holds no path. `f` moves from a.py to b.py in one shipment: the
+    file that lost it must not tombstone the row the file that gained it writes."""
+    first = [_file("src/a.py", "f", "g", commit=A), _file("src/b.py", "h", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    loser, gainer = _file("src/a.py", "g", commit=B), _file("src/b.py", "h", "f", commit=B)
+    records = [loser, gainer] if order == "loser first" else [gainer, loser]
+    assert await _apply(env, _ship(env, 2, records, commit_sha=B, base_sha=A)) == "applied"
+    live = {r["name"]: r["path"] for r in env.store.live("code_symbols", ORG, NS)}
+    assert live == {"f": "src/b.py", "g": "src/a.py", "h": "src/b.py"}
+
+
+# -- one batch --------------------------------------------------------------------------
+
+
+async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_round_files", 2)
+    paths = [f"src/f{i}.py" for i in range(6)]
+    first = [_file(p, f"f{i}") for i, p in enumerate(paths)]
+    assert await _apply(env, _ship(env, 1, first)) == "applied"
+
+    # the next complete snapshot holds one path: the five others are retired, two a round
+    batch_id = _ship(env, 2, first[:1], commit_sha=B)
+    env.clock.allow(3)  # the round of records, then two rounds of retiring
+    assert await _apply(env, batch_id) == "partial"
+    assert len(env.store.live("code_files", ORG, NS)) == 2
+    batch = env.store.batch(batch_id)
+    assert (batch["status"], batch["paths_applied"]) == ("pending", 1)
+    assert env.store.state_of(ORG, NS)["git_head"][0] == C  # the head moves when it is done
+
+    # the next pass reads the list again and retires what is left
+    env.clock.allow(float("inf"))
+    counters: dict[str, int] = {}
+    assert await _apply(env, batch_id, counters=counters) == "applied"
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == paths[:1]
+    assert [r["name"] for r in env.store.live("code_symbols", ORG, NS)] == ["f0"]
+    assert counters == {"retired": 1}
+    assert env.store.state_of(ORG, NS)["git_head"] == (B, "snapshot")
+
+    # a list that is not the batch's records fails it: nothing is retired on its word
+    head, payloads = kit.parts(first[:2], cfg=_cfg(), live_paths=False)
+    env.store.stage(_id(3), head, payloads, at=3)
+    assert await _apply(env, _id(3)) == "failed"
+    assert env.store.batch(_id(3))["error"] == (
+        "VALIDATION_FAILED: the batch lists 0 live paths and holds 2 path records"
+    )
+    assert len(env.store.live("code_files", ORG, NS)) == 2
+
+
+async def test_a_delta_applies_only_on_its_base_and_a_complete_snapshot_at_any_head(
+    env: Any,
+) -> None:
+    # a delta on an index that holds nothing
+    early = _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, early) == "failed"
+    assert env.store.batch(early)["error"] == (
+        "VALIDATION_FAILED: index shipment refused: the batch follows aaaaaaaaaaaa and this "
+        "deployment's index is at no commit; ship a complete snapshot"
+    )
+    assert env.store.written() == []
+
+    # a complete snapshot, then two deltas that follow one another, all in one pass
+    _ship(env, 2, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    _ship(env, 3, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    _ship(env, 4, [fmt.deleted_record("src/a.py")], commit_sha=C, base_sha=B)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.paths) == (3, 0, 3)
+    assert [env.store.batch(_id(n))["status"] for n in (2, 3, 4)] == ["applied"] * 3
+    assert env.store.state_of(ORG, NS)["git_head"] == (C, f"delta from {B[:12]}")
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/b.py"]
+
+    # a delta that follows a commit the index has left
+    stale = _ship(env, 5, [_file("src/c.py", "h", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, stale) == "failed"
+    assert (
+        "the batch follows aaaaaaaaaaaa and this deployment's index is at cccccccccccc"
+        in (env.store.batch(stale)["error"])
+    )
+    health = _health(env)
+    assert health is not None and health.failing and health.kind == "shipment"
+    # a complete snapshot applies wherever the index is
+    whole = _ship(env, 6, [_file("src/c.py", "h", commit=A)], commit_sha=A)
+    assert await _apply(env, whole) == "applied"
+    assert env.store.state_of(ORG, NS)["git_head"] == (A, "snapshot")
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/c.py"]
+    health = _health(env)
+    assert health is not None and health.state == "ok"  # an applied batch clears the failure
+
+
+def _tampered(record: fmt.PathSnapshot, **changes: Any) -> bytes:
+    """The record's line with a key added or replaced on its first chunk."""
+    sent = json.loads(next(iter(fmt.encode_lines([record]))))
+    sent["chunks"][0].update(changes)
+    return json.dumps(sent).encode() + b"\n"
+
+
+async def test_a_bad_line_fails_the_batch(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_ingest_round_files", 2)
+    good = [_file(f"src/f{i}.py", f"f{i}") for i in range(3)]
+    scoped = _variant(_cfg(), path_prefixes=("src/",), exclude=("src/vendor/",))
+    cases: dict[str, tuple[list[bytes], int, str]] = {
+        "a path outside the entry's prefixes": (
+            list(fmt.encode_lines([*good, _file("docs/x.py", "d")])),
+            4,
+            "docs/x.py: the path is outside the entry's scope",
+        ),
+        "a path the entry excludes": (
+            list(fmt.encode_lines([*good, _file("src/vendor/x.py", "v")])),
+            4,
+            "src/vendor/x.py: the path is outside the entry's scope",
+        ),
+        "a hash that is not the content's": (
+            [*fmt.encode_lines(good[:2]), _tampered(good[2], content="def f2(): pass\n")],
+            3,
+            "path record 3 of the batch: src/f2.py: chunks.0.content_hash is not what its "
+            "column holds",
+        ),
+        "a column the format does not ship": (
+            [*fmt.encode_lines(good[:2]), _tampered(good[2], namespace="code-other")],
+            3,
+            "path record 3 of the batch: not a path record (at chunks.0.namespace: "
+            "extra_forbidden)",
+        ),
+        "a path twice in a round": (
+            list(fmt.encode_lines([good[0], good[0]])),
+            2,
+            "src/f0.py: the path is in the batch twice",
+        ),
+        "fewer records than the header says": (
+            list(fmt.encode_lines(good[:2])),
+            3,
+            "the batch holds 2 path records and its header says 3",
+        ),
+        "a deleted path in a complete snapshot": (
+            list(fmt.encode_lines([good[0], fmt.deleted_record("src/old.py")])),
+            2,
+            "src/old.py: a complete snapshot holds no deleted path",
+        ),
+    }
+    for n, (name, (lines, paths, why)) in enumerate(cases.items(), start=1):
+        cfg = scoped if name.startswith("a path ") and "twice" not in name else _cfg()
+        payloads = list(fmt.slice_parts(lines, fmt.MAX_PART_CHARS))
+        head = kit.header(cfg, paths=paths, total_parts=len(payloads))
+        env.store.stage(_id(n), head, payloads, at=n)
+        assert await _apply(env, _id(n), cfg=cfg) == "failed", name
+        batch = env.store.batch(_id(n))
+        assert (batch["status"], batch["error"]) == ("failed", f"VALIDATION_FAILED: {why}"), name
+        health = _health(env)
+        assert health is not None and health.failing and health.kind == "shipment", name
+        assert why in health.error, name
+    # a batch that fails after its first round leaves the round it applied
+    assert {r["path"] for r in env.store.live("code_files", ORG, NS)} >= {"src/f0.py", "src/f1.py"}
+    assert env.store.state_of(ORG, NS).get("git_head") is None
+
+
+async def test_a_pass_cut_by_its_budget_continues_at_the_cursor(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_round_files", 2)
+    records = [_file(f"src/f{i}.py", f"f{i}", f"g{i}") for i in range(5)]
+    # parts shorter than a line: every line spans parts
+    batch_id = _ship(env, 1, records, part_chars=256)
+    assert env.store.batch(batch_id)["total_parts"] > 5
+
+    env.clock.allow(1)
+    counters: dict[str, int] = {}
+    assert await _apply(env, batch_id, counters=counters) == "partial"
+    batch = env.store.batch(batch_id)
+    assert (batch["status"], batch["paths_applied"]) == ("pending", 2)
+    part, offset = (int(x) for x in batch["cursor"].split(":"))
+    assert part > 0 and offset >= 0
+    assert sorted(r["path"] for r in env.store.live("code_files", ORG, NS)) == [
+        "src/f0.py",
+        "src/f1.py",
+    ]
+    assert counters["paths"] == 2 and "git_head" not in env.store.state_of(ORG, NS)
+
+    # the next pass starts at the cursor: it reads no part before it
+    env.clock.allow(float("inf"))
+    env.store.reads.clear()
+    first_part = part
+    seen: list[int] = []
+    read = env.store.paths_parts
+
+    async def paths_parts(org: str, ns: str, batch_id: str, first_seq: int, limit: int) -> Any:
+        seen.append(first_seq)
+        return await read(org, ns, batch_id, first_seq, limit)
+
+    monkeypatch.setattr(env.store, "paths_parts", paths_parts)
+    assert await _apply(env, batch_id, counters=counters) == "applied"
+    assert min(seen) == first_part
+    assert counters["paths"] == 5 and env.store.batch(batch_id)["paths_applied"] == 5
+    assert len(env.store.live("code_files", ORG, NS)) == 5
+
+    # cut or not, the rows written are the same
+    whole = kit.MemoryStore()
+    head, payloads = kit.parts(records, cfg=_cfg())
+    await apply.apply_batch(whole, _cfg(), whole.stage(_id(9), head, payloads), stop_after=1.0)
+    assert len(env.store.written()) == len(whole.written())
+    for table in TABLES:
+        assert len(env.store.live(table, ORG, NS)) == len(whole.live(table, ORG, NS)), table
+
+
+async def test_new_chunks_are_embedded_in_the_apply_and_a_failure_leaves_a_stub(
+    env: Any,
+) -> None:
+    env.embedder = _Embedder()
+    code = _file("src/a.py", "f", "g")
+    counters: dict[str, int] = {}
+    assert await _apply(env, _ship(env, 1, [code]), counters=counters) == "applied"
+    # the text embedded is the context text the indexer built, not the content alone
+    assert sorted(env.embedder.texts) == sorted(c.context_text for c in code.chunks)
+    rows = {r["scope"]: r for r in env.store.live("code_chunks", ORG, NS)}
+    assert rows["f"]["embedding"] == [float(len(code.chunks[0].context_text)), 0.5]
+    assert (rows["f"]["embedding_dim"], rows["f"]["embed_attempts"]) == (2, 0)
+    assert counters == {"paths": 1, "embedded": 2, "embed_stubs": 0}
+
+    # a provider that fails: the chunk is stored as a stub with one attempt
+    env.embedder.down = True
+    failed = _file("src/b.py", "h")
+    counters.clear()
+    assert await _apply(env, _ship(env, 2, [code, failed]), counters=counters) == "applied"
+    (stub,) = env.store.live("code_chunks", ORG, NS, path="src/b.py")
+    assert (stub["embedding"], stub["embedding_dim"], stub["embed_attempts"]) == ([], 0, 1)
+    assert "the provider is down" in stub["embed_last_error"]
+    assert counters == {"paths": 2, "embedded": 0, "embed_stubs": 1}
+
+    # a reference file and a path the entry leaves out of the embedder carry their
+    # marker, cost no call and are no stub to fill
+    env.embedder.down = False
+    asked = len(env.embedder.texts)
+    reference = _file("tests/q.reference", "r")
+    assert reference.file is not None
+    reference = reference.model_copy(
+        update={"file": reference.file.model_copy(update={"lang": "reference"})}
+    )
+    excluded = _file("tests/t.py", "t")
+    cfg = _variant(_cfg(), embed_exclude=("tests/**",))
+    records = [code, failed, reference, excluded]
+    counters.clear()
+    assert await _apply(env, _ship(env, 3, records, cfg=cfg), cfg=cfg, counters=counters) == (
+        "applied"
+    )
+    assert len(env.embedder.texts) == asked
+    marked = {r["path"]: r for r in env.store.live("code_chunks", ORG, NS)}
+    assert marked["tests/q.reference"]["embed_last_error"] == UNEMBEDDED_BY_DESIGN
+    assert marked["tests/t.py"]["embed_last_error"] == UNEMBEDDED_EMBED_EXCLUDE
+    for path in ("tests/q.reference", "tests/t.py"):
+        assert (marked[path]["embedding_dim"], marked[path]["embed_attempts"]) == (0, 0)
+    assert counters == {"paths": 4, "embedded": 0, "embed_stubs": 0}
+
+
+async def test_what_each_failure_leaves(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    records = [_file("src/a.py", "f")]
+
+    # an insert that did not land: the batch stays pending at its cursor, the tier fails
+    env.store.fail_inserts_into = "code_symbols"
+    dropped = _ship(env, 1, records)
+    assert await _apply(env, dropped) == "waiting"
+    batch = env.store.batch(dropped)
+    assert (batch["status"], batch["cursor"], batch["paths_applied"]) == ("pending", "", 0)
+    health = _health(env)
+    assert health is not None and health.failing and health.error == "ConnectionError"
+    # the next pass applies it from the start: the chunk the first pass wrote is kept
+    assert await _apply(env, dropped) == "applied"
+    assert len(env.store.written("code_chunks")) == len(env.store.written("code_symbols")) == 1
+    health = _health(env)
+    assert health is not None and health.state == "ok"
+
+    # a backend that is unavailable, as Loom raises it
+    async def unavailable(*_a: Any, **_k: Any) -> Any:
+        raise BackendUnavailableError("the store did not answer")
+
+    waiting = _ship(env, 2, [_file("src/b.py", "g")])
+    with monkeypatch.context() as patched:
+        patched.setattr(env.store, "live_path_set", unavailable)
+        assert await _apply(env, waiting) == "waiting"
+    assert env.store.batch(waiting)["status"] == "pending"
+    health = _health(env)
+    assert health is not None and health.failing and "BACKEND_UNAVAILABLE" in health.error
+
+    # the org's model calls are held: pending, and no failure is recorded
+    env.store.state.clear()
+
+    class _Held(_Embedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            raise customer.ModelCallsDisabled("the org switched its model calls off")
+
+    env.embedder = _Held()
+    held = _ship(env, 3, [_file("src/c.py", "h")])
+    assert await _apply(env, held) == "waiting"
+    assert env.store.batch(held)["status"] == "pending" and env.store.state == {}
+    env.embedder = None
+
+    # anything else is a defect of the batch or of the apply: failed, not retried
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise KeyError("a defect")
+
+    monkeypatch.setattr(apply, "denylist_for", broken)
+    failed = _ship(env, 4, records)
+    assert await _apply(env, failed) == "failed"
+    batch = env.store.batch(failed)
+    assert (batch["status"], batch["error"]) == ("failed", "KeyError")
+    health = _health(env)
+    assert health is not None and health.failing and health.kind == "shipment"
+
+
+async def test_a_part_that_is_gone_or_is_not_its_hash_fails_the_batch(env: Any) -> None:
+    records = [_file(f"src/f{i}.py", f"f{i}") for i in range(4)]
+    gone = _ship(env, 1, records, part_chars=256)
+    del env.store.parts[(ORG, NS, gone)][2]
+    assert await _apply(env, gone) == "failed"
+    assert env.store.batch(gone)["error"] == (
+        "VALIDATION_FAILED: part 2 of the batch is no longer stored"
+    )
+    other = _ship(env, 2, records, part_chars=256)
+    payload, digest = env.store.parts[(ORG, NS, other)][1]
+    swapped = "B" if payload[20] == "A" else "A"
+    env.store.parts[(ORG, NS, other)][1] = (payload[:20] + swapped + payload[21:], digest)
+    assert await _apply(env, other) == "failed"
+    assert env.store.batch(other)["error"] == (
+        "VALIDATION_FAILED: part 1 of the batch is not the content its hash names"
+    )
+    # a body that ends inside a line
+    head, payloads = kit.parts(records, cfg=_cfg())
+    body = b"".join(fmt.decode_part(p) for p in payloads)
+    env.store.stage(_id(3), head, [fmt._encoded(body[:-1])], at=3)
+    assert await _apply(env, _id(3)) == "failed"
+    assert env.store.batch(_id(3))["error"] == (
+        "VALIDATION_FAILED: the batch's body ends inside a line"
+    )
+    # a part the upload took (base64 of gzip by its first bytes) that is two members
+    twice = base64.b64encode(gzip.compress(body) + gzip.compress(b"\n")).decode()
+    assert fmt.part_problem(twice) == ""
+    written = len(env.store.written())
+    env.store.stage(_id(4), head, [twice], at=4)
+    assert await _apply(env, _id(4)) == "failed"
+    assert env.store.batch(_id(4))["error"] == (
+        "VALIDATION_FAILED: part 0 of the batch is not the base64 text of one gzip member "
+        f"of at most {fmt.MAX_DECODED_PART_BYTES} bytes"
+    )
+    assert len(env.store.written()) == written, "no row of a part that does not decode"
+
+
+async def test_a_header_that_no_longer_fits_fails_the_batch_at_apply(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upload checked the header; the deployment was upgraded since."""
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    monkeypatch.setattr(fmt, "__version__", "9.9.9")
+    assert await _apply(env, batch_id) == "failed"
+    error = env.store.batch(batch_id)["error"]
+    assert error.startswith("VALIDATION_FAILED: index shipment refused: the indexer's build is ")
+    assert error.endswith("then ship a complete snapshot") and "9.9.9" in error
+    assert env.store.written() == []
+    health = _health(env)
+    assert health is not None and health.kind == "shipment"
+    assert health.fix.startswith("A shipped index was refused or did not apply")
+
+
+async def test_a_batch_is_applied_only_for_the_entry_it_was_uploaded_for(env: Any) -> None:
+    """The rows take the entry's org and namespace, so the batch must be the entry's own:
+    a caller that pairs a batch with another entry is a defect, and nothing is written."""
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    batch = await env.store.get_paths_batch(ORG, NS, batch_id)
+    for other in (_variant(_cfg(), namespace="code-y"), _variant(_cfg(), org="other-org")):
+        with pytest.raises(ValueError, match="its own org and namespace"):
+            await apply.apply_batch(env.store, other, batch, stop_after=1.0)
+    assert env.store.written() == [] and env.store.state == {}
+    assert env.store.batch(batch_id)["status"] == "pending"
+
+
+async def test_a_batch_finished_under_an_erasure_writes_no_state(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+
+    async def erased_after_the_rounds(org: str, ns: str) -> bool:
+        return bool(env.store.batch(batch_id)["paths_applied"])
+
+    with monkeypatch.context() as patched:
+        patched.setattr(erasing, "being_erased", erased_after_the_rounds)
+        assert await _apply(env, batch_id) == "waiting"
+    assert env.store.state == {} and env.store.batch(batch_id)["status"] == "pending"
+    assert await _apply(env, batch_id) == "applied"
+
+
+# -- the entry's state --------------------------------------------------------------------
+
+
+async def test_the_state_after_a_batch(env: Any) -> None:
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    env.store.ledger = {A: 1_700_000_250}  # the ledger holds the change behind commit A
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    assert await _apply(env, first) == "applied"
+    whole = env.store.state_of(ORG, NS)
+    assert whole["git_head"] == (A, "snapshot")
+    assert "clone_head" not in whole and "history_until" not in whole  # the header named none
+    assert json.loads(whole["extractor_stamp"][1])["shipment"] is True
+    assert whole["extractor_stamp"][0] == extractor_stamp()
+    for stage in STAGES:
+        assert whole[f"extractor_stamp_{stage}"][0] == stage_stamps()[stage]
+    for family in LANGUAGE_FAMILIES:
+        assert whole[f"extractor_stamp_lang_{family}"][0] == language_stamps()[family]
+    assert env.store.refreshed == ["table_counts", "coverage"]
+
+    delta = _ship(
+        env,
+        2,
+        [_file("src/b.py", "g", commit=B)],
+        commit_sha=B,
+        base_sha=A,
+        remote_head=C,
+        ahead=3,
+        chain=chain,
+    )
+    stamps_at = env.store.state[(ORG, NS, "extractor_stamp")]["updated_at"]
+    assert await _apply(env, delta) == "applied"
+    state = env.store.state_of(ORG, NS)
+    assert state["git_head"] == (B, f"delta from {A[:12]}")
+    assert state["clone_head"] == (C, "main")  # the remote tip, and the branch it is of
+    shipment = json.loads(state["index_shipment"][1])
+    assert state["index_shipment"][0] == delta and shipment.pop("applied_at")
+    assert shipment == {
+        "commit": B,
+        "base": A,
+        "complete": False,
+        "remote_head": C,
+        "ahead": 3,
+        "paths": 1,
+        "build": kit.header().build,
+    }
+    # the newest ledger change among the head's first-parent commits bounds its history
+    assert state["history_until"] == ("1700000250", B)
+    health = _health(env)
+    assert health is None or health.state == "ok"
+    # the stamps were recorded: not written again
+    assert env.store.state[(ORG, NS, "extractor_stamp")]["updated_at"] == stamps_at
+
+    # the remote tip moved and the index did not: a batch of no records at the same commit
+    head_at = env.store.state[(ORG, NS, "git_head")]["updated_at"]
+    refreshed = len(env.store.refreshed)
+    tip = "d" * 40
+    quiet = _ship(env, 3, [], commit_sha=B, base_sha=B, remote_head=tip, ahead=1, chain=chain)
+    assert await _apply(env, quiet) == "applied"
+    state = env.store.state_of(ORG, NS)
+    assert state["clone_head"] == (tip, "main")
+    assert state["git_head"] == (B, f"delta from {A[:12]}")
+    assert env.store.state[(ORG, NS, "git_head")]["updated_at"] == head_at
+    assert json.loads(state["index_shipment"][1])["ahead"] == 1
+    assert len(env.store.refreshed) == refreshed and env.store.batch(quiet)["status"] == "applied"
+
+
+async def test_a_batch_whose_finish_was_cut_after_the_head_moved_is_finished(env: Any) -> None:
+    """The apply wrote the shipment row and the head, and stopped before the batch row.
+    The batch is found at its own commit with its own shipment row: finished, not
+    refused for a base the index has left."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    env.store.batch(delta).update(status="pending", applied_at=None)
+    written = len(env.store.inserts)
+    assert await _apply(env, delta) == "applied"
+    assert len(env.store.inserts) == written
+    # another delta at that commit, which the shipment row does not name, is refused
+    other = _ship(env, 3, [_file("src/c.py", "h", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, other) == "failed"
+
+
+# -- the worker -------------------------------------------------------------------------
+
+
+async def test_a_namespace_being_erased_or_without_an_external_entry_is_not_applied(
+    env: Any,
+) -> None:
+    erased = _ship(env, 1, [_file("src/a.py", "f")])
+    # batches of a namespace this deployment indexes itself, and of one with no entry
+    head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg())
+    env.store.stage(_id(2), head, payloads, ns="code-here")
+    env.store.stage(_id(3), head, payloads, ns="code-gone")
+    env.erased.add((ORG, NS))
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (0, 2)
+    assert env.store.batch(erased)["status"] == "pending"
+    assert env.store.written() == [] and env.store.state == {} and env.registered == []
+    for ns in ("code-here", "code-gone"):
+        batch = env.store.batch(_id(2 if ns == "code-here" else 3), ns=ns)
+        assert (batch["status"], batch["error"]) == (
+            "failed",
+            "VALIDATION_FAILED: the namespace has no externally indexed entry",
+        )
+
+    # the erasure is over: the batch applies, under the entry's directory row
+    env.erased.clear()
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.paths) == (1, 1)
+    assert env.registered == [f"{ORG}/{NS}"]
+
+
+async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    name = worker.apply_lease_name(ORG, NS)
+    assert name == "code_paths_apply:acme/code-x"
+    env.locks.seed(name, "other-host:7:zz")
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (0, 0)
+    assert env.store.batch(batch_id)["status"] == "pending" and env.store.written() == []
+
+    # the other worker is done: the lease is taken, held while the namespace is applied,
+    # and released after
+    env.locks.keys.clear()
+    result = await worker.run_pass()
+    assert result.batches_applied == 1 and env.locks.holder(name) is None
+
+    # a lease table that cannot be asked: the apply goes on, its writes are idempotent
+    again = _ship(env, 2, [_file("src/b.py", "g")])
+    env.locks.down = True
+    result = await worker.run_pass()
+    assert result.batches_applied == 1 and env.store.batch(again)["status"] == "applied"
+
+
+async def test_a_batch_waits_while_its_org_has_model_calls_switched_off(env: Any) -> None:
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    env.switched_off.add(ORG)
+    result = await worker.run_pass()
+    assert result.batches_applied == 0 and env.store.batch(batch_id)["status"] == "pending"
+    assert env.store.written() == [] and env.store.state == {}
+    env.switched_off.clear()
+    assert (await worker.run_pass()).batches_applied == 1
+
+
+async def test_a_batch_cut_by_the_pass_ends_its_namespace_for_the_pass(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batches after a cut one follow its commit: none of them is started."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    first = _ship(
+        env, 1, [_file(f"src/f{i}.py", f"f{i}", commit=A) for i in range(3)], commit_sha=A
+    )
+    second = _ship(env, 2, [_file("src/g.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    env.clock.allow(3)  # the worker reads the clock once, then two rounds start
+    monkeypatch.setattr(worker, "time", env.clock)
+    result = await worker.run_pass()
+    assert result.partial and (result.batches_applied, result.paths) == (0, 2)
+    assert env.store.batch(first)["paths_applied"] == 2
+    assert env.store.batch(second)["status"] == "pending"
+    assert env.store.batch(second)["paths_applied"] == 0
+
+    env.clock.allow(float("inf"))
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.partial, result.paths) == (2, False, 2)
+    assert env.store.state_of(ORG, NS)["git_head"][0] == B
+
+
+async def test_the_worker_resolves_the_history_bound_again_each_pass(env: Any) -> None:
+    """The ledger gains the head's own change after the shipment was applied."""
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    batch_id = _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    # no ledger change among the head's commits yet: the head's own committer time
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+    env.store.ledger = {B: 1_700_000_900}
+    await worker.run_pass()
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
+    # while the namespace is being erased nothing is written for it
+    env.store.ledger = {B: 1_700_001_000}
+    env.erased.add((ORG, NS))
+    await worker.run_pass()
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
+    assert env.store.batch(batch_id)["status"] == "applied"
+
+
+def test_the_pass_outcome_names_what_the_worker_counts(env: Any) -> None:
+    _ship(env, 1, [_file("src/a.py", "f")])
+    result = asyncio.run(worker.run_pass())
+    assert (result.batches_applied, result.batches_failed, result.paths) == (1, 0, 1)
+    assert (result.embedded, result.embed_stubs, result.partial) == (0, 1, False)
+    assert worker.MAX_PASS_SECONDS == 900.0

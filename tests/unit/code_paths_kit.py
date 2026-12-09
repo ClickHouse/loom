@@ -1,11 +1,12 @@
 """What the shipped-index tests share: an externally indexed entry, a header that fits the
-running process, store rows of one small file, and a shipment cut into parts."""
+running process, store rows of one small file, a shipment cut into parts, and the
+repository in memory."""
 
 from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server import __version__
@@ -291,3 +292,242 @@ def store_record() -> fmt.PathSnapshot:
         STORE_ROWS["guards"],
         STORE_ROWS["facets"],
     )
+
+
+# The sort key of each index table after (org, namespace), as schema.sql has it.
+_KEYS: dict[str, tuple[str, ...]] = {
+    "code_files": ("path",),
+    "code_chunks": ("embedding_model", "path", "chunk_id"),
+    "code_symbols": ("tier", "qualified_name", "symbol_id"),
+    "code_edges": ("tier", "to_symbol_id", "edge_kind", "from_symbol_id", "path", "line"),
+    "code_call_sites_unresolved": ("callee_name", "path", "line", "from_symbol_id"),
+    "code_caller_guards": ("from_symbol_id", "path"),
+    "code_test_facets": ("path", "facet_kind", "name", "ordinal"),
+}
+# The FixedString columns and their widths: ClickHouse hands them back as padded bytes.
+_FIXED = {"indexed_commit": 40, "blob_sha": 40, "content_hash": 64}
+
+
+class MemoryStore:
+    """The repository in memory, with the tables' ReplacingMergeTree semantics: an insert
+    adds a version of a key, and a read returns each key's newest version while it is
+    live. Reads hand a FixedString back as padded bytes and a chunk id as a UUID, as
+    ClickHouse does. It records every insert, every read by name, and the state rows."""
+
+    def __init__(self) -> None:
+        self.tables: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {t: {} for t in _KEYS}
+        self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        self.reads: list[str] = []
+        self.state: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.batches: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.parts: dict[tuple[str, str, str], dict[int, tuple[str, str]]] = {}
+        self.ledger: dict[str, int] = {}  # merge commit -> merge time
+        self.refreshed: list[str] = []
+        self.fail_inserts_into = ""  # a table whose next insert raises
+
+    # -- the index tables ------------------------------------------------------------
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if rows and table == self.fail_inserts_into:
+            self.fail_inserts_into = ""
+            raise ConnectionError("the insert did not land")
+        if rows:
+            self.inserts.append((table, [dict(r) for r in rows]))
+        for row in rows:
+            key = (row["org"], row["namespace"], *(str(row[c]) for c in _KEYS[table]))
+            held = self.tables[table].get(key)
+            if held is None or row["version"] >= held["version"]:
+                self.tables[table][key] = dict(row)
+
+    def written(self, table: str = "") -> list[dict[str, Any]]:
+        """Every row inserted so far, into `table` or into any."""
+        return [r for t, rows in self.inserts if table in ("", t) for r in rows]
+
+    def live(self, table: str, org: str, ns: str, **equal: Any) -> list[dict[str, Any]]:
+        """The live rows of a namespace as the store holds them, text as text."""
+        return [
+            dict(r)
+            for r in self.tables[table].values()
+            if (r["org"], r["namespace"]) == (org, ns)
+            and r["tombstoned_at"] is None
+            and all(r[k] == v for k, v in equal.items())
+        ]
+
+    def _read(self, table: str, org: str, ns: str, **equal: Any) -> list[dict[str, Any]]:
+        self.reads.append(table)
+        out = []
+        for row in self.live(table, org, ns, **equal):
+            for column, width in _FIXED.items():
+                if column in row:
+                    row[column] = str(row[column]).encode().ljust(width, b"\x00")
+            if "chunk_id" in row:
+                row["chunk_id"] = uuid.UUID(row["chunk_id"])
+            out.append(row)
+        return out
+
+    def _by_path(self, table: str, org: str, ns: str, paths: list[str], **equal: Any) -> Any:
+        rows = self._read(table, org, ns, **equal)
+        return {p: [r for r in rows if r["path"] == p] for p in paths}
+
+    async def live_chunk_index_for_path(
+        self, org: str, ns: str, path: str, embedding_model: str
+    ) -> list[dict[str, Any]]:
+        return self._read("code_chunks", org, ns, path=path, embedding_model=embedding_model)
+
+    async def live_chunk_index_for_paths(
+        self, org: str, ns: str, paths: list[str], embedding_model: str
+    ) -> Any:
+        return self._by_path("code_chunks", org, ns, paths, embedding_model=embedding_model)
+
+    async def live_chunks_for_path(
+        self, org: str, ns: str, path: str, embedding_model: str, *, with_embedding: bool = False
+    ) -> list[dict[str, Any]]:
+        return self._read("code_chunks", org, ns, path=path, embedding_model=embedding_model)
+
+    async def chunks_full_by_ids(
+        self, org: str, ns: str, path: str, embedding_model: str, chunk_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        rows = self._read("code_chunks", org, ns, path=path, embedding_model=embedding_model)
+        return [r for r in rows if str(r["chunk_id"]) in chunk_ids]
+
+    async def live_symbols_for_path(self, org: str, ns: str, path: str, tier: str) -> Any:
+        return self._read("code_symbols", org, ns, path=path, tier=tier)
+
+    async def live_symbols_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
+        return self._by_path("code_symbols", org, ns, paths, tier=tier)
+
+    async def live_edges_for_path(self, org: str, ns: str, path: str, tier: str) -> Any:
+        return self._read("code_edges", org, ns, path=path, tier=tier)
+
+    async def live_edges_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
+        return self._by_path("code_edges", org, ns, paths, tier=tier)
+
+    async def live_call_misses_for_path(self, org: str, ns: str, path: str) -> Any:
+        return self._read("code_call_sites_unresolved", org, ns, path=path)
+
+    async def live_call_misses_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return self._by_path("code_call_sites_unresolved", org, ns, paths)
+
+    async def live_call_guards_for_path(self, org: str, ns: str, path: str) -> Any:
+        return self._read("code_caller_guards", org, ns, path=path)
+
+    async def live_call_guards_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return self._by_path("code_caller_guards", org, ns, paths)
+
+    async def live_facets_for_path(self, org: str, ns: str, path: str) -> Any:
+        return self._read("code_test_facets", org, ns, path=path)
+
+    async def live_facets_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return self._by_path("code_test_facets", org, ns, paths)
+
+    async def live_files_for_path(self, org: str, ns: str, path: str) -> Any:
+        return self._read("code_files", org, ns, path=path)
+
+    async def live_files_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return self._by_path("code_files", org, ns, paths)
+
+    async def live_path_set(self, org: str, ns: str) -> set[str]:
+        return {str(r["path"]) for r in self._read("code_files", org, ns)}
+
+    async def refresh_table_counts(self, org: str, ns: str) -> dict[str, int]:
+        self.refreshed.append("table_counts")
+        return {}
+
+    async def refresh_coverage(self, org: str, ns: str) -> Any:
+        self.refreshed.append("coverage")
+        return {}, None, None
+
+    async def newest_merge_among(self, org: str, ns: str, shas: list[str]) -> int:
+        return max((self.ledger.get(sha, 0) for sha in shas), default=0)
+
+    # -- the state rows --------------------------------------------------------------
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return str(self.state.get((org, ns, key), {}).get("value") or "")
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        self.state[(org, ns, key)] = {
+            "value": value,
+            "detail": detail,
+            "updated_at": datetime.now(UTC).replace(tzinfo=None),
+        }
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        return {k: dict(v) for (o, n, k), v in self.state.items() if (o, n) == (org, ns)}
+
+    def state_of(self, org: str, ns: str) -> dict[str, tuple[str, str]]:
+        """key -> (value, detail) of a namespace's state rows."""
+        return {
+            k: (v["value"], v["detail"])
+            for (o, n, k), v in sorted(self.state.items())
+            if (o, n) == (org, ns)
+        }
+
+    # -- the staging tables ------------------------------------------------------------
+
+    async def get_paths_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        row = self.batches.get((org, ns, batch_id))
+        return dict(row) if row is not None else None
+
+    async def write_paths_batch(self, row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        new = {**row, **changes, "version": int(row["version"]) + 1}
+        self.batches[(str(new["org"]), str(new["namespace"]), str(new["batch_id"]))] = new
+        return dict(new)
+
+    async def paths_parts(
+        self, org: str, ns: str, batch_id: str, first_seq: int, limit: int
+    ) -> list[dict[str, Any]]:
+        self.reads.append("code_paths_parts")
+        stored = self.parts.get((org, ns, batch_id), {})
+        return [
+            {"seq": seq, "payload": stored[seq][0], "payload_hash": stored[seq][1].encode()}
+            for seq in sorted(stored)
+            if seq >= first_seq
+        ][:limit]
+
+    async def pending_paths_batches(self) -> list[dict[str, Any]]:
+        ready = [
+            dict(b)
+            for key, b in self.batches.items()
+            if b["status"] == "pending" and len(self.parts.get(key, {})) >= b["total_parts"]
+        ]
+        return sorted(ready, key=lambda b: (b["created_at"], str(b["batch_id"])))
+
+    def stage(
+        self,
+        batch_id: str,
+        head: fmt.PathsHeader,
+        payloads: list[str],
+        *,
+        org: str = ORG,
+        ns: str = NS,
+        at: int = 0,
+    ) -> dict[str, Any]:
+        """A pending batch with every part stored, as the upload leaves it, created `at`
+        seconds after the store's first."""
+        key = (org, ns, batch_id)
+        self.batches[key] = {
+            "org": org,
+            "namespace": ns,
+            "batch_id": uuid.UUID(batch_id),
+            "commit_sha": head.commit_sha.encode(),
+            "base_sha": head.base_sha.encode().ljust(40, b"\x00"),
+            "complete": head.complete,
+            "total_parts": head.total_parts,
+            "header": head.canonical(),
+            "status": "pending",
+            "error": "",
+            "cursor": "",
+            "paths_applied": 0,
+            "applied_at": None,
+            "created_at": datetime(2001, 1, 1) + timedelta(seconds=at),
+            "version": 1,
+        }
+        self.parts[key] = {
+            seq: (payload, hashlib.sha256(payload.encode()).hexdigest())
+            for seq, payload in enumerate(payloads)
+        }
+        return dict(self.batches[key])
+
+    def batch(self, batch_id: str, org: str = ORG, ns: str = NS) -> dict[str, Any]:
+        return self.batches[(org, ns, batch_id)]

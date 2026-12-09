@@ -34,8 +34,8 @@ def test_a_record_round_trips_the_store_rows() -> None:
     record = kit.store_record()
     (line,) = fmt.encode_lines([record])
     assert line.endswith(b"\n") and line.count(b"\n") == 1
-    again = fmt.parse_line(line)
-    assert again == record
+    again, why = fmt.parse_line(line)
+    assert again == record and why == ""
 
     # every column the format ships equals the store row's, as text
     rows = kit.STORE_ROWS
@@ -82,11 +82,12 @@ def test_a_deleted_path_and_the_live_paths_are_lines_of_their_own() -> None:
         fmt.encode_lines([fmt.deleted_record("src/old.py"), *fmt.live_path_lines(["a", "b"])])
     )
     assert lines == [b'{"path":"src/old.py","deleted":true}\n', b'{"live_paths":["a","b"]}\n']
-    gone, listed = (fmt.parse_line(line) for line in lines)
+    gone, listed = (fmt.parse_line(line)[0] for line in lines)
     assert isinstance(gone, fmt.PathSnapshot) and gone.deleted and gone.file is None
     assert isinstance(listed, fmt.LivePaths) and listed.live_paths == ["a", "b"]
     # a list as another encoder may space it
-    assert fmt.parse_line(b' { "live_paths" : ["a"] }') == fmt.LivePaths(live_paths=["a"])
+    spaced = fmt.parse_line(b' { "live_paths" : ["a"] }')
+    assert spaced == (fmt.LivePaths(live_paths=["a"]), "")
     many = list(fmt.live_path_lines(str(i) for i in range(fmt.LIVE_PATHS_PER_LINE + 1)))
     assert [len(m.live_paths) for m in many] == [fmt.LIVE_PATHS_PER_LINE, 1]
     assert list(fmt.live_path_lines([])) == []
@@ -135,11 +136,10 @@ def _line(**changes: Any) -> bytes:
 )
 def test_a_line_with_a_column_the_format_does_not_ship_is_refused(where: str) -> None:
     value: Any = [0.5] if where.endswith("embedding") else "other/path.py"
-    with pytest.raises(ValueError, match="not a path record") as refused:
-        fmt.parse_line(_line(**{where: value}))
+    record, why = fmt.parse_line(_line(**{where: value}))
     field = where.replace(".", ".0.") if not where.startswith("file.") else where
-    assert f"at {field}: extra_forbidden" in str(refused.value)
-    assert "other/path.py" not in str(refused.value)  # the field, never its value
+    # the field, never its value
+    assert record is None and why == f"not a path record (at {field}: extra_forbidden)"
 
 
 @pytest.mark.parametrize(
@@ -160,17 +160,15 @@ def test_a_line_with_a_column_the_format_does_not_ship_is_refused(where: str) ->
     ],
 )
 def test_a_value_its_column_cannot_hold_is_refused(change: dict[str, Any], where: str) -> None:
-    with pytest.raises(ValueError, match="not a path record") as refused:
-        fmt.parse_line(_line(**change))
-    assert f"at {where}" in str(refused.value)
+    assert fmt.parse_line(_line(**change)) == (None, f"not a path record (at {where})")
 
 
 def test_a_line_that_is_no_json_object_is_refused() -> None:
     for line in (b"", b"[]", b'{"path": "a"', b"\xff\xfe"):
-        with pytest.raises(ValueError, match="not a path record"):
-            fmt.parse_line(line)
-    with pytest.raises(ValueError, match="at live_paths.0: string_type"):
-        fmt.parse_line(b'{"live_paths": [1]}')
+        record, why = fmt.parse_line(line)
+        assert record is None and why.startswith("not a path record (at "), line
+    listed = fmt.parse_line(b'{"live_paths": [1]}')
+    assert listed == (None, "not a path record (at live_paths.0: string_type)")
 
 
 def _with(record: fmt.PathSnapshot, **changes: Any) -> fmt.PathSnapshot:
@@ -188,11 +186,11 @@ def _with(record: fmt.PathSnapshot, **changes: Any) -> fmt.PathSnapshot:
     return fmt.PathSnapshot.model_validate(data)
 
 
-def test_check_refuses_a_bad_path_hash_or_commit() -> None:
+def test_record_problem_names_a_bad_path_hash_or_commit() -> None:
     good = kit.store_record()
-    fmt.check(good)
-    fmt.check(fmt.deleted_record("src/old.py"))
-    fmt.check(_with(good, **{"file.indexed_commit": "", "file.blob_sha": "", "path": "a b/ü.py"}))
+    unstamped = {"file.indexed_commit": "", "file.blob_sha": "", "path": "a b/ü.py"}
+    for fine in (good, fmt.deleted_record("src/old.py"), _with(good, **unstamped)):
+        assert fmt.record_problem(fine) == ""
 
     for path, why in (
         ("", "names no path"),
@@ -204,8 +202,7 @@ def test_check_refuses_a_bad_path_hash_or_commit() -> None:
         ("src/\x00a.py", "holds a NUL"),
         ("a/" * 2048 + "b", "longer than 4096"),
     ):
-        with pytest.raises(ValueError, match=why):
-            fmt.check(_with(good, path=path))
+        assert why in fmt.record_problem(_with(good, path=path)), path[:40]
 
     bad_hash = "0" * 64
     for change, field in (
@@ -225,20 +222,19 @@ def test_check_refuses_a_bad_path_hash_or_commit() -> None:
         ({"guards.indexed_commit": "x" * 40}, "guards.0.indexed_commit"),
         ({"facets.indexed_commit": "0"}, "facets.0.indexed_commit"),
     ):
-        with pytest.raises(ValueError) as refused:
-            fmt.check(_with(good, **change))
-        message = str(refused.value)
+        message = fmt.record_problem(_with(good, **change))
         assert message == f"{kit.PATH}: {field} is not what its column holds"
 
-    with pytest.raises(ValueError, match="a deleted path carries no row"):
-        fmt.check(_with(good, deleted=True))
-    with pytest.raises(ValueError, match="a deleted path carries no row"):
-        fmt.check(_with(fmt.deleted_record("a.py"), file={}))
-    with pytest.raises(ValueError, match="carries its file row"):
-        fmt.check(_with(good, file=None))
+    no_row = f"{kit.PATH}: a deleted path carries no row"
+    assert fmt.record_problem(_with(good, deleted=True)) == no_row
+    assert fmt.record_problem(_with(fmt.deleted_record("a.py"), file={})) == (
+        "a.py: a deleted path carries no row"
+    )
+    assert fmt.record_problem(_with(good, file=None)) == (
+        f"{kit.PATH}: a path snapshot carries its file row"
+    )
     crowded = good.model_copy(update={"facets": [good.facets[0]] * 65536})
-    with pytest.raises(ValueError, match="facets holds more than 65535 rows"):
-        fmt.check(crowded)
+    assert fmt.record_problem(crowded) == f"{kit.PATH}: facets holds more than 65535 rows"
 
 
 def test_slice_parts_fit_the_part_size_and_rebuild_the_body() -> None:

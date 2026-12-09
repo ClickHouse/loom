@@ -446,6 +446,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_apply_enabled",
         "code_scip_apply_interval_seconds",
     ),
+    # Applies the indexes other Loom instances ship. A first index is larger than a
+    # pass: each pass stops starting rounds at three quarters of its deadline, and the
+    # next continues at the batch's cursor.
+    _Worker(
+        "code_paths_apply",
+        "server.code.workers.paths_apply",
+        "code_paths_apply_enabled",
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python
     # and scip-go. Each pass runs under its harness timeout plus headroom, not
     # the four-interval default: a window over a large tree (and a fresh pod's

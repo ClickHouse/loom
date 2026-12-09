@@ -12,7 +12,7 @@ The body travels in parts, each the base64 text of one gzip member of a slice of
 No model here has an org, a namespace, a version, a label or a vector: the receiver
 sets them. Every model forbids a field it does not name, so a line that carries one is
 refused. Both directions live here: `record_of` and the part encoder build a shipment,
-the models, `check` and `decode_part` read one.
+the models, `parse_line`, `record_problem` and `decode_part` read one.
 """
 
 from __future__ import annotations
@@ -410,16 +410,17 @@ class LivePaths(_Strict):
     live_paths: list[str]
 
 
-def parse_line(line: bytes) -> PathSnapshot | LivePaths:
-    """One line of a body as its record. A line that is no record raises `ValueError`
-    naming the first field at fault and what is wrong with it, never a value."""
+def parse_line(line: bytes) -> tuple[PathSnapshot | LivePaths | None, str]:
+    """One line of a body as (its record, ''), or (None, why it is no record): the first
+    field at fault and what is wrong with it, never a value. The reason is returned, not
+    raised, so a caller that fails a batch over it keeps no caught exception's text."""
     model = LivePaths if _LIVE_PATHS_LINE.match(line) else PathSnapshot
     try:
-        return model.model_validate_json(line)
+        return model.model_validate_json(line), ""
     except pydantic.ValidationError as e:
         first = e.errors(include_url=False, include_input=False, include_context=False)[0]
         where = ".".join(str(x) for x in first["loc"]) or "the line"
-        raise ValueError(f"not a path record (at {where}: {first['type']})") from None
+        return None, f"not a path record (at {where}: {first['type']})"
 
 
 def _shown_path(path: str) -> str:
@@ -476,26 +477,27 @@ def _chunk_problem(record: PathSnapshot) -> str:
     return ""
 
 
-def check(record: PathSnapshot) -> None:
-    """Raise `ValueError` for a record the apply must not write: a path that is not
+def record_problem(record: PathSnapshot) -> str:
+    """Why the apply must not write `record`, '' when it may: a path that is not
     repository-relative, a deleted record with rows or a live one with no file row, a
     commit or hash that is not one (these values reach state rows and later git
     arguments), a chunk id that is not a UUID or a chunk hash that is not its content's,
     a list of more than 65,535 rows. The sentence names the path and the field, never a
     value."""
     if why := _path_problem(record.path):
-        raise ValueError(why)
+        return why
     shown = _shown_path(record.path)
     held = [name for name, rows in record.rows().items() if rows]
     if record.deleted and (record.file is not None or held):
-        raise ValueError(f"{shown}: a deleted path carries no row")
+        return f"{shown}: a deleted path carries no row"
     if not record.deleted and record.file is None:
-        raise ValueError(f"{shown}: a path snapshot carries its file row")
+        return f"{shown}: a path snapshot carries its file row"
     for name, rows in record.rows().items():
         if len(rows) > 0xFFFF:
-            raise ValueError(f"{shown}: {name} holds more than 65535 rows")
+            return f"{shown}: {name} holds more than 65535 rows"
     if field := _hex_problem(record) or _chunk_problem(record):
-        raise ValueError(f"{shown}: {field} is not what its column holds")
+        return f"{shown}: {field} is not what its column holds"
+    return ""
 
 
 # ---------------------------------------------------------------------------

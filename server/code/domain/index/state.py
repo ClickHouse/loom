@@ -34,6 +34,10 @@ STAGE_KEY = "bootstrap_stage"
 # whole-namespace state reads.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
+# The state key that names the last shipment applied for an entry another Loom instance
+# indexes: value = the batch id, detail = JSON of what the shipment was (`commit`,
+# `base`, `complete`, `remote_head`, `ahead`, `paths`, `build`, `applied_at`).
+SHIPMENT_KEY = "index_shipment"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.
