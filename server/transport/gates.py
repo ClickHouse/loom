@@ -406,7 +406,8 @@ async def authorize(
         # An assistant answer only reads, and with auth off its token is minted in
         # whatever org the ask names, so it provisions nothing.
         if not is_answer_token(auth) and (
-            auth.org == target.org or await _home_org_writable(auth.org)
+            auth.org == target.org
+            or (await tenancy.is_held(auth.org) and await tenancy.registry_admits(auth.org))
         ):
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
@@ -426,13 +427,6 @@ async def authorize(
         raise refused from None
     _note_admitted(target)
     await _admitted(op, auth, target, transport=transport)
-
-
-async def _home_org_writable(org: str) -> bool:
-    """Whether a cross-org caller's own org is held here and admitted by the org registry
-    as this process sees it, so the gate may write its personal namespace there. A
-    missing row skips the write with no early read: the call is judged by its target."""
-    return await tenancy.is_held(org) and await tenancy.registry_admits(org)
 
 
 def _note_admitted(target: Target) -> None:

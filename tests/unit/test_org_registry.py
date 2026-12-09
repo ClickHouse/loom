@@ -1,6 +1,6 @@
 """The org registry a cell's processes hold (server/core/org_registry.py): the load and
-its cursor, the delta and acknowledgement inside the cell-state read, reads run one at a
-time, the early read, the gate's answers in `tenancy.ensure_held`, the router's placement
+its cursor, the delta inside the cell-state read and the acknowledgement after it, reads
+run one at a time, the early read, the gate's answers in `tenancy.ensure_held`, the router's placement
 read, the CLI's point read, `loom cell place` under the required registry, the
 acknowledgement sweep, and the marker migration (docs/architecture/cells.md, "The org
 registry")."""
@@ -29,6 +29,7 @@ from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import journal, migrate
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 _read_row = org_registry._read_row  # conftest stubs it for every other test
 
@@ -62,6 +63,7 @@ class _Orgs:
         self.between_pages: list[Any] = []
         # Set to hold a read between its delta and its commit.
         self.paused: asyncio.Event | None = None
+        self.clock = ManualClock(t=1000.0)  # the early read's
 
     def write(self, org: str, state: str) -> None:
         self.seq += 1
@@ -135,6 +137,8 @@ def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
 
     monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(cell, "_view", cell._View())
+    monkeypatch.setattr(cell, "_now", fake.clock.monotonic)
+    monkeypatch.setattr(cell, "_sleep", fake.clock.async_sleep)
     return fake
 
 
@@ -166,9 +170,9 @@ async def test_the_first_read_loads_the_map_and_acknowledges_the_cursor(orgs: _O
     orgs.write("acme", "suspended")
     assert await cell.refresh()
     assert await _state("acme") == "suspended"
-    # Each read reports what the process had applied before it.
+    # Each read acknowledges what the process applied once it has applied it.
     assert await cell.refresh()
-    assert orgs.seqs_acknowledged() == [3, 3, 4]
+    assert orgs.seqs_acknowledged() == [3, 4, 4]
     assert len({participant for participant, _seq in orgs.acks}) == 1
 
 
@@ -189,7 +193,7 @@ async def test_a_write_between_load_pages_reaches_the_map(
     orgs.between_pages = [_suspend_a]
     assert await cell.refresh()
     assert await _state("a") == "suspended"
-    assert orgs.seqs_acknowledged() == [20]  # no orgs_seq at 50 before it is applied
+    assert orgs.seqs_acknowledged() == [51]  # the delta's seqs, applied before the ack
 
 
 @pytest.mark.asyncio
@@ -212,21 +216,39 @@ async def test_an_early_read_waits_for_the_read_in_flight(orgs: _Orgs) -> None:
     await asyncio.gather(loop_read, early)
     assert orgs.cell_reads == 3
     assert await _state("x") == "suspended"
-    assert orgs.seqs_acknowledged() == [1, 1, 1]
+    assert orgs.seqs_acknowledged() == [1, 1, 2]
 
 
 @pytest.mark.asyncio
-async def test_the_cell_state_read_commits_without_waiting_for_a_standby(orgs: _Orgs) -> None:
-    """The acknowledgement makes the read's commit write: after RESET ALL, which restores
-    the session's `synchronous_commit = on`, it is set to `local` for the transaction, so
-    a stalled synchronous standby cannot hold every cell-state read."""
+async def test_the_cell_state_read_writes_nothing_and_the_ack_commits_locally(
+    orgs: _Orgs,
+) -> None:
+    """The read's transaction only reads. The acknowledgement is a transaction of its own,
+    committed after the local flush, so a stalled synchronous standby cannot hold it."""
     assert await cell.refresh()
-    done = orgs.statements
-    assert (
-        done.index("RESET ALL")
-        < done.index(org_registry.LOCAL_COMMIT)
-        < done.index(org_registry._ACK)
-    )
+    assert orgs.statements == ["RESET ALL", org_registry.LOCAL_COMMIT, org_registry._ACK]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_acknowledgement_keeps_the_read(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cell Postgres that answers reads but refuses writes: the process applies the
+    fresh map and keeps serving, and only a fence waits."""
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+
+    async def _read_only(sql: str, *_a: Any) -> str:
+        if sql == org_registry._ACK:
+            raise RuntimeError("cannot execute INSERT in a read-only transaction")
+        return "SET"
+
+    monkeypatch.setattr(orgs, "execute", _read_only)
+    orgs.write("acme", "suspended")
+    assert await cell.refresh()
+    assert not cell._view.error
+    assert await _state("acme") == "suspended"
+    assert "acknowledgement not written" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -295,34 +317,30 @@ async def test_a_required_registry_finds_an_org_with_no_row_missing(orgs: _Orgs)
 
 
 @pytest.mark.asyncio
-async def test_early_reads_are_shared_and_at_most_one_a_window(
-    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cell, "EARLY_READ_EVERY_S", 0.2)
+async def test_early_reads_are_shared_and_at_most_one_a_window(orgs: _Orgs) -> None:
     assert await cell.refresh()
     await asyncio.gather(*(cell.read_again() for _ in range(1_000)))
     assert orgs.cell_reads == 2
-    began = asyncio.get_running_loop().time()
     await asyncio.gather(*(cell.read_again() for _ in range(1_000)))
     assert orgs.cell_reads == 3
-    assert asyncio.get_running_loop().time() - began >= 0.15  # it waited for the window
+    # The first starts at once, the second waits out the window from the first's start.
+    assert orgs.clock.sleeps == [0.0, cell.EARLY_READ_EVERY_S]
 
 
 @pytest.mark.asyncio
-async def test_early_reads_do_not_pile_up_behind_a_slow_read(
-    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_early_reads_do_not_pile_up_behind_a_slow_read(orgs: _Orgs) -> None:
     """The loop's read stays open for several windows while a caller arrives in each.
     Fails when an early read gives up its place before it holds the lock: each window
     then queues one more read behind the slow one."""
-    monkeypatch.setattr(cell, "EARLY_READ_EVERY_S", 0.02)
     assert await cell.refresh()
     orgs.paused = asyncio.Event()
     loop_read = asyncio.create_task(cell.refresh())
     callers = []
     for _ in range(6):
         callers.append(asyncio.create_task(cell.read_again()))
-        await asyncio.sleep(0.03)
+        orgs.clock.advance(cell.EARLY_READ_EVERY_S * 1.5)
+        for _ in range(5):
+            await asyncio.sleep(0)
     waiting = [t for t in asyncio.all_tasks() if t.get_name() == "cell-early-read"]
     assert len(waiting) == 1
     orgs.paused.set()
@@ -392,7 +410,6 @@ def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(return_value=("eu-1", "dep-a")))
     monkeypatch.setattr(pg, "execute", AsyncMock(return_value="INSERT 0 1"))
     monkeypatch.setattr(cell, "_deployment_id", "dep-a")
-    monkeypatch.setattr(cell, "EARLY_READ_EVERY_S", 0.05)
     return orgs
 
 
@@ -613,6 +630,70 @@ async def test_cell_place_refuses_every_org_while_the_registry_is_required(
     conn.required = True
     with pytest.raises(cell_place.PlacementRefused, match="registry is required"):
         await cell_place._identity(conn, "eu-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "answer", "refusal"),
+    [
+        ("off", org_registry.RegistryAnswer("suspended", required=False), "is suspended"),
+        ("held", org_registry.RegistryAnswer(None, required=True), "has no row"),
+        ("new", org_registry.RegistryAnswer(None, required=True), "has no row"),
+    ],
+)
+async def test_a_cli_declaring_an_org_the_registry_refuses_is_refused_and_places_nothing(
+    monkeypatch: pytest.MonkeyPatch, org: str, answer: org_registry.RegistryAnswer, refusal: str
+) -> None:
+    """`check_orgs` answers the registry's refusal as its own: for an org this cell holds,
+    and for a new one a first cell in `recording` would record. Fails when the refusal
+    escapes as the server error it is, or when anything is recorded or placed first."""
+    from server.cli import _ch
+    from server.core import pg_profile
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "cell_router_token", "")
+    monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="dep-a"))
+    monkeypatch.setattr(cell, "refresh", AsyncMock(return_value=True))
+    monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
+    monkeypatch.setattr(cell, "mode", lambda: "recording")
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    monkeypatch.setattr(tenancy, "_place_once", AsyncMock(side_effect=AssertionError("placed")))
+    monkeypatch.setattr(org_registry, "_read_row", AsyncMock(return_value=answer))
+    reads: list[str] = []
+
+    async def _fetchval(sql: str, *args: Any) -> Any:
+        reads.append(sql)
+        assert sql == tenancy._HOLDS, "recorded"
+        return 1 if args[0] == "held" else None
+
+    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "execute", AsyncMock(side_effect=AssertionError("written")))
+    with pytest.raises(_ch.OrgNotHeld, match=f"^refusing: .*{refusal}"):
+        await _ch.check_orgs([org])
+    assert reads == ([] if answer.suspended else [tenancy._HOLDS])
+
+
+@pytest.mark.asyncio
+async def test_the_registry_replica_places_no_org_and_carries_no_org_trigger() -> None:
+    """A registry row shows no data of the org on this cell: a deleted or suspended org
+    has one too. Attach's scan, and the org triggers, leave the table alone."""
+    from server.cli import cell_scan
+    from server.core import cell_triggers
+
+    class _Catalog:
+        async def fetch(self, sql: str) -> list[dict[str, Any]]:
+            assert sql == cell_triggers.ORG_TABLES
+            return [{"relname": n, "relkind": "r"} for n in ("memory_current", "orgs")]
+
+        async def fetchval(self, sql: str, name: str) -> bool:
+            return True  # every classified table the listing leaves out has an org column
+
+    names, refusals = await cell_scan.list_postgres(_Catalog())
+    assert "loom.orgs" not in names and "loom.memory_current" in names
+    assert not [r for r in refusals if "loom.orgs" in str(r)]
+    rows = [{"relname": "orgs", "relkind": "r", "owned": True}]
+    assert cell_triggers.planned_names(rows) == []
 
 
 @pytest.mark.asyncio

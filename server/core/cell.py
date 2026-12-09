@@ -280,6 +280,8 @@ _reading = asyncio.Lock()
 EARLY_READ_EVERY_S = 1.0  # not a setting: bounds the reads unknown orgs can cause
 _early: asyncio.Task[bool] | None = None
 _early_at = -math.inf
+_now = time.monotonic  # the early read's clock: the seam its tests replace
+_sleep = asyncio.sleep
 
 
 def _reset_for_tests() -> None:
@@ -561,8 +563,9 @@ async def read_state_if_present(conn: Any) -> tuple[str, str]:
 
 async def refresh() -> bool:
     """Read the state rows and the session's marker (`_read_state`), one read at a time, so
-    an early read (`read_again`) never lands before an older one. A failed read, or rows
-    that do not decode, keeps the last view and is retried on schedule."""
+    an early read (`read_again`) never lands before an older one; in a process that holds
+    the org registry, apply its delta and then acknowledge it. A failed read, or rows that
+    do not decode, keeps the last view and the map and is retried on schedule."""
     async with _reading:
         return await _refresh_held()
 
@@ -571,32 +574,31 @@ async def _refresh_held() -> bool:
     """`refresh`'s read, for a caller that holds `_reading`."""
     global _view
     try:
-        _view = _decoded(await _read_state())
+        row, delta = await _read_state()
+        _view = _decoded(row)
     except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
         # The reason reaches callers in a 503: only what a caller may see.
         _view = dataclasses.replace(_view, error=caller_text(e))
         log.warning("cell state: read failed, keeping the last rows: %s", e)
         return False
+    if delta is not None:
+        org_registry.apply(delta)
+        await org_registry.acknowledge()
     return True
 
 
-async def _read_state() -> Any:
-    """`READ`'s row: on a cell after RESET ALL in the same transaction, so the marker read
-    is the startup value of the server connection the read ran on; with LOOM_CELL unset a
-    plain read, where no marker is sent and `marked` reads false."""
+async def _read_state() -> tuple[Any, org_registry.Delta | None]:
+    """`READ`'s row, and the org registry's delta in a process that holds the registry. On
+    a cell the row is read after RESET ALL in the same transaction, so the marker read is
+    the startup value of the server connection the read ran on; with LOOM_CELL unset it is
+    a plain read, where no marker is sent and `marked` reads false. Nothing is written."""
     if not settings.cell:
-        return await pg.fetchrow(READ)
+        return await pg.fetchrow(READ), None
     if not org_registry.holds():
-        return await pg.fetchrow_reset(READ)
-    # A process that holds the org registry reads it, and acknowledges, in the same
-    # transaction.
+        return await pg.fetchrow_reset(READ), None
     async with pg.transaction() as conn:
         await conn.execute("RESET ALL")
-        await conn.execute(org_registry.LOCAL_COMMIT)
-        row = await conn.fetchrow(READ)
-        delta = await org_registry.read(conn)
-    org_registry.apply(delta)
-    return row
+        return await conn.fetchrow(READ), await org_registry.read(conn)
 
 
 async def read_again() -> bool:
@@ -614,11 +616,11 @@ async def read_again() -> bool:
 
 async def _read_early() -> bool:
     global _early, _early_at
-    await asyncio.sleep(max(0.0, _early_at + EARLY_READ_EVERY_S - time.monotonic()))
+    await _sleep(max(0.0, _early_at + EARLY_READ_EVERY_S - _now()))
     async with _reading:
         # The read starts now: every caller until here shares it, a later one waits for
         # the next.
-        _early, _early_at = None, time.monotonic()
+        _early, _early_at = None, _now()
         return await _refresh_held()
 
 

@@ -384,33 +384,6 @@ lists the checks that prove a call reached the intended provider.
     cell's deployment id, so the check returns the live source cell's row. Do not clear
     it, and do not serve it beside the source.
 
-### Every org is refused on a cell whose state reads keep failing
-
-- **Symptom:** on a cell (`LOOM_CELL` set), every request but the health probes answers
-  503, `/v1/health/ready` fails its `cell` check, no worker runs, and the reason says "the
-  cell's rows were last read N s ago, more than LOOM_JWT_REVOCATION_MAX_STALE_SECONDS",
-  followed by the last read's error. The log repeats "cell state: read failed, keeping the
-  last rows".
-- **Cause:** each process's cell-state read has failed for longer than
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (default 600 s). The read writes the process's
-  `loom.cell_readers` row in its transaction
-  ([cells](../architecture/cells.md#the-org-registry)), so a cell Postgres that still
-  answers reads but refuses writes fails it as an unreachable one does: a full disk or WAL
-  volume, a read-only switchover, or `default_transaction_read_only` set on the role or
-  the database. The error then reads "cannot execute INSERT in a read-only transaction",
-  or names the full volume.
-- **Check:** the error in the reason, then, in a psql session on `LOOM_PG_DSN`:
-
-  ```sql
-  SHOW transaction_read_only;
-  SELECT pg_is_in_recovery();
-  SELECT participant, read_at FROM loom.cell_readers ORDER BY read_at DESC LIMIT 5;
-  ```
-
-- **Fix:** restore writes on the cell's Postgres (free the volume, point `LOOM_PG_DSN` at
-  the new primary, or clear `default_transaction_read_only`), or restore the connection.
-  The next read, within `LOOM_TENANCY_MODE_CACHE_S`, opens the gate again.
-
 ### A CLI with LOOM_CELL set refuses a command that writes for no org
 
 - **Symptom:** a command that writes for no org or revokes (`loom secrets reseal`,

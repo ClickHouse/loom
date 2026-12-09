@@ -1141,7 +1141,8 @@ read-only scope, lists any tenancy row the directory does not place.
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
   ordinary table of the authority with an `org` column (not `loom.tenancy` itself, nor
-  `loom.idempotency` and `loom.idempotency_fences`, keyed by the caller's token org) a
+  `loom.idempotency` and `loom.idempotency_fences`, keyed by the caller's token org, nor
+  the org registry's replica `loom.orgs`, copied from the router directory) a
   row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
   marked session in its `WHEN` (the update one also skips an update that leaves the row's
   org alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and
@@ -1315,17 +1316,17 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   failed read keeps the map, and the cell gate's stale bound applies to it as to the state
   rows. A writer must take each `change_seq` from one sequence under one lock held to
   commit, so a reader that has seen seq N has seen every commit below N.
-- **Acknowledgement.** The same transaction upserts the process's `loom.cell_readers` row:
-  `read_at` on the cell Postgres's clock and `orgs_seq`, the seq the process had applied
-  before the read. The participant is the process identity, so a server process and its
-  workers child are two. It commits with `synchronous_commit = local`, so a stalled standby
-  never stops the cell-state read, and a failover can lose its last acknowledgement. The
-  cell-state read therefore writes: a cell Postgres that answers reads but refuses writes (a
-  full disk or WAL volume, a read-only switchover, `default_transaction_read_only`) fails
-  every read, and a process whose reads have failed for
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` serves no org
-  ([troubleshooting](../operations/troubleshooting.md#every-org-is-refused-on-a-cell-whose-state-reads-keep-failing)).
-  The heartbeat leader deletes rows not read for a day, in a task apart from its beat.
+- **Acknowledgement.** The cell-state read writes nothing. Once its delta is applied, the
+  process upserts its `loom.cell_readers` row in a transaction of its own: `read_at` on the
+  cell Postgres's clock and `orgs_seq`, the seq it has just applied. The participant is the
+  process identity, so a server process and its workers child are two. It commits with
+  `synchronous_commit = local`, so a stalled standby never holds it, and a failover can
+  lose the last one. A failed acknowledgement is logged and the read stands: the process
+  holds the fresh map. What bounds a stale map is the cell gate's stale bound, so a
+  writer's fence waits, for each participant, for an acknowledgement at or past its seq, or
+  for the participant's last `read_at` to be older than a window that covers
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` plus one `LOOM_TENANCY_MODE_CACHE_S`. The
+  heartbeat leader deletes rows not read for a day, in a task apart from its beat.
 - **The gate.** `tenancy.ensure_held` asks the registry about the org every verified call
   acts in, held orgs included. A row in any state but `active` answers 403 `ORG_SUSPENDED`,
   so a state a later build adds is refused here. A cross-org caller (a platform admin, a `*`
@@ -1504,15 +1505,17 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   `cell_triggers.missing`; any defect refuses. A refused attach in `recording` leaves the
   triggers, which pass every row there.
 - **Step 2, the scan**, in `recording`: one statement per table, no long transaction (step 4
-  reads every source again): the Postgres tables (`loom.tenancy` among them) by skip scans
-  on an `org`-led btree index, then the ClickHouse tables, each flushed and synced first,
-  with the configured orgs of both fingerprints. Log tables (`cell_scan.LOG_TABLES`) are not
-  read: a log row keeps the org a caller typed before any check, so placing a log-only org
-  would let anyone pin an org name to the cell; `loom doctor --stray-orgs` names such orgs.
-  An org longer than `cell.ORG_MAX_BYTES` refuses, naming it, before any tenancy row is
-  written; a name no request can carry is skipped and named. Then the tenancy rows of the
-  orgs found, on a marked session, and no placement: unscoped callers are answered from the
-  tenancy rows, and placing now would move the point of no return earlier.
+  reads every source again): the Postgres tables (`loom.tenancy` among them, but not
+  `loom.orgs`, whose rows include deleted and suspended orgs and show no data on the cell)
+  by skip scans on an `org`-led btree index, then the ClickHouse tables, each flushed and
+  synced first, with the configured orgs of both fingerprints. Log tables
+  (`cell_scan.LOG_TABLES`) are not read: a log row keeps the org a caller typed before any
+  check, so placing a log-only org would let anyone pin an org name to the cell;
+  `loom doctor --stray-orgs` names such orgs. An org longer than `cell.ORG_MAX_BYTES`
+  refuses, naming it, before any tenancy row is written; a name no request can carry is
+  skipped and named. Then the tenancy rows of the orgs found, on a marked session, and no
+  placement: unscoped callers are answered from the tenancy rows, and placing now would
+  move the point of no return earlier.
 - **The pre-commit checks**: the heartbeats, the tenancy-privilege and unmarked-session
   checks and the standbys again, and the scan's elapsed time within half of `--scan-budget`,
   since step 4 reads the same tables again. Each refuses in `recording`, which can still be
@@ -2074,7 +2077,7 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   workers' lease and the heartbeat read; `server/boot.py`'s `start_cell_gate` is a
   server process's boot read;
 - `server/core/org_registry.py`: the org registry's map, its load and refresh inside the
-  cell-state read, the acknowledgement in `loom.cell_readers` and `check`, which
+  cell-state read, the acknowledgement in `loom.cell_readers` after it, and `lookup`, which
   `tenancy.ensure_held` calls;
 - `server/core/cell_triggers.py`: the org triggers' marker, `ensure` (a migrating boot's
   creation and repair of the triggers and the `loom.tenancy` guard) and `missing` (what
@@ -2260,7 +2263,7 @@ An integration test with two cells and a router in CI's Postgres job:
   (origin triggers), an `INSERT ... ON CONFLICT DO UPDATE` that inserts a row for an unheld
   org is refused and one that hits an existing row of it is not, a marked session's every
   write passes, and the triggers on an `enforced` cell cover every table erasure classifies
-  with an `org` column but the three exclusions; and an org-keyed write while attach holds
+  with an `org` column but the exclusions; and an org-keyed write while attach holds
   the mode table's lock returns at once, with new-org requests answering within their
   deadline and mode-cache reads returning at once throughout; a refusal at step 3's lock
   leaves the cell `recording` with its directory row `enforced`, and the rerun runs step 2
