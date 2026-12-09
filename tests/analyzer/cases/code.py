@@ -473,6 +473,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, path_prefix="src/" if tests_flag else "", include_tests=tests_flag
     )
     await repo.live_file_hashes(ORG, NS)
+    await repo.file_corpus_revision(ORG, NS)
     await repo.live_summary_rows(ORG, NS, MODEL)
     await repo.live_summary_rows_other_models(ORG, NS, MODEL)
     await repo.unit_signals(ORG, NS, ["u1"])

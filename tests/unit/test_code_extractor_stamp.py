@@ -505,6 +505,8 @@ class _Repo:
         self.paths = paths
         self.state = state or {}
         self.writes: list[tuple[str, str, dict[str, Any]]] = []
+        self._corpus_paths: list[str] = []
+        self._corpus_revision = 0
 
     async def all_state(self, org, ns):
         return self.state
@@ -515,6 +517,12 @@ class _Repo:
 
     async def live_file_hashes(self, org, ns):
         return {p: "h" for p in self.paths}
+
+    async def file_corpus_revision(self, org, ns):
+        if self.paths != self._corpus_paths:
+            self._corpus_paths = list(self.paths)
+            self._corpus_revision += 1
+        return self._corpus_revision
 
     def stamp_writes(self) -> list[tuple[str, str, dict[str, Any]]]:
         return [w for w in self.writes if w[0] == "extractor_stamp"]

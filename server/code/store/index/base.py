@@ -16,6 +16,7 @@ from server.code.store.index.rows import (
 )
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
@@ -59,7 +60,10 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
-        await self._ch.insert(f"loom.{table}", rows)
+        if table == "code_files":
+            await self._ch.insert(f"loom.{table}", rows, settings=mirrored_insert_settings())
+        else:
+            await self._ch.insert(f"loom.{table}", rows)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""

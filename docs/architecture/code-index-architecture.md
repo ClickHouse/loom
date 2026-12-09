@@ -593,6 +593,15 @@ a dependency receipt gets one dependency walk. Builds that understand the
 obligation treat pending dependencies as unconverged edge and guard coverage.
 A completed receipt is valid only for its recorded name-table revision; a later
 definition repair reopens the dependency walk even after stamp completion.
+Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
+file publications maintained by a materialized view. An unchanged revision skips
+the full file-hash read until `code_reconcile_interval_seconds` elapses. A changed
+revision validates content; metadata-only writes do not restart the frontier.
+Active pages still validate the full corpus before work and after buffered writes
+flush. The receipt records the revision and time captured before that validation.
+Periodic validation runs even when ordinary reconciliation is disabled and bounds
+discovery of a file write whose view notification failed to the interval plus the
+next successful pass. Repair then uses its ordinary page budget.
 
 **Lane modules are outside the stamp.** The lane parsers (`lang_typescript.py`,
 `lang_rust.py`, `lang_go.py`, `lane_units.py`, …), their grammars and the file-selection

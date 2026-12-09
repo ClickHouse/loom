@@ -70,6 +70,158 @@ async def _none():
     return None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head", ["head", "empty-commit"])
+async def test_completed_unchanged_corpus_does_not_read_file_hashes(walk, monkeypatch, head):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert detail["completed"]
+    detail["corpus_revision"] = 7
+    await repair.write(walk.repo, _cfg(), detail)
+    revision = AsyncMock(return_value=7)
+    hashes = AsyncMock(side_effect=AssertionError("completed repair scanned file hashes"))
+    monkeypatch.setattr(walk.repo, "file_corpus_revision", revision, raising=False)
+    monkeypatch.setattr(walk.repo, "live_file_hashes", hashes)
+    edges = list(walk.edges)
+
+    for _ in range(3):
+        await walk.step(head=head)
+
+    assert not walk.result.errors
+    assert hashes.await_count == 0
+    assert walk.edges == edges
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+async def test_completed_metadata_change_refreshes_revision_without_repair(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    detail.update(corpus_revision=6, corpus_checked_at=100)
+    await repair.write(walk.repo, _cfg(), detail)
+    hashes = AsyncMock(wraps=walk.repo.live_file_hashes)
+    monkeypatch.setattr(walk.repo, "file_corpus_revision", AsyncMock(return_value=7))
+    monkeypatch.setattr(walk.repo, "live_file_hashes", hashes)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 101), raising=False)
+    edges = list(walk.edges)
+
+    await walk.step()
+
+    assert not walk.result.errors
+    assert hashes.await_count == 1
+    assert walk.edges == edges
+    refreshed = repair.read(walk.repo.state)
+    assert refreshed["completed"] and refreshed["through"] == detail["through"]
+    assert refreshed["corpus_revision"] == 7
+    assert refreshed["corpus_checked_at"] == 101
+    await walk.step()
+    assert hashes.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cheap_passes_do_not_delay_validation_of_a_lost_notification(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    detail.update(corpus_revision=7, corpus_checked_at=100)
+    await repair.write(walk.repo, _cfg(), detail)
+    now = SimpleNamespace(value=101)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: now.value), raising=False)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    monkeypatch.setattr(walk.repo, "file_corpus_revision", AsyncMock(return_value=7))
+    hashes = AsyncMock(return_value={**{p: "h" for p in walk.repo.paths}, "0.cpp": "changed"})
+    monkeypatch.setattr(walk.repo, "live_file_hashes", hashes)
+    edges = list(walk.edges)
+
+    for now.value in (101, 105, 109):
+        await walk.step()
+        assert hashes.await_count == 0
+        assert repair.read(walk.repo.state)["corpus_checked_at"] == 100
+    now.value = 110
+    await walk.step()
+
+    assert not walk.result.errors
+    assert hashes.await_count > 0
+    assert walk.edges == [*edges, ["0.cpp"]]
+    assert not repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["corpus_revision", "corpus_checked_at"])
+async def test_completed_receipt_bootstraps_missing_corpus_validation(walk, monkeypatch, missing):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    detail.pop(missing)
+    await repair.write(walk.repo, _cfg(), detail)
+    hashes = AsyncMock(wraps=walk.repo.live_file_hashes)
+    monkeypatch.setattr(walk.repo, "live_file_hashes", hashes)
+    edges = list(walk.edges)
+    await walk.step()
+    assert hashes.await_count == 1
+    assert walk.edges == edges
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+async def test_failed_revision_read_cannot_certify_completed_repair(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    before = dict(walk.repo.state)
+    monkeypatch.setattr(
+        walk.repo,
+        "file_corpus_revision",
+        AsyncMock(side_effect=RuntimeError("counter unavailable")),
+    )
+    await walk.step()
+    assert walk.result.errors
+    assert walk.repo.state == before
+
+
+@pytest.mark.asyncio
+async def test_completion_keeps_revision_from_before_the_final_hash_read(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    for _ in range(4):
+        await walk.step()
+    revision = SimpleNamespace(value=7)
+    original = walk.repo.live_file_hashes
+    reads = 0
+
+    async def publish_after_read(*args):
+        nonlocal reads
+        hashes = await original(*args)
+        reads += 1
+        if reads == 3:
+            walk.repo.paths.append("0.cpp")
+            revision.value = 8
+        return hashes
+
+    monkeypatch.setattr(
+        walk.repo, "file_corpus_revision", AsyncMock(side_effect=lambda *_: revision.value)
+    )
+    monkeypatch.setattr(walk.repo, "live_file_hashes", publish_after_read)
+    await walk.step()
+    assert repair.read(walk.repo.state)["completed"]
+    assert repair.read(walk.repo.state)["corpus_revision"] == 7
+    await walk.step()
+    assert walk.edges[-1] == ["0.cpp"]
+    assert not repair.read(walk.repo.state)["completed"]
+
+
 @pytest.fixture
 def partial_walk(walk, monkeypatch):
     from unittest.mock import AsyncMock

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import time
 from hashlib import sha256
 from typing import Any
 
@@ -49,6 +50,23 @@ def file_revision(hashes: dict[str, str]) -> str:
     return sha256(json.dumps(sorted(hashes.items())).encode()).hexdigest()
 
 
+async def refresh_completed(repo: Any, cfg: Any, state: Any, detail: dict[str, Any]) -> None:
+    from server.settings import settings
+
+    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    checked_at = time.time()
+    due = checked_at - float(detail.get("corpus_checked_at") or 0) >= (
+        settings.code_reconcile_interval_seconds
+    )
+    if not pending(state) and detail.get("corpus_revision") == corpus and not due:
+        return
+    files = file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace))
+    if pending(state) or detail.get("file_revision") != files:
+        detail.update(phase="edges", through="", completed=False)
+    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
+    await write(repo, cfg, detail)
+
+
 async def prepare(
     repo: Any,
     cfg: Any,
@@ -65,13 +83,8 @@ async def prepare(
     if detail.get("target") == current and not (
         foreign_heal or (detail.get("completed") and action == "heal" and "symbol" in stages)
     ):
-        if detail.get("completed") and (
-            pending(state)
-            or detail.get("file_revision")
-            != file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace))
-        ):
-            detail.update(phase="edges", through="", completed=False)
-            await write(repo, cfg, detail)
+        if detail.get("completed"):
+            await refresh_completed(repo, cfg, state, detail)
         return detail
     # Completed symbol walks from builds without this row still owe an edge walk.
     historical = action == "converged" and legacy.get("completed") and not detail
@@ -110,6 +123,8 @@ async def repair(
     state = await repo.all_state(cfg.org, cfg.namespace)
     revision = name_revision(state)
     # The final definition page may have changed file rows after the caller's read.
+    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    checked_at = time.time()
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     files = file_revision(hashes)
     paths = sorted(hashes)
@@ -117,6 +132,7 @@ async def repair(
         detail.update(file_revision=files, name_revision=revision, through="")
     detail["head"] = head
     detail["phase"] = "edges"
+    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
     await write(repo, cfg, detail)
     through = str(detail.get("through") or "")
     cursor = bisect.bisect_right(paths, through) if through else 0
@@ -144,6 +160,8 @@ async def repair(
         raise RuntimeError(f"dependency repair failed for {repaired.errors} files")
     # A concurrent definition or content repair invalidates the entire edge walk.
     after = await repo.all_state(cfg.org, cfg.namespace)
+    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    checked_at = time.time()
     if (
         name_revision(after) != revision
         or file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace)) != files
@@ -151,6 +169,7 @@ async def repair(
         detail["through"] = ""
         await write(repo, cfg, detail)
         return False
+    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
     retry_paths = set(repaired.retry_paths)
     completed = next((i for i, path in enumerate(batch) if path in retry_paths), len(batch))
     if completed:
