@@ -144,7 +144,8 @@ async def _join(
     """The join of the caller's row stored under `subject`, under its claim, beside their
     `others` live rows under their other spellings, and the namespace's kind when it filed
     a new request, whose admins are emailed; else None. It answers with the highest role
-    the person holds across all of them (`_top_grant`)."""
+    the person holds across all of them (`_top_grant`), or, holding none, the one an
+    inheriting service account reads through its creator (`_inherited_role`)."""
 
     ch = get_client()
     row = await ch.query_one(
@@ -205,8 +206,8 @@ async def _join(
     now = datetime.now(UTC).replace(tzinfo=None)
 
     # An inheriting service account with no grant of its own holds its creator's role here,
-    # but never on a restricted namespace (`authz._lookup_grant`). A grant written now would
-    # replace that role, so a join at or below it changes nothing.
+    # but never on a restricted namespace (`authz._check_restricted`). A grant written now
+    # would replace that role, so a join at or below it changes nothing.
     held = top.role if top is not None else None
     if held is None and not restricted:
         held = await _inherited_role(input, subject)
@@ -361,15 +362,16 @@ async def _standing(
 
 async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole | None:
     """The role `subject` holds on the namespace through its creator's live grant, where
-    it is a service account that inherits (`authz._lookup_grant`); None for anyone else,
-    and after a failed read."""
-    from server.auth.authz import grant_role_for
-    from server.auth.service_accounts import inheriting_creator
+    it is a service account that inherits (`authz._lookup_grant`); None for anyone else.
+    A failed read raises, as the join's other reads do: taken for no role, it would write
+    the account a grant of its own, which replaces its creator's."""
+    from server.auth.authz import read_grant_role
+    from server.auth.service_accounts import read_sa_creator
 
-    creator = await inheriting_creator(input.org, subject)
-    if creator is None:
+    sa = await read_sa_creator(input.org, subject)
+    if sa is None or not sa.inherits or sa.subject == subject:
         return None
-    role = await grant_role_for(input.org, input.namespace, creator)
+    role = await read_grant_role(input.org, input.namespace, sa.subject)
     return cast(GrantRole, role.name.lower()) if role is not None else None
 
 

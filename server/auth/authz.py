@@ -1309,26 +1309,10 @@ async def restricted_verdict(
 
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
-    """Granted role for (org, namespace, subject), or None. The subject matches
-    whatever its case, as the cached grant maps match it (`grant_cache`).
-    Pending grants are excluded: an unapproved writer-request must not elevate."""
-    from server.auth.aliases import lowered, subject_aliases
-    from server.core.ch import get_client
-
+    """Granted role for (org, namespace, subject), or None, after a failed read too
+    (`read_grant_role`, which raises)."""
     try:
-        # The person's login handle and their verified email are one principal —
-        # a grant under either spelling, in any case, counts; the highest wins
-        subjects = lowered(await subject_aliases(org, subject))
-        row = await get_client().query_one(
-            """
-            SELECT role FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND lower(subject) IN {subs:Array(String)} AND {live}
-            ORDER BY {rank} DESC
-            LIMIT 1
-            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
-            params={"org": org, "ns": namespace, "subs": subjects},
-        )
+        return await read_grant_role(org, namespace, subject)
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
         log.warning(
@@ -1340,9 +1324,30 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         )
         note_unreadable()
         return None
-    if row is None:
-        return None
-    return grant_role(row.get("role"))
+
+
+async def read_grant_role(org: str, namespace: str, subject: str) -> Role | None:
+    """Granted role for (org, namespace, subject), or None; raises where the read fails,
+    for a caller that writes on the answer. The subject matches whatever its case, as the
+    cached grant maps match it (`grant_cache`). Pending grants are excluded: an unapproved
+    writer-request must not elevate."""
+    from server.auth.aliases import lowered, subject_aliases
+    from server.core.ch import get_client
+
+    # The person's login handle and their verified email are one principal — a grant
+    # under either spelling, in any case, counts; the highest wins
+    subjects = lowered(await subject_aliases(org, subject))
+    row = await get_client().query_one(
+        """
+        SELECT role FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND lower(subject) IN {subs:Array(String)} AND {live}
+        ORDER BY {rank} DESC
+        LIMIT 1
+        """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
+        params={"org": org, "ns": namespace, "subs": subjects},
+    )
+    return None if row is None else grant_role(row.get("role"))
 
 
 # Where a grant below the role is the refusal, raising it is the remedy.
@@ -1614,6 +1619,7 @@ __all__ = [
     "grant_rank",
     "grant_role",
     "grant_role_for",
+    "read_grant_role",
     "live_claims",
     "may_be_restricted",
     "names_namespace",

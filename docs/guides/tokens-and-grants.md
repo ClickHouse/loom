@@ -294,8 +294,9 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
   exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)). Its `namespace.join` for the creator's role or
-  less changes nothing, since a grant of its own would replace the creator's.
+  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
+  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
+  would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### List every grant

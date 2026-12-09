@@ -590,6 +590,21 @@ describe("RepositoryCard: the branch table", () => {
     expect(items).toEqual(["Open master", "Open 25.8", "Choose branches…"]);
   });
 
+  it("Leave all counts the branches held, not one read through an inheriting account's creator", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount(
+      [
+        branch({ my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "c", branch: "25.7", my_role: "admin" }),
+      ],
+      [],
+    );
+    await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
+    expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
+  });
+
   it("a maintainer removes a branch added from the dashboard, and adds one from the table's foot", async () => {
     const user = userEvent.setup();
     const { code, card } = mount([branch({ my_status: "member", my_role: "admin", source: "registry" })], []);

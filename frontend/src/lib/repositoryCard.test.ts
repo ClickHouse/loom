@@ -236,7 +236,8 @@ describe("a branch read through an inheriting service account's creator", () => 
     expect(branchState(inherited)).toBe("member");
     expect(leavable(inherited)).toBe(false);
     expect(leavable(branch({ my_status: "member", my_role: "viewer" }))).toBe(true);
-    expect(branchState(branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" }))).toBe("member");
+    // A request of its own waits there, and is withdrawn from here.
+    expect(branchState(branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" }))).toBe("pending");
   });
   it("opens, and counts as read and maintained", () => {
     const [c] = buildCards([inherited], []);
