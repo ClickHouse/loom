@@ -13,6 +13,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import httpx
@@ -535,7 +536,9 @@ def test_a_second_tenant_lists_and_gets_nothing(
     empty = team.refused("knowledge.schema_checks.get", viewer, **team.target(""))
     assert empty.status_code == 422, empty.text
     assert empty.json()["detail"]["message"] == "target_key: a memory target names its key"
-    unknown = team.refused("knowledge.schema_checks.list", viewer, state=["passed"])
+    unknown = _settled(
+        lambda: team.refused("knowledge.schema_checks.list", viewer, state=["passed"])
+    )
     assert unknown.status_code == 422, unknown.text
 
     narrowed = mint_test_token(
@@ -558,7 +561,7 @@ def test_a_second_tenant_lists_and_gets_nothing(
             ("knowledge.schema_checks.get", team.target(key)),
             ("knowledge.schema_checks.list", {}),
         ):
-            r = team.refused(op, token, **body)
+            r = _settled(partial(team.refused, op, token, **body))
             assert r.status_code == 403, f"{op}: {r.status_code} {r.text[:300]}"
             assert source not in r.text and column not in r.text and sha not in r.text
             assert key not in r.text

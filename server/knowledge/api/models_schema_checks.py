@@ -104,6 +104,8 @@ class SchemaCheckGetInput(BaseModel):
 
     org: str
     namespace: str
+    # 'memory': a shared memory of the namespace. 'document': a document of the
+    # namespace that belongs to no one user.
     target_kind: TargetKind
     # The memory key, or the document's `source_uri`.
     target_key: str
@@ -114,6 +116,8 @@ class SchemaCheckGetInput(BaseModel):
 class SchemaCheckGetOutput(BaseModel):
     # False for a target with no attached check, a detached one included.
     found: bool
+    # The attached check with its declared objects and its state; null when `found`
+    # is false.
     item: SchemaCheckItem | None = None
 
 
@@ -136,5 +140,9 @@ class SchemaCheckCounts(BaseModel):
 
 
 class SchemaCheckListOutput(BaseModel):
+    # The attached checks whose state is in `state`, ordered by target kind, key and
+    # agent.
     items: list[SchemaCheckSummary] = Field(default_factory=list)
+    # How many checks are attached and how many are in each state, whatever `state`
+    # keeps.
     counts: SchemaCheckCounts = Field(default_factory=SchemaCheckCounts)

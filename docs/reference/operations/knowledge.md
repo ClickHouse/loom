@@ -873,14 +873,14 @@ The schema check attached to a shared memory or a document, with its state.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `target_kind` | `Literal['memory', 'document']` | required |  |
+| `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
 | `target_key` | `str` | required | The memory key, or the document's `source_uri`. |
 | `agent` | `str` | `'-'` | The agent of the memory row; not read for a document. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False for a target with no attached check, a detached one included. |
-| `item` | `SchemaCheckItem \| None` |  |
+| `item` | `SchemaCheckItem \| None` | The attached check with its declared objects and its state; null when `found` is false. |
 
 ## `knowledge.schema_checks.list`
 
@@ -896,8 +896,8 @@ Every schema check attached in the namespace, ordered by target, each with its s
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `items` | `list[SchemaCheckSummary]` |  |
-| `counts` | `SchemaCheckCounts` |  |
+| `items` | `list[SchemaCheckSummary]` | The attached checks whose state is in `state`, ordered by target kind, key and agent. |
+| `counts` | `SchemaCheckCounts` | How many checks are attached and how many are in each state, whatever `state` keeps. |
 
 ## `knowledge.schema_checks.set`
 

@@ -1453,7 +1453,7 @@ def test_positive_control_tenant_a_finds_its_own_canary(control_plane_url, seed,
         ("knowledge.schema_checks.get", target, n_column),
         ("knowledge.schema_checks.list", {}, n_source),
     ):
-        r = _post(
+        r = _past_own_pace(
             control_plane_url,
             tokens["a_writer"],
             op,

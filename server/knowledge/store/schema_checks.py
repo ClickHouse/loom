@@ -64,21 +64,21 @@ async def attached(
     org: str, namespace: str, cap: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """One row per target of the namespace whose newest `define` or `remove` row is a
-    `define`: that definition (`d`) and the target's newest result (`r`), read over the
-    (org, namespace) prefix without `objects` or `evidence`. At most `cap` rows; the
-    caller treats a result that reaches the cap as a failure, never as the whole list."""
+    `define`: that definition (`d`), read over the (org, namespace) prefix without
+    `objects` or `evidence`. Only `define` and `remove` rows reach the aggregate, so the
+    `result` rows of the range cost the read of their `event` alone. At most `cap` rows;
+    the caller treats a result that reaches the cap as a failure, never as the whole
+    list."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         """
         SELECT target_kind, target_key, agent,
-               argMaxIf((toString(event), event_id, at, target_sha256, target_version,
-                         source_name),
-                        (at, event_id), event IN ('define', 'remove')) AS d,
-               argMaxIf((event_id, at, definition_id, target_sha256, toString(outcome),
-                         toString(reason)),
-                        (at, event_id), event = 'result') AS r
+               argMax((toString(event), event_id, at, target_sha256, target_version,
+                       source_name),
+                      (at, event_id)) AS d
         FROM loom.knowledge_schema_checks
         WHERE org = {org:String} AND namespace = {ns:String}
+          AND event IN ('define', 'remove')
         GROUP BY target_kind, target_key, agent
         HAVING tupleElement(d, 1) = 'define'
         ORDER BY target_kind, target_key, agent

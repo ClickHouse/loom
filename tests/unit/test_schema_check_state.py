@@ -70,7 +70,7 @@ class _World:
         sha: str = SHA,
     ) -> dict[str, Any]:
         """A stored row of the target. A `define` row is its own event."""
-        event_id = str(uuid.uuid4())
+        event_id = str(uuid.UUID(int=len(self.rows) + 1))
         row = {
             "org": ORG,
             "namespace": NS,
@@ -124,7 +124,6 @@ class _World:
                     r["target_version"],
                     r["source_name"],
                 ),
-                "r": (uuid.UUID(int=0), datetime(1970, 1, 1), uuid.UUID(int=0), "", "", ""),
             }
             for (kind, key, agent), r in sorted(self._newest(org, ns).items())
             if r["event"] == "define"
@@ -485,14 +484,6 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
     ]
     assert by_key["again"]["d"][:2] == ["define", _id(6)]
     assert by_key["tie-define"]["d"][:2] == ["define", _id(8)]
-    assert by_key["twice"]["r"] == [
-        _id(11),
-        "2026-01-03 00:00:00.000",
-        _id(2),
-        OTHER_SHA,
-        "drift",
-        "",
-    ]
     assert len(await store.attached(ORG, NS, 2, ch=db)) == 2  # type: ignore[arg-type]
     # The read of one target agrees with the list on the newest row of each.
     newest = {
