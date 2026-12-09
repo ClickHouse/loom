@@ -15,6 +15,7 @@ from server.code.domain.idents import embedded_idents, marked_literals, spelled_
 from server.llm import fake
 from server.memory.domain.decision_extract import _BARE_CAMEL, sort_mentions
 from server.tracker.domain.catalogue import extract_anchors
+from tests.unit.code_fixtures import untraced
 
 # Each input takes a backtracking pattern 2 to 10 s, so a regression fails here, not hangs.
 CASES = [
@@ -71,9 +72,14 @@ CASES = [
 def test_a_long_identifier_run_is_matched_in_linear_time(
     call: Callable[[str], Any], text: str
 ) -> None:
-    start = time.process_time()
-    call(text)
-    assert time.process_time() - start < 1.0
+    # Timed `untraced`, so neither the unit job's coverage tracer, which multiplies the
+    # Python around a match, nor a full collection over earlier tests' heap counts; a
+    # backtracking match runs in C and costs the same either way.
+    with untraced():
+        start = time.process_time()
+        call(text)
+        spent = time.process_time() - start
+    assert spent < 1.0
 
 
 def test_the_shapes_still_match_what_they_named() -> None:

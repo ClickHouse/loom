@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,10 +14,13 @@ import server.transport.mcp_call as mcp_call
 from server.auth import authz
 from server.auth.authz import UNWIELDED_NOTE, ActedForRefused
 from server.auth.jwt import AuthInfo
+from server.core.naming import RESERVED_REFUSED
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import access_refusal as ar
+from server.transport import namespace_resolve as nr
 from server.transport.mcp_op import TOOLS_BY_NAME
+from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import principal
 
 
@@ -381,3 +385,84 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     screen = mcp_auth._not_accessible_result("loom_memory_get", session, reserved, org="clickhouse")
     assert UNWIELDED_NOTE not in screen["structuredContent"]["error"]
     assert not authz.wielding_admits(session, Role.VIEWER, "clickhouse", reserved)
+
+
+@pytest.fixture(params=["registry unread", "registry read"])
+def code_registry(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Before the code registry's first read the screen refuses a code tool's name as
+    given; after it, the screen first resolves the name against the configured
+    repositories (`mcp_auth._plane_namespace`)."""
+    import server.tracker.domain.namespaces as tracker_ns
+    from server.code.domain.index import repos
+
+    if request.param == "registry read":
+        loom = repo_config(org="clickhouse", namespace="code-loom", repo="clickhouse/loom")
+        monkeypatch.setattr(repos, "registry_unread", lambda: False)
+        monkeypatch.setattr(repos, "configured_repos", lambda: [loom])
+        monkeypatch.setattr(tracker_ns, "configured_namespaces", dict)
+    else:
+        monkeypatch.setattr(repos, "registry_unread", lambda: True)
+    state: str = request.param
+    return state
+
+
+async def _screened(tool: str, namespace: str, auth: AuthInfo) -> dict[str, Any]:
+    """The MCP namespace screen's answer to `tool` called on `namespace`."""
+    args = {"org": "clickhouse", "namespace": namespace}
+    call = {"id": 1, "params": {"name": tool, "arguments": args}}
+    out = await mcp_auth._screen_tool_call(call, auth)
+    assert out is not None, "the call was dispatched"
+    result: dict[str, Any] = out["result"]
+    return result
+
+
+@pytest.mark.parametrize("name", ["crs-0123456789abcdef01234567", "acl-89abcdef0123456789abcdef"])
+async def test_a_reserved_name_is_refused_with_its_reason_and_no_way_in(
+    name: str, code_registry: str
+) -> None:
+    """No grant, join or other spelling admits a mirror's or a code store's name, so its
+    MCP refusal offers none: the text is the gate's reason, which HTTP answers with, in the
+    shape the tool's refusal has for any other name."""
+    auth = _person()
+    with pytest.raises(PermissionError) as gate:
+        await authz.check_authorized(auth, Role.VIEWER, org="clickhouse", namespace=name)
+    reason = str(gate.value)
+    assert reason == RESERVED_REFUSED
+
+    memory = await _screened("loom_memory_get", name, auth)
+    assert memory["isError"] and memory["content"][0]["text"] == reason
+    assert memory["structuredContent"] == {
+        "error": reason,
+        "code": "NAMESPACE_NOT_ACCESSIBLE",
+        "namespace": name,
+    }
+    index = {"error": reason, "code": "AUTH_INSUFFICIENT", **ar.reason_fields(name)}
+    for tool in ("loom_code_grep", "loom_tracker_search"):
+        assert (await _screened(tool, name, auth))["structuredContent"] == index, tool
+    # A code call addressed by the connection's code scope reaches the op gate instead.
+    by_op = await mcp_call.forbidden_result(
+        OPERATIONS_BY_NAME["code.search"], gate.value, auth, "clickhouse", name
+    )
+    assert by_op["structuredContent"] == index
+    assert "grant" not in reason and "dashboard" not in reason
+
+
+async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
+    code_registry: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the reserved forms lose the advice: a name a grant could admit, or that names
+    no repository, is answered as before."""
+    auth = _person()
+    monkeypatch.setattr(mcp_auth, "_may_read", AsyncMock(return_value=(False, False)))
+    memory = (await _screened("loom_memory_get", "team-x", auth))["structuredContent"]
+    assert memory["code"] == "NAMESPACE_NOT_ACCESSIBLE"
+    assert memory["next"] == mcp_auth.NAMESPACE_NEXT
+    assert memory["error"].startswith("namespace 'team-x' is not in your accessible list")
+    assert "Omit the namespace argument" in memory["error"]
+    assert mcp_auth.DASHBOARD_REQUEST in memory["error"]
+    code = (await _screened("loom_code_grep", "code-nope", auth))["structuredContent"]
+    if code_registry == "registry read":
+        assert code["code"] == nr.UNKNOWN_NAMESPACE and code["did_you_mean"] == ["code-loom"]
+    else:
+        assert code == ar.refusal(auth, "clickhouse", "code-nope", noted=False)
+        assert "dashboard's Repositories page" in code["error"]

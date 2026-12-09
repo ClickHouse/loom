@@ -1508,6 +1508,17 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app.facts import _source_statuses_for
+
+    await _source_statuses_for(
+        ch,
+        FactsListInput(org=ORG, namespace=NS),
+        {("user", "uses", "clickhouse"): ["k1", "k2"]},
+    )
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
@@ -2013,6 +2024,7 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case(
             "report_counts",

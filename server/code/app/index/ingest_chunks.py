@@ -319,9 +319,9 @@ def _chunks_for(
 
         text = source.decode("utf-8", "replace")
         return prisma_chunks(pf), {}, list(prisma_units(path, text).facets)
-    if pf.lang in LANE_UNIT_LANGS:
-        # No tree — the lane's own symbol spans cut the chunks (one per message /
-        # service / define / manifest document)
+    if pf.lang in LANE_UNIT_LANGS and not parse_error:
+        # The lane's own symbol spans cut the chunks (a message, a define, a Ruby method);
+        # a file whose parse failed is line windows
         from server.code.domain.extract.lane_units import span_chunks
 
         lane = _lane_module(pf.lang)

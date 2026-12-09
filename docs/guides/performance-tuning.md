@@ -20,9 +20,9 @@ meaning. Where a trade-off is measured, the page names the command that measures
 > retrieval. The quality gates are kept out of CI for that reason. Run them against a
 > server with the providers you will deploy, and re-baseline after any embedder change.
 
-For a single slow request, read its `Server-Timing` header (`app` vs `ch`) and its
-`system.query_log` rows before touching a setting ([debugging](debugging.md)). Per-operation
-cost across the deployment is one query over `log_comment`:
+For a single slow request, read its `Server-Timing` header (`app` against `ch` and `pg`)
+and its `system.query_log` rows before touching a setting ([debugging](debugging.md)).
+Per-operation cost across the deployment is one query over `log_comment`:
 
 ```sql
 SELECT splitByChar(' ', log_comment)[1] AS source,

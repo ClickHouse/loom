@@ -689,7 +689,8 @@ JavaScript, Go, Rust and Java source a unit is a place when it is a definition (
 function or method, a class, a named symbol); the file's leading comments and imports
 and its module-level code are not, and neither is any unit of a source file the index
 could not parse. A unit of any other file is a place: a notebook, a component file, SQL,
-shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift).
+shell, configuration, and source in a language that rule does not name (Kotlin, Ruby,
+PHP, C#, Swift).
 A document is a place when the request asks for documentation or the prompt names the
 file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log, release notes or a
 README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,
