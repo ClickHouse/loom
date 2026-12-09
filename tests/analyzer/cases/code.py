@@ -308,6 +308,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
+    await repo.live_chunk_index_for_paths(ORG, NS, ["src/a.py", "src/b.py"], MODEL)
     # A SQL test's live facet rows, the ingest key-diff's read;
     # the tests-for read with one and two facets (the two-facet form takes
     # the count branch past `limit`), and its positive control
