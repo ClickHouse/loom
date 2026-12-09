@@ -3421,8 +3421,9 @@
         },
         "jwt_leeway_seconds": {
           "default": 30,
+          "maximum": 300,
           "type": "integer",
-          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window."
+          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; at most 300; an ended session's revocation is sized for this cap."
         },
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,

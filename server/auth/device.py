@@ -7,7 +7,6 @@ and the limits look as they do: docs/architecture/security.md ("Device grant").
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import html
@@ -447,14 +446,7 @@ async def device_code_grant(f: dict[str, str]) -> dict[str, Any]:
         raise oauth.OAuthError("authorization_pending")
     if device["status"] != "approved":
         raise oauth.OAuthError("access_denied")
-    try:
-        return await oauth.issue_tokens(device, DEVICE_CLIENT_ID, since=device["exp"] - _DEVICE_TTL)
-    except oauth.OAuthError:
-        raise  # a refusal stands
-    except asyncio.CancelledError:  # cancelled at shutdown: the device code is the CLI's again
-        await oauth.put_back(oauth.store.save_device(device))
-        raise
-    except Exception as e:  # Loom's own failure: unspend the code so the next poll is no replay
-        oauth.log.warning("oauth: issuing tokens for a device grant failed: %s", e)
-        await oauth.put_back(oauth.store.save_device(device))
-        raise oauth.OAuthError("temporarily_unavailable", 503, headers={"Retry-After": "5"}) from e
+    since = device["exp"] - _DEVICE_TTL
+    return await oauth.issue_first_tokens(
+        device, DEVICE_CLIENT_ID, since, lambda: oauth.store.save_device(device)
+    )

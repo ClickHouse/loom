@@ -853,7 +853,8 @@ settings:
   # jwt_trusted_issuers: ""
 
   # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
-  # tokens, seconds; small enough to give replay no useful post-exp window. [restart]
+  # tokens, seconds; at most 300; an ended session's revocation is sized for this cap.
+  # [restart]
   # jwt_leeway_seconds: 30
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
