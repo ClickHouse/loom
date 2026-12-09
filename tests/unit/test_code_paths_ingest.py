@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,12 +27,15 @@ from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.core import instances, rmt_carry
 from server.core.errors import ErasureRunningError, NotFoundError, OverloadedError, ValidationError
+from server.erasure.app import ledger_reads
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
 
 ORG, NS = kit.ORG, kit.NS
 BATCH = str(uuid.UUID(int=7))
+# The real one: the unit conftest and this file's `repo` stub it for every other test.
+BEING_ERASED = erasing.being_erased
 Key = tuple[str, str, str]
 # What the handler's clock reads in the tests that pin it.
 NOW = datetime(2001, 1, 1, 12, 0, 0, 250_000)
@@ -124,7 +128,7 @@ def repo(monkeypatch: pytest.MonkeyPatch, fleet: list[Any], locks: FakeLockTable
     }.items():
         monkeypatch.setattr(settings, name, value)
 
-    async def not_erased(org: str, ns: str) -> bool:
+    async def not_erased(org: str, ns: str, since: int | None = None) -> bool:
         return False
 
     monkeypatch.setattr(erasing, "being_erased", not_erased)
@@ -248,7 +252,7 @@ def test_a_part_is_refused_while_the_namespace_is_erased(
 ) -> None:
     asked: list[tuple[str, str]] = []
 
-    async def erased(org: str, ns: str) -> bool:
+    async def erased(org: str, ns: str, since: int | None = None) -> bool:
         asked.append((org, ns))
         return True
 
@@ -256,6 +260,47 @@ def test_a_part_is_refused_while_the_namespace_is_erased(
     with pytest.raises(ErasureRunningError, match="acme/code-x is being erased"):
         _ingest()
     assert asked == [(ORG, NS)] and not repo.stored() and not repo.state
+
+
+@pytest.mark.parametrize("seq", [0, 1], ids=["part 0", "a later part"])
+@pytest.mark.parametrize("erasure", ["running", "complete"])
+def test_an_upload_held_up_past_an_erasure_stores_nothing(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, seq: int, erasure: str
+) -> None:
+    """The upload passes its first erasure check and is then held up. An erasure of the
+    namespace is recorded meanwhile; in one case it has completed and is minutes old by
+    the time the upload reaches its lease. Under the lease, before it inserts, the
+    upload asks the ledger since the second it began: it finds the erasure either way,
+    stores nothing, and answers the erasure refusal."""
+    if seq:
+        _ingest(0)  # the batch was started before the erasure
+    clock = SimpleNamespace(now=1_700_000_000)
+    monkeypatch.setattr(h, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(erasing, "time", SimpleNamespace(time=lambda: clock.now))
+    erasures: list[int | None] = []  # the second each completed, None while it runs
+    asked: list[int] = []
+
+    async def unfinished_reaching(
+        org: str, ns: str, user: Any, since_s: int, margin_s: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        open_ = [e for e in erasures if e is None or e >= since_s - margin_s]
+        if not asked:  # after the upload's first check: the erasure, then five minutes
+            erasures.append(None if erasure == "running" else clock.now + 100)
+            clock.now += 300
+        asked.append(since_s)
+        return [{"scope_type": "namespace", "scope_value": ns, "purge": 1} for _ in open_]
+
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", unfinished_reaching)
+    monkeypatch.setattr(erasing, "being_erased", BEING_ERASED)
+    began, stored = clock.now, (repo.batch_inserts, repo.part_inserts)
+    with pytest.raises(ErasureRunningError) as refused:
+        _ingest(seq)
+    assert refused.value.message == (
+        "acme/code-x is being erased, or was erased since this upload began; ship to it after that"
+    )
+    assert (repo.batch_inserts, repo.part_inserts) == stored
+    # both reads ask since the second the upload began, however long it was held up
+    assert asked == [began, began] and clock.now == began + 300
 
 
 def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:

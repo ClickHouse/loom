@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -60,8 +61,9 @@ MISSING_PARTS_SHOWN = 1000
 # namespace wait that long.
 _START_LEASE_TTL_S = 30  # not a setting: the lease protocol between replicas
 # The lease a part is stored under. A statement under a lease is bounded by a share of
-# the lease's time, and a part is megabytes.
-_PART_LEASE_TTL_S = 60  # not a setting: the lease protocol between replicas
+# the lease's time, and a part is megabytes. A namespace's purge waits this long for a
+# part upload that began before its erasure (`erasing._holder`).
+PART_LEASE_TTL_S = 60  # not a setting: the lease protocol between replicas
 
 
 def start_lease_name(org: str, ns: str) -> str:
@@ -84,7 +86,10 @@ async def _leased(name: str, ttl_s: float, *, busy: str, unavailable: str) -> As
     A lease has no fencing: an insert the block sent still lands after the request is
     cancelled or loses the reply. Released then, the lease would let the next upload
     read before that insert and write beside it. `settle_writes` keeps the lease until
-    it expires in that case, by when the insert has landed or can no longer land."""
+    it expires in that case, by when the insert has landed or can no longer land. It
+    also bounds every insert of the block by the lease's end: a request held up past
+    its lease inserts nothing, which is what lets a namespace's purge wait for a lease
+    and no longer (`erasing._holder`)."""
     try:
         async with leases.holding(name, ttl_s=ttl_s, settle_writes=True) as held:
             if not held:
@@ -130,6 +135,19 @@ async def _require_taking_shipments(org: str, ns: str) -> None:
         raise errors.ErasureRunningError(f"{org}/{ns} is being erased; ship to it after that")
 
 
+async def _require_not_erased_since(org: str, ns: str, began: int) -> None:
+    """Refuse when an erasure that may reach the namespace has not finished, or has
+    finished since `began`, the second this upload began. It is asked under the lease a
+    row is stored under, right before the insert: an upload held up between its first
+    check and its lease then writes nothing once an erasure was recorded in between,
+    whether that erasure still runs or is complete."""
+    if await erasing.being_erased(org, ns, began):
+        raise errors.ErasureRunningError(
+            f"{org}/{ns} is being erased, or was erased since this upload began; "
+            "ship to it after that"
+        )
+
+
 async def _fitting_header(
     repo: CodeRepo, cfg: RepoConfig, input: CodePathsIngestInput
 ) -> PathsHeader | None:
@@ -163,13 +181,14 @@ async def _created_at(repo: CodeRepo, org: str, ns: str) -> datetime:
 
 
 async def _start(
-    repo: CodeRepo, org: str, ns: str, batch_id: str, header: PathsHeader
+    repo: CodeRepo, org: str, ns: str, batch_id: str, header: PathsHeader, began: int
 ) -> PathsBatch | None:
     """Start the batch under the namespace's start lease: None once this call wrote its
     row, else the row another upload of its part 0 wrote meanwhile. The apply orders a
     namespace's batches by creation time, to the second: two starts that read the
     newest time together would share one, and a delta could then apply before the batch
-    it follows. Nothing starts without the lease (`_leased`)."""
+    it follows. Nothing starts without the lease (`_leased`), and nothing starts in a
+    namespace erased since the upload began (`_require_not_erased_since`)."""
     async with _leased(
         start_lease_name(org, ns),
         _START_LEASE_TTL_S,
@@ -179,6 +198,7 @@ async def _start(
         with sequential_reads():
             batch = await repo.get_paths_batch(org, ns, batch_id)
         if batch is None:
+            await _require_not_erased_since(org, ns, began)
             await repo.insert_paths_batch(
                 org,
                 ns,
@@ -194,16 +214,21 @@ async def _start(
 
 
 async def _batch_of(
-    repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, header: PathsHeader | None
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodePathsIngestInput,
+    header: PathsHeader | None,
+    began: int,
 ) -> tuple[int, str]:
     """(part count, status) of the batch this part belongs to. Part 0 starts it, or
     finds it started with the same header; any other part needs it started and a number
-    inside it."""
+    inside it. `began` is the second the upload began."""
     batch_id = input.batch_id
     with sequential_reads():
         batch = await repo.get_paths_batch(org, ns, batch_id)
     if batch is None and header is not None:
-        batch = await _start(repo, org, ns, batch_id, header)
+        batch = await _start(repo, org, ns, batch_id, header, began)
         if batch is None:
             return header.total_parts, "pending"
     if batch is None:
@@ -239,14 +264,15 @@ async def _stored(
 
 
 async def _store_part(
-    repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, status: str
+    repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, status: str, began: int
 ) -> None:
     """Store the part unless it is stored: the same content again writes nothing, other
     content is refused, and a batch the apply has settled takes no part it lacks. A
     missing part is stored under its own lease, where its hash is read once more: two
     uploads of one part that both found it missing would both insert it, and the apply,
     which reads the newer of two rows, could then read another part than the one its
-    saved cursor was counted in."""
+    saved cursor was counted in. Under that lease, too, no part is stored in a
+    namespace erased since the upload began (`_require_not_erased_since`)."""
     batch_id, seq = input.batch_id, input.seq
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if await _stored(repo, org, ns, input, payload_hash):
@@ -255,17 +281,19 @@ async def _store_part(
         raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
     async with _leased(
         part_lease_name(org, ns, batch_id, seq),
-        _PART_LEASE_TTL_S,
+        PART_LEASE_TTL_S,
         busy="another upload of this part is being stored; retry",
         unavailable="the lease this part is stored under is not available; retry",
     ):
         if not await _stored(repo, org, ns, input, payload_hash):
+            await _require_not_erased_since(org, ns, began)
             await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
 
 
 async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsIngestOutput:
     """Accept one part of an index that another Loom instance built and ships for an entry."""
     require_code_intel()
+    began = int(time.time())  # before the first erasure check: the leases' checks ask since it
     org, ns = resolve_code_identity(input.org, input.namespace)
     cfg = _entry(org, ns)
     await _require_taking_shipments(org, ns)
@@ -273,8 +301,8 @@ async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsInge
         raise ValidationError(why)
     repo = CodeRepo()
     header = await _fitting_header(repo, cfg, input)
-    total, status = await _batch_of(repo, org, ns, input, header)
-    await _store_part(repo, org, ns, input, status)
+    total, status = await _batch_of(repo, org, ns, input, header, began)
+    await _store_part(repo, org, ns, input, status, began)
     with sequential_reads():
         received = len(await repo.paths_parts_received(org, ns, input.batch_id))
     return CodePathsIngestOutput(

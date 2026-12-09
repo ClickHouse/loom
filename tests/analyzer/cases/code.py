@@ -509,9 +509,18 @@ async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _maintained_entries(ch, [(ORG, NS), (ORG, f"{NS}-26-1")])
 
 
+async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Which of an erasure's namespaces hold an index-state row or a staged batch: what
+    a code namespace's purge reads before it deletes (server/code/app/index/erasing.py)."""
+    from server.code.app.index import erasing
+
+    await erasing._written(ORG, [NS, f"{NS}-26-1"])
+
+
 def cases() -> list[Case]:
     return [
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
+        Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),
         Case(
             "code_repo.search",
             MODULE,

@@ -223,6 +223,39 @@ async def test_a_later_batch_whose_apply_has_begun_is_found(repo: CodeRepo) -> N
     assert await repo.later_paths_batch_begun("other", NS, before) is False
 
 
+async def test_a_purge_reads_which_namespaces_hold_a_state_row_or_a_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a code namespace's purge asks before it deletes (`erasing._written`): of the
+    namespaces of an erasure, the ones that hold an index-state row and the ones that
+    hold a staged batch, whatever the batch's status, in one statement."""
+    from server.code.app.index import erasing
+    from server.core import ch as core_ch
+
+    store = tmp_path / "store"
+    store.mkdir()
+    tables = ("code_paths_batches", "code_paths_parts", "code_index_state")
+    kept = clickhouse_local.KeptCH(store, *(clickhouse_local.ddl(t) for t in tables))
+    monkeypatch.setattr(core_ch, "get_client", lambda: kept)
+    repo = CodeRepo(kept)  # type: ignore[arg-type]
+    await _batch(repo, 1, ns="code-shipped")
+    applied = await _batch(repo, 2, ns="code-both")
+    row: Any = await repo.get_paths_batch(ORG, "code-both", applied)
+    await repo.write_paths_batch(row, status="applied")
+    await _batch(repo, 3, ns="code-elsewhere")
+    for ns in ("code-both", "code-indexed", "code-elsewhere"):
+        await repo.set_state(ORG, ns, "git_head", "c" * 40)
+    await repo.set_state(ORG, "code-indexed", "clone_head", "c" * 40)
+
+    asked = ["code-shipped", "code-both", "code-indexed", "code-none"]
+    assert await erasing._written(ORG, asked) == (
+        {"code-both", "code-indexed"},
+        {"code-shipped", "code-both"},
+    )
+    assert await erasing._written("other", asked) == (set(), set())
+    assert await erasing._written(ORG, ["code-none"]) == (set(), set())
+
+
 async def test_parts_are_read_by_number_in_order_with_their_hashes(repo: CodeRepo) -> None:
     batch = await _batch(repo, 1, parts=3)
     assert await repo.paths_parts_received(ORG, NS, batch) == []

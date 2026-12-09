@@ -1633,9 +1633,12 @@ has a gold question set; it is never run in CI, whose embedder is fake
 - **Writes during an erasure.** While an erasure that may reach a code namespace is
   unfinished, the ingest pass, the compiler tiers, the summary, embed recovery, coverage
   import, graph stats and shipped-index apply workers skip it, and `code.refresh` and
-  `code.paths_ingest` answer `ERASURE_RUNNING`. The
+  `code.paths_ingest` answer `ERASURE_RUNNING`. A shipment's upload asks again under
+  its lease, right before it stores a row, since the second it began. The
   purge refuses with `OVERLOADED` while work begun before the erasure was recorded may
-  still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
+  still write the namespace: a live entry lock or `code.refresh` lease on it, a shipment
+  upload that is starting a batch in it, a part upload that may still land (for two
+  minutes after the record, in a namespace that holds a staged batch), or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
   too. The recovery worker retries the erasure; once it has given up, repeat the request. This is
