@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index import gitrepo
+from server.observability import degradations
 
 EVIL = "--output=/dev/null"
 GitErrorOrValue = (gitrepo.GitError, ValueError)
@@ -112,3 +113,31 @@ def test_holds_commit_tells_a_missing_commit_from_a_mirror_git_cannot_read(tmp_p
     with pytest.raises(gitrepo.GitError) as caught:
         asyncio.run(gitrepo.holds_commit(str(not_a_repo), head))
     assert caught.value.returncode == 128
+
+
+@pytest.mark.parametrize(
+    ("read", "effect"),
+    [
+        (lambda: gitrepo.ref_tips("/g", "refs/heads/main"), "refs_unread"),
+        (lambda: gitrepo.merge_base("/g", "a" * 40, "b" * 40), "merge_base_unread"),
+    ],
+)
+def test_a_read_that_did_not_finish_is_noted_and_an_answer_from_git_is_not(
+    monkeypatch: pytest.MonkeyPatch, read, effect: str
+) -> None:
+    """Both answer empty either way; only the timeout, which has no exit code, is listed."""
+    errors = [gitrepo.GitError("git rc=1: ", 1), gitrepo.GitError("git timed out after 30s")]
+
+    async def git(*a, **kw):
+        raise errors.pop(0)
+
+    monkeypatch.setattr(gitrepo, "_git", git)
+
+    async def both() -> tuple[list, list[str]]:
+        degradations.begin()
+        answers = [await read(), await read()]
+        return answers, degradations.current()
+
+    answers, notes = asyncio.run(both())
+    assert answers in ([{}, {}], ["", ""])
+    assert notes == [f"git_mirror: {effect} (GitError)"]

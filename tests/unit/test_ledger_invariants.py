@@ -103,11 +103,6 @@ def test_get_ledger_distinguishes_a_version_read_from_an_unchanged_poll(emitter:
     assert "first body" not in first_row.args.values()
 
 
-class _Complete:
-    def model_dump(self) -> dict[str, Any]:
-        return {"complete": True}
-
-
 @pytest.mark.parametrize("complete", [True, False])
 def test_the_review_brief_ledger_row_records_its_complete_flag(
     emitter: _Emitter, complete: bool
@@ -117,7 +112,7 @@ def test_the_review_brief_ledger_row_records_its_complete_flag(
     identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     for op_name, result in (
         ("code.review_brief", CodeReviewBriefOutput(complete=complete)),
-        ("knowledge.query", _Complete()),
+        ("knowledge.query", {"complete": True}),
     ):
         ledger.emit_agent_event(
             op_name=op_name,

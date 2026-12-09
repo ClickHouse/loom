@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.git")
@@ -835,7 +836,8 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent."""
     try:
         out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    except GitError:
+    except GitError as e:
+        _note_unread("refs_unread", e)
         return {}
     tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
     return {ref: tips[ref] for ref in refs if ref in tips}
@@ -845,8 +847,16 @@ async def merge_base(git_dir: str, a: str, b: str) -> str:
     """`git merge-base a b`, '' when unrelated or unknown."""
     try:
         return (await _git(git_dir, "merge-base", _rev(a), _rev(b))).strip()
-    except GitError:
+    except GitError as e:
+        _note_unread("merge_base_unread", e)
         return ""
+
+
+def _note_unread(effect: str, err: GitError) -> None:
+    # git's exit code is an answer (no such ref, unrelated history); no exit code is a
+    # read that did not finish, which the caller would otherwise take for that answer
+    if err.returncode is None:
+        degradations.partial("git_mirror", effect, err)
 
 
 async def diff_name_only(

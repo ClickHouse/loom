@@ -308,11 +308,10 @@ def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
     assert caps == [4096, 4096]
 
 
-@pytest.mark.parametrize("failing", ["run", "diff_name_only"])
-def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
-    monkeypatch: pytest.MonkeyPatch, failing: str
+def test_a_failed_diff_read_of_the_mirror_is_degraded_and_never_kept(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[str] = []
+    diffs: list[str] = []
 
     async def tips(*a: Any) -> tuple[str, str, str]:
         return "a" * 40, "c" * 40, ""
@@ -320,25 +319,12 @@ def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
     async def base(*a: Any) -> str:
         return "b" * 40
 
-    async def diff(*a: Any, **kw: Any) -> str:
-        calls.append("run")
-        return DIFF
-
-    async def names(*a: Any) -> list[str]:
-        calls.append("diff_name_only")
-        return [PATH]
-
-    async def broken(*a: Any, **kw: Any) -> Any:
-        calls.append(failing)
+    async def broken(*a: Any, **kw: Any) -> str:
+        diffs.append("diff")
         raise gitrepo.GitError("bad pack", returncode=128)
 
-    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
-        return POST.encode()
-
-    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
-        monkeypatch.setattr(gitrepo, name, fake)
-    monkeypatch.setattr(gitrepo, failing, broken)
-    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(gitrepo, "merge_base", base)
+    monkeypatch.setattr(gitrepo, "run", broken)
     monkeypatch.setattr(history_bound, "pull_tips", tips)
 
     async def load() -> tuple[po.PrOverlay, list[str]]:
@@ -348,12 +334,11 @@ def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
         )
         return ov, degradations.current()
 
-    effect = {"run": "overlay_diff_unread", "diff_name_only": "overlay_paths_unread"}[failing]
     for _ in range(2):
         ov, notes = asyncio.run(load())
-        assert ov.ok is (failing == "diff_name_only")
-        assert notes == [f"git_mirror: {effect} (GitError)"]
-    assert calls.count(failing) == 2  # the second load reads the mirror again
+        assert ov.reason == po.LOAD_FAILED
+        assert notes == ["git_mirror: overlay_diff_unread (GitError)"]
+    assert len(diffs) == 2  # the second load reads the mirror again
 
 
 # ---- code.review_brief, open PR ------------------------------------------------
