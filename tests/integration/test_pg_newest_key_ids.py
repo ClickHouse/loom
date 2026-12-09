@@ -38,13 +38,20 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 async def _head(
-    conn: Any, ns: str, identity: tuple[str, str, str], key: str, updated: str, **row: Any
+    conn: Any,
+    ns: str,
+    identity: tuple[str, str, str],
+    key: str,
+    updated: str,
+    org: str = "o",
+    **row: Any,
 ) -> str:
     memory_id = uuid.uuid4()
     await conn.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_id, version, seq, content_sha256, row) "
-        "VALUES ('o', $1, $2, $3, $4, $5, $6, 1, nextval('seqs'), '', $7)",
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, 1, nextval('seqs'), '', $8)",
+        org,
         ns,
         *identity,
         key,
@@ -62,6 +69,8 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     await _head(
         conn, "n", ("b", "u1", "s3"), "k", "2026-01-01T12:00:00", tombstoned_at="2026-01-01"
     )
+    # another org's newer head of the same key is never picked
+    await _head(conn, "n", ("a", "u1", "s1"), "k", "2026-01-01T14:00:00", org="p")
     other = await _head(conn, "m", ("a", "u1", "s1"), "j", "2026-01-01T09:00:00")
     await _head(conn, "m", ("a", "u1", "s1"), "k", "2026-01-01T13:00:00")  # not asked
     # two copies of one second: the later commit wins

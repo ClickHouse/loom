@@ -2414,10 +2414,8 @@ async def newest_live_ids(
     org: str, pairs: Iterable[tuple[str, str]], *, scope: Any
 ) -> list[dict[str, Any]]:
     """`usage.newest_key_ids` from the authority: for each (namespace, memory_key), the live
-    head inside `scope` with the newest `updated_at`, the later commit on a tie, through
-    `memory_current_newest_live`. A namespace-wide pick reads one entry per pair; a scoped
-    one checks the reader's user and session on the index entries, so the copies it passes
-    cost no head read (storage-authority.md, usage credit)."""
+    head inside `scope` with the newest `updated_at`, the later commit on a tie, read through
+    `memory_current_newest_live` (storage-authority.md, usage credit)."""
     wanted = sorted({p for p in pairs if not pg.unstorable(p)})
     if not wanted or pg.unstorable(org):
         return []  # no head holds what Postgres cannot store

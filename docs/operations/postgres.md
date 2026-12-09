@@ -117,18 +117,17 @@ synchronous_standby_names = 'FIRST 1 (loom_standby)'
 | Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                         |
 | Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated)) |
 
-A migration file and the check of an online index's keys and predicate each wait at
-most 5 s for a lock and are tried five times; the check waits only behind a session that
-holds or is waiting for its table's ACCESS EXCLUSIVE lock (such as an `ALTER TABLE`
-queued behind a long transaction). A boot that logs `... waited too long for a lock` four
-times for one of them (the line names the file, or the index with `key and predicate
-check`) and then fails
-with `LockNotAvailableError` found a long transaction: end it (`pg_stat_activity` names
-it) and start again. A concurrent index build waits without a limit, blocking no
-reader or writer, for every transaction that writes its table or is older than the
-build, whatever table that transaction reads; a boot that stays in a build waits for one
-of them, which `pg_stat_activity` names. A boot that finds another boot migrating waits
-for it, without a limit, and starts once its migrations are done.
+A migration file and the check of an online index's keys and predicate each wait at most 5 s
+for a lock and are tried five times; the check waits only behind a session that holds or is
+waiting for its table's ACCESS EXCLUSIVE lock (such as an `ALTER TABLE` queued behind a long
+transaction). A boot that logs `... waited too long for a lock` four times for one of them
+(the line names the file, or the index with `key and predicate check`) and then fails with
+`LockNotAvailableError` found a long transaction: end it (`pg_stat_activity` names it) and
+start again. A concurrent index build waits without a limit, blocking no reader or writer,
+for every transaction that writes its table or is older than the build, whatever table that
+transaction reads; a boot that stays in a build waits for one of them, which
+`pg_stat_activity` names. A boot that finds another boot migrating waits for it, without a
+limit, and starts once its migrations are done.
 
 Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
 default. The boot warns when fewer standbys are attached than a commit waits for, and
