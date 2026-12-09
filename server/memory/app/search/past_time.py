@@ -502,9 +502,10 @@ class _Ranked:
         """The judged candidate of `key`."""
         return self._by_key[key]
 
-    def unjudged(self, *, shared: bool) -> int:
-        """The private candidates, or the shared copies, past the judged reach."""
-        return sum(_is_shared(c.key) == shared and c.key not in self._by_key for c in self.fused)
+    def unjudged(self, *, shared: bool) -> list[_Fused]:
+        """The private candidates, or the shared copies, past the judged reach, in rank
+        order."""
+        return [c for c in self.fused if _is_shared(c.key) == shared and c.key not in self._by_key]
 
     @functools.cached_property
     def _by_key(self) -> dict[KeyId, _Fused]:
@@ -539,7 +540,7 @@ async def _ranked(
     # About the record alone the as-of set has applied the rule, so the guards turn few
     # candidates down; about a world time the rule judges every candidate. Each kind is
     # judged to its own reach: a shared copy takes no judged place from a private row,
-    # so a copy the fence hides or the history no longer serves moves no private hit.
+    # whether the fence hides the copy or the history no longer serves it.
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
     rows = [c for c in fused if not _is_shared(c.key)]
     copies = [c for c in fused if _is_shared(c.key)]
@@ -548,6 +549,28 @@ async def _ranked(
         [*rows[:reach], *copies[:reach]],
         full_private=any(len(leg) >= limit for leg in found[:2]) or len(rows) > reach,
         full_shared=any(len(leg) >= limit for leg in found[2:]) or len(copies) > reach,
+    )
+
+
+def _cuts(
+    ranked: _Ranked, hits: Sequence[_MemorySearchHit], top_k: int, embed_failed: bool
+) -> tuple[bool, bool]:
+    """Whether candidates may be missing from `hits`, the answer in rank order: of the
+    private rows, and of the shared copies. A kind may miss candidates when the vector
+    leg did not run, when fewer than `top_k` hits are left although a leg over the kind
+    was full or candidates of it stayed unjudged, and when an unjudged candidate of the
+    kind ranks at or above the last hit. Each kind is judged to its own reach, so one
+    kind can fill `top_k` while an unjudged candidate of the other outranks those hits."""
+    short = len(hits) < top_k
+    last = hits[-1].rank_score if hits else 0.0
+
+    def cut(full: bool, unjudged: Sequence[_Fused]) -> bool:
+        outranked = bool(unjudged) and unjudged[0].score >= last
+        return embed_failed or (short and full) or outranked
+
+    return (
+        cut(ranked.full_private, ranked.unjudged(shared=False)),
+        cut(ranked.full_shared, ranked.unjudged(shared=True)),
     )
 
 
@@ -670,12 +693,9 @@ async def search_at(
         if row is not None:
             note_row(row)  # the revision this search served with its text
     _apply_bodies(hits, input)
-    # Candidates of a kind may be missing: the vector leg did not run, or fewer than
-    # `top_k` hits are left although a leg over that kind was full or candidates of it
-    # stayed unjudged. A namespace with no shared copy to rank misses none.
-    short = len(hits) < input.top_k
-    cut = embed_failed or (short and ranked.full_private)
-    shared_cut = bool(shared.copies) and (embed_failed or (short and ranked.full_shared))
+    # A namespace with no shared copy to rank, or one the fence hides, misses none.
+    cut, shared_cut = _cuts(ranked, hits, int(input.top_k), embed_failed)
+    shared_cut = shared_cut and bool(shared.copies)
     _schedule_exposure(input, hits)
     if read is None:
         coverage = past_time.shared_coverage(
@@ -697,7 +717,9 @@ async def search_at(
         # The pool at the time asked: the judged private candidates the rule kept, the
         # private candidates past the judged reach, which no rule has turned down, and
         # the ranked shared copies less those the history no longer serves.
-        candidates_total=((read.pool if read else 0) + ranked.unjudged(shared=False) + shared_pool),
+        candidates_total=(
+            (read.pool if read else 0) + len(ranked.unjudged(shared=False)) + shared_pool
+        ),
         embedding_model=model,
         top_k_ceiling=ceiling,
         degraded=degradations.current(),

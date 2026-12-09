@@ -658,7 +658,7 @@ async def test_a_shared_copy_takes_no_judged_place_from_a_private_row(
     is judged to its own reach, so the private key is judged behind them: the copies
     are the hits when the history serves them, and the private key is the hit when an
     erasure fences the copies or the history no longer serves them. Fenced, the answer
-    is that of a namespace that shares nothing. Fails when one reach bounds both kinds:
+    lists no gap and counts the private key alone. Fails when one reach bounds both kinds:
     the copies fill it, the private key is never judged, and the answer is empty with
     `cut` listed on the memory."""
     _copies_held(monkeypatch, 40, best=3.0, **held)
@@ -667,6 +667,43 @@ async def test_a_shared_copy_takes_no_judged_place_from_a_private_row(
     assert [h.memory_key for h in out.results] == hits
     assert _gaps(out) == gaps
     assert out.candidates_total == pool
+
+
+async def test_an_unjudged_copy_that_outranks_the_hit_is_a_cut_of_the_shared_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Forty copies outrank the one private key in a search by words for one, and the
+    history no longer serves the 21 copies judged. The private key fills `top_k`, so
+    the answer is not short, but the 22nd copy outranks it and was never judged: `cut`
+    is a gap of the shared copies. Fails when `cut` is listed for a short answer alone:
+    the block then reads complete while a copy that should be the hit is left out."""
+    _copies_held(monkeypatch, 40, best=3.0, gone=[f"s{n:02d}" for n in range(21)])
+    with degradations.unit():
+        out = await past_time.search_at(_asked(top_k=1, search_mode="lexical"), INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k"]
+    assert _gaps(out) == [("shared", "cut")]
+    assert out.candidates_total == 20
+
+
+async def test_an_unjudged_private_row_that_outranks_the_hit_is_a_cut_of_the_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twenty-one private candidates the history does not hold outrank the private key
+    in a search by words for one, and two copies rank below it. The guards turn the 21
+    judged candidates down and a copy fills `top_k`, but the private key outranks it
+    and was never judged: `cut` is a gap of the memory. Fails when `cut` is listed for
+    a short answer alone."""
+    _copies_held(monkeypatch, 2)
+    unheld = [Candidate(("a", "-", "-", f"p{n:02d}"), "abc", 5.0 - n / 1000) for n in range(21)]
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        return [*unheld, Candidate(KEY, "abc", 2.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(top_k=1, search_mode="lexical"), INSTANTS)
+    assert [h.memory_key for h in out.results] == ["s00"]
+    assert _gaps(out) == [("memory", "cut")]
 
 
 async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(

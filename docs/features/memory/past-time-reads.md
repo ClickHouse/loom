@@ -397,7 +397,9 @@ to a search:
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
-  missing: `memory` for the private rows, `shared` for the shared copies.
+  missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
+  are judged apart, so `cut` is also listed for a kind when one of its candidates the
+  search did not judge ranks at or above the last hit.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
@@ -423,8 +425,8 @@ its first row in the namespace. Two gaps name what that history cannot answer fo
   and not since.
 - `pending` with a count: the copies whose current row has not reached the history. A
   key that was demoted at the time asked is counted too while its current row is live
-  and above the history's newest row of it: the rows missing may hold a promote at or
-  before that time.
+  and above the history's newest row of it, and the history holds no row of it after
+  that time: the rows missing may hold a promote at or before that time.
 
 A copy counted in a gap is not served: its text at the time asked cannot be proved. A
 copy promoted before the history began and promoted again after the time asked is
@@ -435,11 +437,11 @@ with no text (`withheld: "refused"`), and so is a copy whose record of the rows 
 promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
 no hit and takes none of the `top_k` places: the next ranked copy is served.
 `candidates_total` counts the ranked copies, less each one read that the history no
-longer serves. The private rows and the shared copies are judged apart, so a copy that
-is not served takes no place from a private hit. While an erasure that may reach the namespace is unfinished no shared
-copy is served, whoever it was promoted from, and the answer is that of a namespace
-that shares nothing: no gap of the shared copies and none in `candidates_total`. A
-request that filters by tag, run, user or session returns no shared
+longer serves. A copy that is not served takes no judged place from a private row.
+While an erasure that may reach the namespace is unfinished no shared copy is served,
+whoever it was promoted from, and the answer states the shared copies as for a
+namespace that shares nothing: no gap of theirs and none of them in
+`candidates_total`. A request that filters by tag, run, user or session returns no shared
 copy: a copy lies under no user and carries no tag. A read by key (`memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
 field, as without one, and names `shared` at level `none` with the reason

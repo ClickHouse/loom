@@ -1733,8 +1733,9 @@ def judge_shared(
     its current row is live and above the history's newest, and that newest is at or
     below the bound: the rows the history lacks may hold a promote at or below the
     bound. A history that holds a row of the key above the bound holds every row below
-    it. A retired current row is not counted: an erasure stamps the current row in
-    place and deletes its row from the history, which leaves this state for good.
+    it. A retired current row of such a key is not counted: an erasure stamps the
+    current row in place and deletes its row from the history, which leaves this state
+    for good.
 
     A time before the history's first row in the namespace serves nothing, and so does
     an empty history beside a live copy. After it, a live copy at or below the bound

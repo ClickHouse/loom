@@ -134,8 +134,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # the user scope the count is of the rows the step deletes: the copies promoted from
     # the user's own memories and those promoted from a summary of them. The summaries
     # are read at census time from loom.memory's tombstoned rows, their history deleted:
-    # a summary only that history tied to the user is not counted, and under a purge the
-    # rows are gone and that half reads 0, as `USER_CHUNKS` does.
+    # a summary rebuilt without the user, which only the deleted history named, is not
+    # counted, and under a purge the rows are gone and that half reads 0, as
+    # `USER_CHUNKS` does.
     Substrate(
         "loom.shared_versions",
         "1",
