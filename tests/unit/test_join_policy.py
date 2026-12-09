@@ -457,6 +457,191 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
     assert row.pending_since == datetime(2026, 1, 2, 3, 4, 5)
 
 
+def _inheriting_account(
+    monkeypatch: pytest.MonkeyPatch, creator_role: str, *, own: dict[str, Any] | None = None
+) -> list[str]:
+    """The join's caller is `sa:bot`, a service account that inherits from `ann`, who holds
+    `creator_role` on every namespace; `own` is the account's own row there, if any.
+    Returns the namespaces whose creator grant it read."""
+    from server.auth import authz, service_accounts
+    from server.identity.app import namespace as registry
+    from server.identity.domain.grants import GrantState
+    from server.identity.store import grants as grants_repo
+    from server.operations.base import Role
+
+    read: list[str] = []
+    monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: "sa:bot")
+
+    async def _creator(org: str, subject: str, **_: Any) -> service_accounts.SACreator | None:
+        return service_accounts.SACreator("ann", inherits=True) if subject == "sa:bot" else None
+
+    async def _grant(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        read.append(namespace)
+        return Role[creator_role.upper()] if "ann" in spellings else None
+
+    async def _own(org: str, namespace: str, subject: str, **_: Any) -> GrantState | None:
+        if own is None or subject != "sa:bot":
+            return None
+        return GrantState.from_row({**own, "granted_by": "sa:bot"})
+
+    monkeypatch.setattr(service_accounts, "read_sa_creator", _creator)
+    monkeypatch.setattr(authz, "read_grant_role", _grant)
+    monkeypatch.setattr(grants_repo, "find_any_grant", _own)
+    return read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "creator_role", "asked"),
+    [
+        ("open", "admin", "viewer"),  # a grant written now would take the maintainer's role away
+        ("open", "viewer", "viewer"),  # and would stop it following the creator's grant
+        ("approval", "viewer", "viewer"),  # nor does a request for what it reads already wait
+        ("open", "admin", "admin"),
+    ],
+)
+async def test_an_inheriting_account_s_join_at_or_below_its_creator_s_role_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, policy: str, creator_role: str, asked: str
+) -> None:
+    """A service account that inherits and holds no grant of its own holds its creator's
+    role on the namespace, as the gate reads it. A grant the join wrote would replace that
+    role, so a join at or below it writes nothing and answers the role held."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy=policy))
+    _inheriting_account(monkeypatch, creator_role)
+    out = await ns.handle_namespace_join(_join(asked))
+    assert (out.joined, out.status, out.role) == (False, "active", creator_role)
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_s_request_for_more_waits_beside_the_role_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asking for more than the creator's role files a request, and the answer names the
+    role the account holds meanwhile."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="open"))
+    ch.admins = ["ann"]
+    _inheriting_account(monkeypatch, "viewer")
+    out = await ns.handle_namespace_join(_join("admin"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        True,
+        "pending",
+        "viewer",
+        "admin",
+    )
+    (row,) = ch.inserted
+    assert (row["subject"], row["status"], row["role"]) == ("sa:bot", "pending", "admin")
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_reads_nothing_through_its_creator_on_a_restricted_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inheritance never reads a restricted namespace, so the join reads no creator grant
+    there, and a viewer join waits for an admin."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="approval", classification="restricted"))
+    ch.admins = ["ann"]
+    read = _inheriting_account(monkeypatch, "admin")
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status) == (False, "pending")
+    assert read == []
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_s_repeated_request_waits_as_filed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request of its own for more than its creator's role, asked again, is the one
+    that waits, beside the role the account holds meanwhile."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="approval"))
+    ch.admins = ["ann"]
+    _inheriting_account(monkeypatch, "viewer", own={"role": "admin", "status": "pending"})
+    out = await ns.handle_namespace_join(_join("admin"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        False,
+        "pending",
+        "viewer",
+        "admin",
+    )
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_s_request_at_or_below_its_creator_s_role_stays_on_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A join at or below the creator's role writes nothing, so a request of its own
+    already on file stays, and the answer names it; withdrawing it is the account's call."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="approval"))
+    ch.admins = ["ann"]
+    _inheriting_account(monkeypatch, "admin", own={"role": "viewer", "status": "pending"})
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        False,
+        "active",
+        "admin",
+        "viewer",
+    )
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unread", "error"),
+    [
+        ("registry", "BackendUnavailableError"),
+        ("spellings", "ConnectionError"),  # the creator's handle and email are one principal
+        ("grants", "ConnectionError"),
+    ],
+)
+async def test_an_inheriting_account_s_join_writes_nothing_when_its_creator_s_role_is_unread(
+    monkeypatch: pytest.MonkeyPatch, unread: str, error: str
+) -> None:
+    """Taken for no role, a failed read would write the account a grant of its own, which
+    replaces its creator's: the join fails instead, as on its other reads."""
+    import server.auth.aliases as aliases
+    import server.identity.app.namespace_membership as ns
+    from server.auth import authz, service_accounts
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="open"))
+    real_grant_read = authz.read_grant_role
+    _inheriting_account(monkeypatch, "admin")
+
+    async def _registry_down(*_: Any, **__: Any) -> None:
+        raise service_accounts.RegistryUnreadable("down")
+
+    async def _directory_down(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        if subject == "ann":
+            raise ConnectionError("ClickHouse unreachable")
+        return [subject], False
+
+    class _Down:
+        async def query_one(self, *_: Any, **__: Any) -> None:
+            raise ConnectionError("ClickHouse unreachable")
+
+    if unread == "registry":
+        monkeypatch.setattr(service_accounts, "read_sa_creator", _registry_down)
+    elif unread == "spellings":
+        monkeypatch.setattr(aliases, "verified_tie", _directory_down)
+    else:
+        monkeypatch.setattr(authz, "read_grant_role", real_grant_read)
+        monkeypatch.setattr("server.core.ch.get_client", lambda: _Down())
+    with pytest.raises(Exception) as failed:
+        await ns.handle_namespace_join(_join("viewer"))
+    assert type(failed.value).__name__ == error
+    assert ch.inserted == []
+
+
 @pytest.mark.asyncio
 async def test_a_restricted_namespace_grants_nothing_by_itself(
     monkeypatch: pytest.MonkeyPatch,

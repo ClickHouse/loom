@@ -304,8 +304,11 @@ the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and
 blacklist pattern of `org` or `global` scope. The checks that read the token's own role
 read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
 `top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted, so a refusal that turns on the role says it
-counts as `writer` and why. One rule decides where (`authz.wielding_admits`): the token
+`/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
+in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
+checks read, so a token that holds `platform_admin` without wielding it is offered no
+platform page. A refusal that turns on the role says it counts as `writer` and why. One
+rule decides where (`authz.wielding_admits`): the token
 holds the role without wielding it, and the role wielded would admit the call; a token
 that wields the role or never held it gets no note. Where no namespace binds the check
 (an org-level role, another org, a check `platform_admin` passes anywhere) the role
@@ -733,6 +736,12 @@ nor is any call in another mode, so tenant isolation and failing closed are unch
 wherever a token decides who the caller is. Caller identity and token-management routes
 use the deliberate dev identity only when no credential is supplied. A malformed bearer
 or another authorization scheme is refused; auth off does not turn it into `you`.
+The dashboard with auth off is that single user too: the page names its subject and org
+(`window.__LOOM_AUTH_OFF_SUBJECT`, `window.__LOOM_AUTH_OFF_ORG`), forgets a token a past
+sign-in left in the browser before its first call, so no call acts as that token's owner
+(its session on the server is not revoked, as a pasted `loom login` token may still serve a CLI),
+and lists the namespaces the user's grants name (`namespace.list_mine`,
+`/v1/me/sharing-summary`), not every namespace of the org.
 MCP's `open` mode retains its separate [authentication rules](../reference/mcp.md#authentication).
 In `trust-network`, passwords are argon2id and there is no email verification or password
 reset. In `gateway`, Loom never sees a

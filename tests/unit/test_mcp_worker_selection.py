@@ -1,5 +1,6 @@
 import asyncio
 import json
+import ssl
 import unittest
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -231,6 +232,7 @@ class TestSelectionOverAChannel(unittest.IsolatedAsyncioTestCase):
             grant_seconds=5,
             max_response_bytes=4096,
             max_inflight=max_inflight,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(self._answer),
         )
         self.addAsyncCleanup(channel.close)

@@ -6,6 +6,7 @@ after an effect succeeds but before its checkpoint reaches ClickHouse.
 """
 
 import json
+import logging
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -13,12 +14,15 @@ from time import time, time_ns
 from typing import Any, Protocol
 from uuid import UUID
 
+from server.insights.app.provider_rebuild_batch import RebuildBatchError
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
 from server.insights.store.provider_configuration import write_configuration
 from server.llm import customer
 
 Write = Callable[[dict[str, Any]], Awaitable[None]]
+
+log = logging.getLogger(__name__)
 
 _PHASES = ("drain", "snapshot", "rebuild", "verify", "publish", "cleanup", "activate")
 
@@ -199,7 +203,17 @@ async def run_rebuild_step(
         advanced = await _advance(UUID(str(row["config_id"])), progress, backend)
     except customer.SwitchUnread:
         return row  # the switch could not be read: the step runs again once it is
-    except Exception:  # noqa: BLE001 — retain the last cursor and expose no provider/source secrets
+    except Exception as e:  # noqa: BLE001 — retain the last cursor and expose no provider/source secrets
+        # The type and a batch's own safe code: a message can quote a provider's
+        # response or stored text.
+        log.warning(
+            "embedding rebuild %s failed in its %s phase (%s.%s%s)",
+            row["config_id"],
+            phase,
+            type(e).__module__,
+            type(e).__qualname__,
+            f": {e.code}" if isinstance(e, RebuildBatchError) else "",
+        )
         return await _checkpoint(write, row, _progress(row), "failed", f"rebuild_{phase}_failed")
     if not advanced:
         return row

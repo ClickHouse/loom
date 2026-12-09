@@ -102,7 +102,7 @@ def _directory() -> RecordingCH:
         ],
     )
     ch.on(
-        "WHERE lower(subject) IN",
+        "WHERE (org, lower(subject)) IN",
         [{"org": "o", "namespace": "code-gears-25-8", "status": "active", "role": "viewer"}],
     )
     ch.on(

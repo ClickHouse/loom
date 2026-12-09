@@ -154,8 +154,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
  *  navigation, a switch, boot, an object's link), so a reload or a copied link shows the
- *  same namespace, and a link from elsewhere opens on it (App's boot). Auth-off mode
- *  serves one namespace and names none. */
+ *  same namespace, and a link from elsewhere opens on it (App's boot). */
 const NAMESPACE_KEY = "namespace";
 
 /** The namespace the address names: the page's, or the one a link asked for while the
@@ -169,7 +168,7 @@ function pageNamespace(): string {
 export function withNamespace(params: URLSearchParams, namespace = pageNamespace()): string {
   params.delete(NAMESPACE_KEY);
   const rest = params.toString();
-  if (!namespace || isAuthDisabled()) return rest;
+  if (!namespace) return rest;
   const head = new URLSearchParams({ [NAMESPACE_KEY]: namespace }).toString();
   return rest ? `${head}&${rest}` : head;
 }
@@ -828,7 +827,7 @@ export const useStore = create<AppState>((set, get) => ({
  *  with `setSavedNamespace`. */
 export function savePick(ns: string): void {
   const { whoami, identity } = useStore.getState();
-  // Auth-off mode saves no pick (`setSavedNamespace`), so it asks nothing.
+  // Auth off keeps the pick in this browser alone (`setSavedNamespace`), so it asks nothing.
   if (!hasPlatformAdminClaim(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
   keepSavedNamespace(ns);
   if (!identity) return;

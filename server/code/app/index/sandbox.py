@@ -1,19 +1,23 @@
 """The one isolation boundary for repository jobs (clone, fetch, submodules,
 dependency installs, compiler-tier harnesses): they run what a repository ships.
-`run_job` runs each inside bubblewrap when the host supports it, else as a plain
-child process; `sandbox_available()` says which. What the sandbox mounts, limits
-and lets out is in docs/operations/code-index-operations.md (repository job sandbox).
+`run_job` runs each inside bubblewrap on Linux and under a Seatbelt profile on macOS
+when the host supports it, else as a plain child process; `sandbox_available()` says
+which. What the sandbox mounts, limits and lets out is in
+docs/operations/code-index-operations.md (repository job sandbox).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
+import json
 import logging
 import os
 import platform
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -73,6 +77,71 @@ _SYSTEM_PATHS = (
     "/etc/group",
     "/etc/nsswitch.conf",
 )
+
+# macOS: each job runs under a Seatbelt profile (`_seatbelt_profile`), started by
+# seatbelt_exec.py, in place of bwrap.
+_SEATBELT = sys.platform == "darwin"
+_SEATBELT_EXEC = Path(__file__).with_name("seatbelt_exec.py")
+# What a macOS job may read besides its own paths, the toolchains, the server's python
+# and /dev's sinks and random sources (`_SEATBELT_BASE`): the system, the command line
+# tools, the user database and CA certificates ssh and git look themselves up in, and
+# the links /bin/sh and /etc/localtime go through. Nothing else of /etc, /private/var,
+# /Users, /Volumes or /opt.
+_SEATBELT_SYSTEM = (
+    "/System",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/Library/Developer",
+    "/private/etc/ssl",
+    "/private/etc/passwd",
+    "/private/etc/group",
+    "/private/etc/services",
+    "/private/etc/protocols",
+    "/private/var/db/timezone",
+    "/private/var/select",
+)
+_XCODE_SELECT_LINK = "/private/var/db/xcode_select_link"
+# `(deny default)` refuses what no rule names, but not every operation: on macOS 26
+# process information, System V shared memory and I/O Registry properties stay
+# allowed under it, so every refusal a job relies on is named as well. Among rules on
+# one operation the last that matches applies. A job forks, runs programs, reads
+# sysctls (node, go and rustc abort without) but not another process's arguments or
+# environment (kern.procargs), and opens POSIX named semaphores (Python's
+# multiprocessing locks; a job can open one of the uid's whose name it knows). It
+# signals, inspects and takes the task ports (what a debugger or `ps` uses) of its own
+# processes alone. Reads: nothing but the root directory itself and /dev's sinks and
+# random sources, then what `_SEATBELT_SYSTEM` and the job's paths add; any file's
+# metadata (stat, readlink) stays readable, so a path resolves. No other device: the
+# uid's terminals (/dev/ttys*) would show what the operator types. Writes: only /dev's
+# sinks and the job's writable paths. No network but what the profile adds for a
+# network job (`_seatbelt_profile`), no Mach service (the user database, DNS, the
+# keychain), no shared memory, POSIX or System V, which any process of the uid could
+# open by name or key (Linux's own ipc namespace), no device driver and no I/O
+# Registry property (the host's serial number and hardware UUID). A hard link, clone
+# or rename of a file needs the write or read access these rules already refuse
+# outside the job.
+_SEATBELT_BASE = """(version 1)
+(deny default)
+(allow process-fork process-exec sysctl-read ipc-posix-sem)
+(deny network*)
+(deny mach-lookup)
+(deny ipc-posix-shm* ipc-sysv*)
+(deny iokit-open iokit-get-properties)
+(deny signal process-info* mach-priv-task-port mach-task-read mach-task-inspect
+  mach-task-name)
+(allow signal process-info* mach-priv-task-port mach-task-read mach-task-inspect
+  mach-task-name (target same-sandbox))
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny file-read*)
+(allow file-read-metadata)
+(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/zero")
+  (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/tty")
+  (literal "/dev/dtracehelper") (subpath "/dev/fd"))
+(deny file-write*)
+(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")
+  (literal "/dev/dtracehelper") (subpath "/dev/fd"))
+"""
 
 # seccomp: syscalls a repository job never needs, as (x86_64, aarch64) numbers.
 _DENIED_SYSCALLS = {
@@ -170,9 +239,9 @@ _disable_userns = False
 
 
 def sandbox_available() -> bool:
-    """Whether repository jobs run inside the sandbox on this host (bwrap and
-    prlimit installed, a seccomp table for the architecture, a trivial job runs).
-    Probed once per process."""
+    """Whether repository jobs run inside the sandbox on this host (Linux: bwrap and
+    prlimit installed, a seccomp table for the architecture; macOS: Seatbelt; on
+    either, a trivial job runs). Probed once per process."""
     global _available
     if _available is None:
         _available = _probe()
@@ -213,6 +282,23 @@ def sandbox_state() -> bool | None:
     return _available
 
 
+SEATBELT_SSH_REFUSAL = (
+    "an ssh remote cannot be reached from a repository job on macOS: its sandbox keeps "
+    "ssh from the user database and the server's keys; use an https remote with an "
+    "access token"
+)
+
+
+def remote_refusal(remote: str) -> str:
+    """Why a repository job on this host cannot reach `remote`, '' when it can: under
+    the macOS profile ssh fails before it connects, as it cannot look its own user up
+    (no Mach service)."""
+    from server.code.app.index.gitrepo import is_local_remote
+
+    ssh = not remote.startswith("https://") and not is_local_remote(remote)
+    return SEATBELT_SSH_REFUSAL if _SEATBELT and _available and ssh else ""
+
+
 # What `/v1/health` and `/v1/health/ready` (no token) say of a layout refusal, which
 # names a host path; `loom doctor` and the log name the path.
 LAYOUT_REFUSED = "a sandbox mount is inside Loom's data (`loom doctor` names it)"
@@ -230,6 +316,35 @@ def readiness_check() -> readiness.CheckResult:
 
 
 def _probe() -> bool:
+    if _SEATBELT:
+        return _probe_seatbelt()
+    return _probe_bwrap()
+
+
+def _probe_seatbelt() -> bool:
+    """A trivial job under a profile like every job's."""
+    scratch = tempfile.mkdtemp(prefix="loom-probe-")
+    try:
+        argv = _seatbelt_argv(["true"], _seatbelt_profile([Path(scratch)], [], None), budget=False)
+        done = subprocess.run(
+            argv,
+            capture_output=True,
+            timeout=10,  # not a setting: a probe that runs `true`
+            env={"PATH": os.defpath},
+            cwd=scratch,
+            start_new_session=True,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("sandbox probe failed: %s", e)
+        return False
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if done.returncode != 0:
+        logger.warning("sandbox probe failed: %s", done.stderr.decode(errors="replace")[-300:])
+    return done.returncode == 0
+
+
+def _probe_bwrap() -> bool:
     global _disable_userns
     bwrap = shutil.which("bwrap")
     missing = [name for name in ("bwrap", "prlimit") if not shutil.which(name)]
@@ -335,6 +450,76 @@ def _bwrap_argv(argv: Sequence[str], *, scratch: str, binds: list[str], fd: int)
     return [*args, "--", prlimit, f"--nproc={nproc}:{nproc}", "--", *argv]
 
 
+def _quoted(path: str) -> str:
+    """`path` as a Seatbelt string literal."""
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _forms(path: Path | str) -> list[str]:
+    """The spellings a Seatbelt rule names for `path`: as given and resolved (the
+    kernel matches the resolved one; /tmp and /var are links into /private)."""
+    given = os.path.abspath(path)
+    return sorted({given, os.path.realpath(given)})
+
+
+def _developer_dirs() -> list[str]:
+    """The Xcode that `xcode-select` chose, whose tools /usr/bin/git and the other
+    xcrun shims run (the command line tools are under /Library/Developer)."""
+    if not os.path.islink(_XCODE_SELECT_LINK):
+        return []
+    target = os.path.realpath(_XCODE_SELECT_LINK)
+    head, sep, _ = target.partition(".app/")
+    return [_XCODE_SELECT_LINK, head + ".app" if sep else target]
+
+
+def _seatbelt_profile(
+    writable: Sequence[Path], readonly: Sequence[Path], network: tuple[int, str] | None
+) -> str:
+    """A macOS job's profile: `_SEATBELT_BASE`, the system paths, then Loom's data and
+    the job's paths in `_binds`'s order (parents before children, read-only last at
+    equal depth), each later rule winning where it covers an earlier one. Loom's data
+    is readable only where the job's own paths lie inside it (its checkout or mirror),
+    as under bwrap. With `network` = (relay port, proxy socket) the job may connect to
+    those two alone."""
+    rules = [_SEATBELT_BASE]
+    if network is not None:
+        port, sock = network
+        rules.append(
+            f'(allow network-outbound (remote ip "localhost:{port}")\n'
+            f"  (remote unix-socket (path-literal {_quoted(os.path.realpath(sock))})))\n"
+        )
+    system = [form for p in (*_SEATBELT_SYSTEM, *_developer_dirs()) for form in _forms(p)]
+    rules.append("(allow file-read*" + "".join(f" (subpath {_quoted(p)})" for p in system) + ")\n")
+    # One operation set throughout: a rule on file-read-data outranks one on
+    # file-read* wherever it sits, so the order decides only among equals.
+    reads = "file-read-data file-read-xattr"
+    deny = f"(deny {reads} file-write* (subpath {{}}))"
+    allow_rw = f"(allow {reads} file-write* (subpath {{}}))"
+    allow_ro = f"(allow {reads} (subpath {{0}}))\n(deny file-write* (subpath {{0}}))"
+    entries = [(form, 0, deny) for p in _protected_paths(readonly) for form in _forms(p)]
+    entries += [(form, 1, allow_rw) for p in writable for form in _forms(p)]
+    entries += [(form, 2, allow_ro) for p in readonly for form in _forms(p)]
+    entries.sort(key=lambda entry: (len(Path(entry[0]).parts), entry[1]))
+    rules += [rule.format(_quoted(form)) + "\n" for form, _, rule in entries]
+    return "".join(rules)
+
+
+def _seatbelt_argv(argv: Sequence[str], profile: str, *, budget: bool = True) -> list[str]:
+    """seatbelt_exec.py setting the job's rlimits and running `argv` confined to
+    `profile`: macOS has no prlimit, and no Python of the server's runs between fork and
+    exec. No memory limit: macOS refuses to lower RLIMIT_DATA and RLIMIT_AS. Without
+    `budget` (the probe) the uid's process count is not checked: a busy uid at start
+    must not read as no sandbox, which would leave every later job unconfined."""
+    mib = 1024 * 1024
+    limits = {
+        "cpu": settings.code_sandbox_cpu_seconds,
+        "fsize": settings.code_sandbox_max_file_mb * mib,
+    }
+    if budget:
+        limits["nproc"] = settings.code_sandbox_max_pids
+    return [sys.executable, "-I", str(_SEATBELT_EXEC), json.dumps(limits), profile, "--", *argv]
+
+
 def tool_mounts(path: Path) -> list[Path]:
     """What to mount for a tool at `path` (a binary or its directory): a `bin`
     directory's parent when that is safe (node's lib, go's pkg sit beside it),
@@ -363,16 +548,48 @@ def _exposes_data(path: Path) -> bool:
     such as var/bin/scip-clang, may)."""
     from server.core.paths import REPO_ROOT
 
-    data = _data_paths()
-    no_dirs_under = _var_and_home()
-    for p in {path.absolute(), path.resolve()}:
-        if any(q.is_relative_to(p) for q in [*data, *no_dirs_under, REPO_ROOT]):
+    data = [q for d in _data_paths() for q in _spellings(d)]
+    no_dirs_under = [q for d in _var_and_home() for q in _spellings(d)]
+    for p in _spellings(path):
+        if any(q.is_relative_to(p) for q in [*data, *no_dirs_under, *_spellings(REPO_ROOT)]):
             return True
         if any(p.is_relative_to(q) for q in data):
             return True
         if p.is_dir() and any(p.is_relative_to(q) for q in no_dirs_under):
             return True
     return False
+
+
+def _spellings(path: Path) -> set[Path]:
+    """`path` as given, resolved and as the volume spells it, the forms a containment
+    check compares. APFS by default matches names case-insensitively, and so does
+    Seatbelt: a PATH entry spelled `/Users/x/LIBRARY` or `/USERS/x` is the server's
+    HOME or inside it, though no string comparison of the given spelling says so."""
+    return {path.absolute(), path.resolve(), _on_disk(path)}
+
+
+def _on_disk(path: Path) -> Path:
+    """`path` resolved, on macOS in the spelling the volume holds (fcntl F_GETPATH on
+    its longest existing part); elsewhere, or when that part cannot be opened, resolved
+    alone."""
+    resolved = path.resolve()
+    if sys.platform != "darwin":
+        return resolved
+    found, tail = resolved, []
+    while not found.exists() and found != found.parent:
+        tail.append(found.name)
+        found = found.parent
+    try:
+        fd = os.open(found, os.O_EVTONLY)  # no read permission needed
+    except OSError:
+        return resolved
+    try:
+        spelled = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))  # MAXPATHLEN
+    except OSError:
+        return resolved
+    finally:
+        os.close(fd)
+    return Path(os.fsdecode(spelled.split(b"\0", 1)[0])).joinpath(*reversed(tail))
 
 
 def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Path]:
@@ -387,8 +604,8 @@ def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Pa
     out: list[Path] = []
     for p in paths:
         p = p.absolute()
-        holds_home = home.is_relative_to(p)
-        system = any(p.is_relative_to(d) for d in _SYSTEM_PATHS)
+        holds_home = any(h.is_relative_to(q) for h in _spellings(home) for q in _spellings(p))
+        system = any(p.is_relative_to(d) for d in _system_paths())
         if not (holds_home or system or p in out) and p.exists():
             out.append(p)
     return out
@@ -399,9 +616,14 @@ def _python_mounts() -> list[Path]:
     return [Path(sys.prefix), Path(sys.base_prefix)]
 
 
+def _system_paths() -> tuple[str, ...]:
+    """What every job on this platform sees of the host's system."""
+    return _SEATBELT_SYSTEM if _SEATBELT else _SYSTEM_PATHS
+
+
 def _own_mounts() -> list[Path]:
     """The mounts Loom adds on its own: the server's python and the system paths."""
-    return [*_python_mounts(), *map(Path, _SYSTEM_PATHS)]
+    return [*_python_mounts(), *map(Path, _system_paths())]
 
 
 def _refuse_in_data(paths: Sequence[Path]) -> None:
@@ -409,9 +631,9 @@ def _refuse_in_data(paths: Sequence[Path]) -> None:
     is or sits inside a data path would show that data, and no empty mount over
     it can help: such a host layout runs no sandboxed job. The job's own checkout
     and mirror sit there by design and are not passed here."""
-    data = [q for d in _data_paths() for q in {d, d.resolve()}]
+    data = [q for d in _data_paths() for q in _spellings(d)]
     for path in paths:
-        for p in {path.absolute(), path.resolve()}:
+        for p in _spellings(path):
             if any(p.is_relative_to(q) for q in data):
                 raise PermissionError(
                     f"sandbox: {path} is inside Loom's data; refusing to mount it"
@@ -439,7 +661,7 @@ def _binds(writable: Sequence[Path], readonly: Sequence[Path], egress_dir: str) 
     sources += [(os.path.abspath(p), 2, "--ro-bind") for p in readonly]
     mounts = [(dest, rank, [flag, dest, dest]) for dest, rank, flag in sources]
     system = [p for p in _SYSTEM_PATHS if not os.path.islink(p) and os.path.exists(p)]
-    hidden = _hidden([*system, *(dest for dest, _, _ in sources)])
+    hidden = _hidden([*system, *(dest for dest, _, _ in sources)], readonly)
     mounts += [(dest, 0, args) for dest, args in hidden]
     mounts.sort(key=lambda mount: (len(Path(mount[0]).parts), mount[1]))
     out = [arg for _, _, args in mounts for arg in args]
@@ -461,19 +683,29 @@ def _var_and_home() -> list[Path]:
     return [Path("var").absolute(), REPO_ROOT / "var", Path.home().absolute()]
 
 
-def _protected_paths() -> list[Path]:
-    """What no job may read wherever it sits: Loom's data, var/ and the server's HOME.
-    The install root is not covered: the server's python may run from it."""
-    return [*_data_paths(), *_var_and_home()]
+# A prefix whose var/ a system mount shows (Homebrew on an Intel Mac).
+_SYSTEM_PREFIXES = ("/usr/local",)
 
 
-def _hidden(sources: Sequence[str]) -> list[tuple[str, list[str]]]:
-    """(path, bwrap args) covering each protected path that lies strictly inside a
-    mounted source (blobs inside a python prefix, var/ under /usr): an empty tmpfs
-    over a directory, /dev/null over a file. A source that is itself inside a
-    protected path (the job's checkout or mirror) is the job's own and stays."""
+def _protected_paths(readonly: Sequence[Path]) -> list[Path]:
+    """What no job may read wherever it sits: Loom's data, var/, the server's HOME, and
+    the var/ of /usr/local and of each of the job's read-only mounts. A package
+    manager keeps the data of the services it runs there, beside the bin/ whose parent
+    `tool_mounts` mounts (Homebrew's var/postgresql@17, var/mysql). Such a prefix's
+    etc/ stays readable: Homebrew's TLS libraries read their CA certificates there. The
+    install root is not covered: the server's python may run from it."""
+    state = [p / "var" for p in [*map(Path, _SYSTEM_PREFIXES), *readonly]]
+    return [*_data_paths(), *_var_and_home(), *state]
+
+
+def _hidden(sources: Sequence[str], readonly: Sequence[Path]) -> list[tuple[str, list[str]]]:
+    """(path, bwrap args) covering each protected path (`_protected_paths` of the job's
+    `readonly` mounts) that lies strictly inside a mounted source (blobs inside a python
+    prefix, var/ under /usr or a toolchain's prefix): an empty tmpfs over a directory,
+    /dev/null over a file. A source that is itself inside a protected path (the job's
+    checkout or mirror) is the job's own and stays."""
     out: dict[str, list[str]] = {}
-    for protected in _protected_paths():
+    for protected in _protected_paths(readonly):
         for source in sources:
             dest = _inside(protected, Path(source))
             if dest is None or dest in out:
@@ -495,20 +727,22 @@ def _inside(protected: Path, source: Path) -> str | None:
     return None
 
 
-def _network_env(env: dict[str, str]) -> None:
-    """Point git, curl, go, npm and ssh at the relay; plain http has no route."""
+def _network_env(env: dict[str, str], relay_url: str, relay: str, sock: str, home: str) -> None:
+    """Point git, curl, go, npm and ssh at the relay (`relay_url`; for ssh the script
+    at `relay` and the proxy's socket `sock`, as the job sees them); plain http has no
+    route."""
     from server.code.app.index.gitrepo import add_git_config
 
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
-        env[key] = RELAY_URL
+        env[key] = relay_url
     # Modern Yarn reads its own proxy settings.
-    env["YARN_HTTP_PROXY"] = env["YARN_HTTPS_PROXY"] = RELAY_URL
+    env["YARN_HTTP_PROXY"] = env["YARN_HTTPS_PROXY"] = relay_url
     env["NO_PROXY"] = env["no_proxy"] = ""
-    add_git_config(env, "http.proxy", RELAY_URL)
-    proxy = f"{sys.executable} -I {_RELAY_INSIDE} connect %h %p {_EGRESS_INSIDE}/proxy.sock"
+    add_git_config(env, "http.proxy", relay_url)
+    proxy = f"{sys.executable} -I {relay} connect %h %p {sock}"
     env["GIT_SSH_COMMAND"] = (
         f"ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "
-        f"-o UserKnownHostsFile={_HOME_INSIDE}/known_hosts -o 'ProxyCommand={proxy}'"
+        f"-o UserKnownHostsFile={home}/known_hosts -o 'ProxyCommand={proxy}'"
     )
 
 
@@ -573,39 +807,108 @@ async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobRe
     outer = await asyncio.to_thread(tempfile.mkdtemp, prefix="loom-job-")
     scratch = os.path.join(outer, "tmp")
     egress_dir = os.path.join(outer, "egress") if network else ""
-    job_env = {**job["env"], "HOME": _HOME_INSIDE, "TMPDIR": "/tmp"}
+    # Under Seatbelt the job sees the host's paths: HOME and TMPDIR are in its scratch.
+    home = os.path.join(scratch, "home") if _SEATBELT else _HOME_INSIDE
+    job_env = {**job["env"], "HOME": home, "TMPDIR": scratch if _SEATBELT else "/tmp"}
     proxy = None
+    listener = None
+    reach: tuple[int, str] | None = None  # Seatbelt: the relay's port, the proxy's socket
     try:
         await asyncio.to_thread(os.mkdir, scratch, 0o700)
+        if _SEATBELT:
+            await asyncio.to_thread(os.mkdir, home, 0o700)
         if network:
             await asyncio.to_thread(os.mkdir, egress_dir, 0o700)
-            proxy = await egress.start_proxy(
-                f"{egress_dir}/proxy.sock", job.get("allow_remote_port")
-            )
-            _network_env(job_env)
-            relay = [sys.executable, "-I", _RELAY_INSIDE, "serve", str(RELAY_PORT)]
+            sock = f"{egress_dir}/proxy.sock"
+            proxy = await egress.start_proxy(sock, job.get("allow_remote_port"))
             idle = str(settings.code_egress_idle_timeout_s)
-            argv = [*relay, f"{_EGRESS_INSIDE}/proxy.sock", idle, "--", *argv]
+            if _SEATBELT:
+                listener = _relay_listener()
+                reach = (listener.getsockname()[1], sock)
+                url = f"http://127.0.0.1:{reach[0]}"
+                _network_env(job_env, url, str(_RELAY_SCRIPT), sock, home)
+                relay = [sys.executable, "-I", str(_RELAY_SCRIPT), "serve-fd"]
+                argv = [*relay, str(listener.fileno()), sock, idle, "--", *argv]
+            else:
+                inside = f"{_EGRESS_INSIDE}/proxy.sock"
+                _network_env(job_env, RELAY_URL, _RELAY_INSIDE, inside, _HOME_INSIDE)
+                relay = [sys.executable, "-I", _RELAY_INSIDE, "serve", str(RELAY_PORT)]
+                argv = [*relay, inside, idle, "--", *argv]
         readonly = _readonly_paths(job["env"], job.get("readonly", ()))
-        binds = _binds(job.get("writable", ()), readonly, egress_dir)
-        if (cwd := job.get("cwd")) is not None:
-            binds += ["--chdir", str(cwd)]
-        fd = _seccomp_fd()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *_prlimit_argv(),
-                *_bwrap_argv(argv, scratch=scratch, binds=binds, fd=fd),
-                env=job_env,
-                pass_fds=(fd,),
-                **_pipes(job),
-            )
-        finally:
-            os.close(fd)
+        if _SEATBELT:
+            proc = await _start_seatbelt(argv, job, job_env, scratch, readonly, listener, reach)
+        else:
+            proc = await _start_bwrap(argv, job, job_env, scratch, readonly, egress_dir)
         return await _result(proc, job, _forwarded_spellings(job))
     finally:
+        if listener is not None:
+            listener.close()
         if proxy is not None:
             await proxy.close()
         await asyncio.to_thread(shutil.rmtree, outer, True)
+
+
+async def _start_bwrap(
+    argv: Sequence[str],
+    job: JobOptions,
+    env: Mapping[str, str],
+    scratch: str,
+    readonly: Sequence[Path],
+    egress_dir: str,
+) -> asyncio.subprocess.Process:
+    binds = _binds(job.get("writable", ()), readonly, egress_dir)
+    if (cwd := job.get("cwd")) is not None:
+        binds += ["--chdir", str(cwd)]
+    fd = _seccomp_fd()
+    try:
+        return await asyncio.create_subprocess_exec(
+            *_prlimit_argv(),
+            *_bwrap_argv(argv, scratch=scratch, binds=binds, fd=fd),
+            env=env,
+            pass_fds=(fd,),
+            **_pipes(job),
+        )
+    finally:
+        os.close(fd)
+
+
+def _relay_listener() -> socket.socket:
+    """The relay's listening socket on a free loopback port, bound here so the job's
+    environment can name the port: on macOS the job shares the host's network stack,
+    so no fixed port is free for it."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4096)  # the kernel caps it at kern.ipc.somaxconn
+    except OSError:
+        listener.close()
+        raise
+    return listener
+
+
+async def _start_seatbelt(
+    argv: Sequence[str],
+    job: JobOptions,
+    env: Mapping[str, str],
+    scratch: str,
+    readonly: Sequence[Path],
+    listener: socket.socket | None,
+    network: tuple[int, str] | None,
+) -> asyncio.subprocess.Process:
+    """The job under its Seatbelt profile, in `cwd` or else its scratch directory. A
+    network job (`network` = the relay's port, the proxy's socket) may connect to those
+    two alone, and reads the relay script and the proxy's directory."""
+    writable = [*job.get("writable", ()), Path(scratch)]
+    if network is not None:
+        readonly = [*readonly, Path(network[1]).parent, _RELAY_SCRIPT]
+    profile = _seatbelt_profile(writable, readonly, network)
+    return await asyncio.create_subprocess_exec(
+        *_seatbelt_argv(argv, profile),
+        env=env,
+        cwd=job.get("cwd") or scratch,
+        pass_fds=(listener.fileno(),) if listener is not None else (),
+        **_pipes(job),
+    )
 
 
 def _pipes(job: JobOptions) -> dict[str, Any]:

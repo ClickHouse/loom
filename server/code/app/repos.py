@@ -376,14 +376,20 @@ def _known_grant_kw(
 
 async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
-    still active (a deleted namespace's row reads as none). Up to four statements: the
-    policies, the maintainers and, on a cache miss, the caller's aliases together, then the
-    caller's grants; for an `sa:` subject of a token with no creator claim, up to two more
-    in each org the token reaches, read across orgs a few at a time: its account row (cached
-    once found), and where that account inherits, its creator's cached grant map. A failed
-    policies or maintainers read lists only what the caller reads; a failed grants or
-    grant-map read leaves the gate its own read; a failed account-row read reads as no
-    inheritance, as the gate's own does; the listing fails on none of them."""
+    still active (a deleted namespace's row reads as none). First, together: the policies,
+    the maintainers and, on a cache miss, the caller's aliases in each org the token
+    reaches (a few orgs at a time), since the directory ties a person's spellings per org
+    and the gate reads them in the entry's org; then the caller's grants under those
+    spellings. For an `sa:` subject of a token with no creator claim, up to two more in
+    each org the token reaches, read the same way: its account row (cached once found),
+    and where that account inherits, its creator's cached grant map. A failed policies or
+    maintainers read lists only what the caller reads; a failed grants or grant-map read
+    leaves the gate its own read, and a failed grants read leaves the caller's standing
+    unread too, so an entry listed to its members and requesters only (a closed one, a
+    restricted one off approval) is left out, as for a stranger, rather than confirmed on
+    a guess; a failed account-row read reads as no inheritance, as the gate's own does.
+    The listing fails on none of them; a failed policies, maintainers, grants or
+    grant-map read is noted as `directory_state_unread`."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -407,15 +413,22 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         )
         org = str(getattr(auth, "org", "") or "") if auth is not None else ""
 
-        async def _aliases() -> list[str]:
+        async def _spellings() -> list[tuple[str, str]]:
+            """(org, spelling) for each org the token may act in (`authz.may_act_in_org`:
+            its own, every org for `*` or a platform admin), as the gate reads a grant in
+            the entry's org: the login handle and the verified email are one person there,
+            so a grant under either is the caller's. Lowered, as the gate's own grant read
+            matches any case. With auth off, the subject alone in every org."""
             if not subject:
                 return []
-            # The login handle and the verified email
-            # are one person; a grant under either spelling is the caller's
             from server.auth.aliases import lowered, subject_aliases
+            from server.auth.authz import may_act_in_org
 
-            # Lowered, as the gate's own grant read matches any case.
-            return lowered(await subject_aliases(org, subject, ch=ch) if org else [subject])
+            orgs = sorted({k[0] for k in keys if auth is None or may_act_in_org(auth, k[0])})
+            if auth is None:
+                return [(o, subject.lower()) for o in orgs]
+            spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
+            return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
 
         # The three independent reads leave together
         # (policies, maintainers, the caller's aliases); only the grants read
@@ -432,7 +445,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 params={"keys": keys},
             ),
             _maintained_entries(ch, keys),
-            _aliases(),
+            _spellings(),
         )
         for r in rows:
             key = (str(r["org"]), str(r["namespace"]))
@@ -440,12 +453,13 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             kinds[key] = str(r["kind"])
             if str(r["classification"]) == "restricted":
                 restricted_rows.add(key)
-        if subject:
+        if subs:
             grants = await ch.query_all(
                 """
                 SELECT org, namespace, status, toString(role) AS role
                 FROM loom.namespace_grants FINAL
-                WHERE lower(subject) IN {subs:Array(String)} AND revoked_at IS NULL
+                WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
+                  AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
                 """,
                 params={"subs": subs, "keys": keys},
@@ -519,8 +533,9 @@ async def _inherited_roles(
     return inherited
 
 
-# Reads one listing runs at once: each holds a ClickHouse connection, and an org-wide
-# token reads per org.
+# Per-org reads one listing runs side by side, beside its policies and maintainers
+# statements: each holds a ClickHouse connection, and a `*` token or a platform admin
+# reads once per org.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

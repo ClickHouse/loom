@@ -124,11 +124,17 @@ class _World:
                     r["target_version"],
                     r["source_name"],
                 ),
+                # No target of this file was run: the statement's default tuple.
+                "r": (uuid.UUID(int=0), datetime(1970, 1, 1), uuid.UUID(int=0), "", "", ""),
             }
             for (kind, key, agent), r in sorted(self._newest(org, ns).items())
             if r["event"] == "define"
         ]
         return out[:cap]
+
+    async def results(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        self.calls.append("results")
+        return []
 
     async def find(self, *_: Any, **__: Any) -> dict[str, Any]:
         self.calls.append("registration")
@@ -155,7 +161,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
-    for name in ("newest_definition_event", "attached"):
+    for name in ("newest_definition_event", "attached", "results"):
         monkeypatch.setattr(app.store, name, getattr(w, name))
     monkeypatch.setattr(app.registrations, "find", w.find)
     monkeypatch.setattr(app, "stewardship_heads", w.stewardship_heads)
@@ -246,10 +252,11 @@ async def test_get_with_no_check_answers_found_false(world: _World) -> None:
     """Fails when the answer is an error or carries an item, or when a head was read."""
     assert await _get() == SchemaCheckGetOutput(found=False, item=None)
     assert await _get(URI, "document") == SchemaCheckGetOutput(found=False, item=None)
-    assert world.calls == ["newest", "newest"]
+    assert (await _get()).model_dump()["results"] == []
+    assert world.calls == ["newest", "newest", "newest"]
     empty = await _list()
     assert (empty.items, empty.counts.total, empty.counts.by_state) == ([], 0, {})
-    assert world.calls == ["newest", "newest", "attached"]
+    assert world.calls == ["newest", "newest", "newest", "attached"]
 
 
 async def test_the_state_filter_takes_a_list(world: _World) -> None:
@@ -275,7 +282,7 @@ async def test_the_state_filter_takes_a_list(world: _World) -> None:
     for out in (everything, two, one):
         assert (out.counts.total, out.counts.by_state) == (3, counts)
     with pytest.raises(ValueError, match="state"):
-        SchemaCheckListInput(org=ORG, namespace=NS, state=["passed"])  # type: ignore[list-item]
+        SchemaCheckListInput(org=ORG, namespace=NS, state=["broken"])  # type: ignore[list-item]
 
 
 async def test_a_list_item_carries_no_objects(world: _World) -> None:
@@ -291,11 +298,14 @@ async def test_a_list_item_carries_no_objects(world: _World) -> None:
         "defined_at": "2026-01-01T00:00:00Z",
         "of_current_content": True,
         "state": "never_run",
+        "last_result": None,
     }
     got = (await _get()).model_dump(mode="json")
     assert got == {
         "found": True,
         "item": {**listed, "objects": OBJECTS, "defined_by": "human:ana@example.com"},
+        "results": [],
+        "next_before": None,
     }
 
 
@@ -442,7 +452,8 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
     """On the production table: a target defined twice reads its newer definition, one
     defined then removed is not listed, one removed then defined is, two rows of one
     millisecond read the one with the greater event id, a `result` row newer than the
-    definition changes none of it, and another namespace's rows are not read."""
+    definition changes none of it, its newest result is the one listed, a target never
+    run lists the zero UUID, and another namespace's rows are not read."""
     db = KeptCH(tmp_path_factory.mktemp("schema-checks"), ddl("knowledge_schema_checks"))
     define = {"target_sha256": SHA, "target_version": 7, "source_name": "warehouse"}
     db.create(
@@ -469,6 +480,17 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
             outcome="drift",
             reason="",
         ),
+        # An older result with the greater event id: the newest is picked by time.
+        _stored(
+            "twice",
+            "result",
+            "2026-01-02 12:00:00.000",
+            _id(13),
+            definition_id=_id(2),
+            target_sha256=SHA,
+            outcome="passed",
+            reason="",
+        ),
         _stored("elsewhere", "define", _AT, _id(12), **define).replace("'team'", "'other'"),
     )
     rows = await store.attached(ORG, NS, 501, ch=db)  # type: ignore[arg-type]
@@ -484,6 +506,15 @@ async def test_the_list_statement_reads_the_newest_definition_of_each_target(
     ]
     assert by_key["again"]["d"][:2] == ["define", _id(6)]
     assert by_key["tie-define"]["d"][:2] == ["define", _id(8)]
+    assert by_key["twice"]["r"] == [
+        _id(11),
+        "2026-01-03 00:00:00.000",
+        _id(2),
+        OTHER_SHA,
+        "drift",
+        "",
+    ]
+    assert by_key["again"]["r"][0] == _id(0)
     assert len(await store.attached(ORG, NS, 2, ch=db)) == 2  # type: ignore[arg-type]
     # The read of one target agrees with the list on the newest row of each.
     newest = {

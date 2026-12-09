@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { hasAdminClaim } from "./role";
+import { hasAdminClaim, wieldedRoles } from "./role";
 import { isPersonalCollection } from "./namespace";
 
 /**
@@ -10,10 +10,10 @@ import { isPersonalCollection } from "./namespace";
  * what gates the write CTAs.
  *
  * Sources, in order:
- * - auth off (`authenticated: false` for the synthesised local identity):
+ * - auth off (`authenticated: false` for the server's single user, `authOffWhoami`):
  *   the operator is the user — admin everywhere;
- * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim: admin everywhere (the
- *   server honours the claim before any grant row);
+ * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim the token wields (`wieldedRoles`):
+ *   admin everywhere (the server honours the claim before any grant row);
  * - an active grant row from `namespace.list_mine`: its role;
  * - a claim-only row (`role: "jwt"`, no grant to join through): the token's flat
  *   VIEWER / WRITER claim, which the server honours there
@@ -38,10 +38,10 @@ export function needsRole(role: NamespaceRole, namespace: string): string {
  *  picked: its ops require one. */
 export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
 
-/** The token's flat VIEWER / WRITER claim; admin claims go through
- * `hasAdminClaim` so both gates read the same list. */
+/** The token's flat VIEWER / WRITER claim, as the server counts it (`wieldedRoles`); admin
+ * claims go through `hasAdminClaim` so both gates read the same list. */
 function flatClaim(whoami: WhoAmI): NamespaceRole | null {
-  const roles = (whoami.roles || []).map((r) => r.toLowerCase());
+  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   if (roles.includes("writer")) return "writer";
   if (roles.includes("viewer")) return "viewer";
   return null;

@@ -19,11 +19,11 @@ from server.code.domain.index.repos import (
 )
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError
-from server.core.paths import REPO_ROOT
+from server.core.paths import CODE_CALIBRATION_PROBES
 
 logger = logging.getLogger(__name__)
 
-_PROBES_PATH = REPO_ROOT / "bench" / "fixtures" / "code_calibration_probes.jsonl"
+_PROBES_PATH = CODE_CALIBRATION_PROBES
 
 
 async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
