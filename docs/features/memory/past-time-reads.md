@@ -673,9 +673,12 @@ is its own logical key. Filters and predicates select as they do with no time fi
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
 `valid_basis` (`stated` or `first_write`). The coverage block names the memory kind at
-`exact` with where the record history starts, lists `before_retained_history` for a
-record time before it and `pending` inside the settle window, and under `as_of` counts
-the rows that state no date under `date_not_stated`. A record an erasure removed is not
+`exact`, lists `before_retained_history` for a record time before the namespace's first
+record version and `pending` inside the settle window, and under `as_of` counts the rows
+that state no date under `date_not_stated`. An answer that holds a record is never before
+the retained history, so the read asks where the record history starts only for an empty
+answer, and reports it as `retained_from` only with `LOOM_PAST_TIME_RETAINED_FROM=true`
+([coverage](#coverage)). A record an erasure removed is not
 returned at any time: the erasure deletes its version history, a read that runs during
 the erasure drops the records it may reach, and a record whose current row is gone or
 was tombstoned in place is dropped. A redaction of a decision deletes its record, and no
@@ -689,6 +692,13 @@ shared version lists nothing and names `before_retained_history`. A copy an eras
 removed or a redaction scrubbed is not listed or counted, nothing is listed while an
 erasure that may reach the namespace is unfinished, and a copy whose text its writer
 deleted since is listed by its key with no term and no verdict.
+
+`loom history list --records <schema> --namespace <ns>` with `--known-as-of` or
+`--as-of` prints one line a record, and `--filter FIELD=VALUE` keeps the records whose
+field holds that text. `loom history list --definitions --namespace <ns> --known-as-of
+<time>` prints one line a definition and their count against the ceiling. Both print the
+coverage sentence last, and exit 3 with `--fail-incomplete` when the answer is not
+complete.
 
 ## Reads that filter today's state by a date
 
@@ -859,8 +869,9 @@ Every SDK raises when a request with a time field gets an answer without `covera
 Go, Java and .NET. A server that does not read the time fields, such as an older build
 during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
 check keeps that row from being read as the answer for the time asked. The error is
-retryable. An op whose answer has no `coverage` block, such as `memory.search` with
-`as_of`, is not checked. The Java and .NET clients take the two time fields on their
+retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
+`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
+is a string that is empty for now. The Java and .NET clients take the two time fields on their
 typed `get` and reach every other op through their generic call.
 
 Search over another time is described in
@@ -869,4 +880,7 @@ one key is in [history and provenance](./history-and-provenance.md#versions-memo
 
 In the dashboard, the Memories page lists the namespace at another time and the
 **History** section of a memory reads the key at another time: see the Memories row of
-[the pages](../dashboard.md#the-pages).
+[the pages](../dashboard.md#the-pages). The records of a schema, under **Structure**
+in Settings, take the two times and mark each record with what happened to it since. The
+graph explorer shows, under its date, that the graph is today's filtered by that date,
+with the coverage sentence of the walk or path shown.

@@ -7,6 +7,7 @@ import {
   trackerBinding,
   relatedFacts,
   traverseFacts,
+  type Coverage,
   type Identity,
   type PathResponse,
   type TrackerBinding,
@@ -46,7 +47,7 @@ import {
   type Selection,
   type WalkModel,
 } from "./model";
-import { COMMUNITIES_SHOWN, expandFailure, expandNotice, type ExpandNotice } from "./notices";
+import { COMMUNITIES_SHOWN, expandFailure, expandNotice, graphDateNotice, type ExpandNotice } from "./notices";
 
 /**
  * Explorer — the three-pane Graph view. Bar on top (scope, omnibox, Walk, Path, trail);
@@ -212,6 +213,8 @@ export function Explorer() {
   const [typed, setTyped] = useState(false);
   const [labels, setLabels] = useState<LabelMode>("key");
   const [asOf, setAsOf] = useState("");
+  // The coverage block of the walk or path shown, which the server sends with a date.
+  const [dateCoverage, setDateCoverage] = useState<Coverage | null>(null);
   const [filters, setFilters] = useState<EdgeFilters>(emptyFilters);
   const [memoryTypes, setMemoryTypes] = useState<Set<string>>(new Set());
   const [tags, setTags] = useState<Set<string>>(new Set());
@@ -384,6 +387,7 @@ export function Explorer() {
           signal,
         });
         if (!live()) return;
+        setDateCoverage(r.coverage ?? null);
         const m = fromTraverse(r);
         replaceModel(m);
         setWalkedAs(r.seed !== seed ? r.seed : null);
@@ -429,6 +433,7 @@ export function Explorer() {
           signal,
         });
         if (!live()) return;
+        setDateCoverage(r.coverage ?? null);
         setPathRes(r);
         const m = fromPath(r);
         replaceModel(m);
@@ -667,6 +672,7 @@ export function Explorer() {
             onTags={setTags}
             asOf={asOf}
             onAsOf={setAsOf}
+            dateNotice={graphDateNotice(asOf, dateCoverage)}
             hops={hops}
             onHops={setHops}
             perHop={perHop}

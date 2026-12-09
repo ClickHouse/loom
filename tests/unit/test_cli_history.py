@@ -831,6 +831,160 @@ def test_history_get_guide_prints_coverage_and_exits_3(
     assert code == 2 and "MEMORY_KEY, --skill NAME or --guide" in err
 
 
+def test_history_list_records_prints_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--records SCHEMA` reads memory.record.query at the time asked: one line a
+    record, a line when more matched than the limit, and the coverage sentence last,
+    after each gap. `--fail-incomplete` exits 3 on an incomplete answer, and an answer
+    with no coverage is not one for the time asked. Fails when the command lists memory
+    keys, drops a filter or a time, or prints today's records from a server that did
+    not read the time."""
+    gaps = [{"kind": "memory", "reason": "date_not_stated", "count": 1}]
+    answer = {
+        "rows": [
+            {
+                "record_id": "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11",
+                "memory_key": "svc/billing",
+                "record": {"tier": "gold", "owner": "ana"},
+                "status": "superseded",
+                "recorded_at": "2029-12-30T10:00:00Z",
+                "since": "changed",
+            },
+            {
+                "record_id": "0b0e5c0a-7c3d-4a51-8d0e-1f6f3f1f9a20",
+                "memory_key": "",
+                "record": {"tier": "gold", "owner": "bo"},
+                "recorded_at": "2029-12-29T10:00:00Z",
+                "since": "current",
+            },
+        ],
+        "truncated": True,
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("--records", "service_owner", "--as-of", "2029-06-01", "--filter", "tier=gold")
+    code, out, err = _run_list(capsys, *args, "--filter", "note=a=b", "--limit", "2")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.record.query"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "schema_name": "service_owner",
+        "limit": 2,
+        "filters": {"tier": "gold", "note": "a=b"},
+        "as_of": "2029-06-01",
+    }
+    assert out.splitlines() == [
+        'svc/billing  2029-12-30T10:00:00Z  changed  {"owner": "ana", "tier": "gold"}',
+        "0b0e5c0a-7c3d-4a51-8d0e-1f6f3f1f9a20  2029-12-29T10:00:00Z  current  "
+        '{"owner": "bo", "tier": "gold"}',
+        "more records matched than --limit",
+        "  not covered: date_not_stated (1)",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_list(capsys, *args, "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    # The record time is sent as it is given, with no filter when none is named.
+    wire.calls.clear()
+    wire.reply = {"rows": [], "truncated": False, "coverage": COVERAGE}
+    code, out, _ = _run_list(capsys, "--records", "service_owner", *_THEN[2:], "--fail-incomplete")
+    assert code == 0 and out.splitlines() == [COVERAGE["summary"]]
+    assert wire.calls[0][1] == {
+        "org": "acme",
+        "namespace": "team",
+        "schema_name": "service_owner",
+        "limit": 100,
+        "known_as_of": "2030-01-01T09:00:00Z",
+    }
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"rows": answer["rows"], "truncated": False}
+    code, out, err = _run_list(capsys, *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, _ = _run_list(capsys, *args, "--fail-incomplete")
+    assert (code, out) == (3, "")
+    # No time, a flag that selects memory keys, or a filter that names no value: nothing
+    # is sent.
+    wire.calls.clear()
+    code, _, err = _run_list(capsys, "--records", "service_owner")
+    assert code == 2 and "--known-as-of or --as-of" in err
+    code, _, err = _run_list(capsys, *args, "--prefix", "svc/", "--all")
+    assert code == 2 and "without --prefix, --all" in err
+    code, _, err = _run_list(capsys, *args, "--filter", "tier")
+    assert code == 2 and "FIELD=VALUE, not tier" in err
+    code, _, err = _run_list(capsys, *_THEN[2:], "--filter", "tier=gold")
+    assert code == 2 and "with --records" in err
+    assert wire.calls == []
+
+
+def test_history_list_definitions_prints_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--definitions` reads memory.definitions.list at the record time: one line a
+    definition, the count against the ceiling, and the coverage sentence last, after
+    each gap. `--fail-incomplete` exits 3 on an incomplete answer, and an answer with no
+    coverage is not one for the time asked. Fails when the command lists memory keys,
+    prints a term for an entry whose text is withheld, or prints today's definitions
+    from a server that did not read the time."""
+    gaps = [{"kind": "shared", "reason": "pending", "count": 1}]
+    promoted = "2029-12-30T10:00:00Z"
+    answer = {
+        "count": 4,
+        "ceiling": 3,
+        "definitions": [
+            {
+                "memory_key": "definition/arr",
+                "promoted_at": promoted,
+                "term": "ARR",
+                "verdict": "governed",
+                "lapse_reason": None,
+            },
+            {
+                "memory_key": "definition/mrr",
+                "promoted_at": promoted,
+                "term": "MRR",
+                "verdict": "lapsed",
+                "lapse_reason": "changed",
+            },
+            {"memory_key": "definition/vault", "promoted_at": promoted, "verdict": None},
+            {"memory_key": "definition/late", "promoted_at": promoted, "capped": True},
+        ],
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:])
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.definitions.list"
+    assert body == {"org": "acme", "namespace": "team", "known_as_of": "2030-01-01T09:00:00Z"}
+    assert out.splitlines() == [
+        f"definition/arr  ARR  governed  {promoted}",
+        f"definition/mrr  MRR  lapsed (changed)  {promoted}",
+        f"definition/vault  (text withheld)    {promoted}",
+        f"definition/late  (over the ceiling)    {promoted}",
+        "4 of at most 3",
+        "  not covered: pending (1)",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    wire.reply = {"count": 0, "ceiling": 3, "definitions": [], "coverage": COVERAGE}
+    code, out, _ = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete")
+    assert code == 0 and out.splitlines() == ["0 of at most 3", COVERAGE["summary"]]
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"count": 1, "ceiling": 3, "definitions": answer["definitions"][:1]}
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:])
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    # Definitions have a record time only, and take no filter and no schema.
+    wire.calls.clear()
+    code, _, err = _run_list(capsys, "--definitions", "--as-of", "2029-06-01")
+    assert code == 2 and "name a time with --known-as-of, without --as-of" in err
+    code, _, err = _run_list(capsys, "--definitions", *_THEN[2:], "--records", "service_owner")
+    assert code == 2 and "without --definitions" in err
+    assert wire.calls == []
+
+
 def _history(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
     code = cli.main(["history", *args, "--org", "acme"])
     printed = capsys.readouterr()
