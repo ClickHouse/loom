@@ -385,24 +385,24 @@ def test_every_leg_that_ranks_chunks_leaves_withheld_copies_out(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caller", ["auth_off", "reserved_namespace", "answer_token"])
+@pytest.mark.parametrize("caller", ["reserved_namespace", "answer_token"])
 async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_mirror_are_withheld_too(
     control_plane_url: str,
     mint_test_token: Any,
     ch_client: Any,
     worker_source_org: Any,
     connected: Any,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
     caller: str,
 ) -> None:
     """Fails when a withheld copy is served to a caller for whom no mirror plan is made:
     with authentication off, for a request that also names a reserved namespace, or
-    for an answer token that does not mirror. The first two run the legs and the list
-    statement in the test process; the token's request goes to the server. Each serves
-    the copy of a source verified an hour ago."""
+    for an answer token that does not mirror. The reserved-name case runs the legs and
+    the list statement in the test process. The token's request goes to the server: on
+    the integration parts and the Postgres job, which serve with auth off, it is the
+    auth-off caller; on a server with auth on it is the answer token that does not
+    mirror. Each serves the copy of a source verified an hour ago."""
     from server.auth.jwt import mint_token
     from server.knowledge.app import copy_freshness
-    from server.settings import settings
 
     org, stale, fresh = _stale_and_fresh(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-callers"
@@ -426,14 +426,11 @@ async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_m
             "list": _listed(control_plane_url, answer, org),
         }
     else:
-        if caller == "auth_off":
-            monkeypatch.setattr(settings, "auth_required", False)
-            assert not settings.auth_actually_required()
-        beside = ("acl-" + "0" * 24,) if caller == "reserved_namespace" else ()
+        beside = "acl-" + "0" * 24
         copy_freshness.reset()
         try:
-            reads = await _legs(ch_client, org, *beside)
-            reads["list"] = await _listed_here(org, *beside)
+            reads = await _legs(ch_client, org, beside)
+            reads["list"] = await _listed_here(org, beside)
         finally:
             copy_freshness.reset()
     for read, uris in reads.items():
