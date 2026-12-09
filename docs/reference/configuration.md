@@ -241,6 +241,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_BOOT_MIGRATE_LEASE_TTL_S` | `int` | `300` |  | Seconds after which the boot migration lease's holder, once it stops renewing, is replaced. |
 | `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` | `float` | `900.0` |  | Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process waits for the provider configuration lock (a sibling's rebuild step may hold it). |
 | `LOOM_MIGRATE_MUTATION_WAIT_S` | `int` | `600` |  | Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded. |
+| `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S` | `int` | `900` |  | Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry. |
 
 ### Vector search
 
@@ -2059,10 +2060,11 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_REQUEST_LEASE_SECONDS` | `int` | `5` |  | Seconds the writing request holds its revisions' delivery; past it, the delivery worker or a waiting admission in the namespace publishes them instead. |
 | `LOOM_PG_PUBLISH_INTERVAL_MS` | `int` | `250` | live | Average ms between a process's publication flushes (one insert per table each), capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none. |
 | `LOOM_PG_DELIVERY_LEASE_SECONDS` | `int` | `30` |  | Seconds the delivery workers hold a memory revision's or a knowledge document's delivery before another may take it; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse. |
-| `LOOM_PG_DELIVERY_ENABLED` | `bool` | `True` |  | Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). |
-| `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | `int` | `2` |  | Seconds between delivery passes while there is work. |
-| `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS` | `int` | `10` |  | Seconds between delivery passes that found nothing. |
-| `LOOM_PG_DELIVERY_BATCH_ROWS` | `int` | `500` |  | Deliveries one delivery pass publishes; also the expired deletion evidence and settled knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks. |
+| `LOOM_PG_DELIVERY_ENABLED` | `bool` | `True` |  | Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention sweep workers run whatever it says. |
+| `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | `int` | `2` |  | Seconds between delivery and retention sweep passes while there is work. |
+| `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS` | `int` | `10` |  | Seconds between delivery and retention sweep passes that found nothing. |
+| `LOOM_PG_DELIVERY_BATCH_ROWS` | `int` | `500` |  | Deliveries one delivery pass publishes, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks. |
+| `LOOM_PG_SWEEP_RESCAN_SECONDS` | `int` | `600` | live | Seconds between a retention sweep's walks from the head of its index, which find the rows left below its cursor (one a concurrent sweep skipped, a job saved with an older time, a delivery settled after its lease). |
 | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` | `bool` | `False` |  | The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md). |
 | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between payload clearing passes. |
 | `LOOM_CH_BACKUP_INTERVAL_MINUTES` | `int` | `1440` | live | Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is never under it plus 60. |

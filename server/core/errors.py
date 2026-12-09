@@ -514,6 +514,14 @@ class SourceRetiringError(LoomServerError):
     status_code = 409
 
 
+class SourcePausedError(LoomServerError):
+    """409 — the worker source is paused, so it takes no refresh request. Resume it with
+    `knowledge.source.update` (`paused: false`), then ask again."""
+
+    code = "SOURCE_PAUSED"
+    status_code = 409
+
+
 class SourceAddressTakenError(LoomServerError):
     """409 — a document that a worker subject uploads for its source has an address
     another writer's live document already holds. Nothing was written, and that
@@ -692,7 +700,8 @@ class BackendUnavailableError(LoomServerError):
     when the directory that names the token's person could not be read, or when its
     write fence stayed contended: resend the same call. A list at another time answers
     it when each of its three readings of a page met an erasure the reading before it
-    lacked: resend once the erasures have landed.
+    lacked: resend once the erasures have landed. `cost.summary` answers it when the
+    cost rollup refreshed between its two reads three times running: resend the call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

@@ -320,7 +320,7 @@ content.
 - **What is cleared.** A pass clears a revision when all of these hold:
   - its delivery time is past the horizon;
   - it has no delivery row: a parked or repaired delivery, and a settled one until the
-    delivery pass sweeps it past the insert bound, keep the revision's payload;
+    retention worker sweeps it past the insert bound, keep the revision's payload;
   - it is not a profile revision;
   - `loom.memory_versions` holds its key and version with the same `memory_id` and
     content hash, read with sequential consistency. A redaction keeps the hash, so a
@@ -976,6 +976,63 @@ searches in those namespaces wait for it at the barrier. A redaction or an erasu
 a claimed delivery waits behind that commit up to `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`, then
 answers its retryable 503, as its own commit would while the standby is down.
 
+### Retention sweeps
+
+Rows that have served their time are deleted by two always-on workers, not by the
+delivery passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours,
+erased memories' ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row
+of each that no head holds) and taken-over settled deliveries past the insert bound;
+`knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
+deliveries and ingestion jobs no run has saved for 30 days. They run whatever
+`LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
+does not stop retention, on the delivery passes' busy and idle intervals, and are idle
+under the ClickHouse authority. Two workers, one per plane, because each plane's sweeps
+live in its own store.
+
+Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
+(SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of
+`LOOM_PG_DELIVERY_BATCH_ROWS`, round-robin across a worker's sweeps until each comes
+back short or half the pass deadline has gone (`server/workers/pg_sweep.py`). A batch
+starts at the largest time the sweep has deleted, not at the head of its index: the
+entries of deleted rows stay in the index until vacuum removes them, and while the
+transaction horizon is held (a long transaction, a replication slot) vacuum cannot, so a
+walk from the head reads every one of them again and soon outlasts the statement
+timeout. That position is the pass's cursor in `loom.worker_status`, so a restart, a
+deploy or a lease handover resumes it. Two copies of a pass during a handover are
+harmless: each skips the rows the other holds.
+
+Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
+older update time, a delivery settled after its lease), so once every
+`LOOM_PG_SWEEP_RESCAN_SECONDS` a sweep walks from the head again, until a batch comes
+back short or reaches the cursor. A rescan batch that fails (under a held horizon it
+times out) is a noted failure on the pass, not a failed pass: the sweep goes on from
+its cursor and tries again after the interval, so a held horizon costs one timed-out
+statement per sweep per interval. Deletes made while the horizon is held free no space
+until it ends, and the rows below a cursor can wait for the first rescan after it. With
+no cursor and no completed rescan (the cursor was lost and the rescan failed) a sweep
+waits for that next rescan. A rescan counts as tried once its first batch is sent, so a
+pass that ends before a sweep's turn leaves its rescan due. Any other batch that fails
+fails the pass, once the worker's other sweeps have had their turns, so one table's
+failure stops retention on none of the others.
+
+One sweeper per table is the design: at the default batch a sweep deletes thousands of
+rows a second of loop time, several times the idempotency keys a cell is sized for, and
+a cell whose keys arrive faster than its sweeper deletes them is past its sizing for
+other reasons first (the request path's commits and the transaction ids they use). Such
+a cell shows a growing `loom.pg.sweep_backlog_age_s` and is closed to new orgs
+([monitoring](../operations/monitoring.md#retention-sweeps)).
+
+The swept tables (`idempotency`, its TOAST table, `erased_memories`, `erased_documents`)
+and `audit_outbox` are vacuumed as queues, by 1000 dead rows rather than a fraction of
+the table, with no cost settings of their own, so they stay in the shared autovacuum
+cost balance at the cell's rate (`023` to `026` in `schemas/pg_migrations/`, one file
+per table); `knowledge_jobs` and `memory_deliveries` already were. Postgres 16 skips the
+index pass of a vacuum that finds dead items on under 2% of the heap's pages, so a small
+threshold does not cost a full index scan per cycle. `idempotency` has `fillfactor` 90.
+Partitioning is declined: `idempotency`'s primary key `(org, key_hash)` is what replay
+relies on, and a takeover moves a key's expiry, so a key could exist in two daily
+partitions.
+
 ## Idempotency
 
 Under this authority an `Idempotency-Key` is a row of `loom.idempotency`, keyed by
@@ -1073,7 +1130,7 @@ The same transaction keeps the namespace and id of every memory it removed in
 keeps its memory ids. A write built from a head read before the erasure (a touch, a pin,
 a worker) is refused at its commit with 404, after the refusal locks the erasure held,
 so it cannot bring the memory back. The evidence lasts `LOOM_PG_ERASURE_EVIDENCE_HOURS`,
-judged by its age where it is read; the delivery worker sweeps expired rows to reclaim
+judged by its age where it is read; the retention worker sweeps expired rows to reclaim
 them, and a refusal never waits on that sweep. An erasure of an id whose evidence has
 expired starts it again. A `namespace.restore` into the namespace leaves out the
 snapshot's memories whose evidence is kept (their rows cannot be told from a stale
@@ -1574,7 +1631,8 @@ of its own in one transaction:
 
 The ClickHouse steps then remove the documents and chunks. A source written before its
 namespace had heads has no head to lock: a write of it racing the erasure is the race it
-is under the ClickHouse authority. The delivery pass sweeps expired evidence.
+is under the ClickHouse authority. The knowledge retention worker sweeps expired
+evidence.
 
 ### Knowledge search
 

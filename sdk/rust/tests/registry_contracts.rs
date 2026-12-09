@@ -3186,6 +3186,23 @@ fn memory_consolidate() {
     );
 }
 #[test]
+fn memory_consolidate_apply() {
+    let value: clickhouse_loom::MemoryConsolidateApplyInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"clusters\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryConsolidateApplyOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["clusters"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.consolidate_apply:clusters"
+    );
+}
+#[test]
 fn consolidations_list() {
     let value: clickhouse_loom::ConsolidationsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -4513,6 +4530,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:owned_by_caller"
     );
     assert_eq!(
+        encoded["paused"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:paused"
+    );
+    assert_eq!(
         encoded["access"],
         serde_json::from_str::<serde_json::Value>("\"namespace\"").unwrap(),
         "knowledge.source.inspect:access"
@@ -4602,6 +4624,11 @@ fn knowledge_source_inspect() {
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"
+    );
+    assert_eq!(
+        encoded["assignment"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:assignment"
     );
 }
 #[test]
@@ -4704,6 +4731,21 @@ fn knowledge_source_update() {
         )
         .unwrap(),
         "knowledge.source.update:probe"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:copies"
+    );
+    assert_eq!(
+        encoded["copies_withheld_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:copies_withheld_at"
+    );
+    assert_eq!(
+        encoded["copies_delete_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:copies_delete_at"
     );
 }
 #[test]
@@ -4819,6 +4861,11 @@ fn knowledge_source_remove() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.remove:documents_pending"
     );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.remove:copies"
+    );
 }
 #[test]
 fn knowledge_source_sync_now() {
@@ -4840,6 +4887,11 @@ fn knowledge_source_sync_now() {
         encoded["starts_after"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.sync_now:starts_after"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.sync_now:copies"
     );
 }
 #[test]

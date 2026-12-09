@@ -1037,7 +1037,7 @@ async def complete(
 
     A delivery taken over (a token other than `COMMIT_TOKEN`) is not deleted at once: a
     holder it replaced may still have an insert in flight. It stays settled, its lease
-    ending now, and the delivery pass sweeps it once that publisher is waited out
+    ending now, and the retention worker sweeps it once that publisher is waited out
     (`sweep_settled`)."""
     if not seqs:
         return
@@ -1446,21 +1446,42 @@ async def parked_count() -> int:
     )
 
 
-async def sweep_settled(limit: int) -> int:
-    """Delete up to `limit` settled deliveries (`complete`) whose lease and fence
-    (`fenced_until`) are both older than the insert bound: no publisher they replaced can
-    still land a row."""
-    n = await pg.fetchval(
+# A settled delivery whose lease and fence (`fenced_until`) are both older than the insert
+# bound ($1): no publisher it replaced can still land a row. From the cursor ($2) on.
+_SETTLED = (
+    "lease_until < now() - make_interval(secs => $1) AND settled "
+    "AND (fenced_until IS NULL OR fenced_until < now() - make_interval(secs => $1)) "
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+)
+
+
+async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
+    """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
+    lease first from `after` (the retention worker's cursor). Returns how many, and the
+    latest lease deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.memory_deliveries WHERE ctid IN ("
-        "  SELECT ctid FROM loom.memory_deliveries "
-        "  WHERE lease_until < now() - make_interval(secs => $1) AND settled "
-        "  AND (fenced_until IS NULL OR fenced_until < now() - make_interval(secs => $1)) "
-        "  ORDER BY lease_until LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
-        "SELECT count(*) FROM gone",
+        f"  SELECT ctid FROM loom.memory_deliveries WHERE {_SETTLED} "
+        "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
+        "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
+        after,
         limit,
     )
-    return int(n)
+    return int(row[0]), row[1]
+
+
+async def settled_age(after: datetime | None = None) -> float:
+    """Seconds since the first delivery `sweep_settled` would delete from `after` became
+    deletable (its lease and fence past the insert bound); 0 for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - greatest(lease_until, "
+        "  coalesce(fenced_until, lease_until)) - make_interval(secs => $1)) "
+        f"FROM loom.memory_deliveries WHERE {_SETTLED} ORDER BY lease_until LIMIT 1",
+        pg.insert_bound_s(),
+        after,
+    )
+    return float(age or 0)
 
 
 # A revision whose payload (`row`) the clearing pass may clear: one it has not cleared,
@@ -1609,25 +1630,43 @@ async def fail_outbox(audits: Sequence[Mapping[str, Any]], error: BaseException)
     )
 
 
-async def sweep_erasure_evidence(limit: int) -> int:
+async def sweep_erasure_evidence(
+    limit: int, after: datetime | None = None
+) -> tuple[int, datetime | None]:
     """Delete up to `limit` erased memories' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
-    with the counter row of each that no head holds: a usage fold that raced the erasure
-    can add one after it."""
-    n = await pg.fetchval(
+    oldest first from `after` (the retention worker's cursor), with the counter row of
+    each that no head holds: a usage fold that raced the erasure can add one after it.
+    Returns how many ids, and the latest erasure time deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_memories WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_memories "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
+        "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) "
-        "  RETURNING org, namespace, memory_id), "
+        "  RETURNING org, namespace, memory_id, erased_at), "
         "counters AS (DELETE FROM loom.memory_usage_counters u USING gone g "
         "  WHERE (u.org, u.namespace, u.memory_id) = (g.org, g.namespace, g.memory_id) "
         "  AND NOT EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = u.org "
         "    AND c.memory_id = u.memory_id AND c.namespace = u.namespace)) "
-        "SELECT count(*) FROM gone",
+        "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
         limit,
+        after,
     )
-    return int(n)
+    return int(row[0]), row[1]
+
+
+async def erasure_evidence_age(after: datetime | None = None) -> float:
+    """Seconds since the first id `sweep_erasure_evidence` would delete from `after`
+    passed its hours; 0 for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - erased_at - make_interval(hours => $1)) "
+        "FROM loom.erased_memories WHERE erased_at < now() - make_interval(hours => $1) "
+        "AND erased_at >= coalesce($2::timestamptz, '-infinity') ORDER BY erased_at LIMIT 1",
+        settings.pg_erasure_evidence_hours,
+        after,
+    )
+    return float(age or 0)
 
 
 async def record_failure(

@@ -249,6 +249,11 @@ settings:
   # [restart]
   # migrate_mutation_wait_s: 600
 
+  # Seconds a migration that changes a refreshable view's query waits, with the view
+  # stopped, for a refresh still running on any replica; past it the file fails
+  # unrecorded and the view stays stopped until a retry. [restart]
+  # migrate_view_drain_timeout_s: 900
+
   # --- vector search ---
 
   # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has
@@ -6027,19 +6032,24 @@ settings:
   # pg_delivery_lease_seconds: 30
 
   # Background delivery of committed memory revisions and knowledge documents a request
-  # did not publish (the pg_delivery and knowledge_pg_delivery workers). [restart]
+  # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
+  # sweep workers run whatever it says. [restart]
   # pg_delivery_enabled: true
 
-  # Seconds between delivery passes while there is work. [restart]
+  # Seconds between delivery and retention sweep passes while there is work. [restart]
   # pg_delivery_interval_seconds: 2
 
-  # Seconds between delivery passes that found nothing. [restart]
+  # Seconds between delivery and retention sweep passes that found nothing. [restart]
   # pg_delivery_idle_interval_seconds: 10
 
-  # Deliveries one delivery pass publishes; also the expired deletion evidence and
-  # settled knowledge deliveries one pass sweeps, and the revisions one payload clearing
-  # batch checks. [restart]
+  # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
+  # and the revisions one payload clearing batch checks. [restart]
   # pg_delivery_batch_rows: 500
+
+  # Seconds between a retention sweep's walks from the head of its index, which find the
+  # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
+  # older time, a delivery settled after its lease). [live]
+  # pg_sweep_rescan_seconds: 600
 
   # The pg_payload_clear worker: clears a revision's payload once every usable
   # ClickHouse backup holds it. Turn it off before a ClickHouse restore
