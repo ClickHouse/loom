@@ -2717,7 +2717,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `knowledge.get` and `knowledge.search` of the copy as for a missing document while
      N-1 answers without an error and stays ready under an override of the setting.
 
-149. **A SCIP delta that lists skipped files** (`skipped_files`, written by
+149. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
+     correction's `source_trace`; no migration): N-1 answers the operation with 404,
+     serves only heads and never reads the prefix. A correction and the copy of the
+     head above it are ordinary version rows, so N-1 reads, revises, deletes and
+     erases a key that holds them. N refuses a caller's `source_trace` that starts
+     with `amend:` on every plain write; N-1 does not, and a row it stores with such
+     a trace reads on N as a bounded correction of its own span. So corrections are
+     written only once every replica serves `memory.amend`, and until then no client
+     sends a `source_trace` that starts with `amend:`. A rollback needs no step: the
+     rows stay, and N-1 serves the heads. The mixed-version gate checks that N-1
+     answers the operation as an unknown one and serves the head N amended
+     (`memory_amend_across`).
+
+150. **A SCIP delta that lists skipped files** (`skipped_files`, written by
      `scripts/scip_harness/scip_to_delta.py`) is `delta_version` 2; one that lists none
      stays 1. N's `code_scip_apply` applies both and marks each skipped file stale. N-1's
      applies version 1 only and ignores `skipped_files`, so it fails a version-2 batch
@@ -2776,6 +2789,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   block and no text, and a base build that has no such op answers 404;
   `memory.history` with `since` and `until` lists the period's revisions on this build,
   and a base build that does not read the two fields names them in `ignored_args`;
+- `memory.amend` on this build writes a correction and the head's copy two stamps
+  above it; a base build that has no such op answers 404 and serves the amended key's
+  current text (rule 149);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second

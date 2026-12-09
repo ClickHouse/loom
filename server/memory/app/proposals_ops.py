@@ -249,14 +249,14 @@ async def handle_memory_proposal_decide(
     input: MemoryProposalDecideInput,
 ) -> MemoryProposalDecideOutput:
     from server.memory.app import proposals as _p
-    from server.memory.app.provenance import writer_actor
+    from server.memory.app.provenance import deciding_actor
 
     results = await _p.decide(
         input.org,
         input.namespace,
         list(input.memory_keys),
         input.decision,
-        actor=writer_actor() or "-",
+        actor=deciding_actor() or "-",
         reason=input.reason,
         approved_sha256=input.approved_sha256,
     )

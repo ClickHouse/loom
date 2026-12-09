@@ -758,6 +758,7 @@ From then on a copy answers as a document that does not exist:
   counts of a draft still count it, because it is stored.
 - `knowledge.reads` reports the `knowledge.get` calls at its address as it does for an
   address that holds no document.
+- `namespace.worklist` lists an open report about it with no address.
 
 The copies are served again when a turn ends without an error, with nothing uploaded or
 embedded again. A document a member stored under the source's address prefix is withheld

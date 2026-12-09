@@ -544,7 +544,11 @@ a list and every answer ranked from the chunks leave the copy out. A read of one
 that holds nothing. `knowledge.dedup_list`, the documents `knowledge.inspect` names and
 the documents a draft of `namespace.tune` names leave it out. `knowledge.reads` counts the
 `knowledge.get` calls of the event log at any address, so it reports those at a withheld
-address as it reports those at an address that holds nothing. The rows are not changed,
+address as it reports those at an address that holds nothing. `namespace.worklist` lists
+an open report about a withheld copy with no address, as for a document the namespace no
+longer holds
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)).
+The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within
 30 s on every other.

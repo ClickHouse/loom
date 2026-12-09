@@ -16,7 +16,7 @@ reports the plan without writing.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from server.core.ch import get_client
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -27,7 +27,7 @@ from server.identity.api.models import (
 )
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import namespace_rollback as memory_rollback
-from server.memory.app import suite_holds
+from server.memory.app import past_time, suite_holds
 from server.memory.domain import rollback as svc
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,23 @@ async def handle_namespace_rollback(
     as_of = input.as_of if input.as_of.tzinfo else input.as_of.replace(tzinfo=UTC)
     if as_of > now:
         raise ValidationError("as_of is in the future; a rollback targets a past instant")
+    # Every version of a key leaves one window after the key's first write, so no version
+    # from before the window's start is retained: a plan for such an instant could
+    # reinstate nothing, and could not tell a key written after it from one that was not.
+    # The reads below test the window at this `now`, so a head they find past the window
+    # has a `created_at` at or before every `as_of` let through here. The plan takes that
+    # `created_at` for the key's first write and leaves the key. A row a restore or an
+    # import wrote, and a head a rollback reinstated from an earlier life of its key,
+    # carry an older `created_at` than their write: the plan leaves such a key too when
+    # the history retains no version of it at or before `as_of`, and reinstates the
+    # retained version of one written after `as_of`.
+    retention_days = await past_time.window_days(input.org, input.namespace)
+    if retention_days and as_of < (window_start := now - timedelta(days=retention_days)):
+        raise ValidationError(
+            f"as_of is before the {retention_days}-day retention window of "
+            f"{input.org}/{input.namespace} (earliest {window_start.isoformat()}): "
+            "no version from before the window is retained"
+        )
     # Inclusive to the microsecond: a version recorded inside `as_of`'s microsecond is kept.
     version_at = record_bound_ns(as_of)
 
@@ -58,7 +75,9 @@ async def handle_namespace_rollback(
     # search documents: each stub keeps the resolver mark of the vector row it replaces.
     await memory_rollback.wait_published(input.org, input.namespace, documents=not input.dry_run)
     ch = get_client()
-    earliest = await memory_rollback.earliest_version(input.org, input.namespace, ch=ch)
+    earliest = await memory_rollback.earliest_version(
+        input.org, input.namespace, retention_days=retention_days, now=now, ch=ch
+    )
     if earliest == 0:
         raise ValidationError(
             f"{input.org}/{input.namespace} has no version history to roll back to"
@@ -77,6 +96,8 @@ async def handle_namespace_rollback(
         version_at,
         memory_keys=input.memory_keys,
         limit=input.max_keys,
+        retention_days=retention_days,
+        now=now,
         ch=ch,
     )
     truncated = len(rows) > input.max_keys

@@ -515,12 +515,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.get_canonical_row(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
-    await M.earliest_version_in_namespace(ORG, NS, ch=ch)
+    # The user_id axis drives a rollback's two history reads with and without a retention
+    # window in force.
+    window = {"retention_days": 30, "now_s": 1_700_000_000} if c["user_id"] else {}
+    await M.earliest_version_in_namespace(ORG, NS, **window, ch=ch)
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
     await M.status_before(
         memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7), ch=ch
     )
-    await M.rollback_change_rows(ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, ch=ch)
+    await M.rollback_change_rows(
+        ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
+    )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.find_orphan_duplicates(ORG, NS, ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist

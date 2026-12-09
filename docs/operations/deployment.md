@@ -967,8 +967,25 @@ at boot as a real namespace with an admin grant, so it stays administrable if au
 turned on later. Changing the setting leaves the previous namespace's memories in place
 but out of view (the boot log names them).
 
+On a server only this machine reaches, a call without a token acts as the one user,
+`you`, and the decisions a signed-in server takes from a person (publishing a skill,
+accepting a proposal or a correction, verifying as `human:`) are taken from the user's
+own calls over HTTP from this machine, never over MCP
+([the one user](../architecture/security.md#the-one-user)). That needs a server
+listening on loopback: `loom serve` or `make server`. The container stack (the stock
+installer, `compose.yaml`) publishes its port on `127.0.0.1` but listens on
+`LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every peer on its network reaches
+it, so it runs as plain auth off: it takes no person's decision from a call without a
+token.
+
 > **Warning.** Never expose `single-user` mode to a network. Anyone who can reach the
-> port is the admin of its namespace.
+> port is the admin of its namespace. Do not forward its port either: a caller that a
+> relay on this machine carries over loopback without an `X-Forwarded-For` is the user.
+> That is a port forward (`ssh -R`, `socat`, an editor's port forward), a reverse proxy
+> on this machine that does not append `X-Forwarded-For`, and a container that reaches
+> the host's loopback through `host.docker.internal` (Docker Desktop, OrbStack, Lima).
+> The frontend's dev server adds the header, so a caller of `vite --host` from another
+> host is that host while `LOOM_TRUSTED_PROXIES` includes `127.0.0.1` (the default).
 
 ### Gateway: an upstream identity provider
 
