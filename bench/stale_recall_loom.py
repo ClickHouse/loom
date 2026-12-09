@@ -294,8 +294,6 @@ def ingest(payload: dict[str, Any], namespace: str, revision: str) -> None:
     # the write, then one interval. Empty code means it has not linked yet.
     if keys:
         _wait(_ready, float(os.environ.get("LOOM_STALE_RECALL_LINK_TIMEOUT", "50")), "code links")
-    if keys and linked == 0:
-        raise SystemExit("no note linked to code; the memory_code_links worker did not run")
     _record(
         {
             "step": "ingest",
@@ -306,15 +304,37 @@ def ingest(payload: dict[str, Any], namespace: str, revision: str) -> None:
             "repo_tag": tag,
         }
     )
+    # An unlinked note is served. Exiting keeps a slow worker from being scored.
+    if linked != len(keys):
+        raise SystemExit(
+            f"{linked} of {len(keys)} notes linked; the memory_code_links worker did not finish"
+        )
 
 
 def _rows(namespace: str) -> list[dict[str, Any]]:
-    listed = _post(
-        "memory.list",
-        {**_identity(namespace), "agent": "*", "prefix": "code/note/", "limit": 100},
-    )
+    offset = 0
+    entries: list[dict[str, Any]] = []
+    while True:
+        listed = _post(
+            "memory.list",
+            {
+                **_identity(namespace),
+                "agent": "*",
+                "prefix": "code/note/",
+                "limit": 100,
+                "offset": offset,
+            },
+        )
+        page = listed.get("entries") or []
+        entries.extend(page)
+        if not listed.get("truncated"):
+            break
+        step = int(listed.get("rows_read") or 0)
+        if step <= 0:
+            raise SystemExit("memory.list said the page was truncated and named no next offset")
+        offset += step
     rows = []
-    for entry in listed.get("entries") or []:
+    for entry in entries:
         key = str(entry.get("memory_key") or "")
         got = _post("memory.get", {**_identity(namespace), "memory_key": key})
         value = got.get("value")
@@ -358,6 +378,8 @@ def recall(namespace: str, revision: str) -> str:
             **_state_counts(rows),
         }
     )
+    if not caught_up:
+        raise SystemExit(f"memory links were not checked at {revision}")
     return recall_text(rows)
 
 

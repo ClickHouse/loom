@@ -73,8 +73,8 @@ bun run exposure adapters/flat.ts adapters/truthiness.ts adapters/kage.ts
 
 `$LOOM_REPO` is this checkout. Set `LOOM_STALE_RECALL_OUT` to a path outside the bench's
 state directory to keep the adapter's per-call link counts; the bench deletes that
-directory when the case ends. A recall line with `linked` at 0, or `links_checked` false,
-means the worker did not follow the index and the table is not a score.
+directory when the case ends. The adapter exits when an ingest links fewer notes than it
+wrote, or a recall's link check has not reached the base commit, so that run is not scored.
 
 The same `bun run exposure` command runs the bench's local similarity adapter. That
 adapter's name is a product name this repository does not carry; the
