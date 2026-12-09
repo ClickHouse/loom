@@ -1371,7 +1371,7 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   consolidation, webhook deliveries, syncs of other sources) keeps running.
 
 A build ships the gate one release before anything writes `loom.orgs`: its ClickHouse
-migration `164_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, and a writer
+migration `166_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, and a writer
 waits until every live replica reports that version or later
 (`instances.every_live_replica_at`). The marker covers the call gate only.
 

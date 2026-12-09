@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 # The ClickHouse migration whose build runs this gate: a writer of `loom.orgs` and the
 # switch that sets `required_at` wait for every live replica at it or later
 # (`instances.every_live_replica_at`). Tied to the file by tests/unit/test_org_registry.py.
-GATE_MIGRATION = 164
+GATE_MIGRATION = 166
 
 PAGE = 5_000  # not a setting: rows per load page and per delta page
 READER_ROW_DAYS = 1  # not a setting: far past a fence's window (`fence_window`)
