@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -94,7 +93,7 @@ def _world(monkeypatch):
         return roles
 
     monkeypatch.setattr(login, "refreshed_roles", active)
-    monkeypatch.setattr(device, "_last_polls", OrderedDict())
+    device._last_polls.clear()
     return {"store": store, "revoked": revoked, "expiries": expiries, "events": events}
 
 
@@ -2619,3 +2618,11 @@ def test_a_logout_whose_key_read_lags_still_ends_the_key(_world, token: str) -> 
     _lapse_the_row(_world["store"])  # asserts the key ended
     r = _refresh(c, tokens["refresh_token"])
     assert r.json()["error_description"] == "this session has ended; sign in again"
+
+
+def test_past_its_cap_a_recently_polled_device_is_still_slowed_down(monkeypatch) -> None:
+    monkeypatch.setattr(device._last_polls, "maxsize", 2)
+    device._last_polls.clear()
+    assert [device._polled_too_soon(d) for d in ("a", "b", "c")] == [False] * 3
+    assert device._polled_too_soon("c") and device._polled_too_soon("b")
+    assert not device._polled_too_soon("a")  # the cap dropped the least recent poll

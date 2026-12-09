@@ -20,7 +20,7 @@ from typing import Any
 
 from server.core import ch_errors, pg, pg_lease
 from server.core.error_summary import error_summary
-from server.memory.store import pg_memory, pg_publish
+from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
     IdentityKey,
@@ -342,7 +342,9 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     row, publishes a stub of it. A pass that ends without an outcome for a claim
     (ClickHouse unavailable, a Postgres outage, a cancellation) releases it: taken over
     again, it counts no attempt (`pg_memory.release`); the worker's cancelled pass keeps
-    the mark of the publish that was running (`_Pass`)."""
+    the mark of the publish that was running (`_Pass`). The claims of a namespace an
+    erasure holds (`refusals.RefusalLocked`) are released the same way, and the pass
+    goes on to the next namespace."""
     run = _Pass(worker=worker)
     # A namespace at a time, the one holding the oldest claim first (`claim_due`'s order).
     groups: dict[tuple[str, str], list[Claimed]] = {}
@@ -351,7 +353,11 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     try:
         for group in groups.values():
             run.check_time()
-            await _publish_namespace(group, run)
+            try:
+                await _publish_namespace(group, run)
+            except refusals.RefusalLocked:
+                log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(group[0]))
+                await pg_memory.release(group)
     except _Stopped:
         await pg_memory.release(claims)
     except asyncio.CancelledError:

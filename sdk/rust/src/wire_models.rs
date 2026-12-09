@@ -15609,6 +15609,8 @@ pub struct CodeReviewBriefOutput {
     pub ledger: CodeReviewBriefOutputLedger,
     #[serde(default = "default_code_review_brief_output_stored")]
     pub stored: bool,
+    #[serde(default = "default_code_review_brief_output_complete")]
+    pub complete: bool,
     #[serde(default = "default_code_review_brief_output_provenance")]
     pub provenance: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_review_brief_output_overlay")]
@@ -77833,6 +77835,9 @@ fn default_code_review_brief_output_ledger() -> CodeReviewBriefOutputLedger {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_review_brief_output_stored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_review_brief_output_complete() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_code_review_brief_output_provenance() -> std::collections::HashMap<String, Value> {

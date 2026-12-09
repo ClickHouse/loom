@@ -91,8 +91,10 @@ weak-result fallback calls for them. `fast`, like the `fast` recipe, makes no LL
 whichever field asks for one: no HyDE, graph triples, retry judge or `builtin:openai`
 rerank. A count or sum question still gets its computed answer when the
 query parser reads its intent, matched on the predicate without LLM synonyms; when the
-parser cannot, the search answers from recall alone. `context.pack` runs its memory search the
-same way in every mode, keeping its recipe's planes.
+parser cannot, the search answers from recall alone. It also runs no set-expansion legs (the
+extra vector legs a question naming a collective noun, such as "siblings", gets for its
+instance phrases). `context.pack` runs its memory search the same way in every mode, keeping
+its recipe's planes.
 
 A computed count or sum (`derived_aggregate`) covers live memories only. The amounts and
 dates a memory was written with stop counting, and leave the listed items, once the
@@ -105,7 +107,7 @@ the answer `[category filter broadened]`. A revised memory is live: the amounts 
 with the value it replaced still count beside those of its current value.
 
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and
-to every other read: a search also skips the spelling-fix and set-expansion embeddings and runs no
+to every other read: a search also skips the spelling-fix embedding and runs no
 namespace reranker (a reranker is a model call, so only one the request names runs, and never
 `builtin:openai`), `memory.ask` answers 409 `READS_LLM_FREE` unless it asks with
 `allow_synthesis=false`, and `memory.brief` returns its evidence with no answer

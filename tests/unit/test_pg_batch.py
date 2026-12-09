@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from server.core import pg_lease
+from server.core import pg, pg_lease
 from server.core.ch_writes import MAX_PARTITIONS_PER_INSERT, partition_blocks
 from server.core.errors import BackendUnavailableError
-from server.memory.store import pg_batch, pg_memory, pg_publish
+from server.memory.store import pg_batch, pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW, OLD_VECTORS, SEARCH_DOC
 from server.memory.store.rows import created_month
 from server.settings import settings
@@ -35,6 +35,11 @@ def _row(org: str, ns: str, key: str, month: str = "2026-01") -> dict[str, Any]:
         "version": 1,
         "created_at": f"{month}-02 03:04:05",
     }
+
+
+def _held_back(rows: Any, erased: set[str]) -> None:
+    if erased & {r["org"] for r in rows}:
+        raise refusals.RefusalLocked("an erasure holds the organization's writes")
 
 
 class _Batching:
@@ -61,6 +66,10 @@ class _Batching:
         # Each retirement's keys; `retire_alone` is what a retirement of one commit raises.
         self.retired: list[list[str]] = []
         self.retire_alone: BaseException | None = None
+        # Organizations an erasure holds: a send of their rows, or a retirement of their
+        # old vectors, is refused at its refusal lock.
+        self.erased: set[str] = set()
+        self.erased_retirement: set[str] = set()
         # Keys whose head has moved on since their write.
         self.moved: set[str] = set()
         # Keys whose head is a newer row the test gives, by key.
@@ -83,6 +92,7 @@ class _Batching:
             await self.inserting.wait()
             keys = [r["memory_key"] for r in rows]
             self.tried.append(keys)
+            _held_back(rows, self.erased)
             if len(keys) == 1 and self.hold & set(keys):
                 await self.release.wait()
             if len(keys) == 1 and self.alone is not None:
@@ -95,6 +105,7 @@ class _Batching:
         async def _documents(rows: Any, *, ch: Any) -> list[dict[str, Any]]:
             if self.refuse_documents is not None:
                 raise self.refuse_documents
+            _held_back(rows, self.erased)
             rows = [r for r in rows if r["memory_key"] not in self.withhold_documents]
             self.documents.append([r["memory_key"] for r in rows])
             self.document_rows += rows
@@ -118,6 +129,7 @@ class _Batching:
 
         async def _retire(rows: Any, seqs: Any, **_: Any) -> None:
             self.retired.append([r["memory_key"] for r in rows])
+            _held_back(rows, self.erased_retirement)
             if len(rows) == 1 and self.retire_alone is not None:
                 raise self.retire_alone
             if self.refuse_retirement:
@@ -619,6 +631,45 @@ async def test_a_refused_retirement_is_tried_commit_by_commit_until_one_goes_una
     assert all(isinstance(d, pg_lease.PublicationPending) for d in done)
     alone_tries = [["a"]] if alone else [["a"], ["b"], ["c"]]
     assert batch.retired == [["a", "b", "c"], *alone_tries]
+
+
+async def test_a_flush_an_erasure_holds_back_sends_each_commit_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure holding one organization's refusal lock refuses the flush's send before
+    anything is sent: each commit is sent alone, the other organization's lands, and the
+    erased one's is handed to the delivery worker at once."""
+    batch = _Batching(monkeypatch)
+    batch.erased = {"erased"}
+    done = await asyncio.gather(
+        batch.submit("k1", 1, org="erased"),
+        batch.submit("k2", 2, org="other"),
+        return_exceptions=True,
+    )
+    assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None
+    assert batch.tried == [["k1", "k2"], ["k1"], ["k2"]] and batch.memory == [["k2"]]
+    assert batch.handed_over == [("erased", "n", 1)]
+
+
+async def test_a_retirement_an_erasure_holds_back_is_tried_commit_by_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.erased_retirement = {"erased"}
+    owed = MEMORY_ROW | AUDIT_ROW | OLD_VECTORS
+    done = await asyncio.gather(
+        pg_batch.submit(batch.committed("a", 1, org="erased", targets=owed), ch=batch.ch),
+        pg_batch.submit(batch.committed("b", 2, org="other", targets=owed), ch=batch.ch),
+        return_exceptions=True,
+    )
+    assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None
+    assert batch.retired == [["a", "b"], ["a"], ["b"]]
+    assert batch.handed_over == [("erased", "n", 1)]
+
+
+def test_a_refusal_lock_timeout_is_a_refusal_and_an_outage_is_unanswered() -> None:
+    assert not pg_batch._unanswered(refusals.RefusalLocked())
+    assert pg_batch._unanswered(pg.PostgresUnavailableError())
 
 
 async def test_a_bulk_set_cancelled_while_it_waits_for_its_flush_is_announced_and_sent(

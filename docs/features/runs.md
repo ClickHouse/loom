@@ -271,6 +271,14 @@ curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LO
   -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
 ```
 
+A document read under a token narrowed to a user or a session whose read scope does not
+resolve is listed under the run its request carries, like any read: `knowledge.search`
+and `knowledge.get` take no user and no session, so the read is served and its receipt
+names the token's subject and no end user
+([a read scope that does not resolve](../architecture/read-receipts.md#a-read-scope-that-does-not-resolve)).
+Every end user served through that token is one reader of the document. Over MCP such
+a read joins no session run and is listed under none.
+
 ### A run opened in an MCP session
 
 A run opened with `run.begin` in an MCP session names the session's run in

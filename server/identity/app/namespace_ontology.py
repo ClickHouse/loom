@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime
 
 from server.core.ch import get_client
+from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceListOntologyOutput,
@@ -138,8 +139,13 @@ async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[st
 # Relation cardinality — read by the triple writer.
 # ------------------------------------------------------------------
 
-# (org, namespace) -> (loaded_at_monotonic, {lemma_relation: "one"|"many"})
-_cardinality_cache: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+# (org, namespace) -> (loaded_at_monotonic, {lemma_relation: "one"|"many"}), kept the
+# TTL read at the put; the setting is live, so a reader checks the age too.
+_cardinality_cache: TtlCache[tuple[str, str], tuple[float, dict[str, str]]] = TtlCache(
+    lambda: settings.namespace_ontology_cardinality_ttl_s,
+    name="identity.ontology_cardinality",
+    maxsize=50_000,
+)
 
 
 async def load_relation_cardinality(org: str, namespace: str) -> dict[str, str]:
@@ -177,5 +183,7 @@ async def load_relation_cardinality(org: str, namespace: str) -> dict[str, str]:
         )
     except Exception:  # noqa: BLE001 — a cardinality read never blocks a write
         declared = {}
-    _cardinality_cache[key] = (now, declared)
+    left = settings.namespace_ontology_cardinality_ttl_s - (time.monotonic() - now)
+    if left > 0:
+        _cardinality_cache.put(key, (now, declared), ttl_s=left)
     return declared

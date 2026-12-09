@@ -146,20 +146,23 @@ def test_the_barrier_records_a_wait_only_when_something_was_behind(
     assert all(p[1]["loom.operation"] == "memory.search" for p in waits.points)
 
 
-def test_the_error_code_goes_on_the_request_counter_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_error_code_goes_on_the_error_counter_only(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.observability import otel
 
-    counter, duration = _Instrument(), _Instrument()
+    counter, duration, errors = _Instrument(), _Instrument(), _Instrument()
     monkeypatch.setattr(otel, "_request_counter", counter)
     monkeypatch.setattr(otel, "_request_duration", duration)
+    monkeypatch.setattr(otel, "_request_errors", errors)
     otel.record_op(
         "memory.search",
-        namespace="n",
-        success=False,
+        transport="http",
+        slo_class="search",
+        status_class="server",
         duration_ms=3.0,
         error_code="PROJECTION_BEHIND",
     )
-    assert counter.points[0][1]["loom.error_code"] == "PROJECTION_BEHIND"
+    assert errors.points[0][1]["loom.error_code"] == "PROJECTION_BEHIND"
+    assert "loom.error_code" not in counter.points[0][1]
     assert "loom.error_code" not in duration.points[0][1]
 
 
@@ -267,13 +270,12 @@ def test_a_backlog_read_that_fails_is_logged_and_not_raised(
 def test_an_mcp_failure_counts_under_the_code_it_answers(
     monkeypatch: pytest.MonkeyPatch, error: Exception, code: str
 ) -> None:
-    """The code its answer carries: a refusal's, a named 5xx's, or INTERNAL_ERROR."""
-    from server.observability import otel
+    """The code its answer carries: a refusal's, a named 5xx's, or INTERNAL_ERROR. The
+    row's code is the one the request metrics count."""
     from server.transport import mcp_outcome
 
     seen: list[dict[str, Any]] = []
-    monkeypatch.setattr(otel, "record_op", lambda *a, **k: seen.append(k))
-    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: seen.append(k))
 
     class _Op:
         name = "memory.delete"
@@ -283,8 +285,8 @@ def test_an_mcp_failure_counts_under_the_code_it_answers(
     mcp_outcome._handler_failed(
         error, 9, "loom_memory_delete", _Op(), {}, None, None, "rid", None, rl_ns="n", elapsed_ms=3
     )
-    (call,) = [k for k in seen if k.get("success") is False]
-    assert call["transport"] == "mcp" and call["error_code"] == code
+    (call,) = seen
+    assert call["success"] is False and call["error_code"] == code
 
 
 @pytest.mark.parametrize("counted, reported, capped", [(3, 3, False), (4, 4, False), (5, 4, True)])

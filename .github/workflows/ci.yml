@@ -629,6 +629,15 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      - name: install promtool v3.5.0
+        run: |
+          curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+          echo "e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a  /tmp/prometheus.tgz" | sha256sum -c -
+          tar -xzf /tmp/prometheus.tgz -C /tmp prometheus-3.5.0.linux-amd64/promtool
+          sudo install /tmp/prometheus-3.5.0.linux-amd64/promtool /usr/local/bin/promtool
+      # The server-fault SLO expression monitoring.md states, run as a recording rule.
+      - name: server-fault SLO rule tests
+        run: python3 -m scripts.gates.server_fault_promtool
 
   agent-plugins:
     needs: validate-ref
@@ -1056,6 +1065,7 @@ jobs:
           tests/integration/test_run_begin_claims.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
+          tests/integration/test_read_receipts_narrowed_token.py
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py

@@ -77,13 +77,11 @@ def test_private_calls_do_not_publish_cost_metrics(monkeypatch: pytest.MonkeyPat
     counter = SimpleNamespace(add=lambda *args, **kwargs: calls.append((args, kwargs)))
     monkeypatch.setattr(metrics, "_op_cost", counter)
     monkeypatch.setattr(metrics, "_op_tokens", counter)
-    args = dict(
-        namespace=MIRROR, cost_usd=1.0, embed_tokens=20, llm_input_tokens=30, llm_output_tokens=4
-    )
+    args = dict(cost_usd=1.0, embed_tokens=20, llm_input_tokens=30, llm_output_tokens=4)
     with diagnostics.private_work():
         metrics.record_cost("worker.source", **args)
     assert calls == []
-    metrics.record_cost("worker.source", **(args | {"namespace": "team"}))
+    metrics.record_cost("worker.source", **args)
     assert len(calls) == 4
 
 

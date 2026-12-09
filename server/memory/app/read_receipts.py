@@ -76,10 +76,12 @@ _sender: asyncio.Task[Any] | None = None
 # What the process did not record since it started. Only its log lines report these, so
 # each line carries its total and two lines subtract to the loss between them.
 _unrecorded = 0  # answers, while the replica gate was closed
+_raised = 0  # answers, whose rows could not be built or queued
 _dropped = 0  # rows, past the queue bound
 _failed = 0  # inserts
-# Each kind of loss (closed gate, queue bound, failed insert) is logged at most this
-# often, so an incident shows whenever it starts and a long one does not fill the log.
+# Each kind of loss (closed gate, an answer whose rows raised, queue bound, failed insert)
+# is logged at most this often, so an incident shows whenever it starts and a long one
+# does not fill the log.
 _LOG_EVERY_S = 60.0  # not a setting: how often a log line repeats, not what is recorded
 _logged_at: dict[str, float] = {}
 
@@ -277,6 +279,7 @@ def _log_due(kind: str) -> bool:
 
 def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: Notes) -> None:
     """Queue the receipts of one answer. Never raises: a receipt must not fail a read."""
+    global _raised
     try:
         # An item that carries its version needs no note, so private work is refused here
         # as well as at each note.
@@ -289,7 +292,16 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: No
         if served and _replicas_can_erase():
             _enqueue(store.build_rows(_request_reader(input), served))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
-        log.warning("read receipts of %s not recorded (non-fatal): %s", name, e)
+        _raised += 1
+        # Every handler shares the minute: an incident is one line, not one for each op.
+        if _log_due("record"):
+            log.warning(
+                "read receipts of %s not recorded (non-fatal; answers lost this way "
+                "since the process started: %d): %s",
+                name,
+                _raised,
+                e,
+            )
 
 
 def _enqueue(rows: list[dict[str, Any]]) -> None:
@@ -339,33 +351,25 @@ async def _send_queued() -> None:
 def _reset_for_tests() -> None:
     """Drop the queued rows and forget the sender, the counters and when each kind of
     loss was logged (test seam)."""
-    global _sender, _unrecorded, _dropped, _failed
+    global _sender, _unrecorded, _raised, _dropped, _failed
     _queued.clear()
     _logged_at.clear()
-    _sender, _unrecorded, _dropped, _failed = None, 0, 0, 0
+    _sender, _unrecorded, _raised, _dropped, _failed = None, 0, 0, 0, 0
 
 
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as, the run, the op the caller invoked and the
-    consumer the request named. The user and session are the input's, else the token's
-    read scope, else what the request named to the transport (not every op's input has
-    them: a document op's has neither)."""
+    as, the user and session it read as (`_read_as`), the run, the op the caller invoked
+    and the consumer the request named."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
-    from server.identity.app.request_scope import request_scope
     from server.observability.genai import current_operation, request_identity
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    scope = request_scope()
     named_to_transport = request_identity()
     subject = str(getattr(auth, "subject", "") or "")
-    # A transport traces a request that names no user under the token's subject. That is
-    # `actor` here: a read made as no end user says so. A request that names the token's
-    # own subject as its user, on an op whose input has no `user_id`, is filed under `-`
-    # too: the two are one string when the receipt is built.
-    traced_user = named(named_to_transport.get("user_id"))
+    user_id, session_id = _read_as(input, subject, named_to_transport)
     # The caller names the run, agent, user and session, and JSON can carry a lone
     # surrogate: an insert cannot encode one, and fails with every row it carries.
     return store.Reader(
@@ -378,22 +382,46 @@ def _request_reader(input: Any) -> store.Reader:
         actor=subject,
         token_id=str(getattr(auth, "token_id", "") or ""),
         agent=as_valid_unicode(reader(input) or named(named_to_transport.get("agent")) or ""),
-        user_id=as_valid_unicode(
-            named(getattr(input, "user_id", None))
-            or scope.user_id
-            or (traced_user if traced_user != subject else None)
-            or ""
-        ),
-        session_id=as_valid_unicode(
-            named(getattr(input, "session_id", None))
-            or scope.session_id
-            or named(named_to_transport.get("session_id"))
-            or ""
-        ),
+        user_id=as_valid_unicode(user_id),
+        session_id=as_valid_unicode(session_id),
         # The client's name, never the subject-class fallback, so "named none" is one
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
     )
+
+
+def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:
+    """The user and session a read ran as ('' is none): the input's, else the token's
+    read scope, else what the request named to the transport (not every op's input has
+    them: a document op's has neither).
+
+    A read served under a narrowed token whose scope did not resolve ran as neither:
+    nothing validated the user and session its request names, so they are not read, and
+    the receipt names the token's subject alone. Any other failure to read the scope
+    raises, and the answer has no receipt."""
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+    from server.identity.app.request_scope import request_scope
+
+    try:
+        scope = request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return "", ""
+    # A transport traces a request that names no user under the token's subject. That is
+    # `actor` on the receipt: a read made as no end user says so. A request that names
+    # the token's own subject as its user, on an op whose input has no `user_id`, is
+    # filed under `-` too: the two are one string when the receipt is built.
+    traced_user = named(named_to_transport.get("user_id"))
+    user_id = (
+        named(getattr(input, "user_id", None))
+        or scope.user_id
+        or (traced_user if traced_user != subject else None)
+    )
+    session_id = (
+        named(getattr(input, "session_id", None))
+        or scope.session_id
+        or named(named_to_transport.get("session_id"))
+    )
+    return user_id or "", session_id or ""
 
 
 # ------------------------------------------------- what each op's answer carried

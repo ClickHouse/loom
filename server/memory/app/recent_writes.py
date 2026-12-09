@@ -22,6 +22,12 @@ from typing import Any
 _RECENT_WRITES: dict[tuple[str, str], float] = {}
 _RECENT_WRITES_MAX = 4096
 _MEMORY_TABLES_PREFIX = "loom.memory"
+# What a read writes about itself: the exposure and served ledgers, and the
+# `recall` credit among the usage events (a search shows the other kinds'
+# counts). None of it is served by a search, and marking it would make every
+# search after a search read with sequential consistency.
+_READ_LEDGERS = frozenset({"loom.memory_exposures", "loom.memory_served_daily"})
+_USAGE_EVENTS = "loom.memory_usage_events"
 
 
 def note_recent_write(org: str, namespace: str, *, now: float | None = None) -> None:
@@ -39,7 +45,7 @@ def note_recent_write(org: str, namespace: str, *, now: float | None = None) -> 
 def written_recently(
     org: str, namespace: str, within_s: float, *, now: float | None = None
 ) -> bool:
-    """True when `namespace` saw a memory-table insert from this process
+    """True when `namespace` saw a write from this process (`namespaces_of_rows`)
     less than `within_s` seconds ago."""
     if within_s <= 0:
         return False
@@ -66,9 +72,14 @@ def namespaces_of_rows(
     table: str, rows: list[dict[str, Any]], *, graph: bool = False
 ) -> set[tuple[str, str]]:
     """(org, namespace) pairs a memory-table insert touches (a graph-table insert
-    with `graph`); empty for other tables or rows without both columns. Looks at
-    the first rows only — a bulk insert writes one namespace."""
-    wanted = table in GRAPH_TABLES if graph else table.startswith(_MEMORY_TABLES_PREFIX)
+    with `graph`); empty for other tables, what a read writes about itself
+    (`_READ_LEDGERS`, a `recall` usage event) or rows without both columns.
+    Looks at the first rows only — a bulk insert writes one namespace."""
+    memory_write = table.startswith(_MEMORY_TABLES_PREFIX) and table not in _READ_LEDGERS
+    wanted = table in GRAPH_TABLES if graph else memory_write
+    if table == _USAGE_EVENTS:
+        # One flush holds every namespace's events: the credits must not use up the look-ahead.
+        rows = [r for r in rows if r.get("event_type") != "recall"]
     if not wanted or not rows:
         return set()
     out: set[tuple[str, str]] = set()
@@ -80,8 +91,8 @@ def namespaces_of_rows(
 
 
 def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
-    """After a successful insert: note a memory-table write, and a graph write
-    for the entity-graph tables."""
+    """After a successful insert: note a write of a memory table (not what a read
+    writes about itself), and a graph write for the entity-graph tables."""
     for org, ns in namespaces_of_rows(table, rows):
         note_recent_write(org, ns)
     graph_namespaces = namespaces_of_rows(table, rows, graph=True)

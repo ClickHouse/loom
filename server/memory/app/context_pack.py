@@ -1102,8 +1102,9 @@ async def _pack_memories(st: _PackState) -> None:
     search_input._context_pack_block_tokens = int(_memories_token_budget)
     search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
-    # and no LLM call in any mode, while the recipe keeps its recall width. A caller
-    # that wants the recipe's LLM legs calls memory.search.
+    # and no LLM call in any mode, while the recipe keeps its recall width, less the
+    # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
+    # memory.search.
     search_input._llm_free = True
     out = await handle_memory_search(search_input)
     found = list(out.results or [])

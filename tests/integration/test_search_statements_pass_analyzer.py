@@ -908,6 +908,10 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     from server.insights.store import cost as cost_store
 
     class _CostCH(_RecordingCH):
+        async def query_one(self, sql, params=None):
+            self.calls.append((sql, params or {}))
+            return {"this_month": date(2026, 9, 1), "marks": []}
+
         async def query_all(self, sql, params=None):
             self.calls.append((sql, params or {}))
             return []
@@ -929,14 +933,15 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
         from server.core.ch import get_client as _real_get_client
 
         cost_h.get_client = _real_get_client  # type: ignore[assignment]
-    # Both readouts issue a rollup/live-tail merge and a cache-totals read.
-    # Each reads the ordinary/private source union.
-    assert len(cost_ch.calls) == 4
-    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [2, 1, 2, 1]
-    assert all("FROM loom.agent_events_private)" in sql for sql, _ in cost_ch.calls)
+    # Both readouts read the rollup's marks, then issue a rollup/live-tail merge
+    # and a cache-totals read, which each read the ordinary/private source union.
+    assert len(cost_ch.calls) == 6
+    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 2, 1, 0, 2, 1]
+    reads = [sql for sql, _ in cost_ch.calls if "UNION ALL" in sql]
+    assert all("FROM loom.agent_events_private)" in sql for sql in reads)
     assert sum(cost_store.CACHE_SELECT in sql for sql, _ in cost_ch.calls) == 2
     statements += cost_ch.calls
-    assert len(statements) >= 1 + 3 + 2 + 4
+    assert len(statements) >= 1 + 3 + 2 + 6
     for i, (sql, p) in enumerate(statements):
         assert "PREWHERE" not in sql
         try:

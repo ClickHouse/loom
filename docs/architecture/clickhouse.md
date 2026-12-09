@@ -493,9 +493,10 @@ of three mechanisms:
    never moves the reinforcement signal.
 2. **Refreshable materialized views** (`REFRESH EVERY 1 MINUTE APPEND`) append rows newer
    than their high-water mark: BM25 statistics, the daily cost rollup, hourly exposure
-   breadth, last seen per subject, the request SLIs per minute. The SLI rollup's mark is
-   `agent_events.ingested_at`, when ClickHouse took the row, so a delayed flush is not
-   skipped.
+   breadth, last seen per subject, the request SLIs per minute. The marks of the SLI rollup
+   and the cost rollup are `agent_events.ingested_at`, when ClickHouse took the row, so a
+   delayed flush is not skipped. The cost rollup keeps one mark per month, in a row that
+   sorts into that month's partition and commits with the rows it vouches for.
 3. **Workers** poll for rows that need work and write new versions: stub embeddings
    (`embedding_worker`, `code_embed_recovery`), entities (`entity_extractor`), usage folds
    (`usage_fold`), deferred extraction (`extraction_queue`, `observe_extract`), failed
@@ -1813,8 +1814,12 @@ adds `select_sequential_consistency = 1` where it matters:
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
   re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). A write by this process is
-  known in-process; one by another process through `loom.namespace_write_keys`, one Keeper
-  key per namespace that a write sets, stamped by the server's clock, before it answers.
+  known in-process: an insert into a `loom.memory*` table, except what a read writes
+  about itself (`loom.memory_exposures`, `loom.memory_served_daily` and a search's
+  `recall` credit in `loom.memory_usage_events`), so a search does not make the next one
+  read with sequential consistency. One by another process is known through
+  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
+  the server's clock, before it answers.
 
 The scope is a context variable, so spawned tasks inherit it.
 
