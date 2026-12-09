@@ -70,8 +70,7 @@ No request waits unboundedly on a shared resource unless a setting turns its bou
 - **Telemetry queues:** the `agent_events` emitter (10,000 rows) and the events stream
   (20,000) drop and count rows when full (`dropped_queue_full`, `dropped_flush_failed`),
   logging the first drop and every 1000th. Delivery is at most once.
-- **Workers:** `usage_fold` skips a pass while ClickHouse has too many pending mutations;
-  every pass is bounded by batch size and deadline.
+- **Workers:** every pass is bounded by batch size and deadline.
 - **Budgets:** an op over its `budget_p99_ms` still answers and leaves a `budget.violated`
   row (at most one per op per `LOOM_BUDGET_VIOLATION_AUDIT_INTERVAL_S`, 60 s).
 
@@ -411,7 +410,7 @@ So:
 
 Worker work is not partitioned across processes. A worker keeps up through bounded passes:
 a batch or time budget per pass (for example `embedding_worker` embeds up to 100 stubs;
-`usage_fold` folds up to 1000 memories within 120 s and backs off at 20 pending mutations)
+`usage_fold` folds up to 1000 memories within 120 s)
 and the deadline above. A pass that routinely hits its deadline means the workers
 container needs more CPU or the provider more quota.
 

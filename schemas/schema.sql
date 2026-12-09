@@ -3416,7 +3416,11 @@ CREATE TABLE IF NOT EXISTS loom.memory_reinforcement
     `memory_key` String,
     `reinforcement_count` UInt32 DEFAULT 1,
     `last_reinforced_at` DateTime DEFAULT now(),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `memory_id` UUID,
+    `evidence_total` UInt32 DEFAULT 0,
+    `recall_total` UInt32 DEFAULT 0,
+    `last_recalled_at` DateTime DEFAULT toDateTime(0)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, agent, user_id, memory_key)
@@ -6491,7 +6495,7 @@ AS SELECT
     multiIf(event_type = 'used', event_count, 0) AS used_count,
     multiIf(event_type = 'harm', event_count, 0) AS harm_count,
     if(event_type = 'recall', ts, toDateTime(0)) AS last_recalled_at,
-    ts AS bumped_at
+    now() AS bumped_at
 FROM loom.memory_usage_events;
 
 -- loom.memory_versions_mv

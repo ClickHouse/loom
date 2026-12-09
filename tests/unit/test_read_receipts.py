@@ -1604,6 +1604,7 @@ def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
     from server.memory.app.served_reads import stack_keys
 
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
+    stored["memory_id"] = "00000000-0000-0000-0000-00000000000a"
     stored["redacted_at"] = _REDACTED_AT if redacted else None
 
     async def handler(input: MemoryStackInput) -> Any:
