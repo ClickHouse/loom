@@ -12,7 +12,7 @@ from typing import Any, Literal
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import usage_counters
+from server.core import pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -808,7 +808,7 @@ async def follow_duplicate(input: Any, row: Any) -> tuple[Any, str | None]:
             target,
             org=input.org,
             namespace=input.namespace,
-            include_usage_totals=True,
+            include_usage_totals=not pg.enabled(),  # as `handlers._point_lookup`
             fresh=True,
             scope=request_scope(),
         )
@@ -943,7 +943,8 @@ async def handle_memory_bulk_get(
     # tombstones it (memory.get does not), so the export lists and reads the same rows. The
     # read leaves out a 'high' row past its retention window: the window is why it has one.
     rows = await memory_repo.get_many_by_keys(identity, wanted, scope=request_scope())
-    if _wants_usage(keep):
+    # A Postgres head comes with its counter row, as memory.get's does.
+    if _wants_usage(keep) and not pg.enabled():
         rows = await memory_repo.overlay_usage_totals_many(rows)
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
     successors = await shown_successors(input.org, input.namespace, rows)

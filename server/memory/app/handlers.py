@@ -360,11 +360,13 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
+    # A Postgres head comes with its counter row (`pg_memory._counted_pick`).
+    totals = not pg.enabled()
     with traced("ch.query.memory", op="point_lookup", memory_key=input.memory_key):
         row = await memory_repo.get_by_key(
             identity,
             input.memory_key,
-            include_usage_totals=True,
+            include_usage_totals=totals,
             fresh=True,  # the SDK pattern is set → get; a miss re-reads once
             strong=strong,
             include_expired=False,  # an expired fact reads as gone, like search
@@ -383,7 +385,7 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
         row = await memory_repo.get_by_key(
             namespace_wide,
             input.memory_key,
-            include_usage_totals=True,
+            include_usage_totals=totals,
             fresh=True,
             strong=strong,
             include_expired=False,
@@ -1884,7 +1886,6 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         input.memory_id,
         org=input.org,
         namespace=namespace,
-        include_usage_totals=True,
         fresh=True,
         scope=request_scope(),
     )

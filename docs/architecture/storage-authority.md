@@ -245,8 +245,10 @@ counters from the row and the usage totals themselves (`server/core/usage_counte
 A counter row lags its totals by one fold pass. The totals' `bumped_at` is the time an
 event reached ClickHouse, so an event that lands late (a flush requeued while ClickHouse
 refused inserts) is folded on the next pass too. A heads read under the Postgres authority
-serves the row as it stands; `memory.get` and the other reads that lay the totals over a
-head (`reads.overlay_usage_totals_many`) do not lag.
+serves the row as it stands, `memory.get` and `memory.bulk_get` among them: their head
+statement reads the counter row, and no ClickHouse read of the totals follows it.
+`memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
+row's counters to the totals (`usage_counters.raised`) and do not lag.
 
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
