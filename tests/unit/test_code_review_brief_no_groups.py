@@ -282,6 +282,7 @@ def _inputs(**kw: Any) -> rb.BriefInputs:
         title="Two things at once",
         changed_paths=PATHS,
         diff=DIFF,
+        diff_unread=False,
         parent_sha=PARENT,
         indexed_commit=SHA,
         path_prefixes=("src/", "tests/", "docs/"),

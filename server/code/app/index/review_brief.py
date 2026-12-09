@@ -823,16 +823,17 @@ def brief_verdict(
       the diff (`rationale` says `check`); the causes name each, as the `decisions`
       key that holds it or `rationale_check`;
     - `unsettled`, when what the brief is of was not read in full: no changed path
-      (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
-      could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
-      or was cut (`symbols:not_read:<n>`), a changed source line in no function and
-      placed on no definition (`symbols:unmapped_changes`), a changed source file whose
-      new side was not read to place the lines the diff adds (`symbols:new_side_unread`),
-      whose lines are mapped onto rows of another commit (`symbols:drifted:<n>`) or that
-      has no row (`symbols:ungraphed:<n>`), a changed file whose row records an index error
-      (`symbols:index_error:<n>`), an open PR's overlay that was off
-      (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
-      payload `version`, built by rules that have changed since (`brief:v<n>`);
+      (`paths:no_paths`), an unread diff (`paths:diff_unread`) or one git read with no line
+      of the changed files (`paths:diff_empty`), a symbols read that could not answer
+      (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised) or was cut
+      (`symbols:not_read:<n>`), a changed source line in no function and placed on no
+      definition (`symbols:unmapped_changes`), a changed source file whose new side was not
+      read to place the lines the diff adds (`symbols:new_side_unread`), whose lines are
+      mapped onto rows of another commit (`symbols:drifted:<n>`) or that has no row
+      (`symbols:ungraphed:<n>`), a changed file whose row records an index error
+      (`symbols:index_error:<n>`), an open PR's overlay that was off (`overlay:<reason>`) or
+      partial (`overlay:partial`), a brief stored at an older payload `version`, built by
+      rules that have changed since (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full, did not decide or rests on a
@@ -1275,6 +1276,9 @@ class BriefInputs:
     title: str
     changed_paths: list[str]
     diff: str
+    # the PR changed files but their diff could not be read; an empty diff git returned
+    # counts as read
+    diff_unread: bool
     parent_sha: str = ""
     indexed_commit: str = ""
     path_prefixes: tuple[str, ...] = ()
@@ -1292,6 +1296,12 @@ class BriefInputs:
     # `build_brief` places their diff lines at the rows' commit (`placed_old_side`) and
     # takes the ones it places out of `drifted`
     hunks_since_merge: dict[str, list[Hunk]] = field(default_factory=dict)
+
+    @property
+    def diff_empty(self) -> bool:
+        """The PR changed files and git read their diff with no line in it, as for a merge
+        whose changes were on its branch already."""
+        return bool(self.changed_paths) and not self.diff and not self.diff_unread
 
 
 # ---------------------------------------------------------------------------
