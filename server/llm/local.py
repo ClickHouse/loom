@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import httpx
 
+from server.clients._http import KEY_HEADERS
 from server.llm import gateway
 from server.llm.chat_completions import ChatCompletions
 from server.llm.openai import OpenAILLMClient, Wire
@@ -38,17 +39,23 @@ def is_free_local_server() -> bool:
     )
 
 
-def is_free_local_request(url: httpx.URL) -> bool:
-    """Whether a request to `url` goes to the free local server: its scheme, host and port
-    are LOOM_LOCAL_LLM_BASE_URL's while `is_free_local_server` holds. Keyed on where it
-    goes, never on the model its body names."""
+def is_free_local_request(request: httpx.Request) -> bool:
+    """Whether `request` is a call to the free local model: while `is_free_local_server`
+    holds, it goes to the Chat Completions path under LOOM_LOCAL_LLM_BASE_URL (scheme,
+    host, port and path) and carries no credential, in a header or as userinfo. A keyed
+    call to that address is another provider's on a shared router, and an embeddings call
+    there reports no usage to settle a $0 reservation. Keyed on the request, never on the
+    model its body names."""
     if not is_free_local_server():
         return False
-    base = httpx.URL(settings.local_llm_base_url)
-    return (url.scheme, url_host(str(url)), url.port) == (
+    url, base = request.url, httpx.URL(settings.local_llm_base_url)
+    if url.userinfo or any(name in request.headers for name in ("authorization", *KEY_HEADERS)):
+        return False
+    return (url.scheme, url_host(str(url)), url.port, url.path) == (
         base.scheme,
         url_host(settings.local_llm_base_url),
         base.port,
+        base.path.rstrip("/") + "/chat/completions",
     )
 
 

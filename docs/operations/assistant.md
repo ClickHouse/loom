@@ -21,8 +21,9 @@ provider defaults to `fake-echo-1` for offline verification.
 | `fake`      | No credentials, no model network; explicit offline verification only                                                           |
 
 For a route alias, set `LOOM_ASSISTANT_PRICE_MODEL` to the model that supplies its
-verified completion rate. A `local` server you run needs none, and the model calls an
-answer's tools make to it cost nothing either. A `local` route that Loom sends a
+verified completion rate. A `local` server you run needs none, and the chat calls an
+answer's tools make to it cost nothing either; an embedding service there, or another
+provider sharing its address, is priced as usual. A `local` route that Loom sends a
 credential or a meter to (a workload token, userinfo in `LOOM_LOCAL_LLM_BASE_URL`,
 `LOOM_INFERENCE_CUSTOMER_HEADER`) or at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists may be
 billed, so it needs one like any other route. A credential added outside Loom, such as

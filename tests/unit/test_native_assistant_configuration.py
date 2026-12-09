@@ -185,6 +185,15 @@ def test_a_local_model_behind_a_gateway_needs_its_price_reference(configured, mo
     assert service.configuration_error() == ""
 
 
+def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(configured, monkeypatch):
+    # Only the `local` entry itself is exempt; a zero reference the operator names is not.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    monkeypatch.setattr(settings, "assistant_price_model", "fake-echo-1")
+    assert service.configuration_error() == "model_price_unknown"
+
+
 def test_a_free_local_answer_is_a_priced_span(configured, monkeypatch):
     # The ledger books a known $0 under `local`; the span must not call it unknown.
     monkeypatch.setattr(settings, "assistant_provider", "local")

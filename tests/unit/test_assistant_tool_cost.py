@@ -478,57 +478,150 @@ def test_builtin_llm_reranking_still_uses_priced_bounded_dispatch(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize(
-    ("route", "free"),
-    [
-        ("off_the_gateway", True),
-        # A compatible embedder pointed at the same server (Ollama's /v1/embeddings).
-        ("embeddings", True),
-        ("other_port", False),
-        ("workload_bearer", False),
-        ("gateway_host", False),
-    ],
-)
+_LOCAL = "http://localhost:11434/v1"
+
+
+def _hooked(answer: Any) -> httpx.AsyncClient:
+    """A model client with Loom's request hook (and so the tool budget) over `answer`."""
+    return _http._build(
+        transport=httpx.MockTransport(answer), event_hooks={"request": [_http._on_request]}
+    )
+
+
 def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
-    monkeypatch: pytest.MonkeyPatch, route: str, free: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A tool's model call (memory.ask on the deployment's local model) under the answer's
     # tool budget: priced by the server it goes to, never by the model its body names.
+    from server.llm import openai as oa
+    from server.llm.local import LocalLLMClient
     from server.observability import provider_budget
 
-    base = "https://gateway.example/v1" if route == "gateway_host" else "http://localhost:11434/v1"
-    monkeypatch.setattr(settings, "local_llm_base_url", base)
-    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
-    if route == "workload_bearer":
-        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
-    url = "http://localhost:11435/v1" if route == "other_port" else base
-    if route == "embeddings":
-        request = httpx.Request(
-            "POST", url + "/embeddings", json={"model": "nomic-embed-text", "input": "q"}
-        )
-    else:
-        request = httpx.Request(
-            "POST",
-            url + "/chat/completions",
-            json={
-                "model": "qwen3:8b",
-                "messages": [{"role": "user", "content": "q"}],
-                "max_tokens": 9,
-            },
-        )
-    if not free:
-        with pytest.raises(AssistantUpstreamError):
-            with provider_budget.limited(1):
-                provider_budget.sending(request)
-        return
-    with cost_accumulator.isolated_op(), provider_budget.limited(1) as budget:
-        provider_budget.sending(request)
-        # LocalLLMClient reports the call under the same $0 name.
-        cost_accumulator.report_llm(cost_accumulator.LOCAL_MODEL_PRICE, 7, 1)
+    monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 1},
+        }
+        return httpx.Response(200, json=body)
+
+    async def check() -> provider_budget.Budget:
+        async with _hooked(answer) as client:
+            monkeypatch.setattr(oa, "_http_client", lambda: client)
+            with cost_accumulator.isolated_op(), provider_budget.limited(1) as budget:
+                await LocalLLMClient("qwen3:8b").complete("s", "u", max_tokens=9)
+        return budget
+
+    budget = asyncio.run(check())
     assert [(sent.model, sent.reserved, sent.reported) for sent in budget.sends] == [
         (cost_accumulator.LOCAL_MODEL_PRICE, 0.0, True)
     ]
     assert not budget.refused and budget.cost_usd == 0
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "other_port",
+        "workload_bearer",
+        "gateway_host",
+        # Only the Chat Completions path is the local model's.
+        "embeddings",
+        # A router serving both the local and a hosted provider: a keyed call is the
+        # hosted one, priced by its body.
+        "bearer_header",
+        "x_api_key_header",
+        "userinfo",
+    ],
+)
+def test_a_tool_call_the_local_server_may_bill_is_priced_by_its_body(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from server.observability import provider_budget
+
+    base = "https://gateway.example/v1" if route == "gateway_host" else _LOCAL
+    monkeypatch.setattr(settings, "local_llm_base_url", base)
+    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+    if route == "workload_bearer":
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+    url = {
+        "other_port": "http://localhost:11435/v1",
+        "userinfo": "http://u:p@localhost:11434/v1",
+    }.get(route, base)
+    path = "/embeddings" if route == "embeddings" else "/chat/completions"
+    headers = {
+        "bearer_header": {"Authorization": "Bearer sk-test"},
+        "x_api_key_header": {"x-api-key": "sk-test"},
+    }.get(route, {})
+    body = {"model": "qwen3:8b", "messages": [{"role": "user", "content": "q"}], "max_tokens": 9}
+    if route == "embeddings":
+        body = {"model": "nomic-embed-text", "input": "q"}
+    request = httpx.Request("POST", url + path, json=body, headers=headers)
+    # qwen3:8b and nomic-embed-text have no price, so the body's price refuses them.
+    with pytest.raises(AssistantUpstreamError):
+        with provider_budget.limited(1):
+            provider_budget.sending(request)
+
+
+def test_a_compatible_embedder_at_the_local_server_is_not_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the local model's chat path is free: the compatible embedder reports no
+    # usage, so its unpriced model is refused before the send, as everywhere.
+    from server.embedding import compatible
+    from server.observability import provider_budget
+
+    monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
+
+    async def check() -> None:
+        async with _hooked(answer) as client:
+            monkeypatch.setattr(compatible, "get_model_client", lambda: client)
+            embedder = compatible.CompatibleEmbedder(
+                model="nomic-embed-text", dim=2, base_url=_LOCAL, api_key=""
+            )
+            with pytest.raises(AssistantUpstreamError):
+                with provider_budget.limited(1):
+                    await embedder._request(["q"])
+
+    asyncio.run(check())
+    assert sent == []
+
+
+def test_a_keyed_embedder_on_the_local_servers_router_pays_its_own_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One router (LiteLLM-style) behind both LOOM_LOCAL_LLM_BASE_URL and
+    # LOOM_OPENAI_BASE_URL: the OpenAI embedder's keyed call is reserved at its price.
+    from server.embedding import openai as openai_embedding
+    from server.observability import provider_budget
+
+    monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
+    monkeypatch.setattr(settings, "openai_base_url", _LOCAL)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer sk-test"
+        return httpx.Response(
+            200, json={"data": [{"embedding": [0.1] * 1536}], "usage": {"total_tokens": 3}}
+        )
+
+    async def check() -> provider_budget.Budget:
+        async with _hooked(answer) as client:
+            monkeypatch.setattr(openai_embedding, "_http_client", lambda: client)
+            embedder = openai_embedding.OpenAIEmbedder(api_key="sk-test")
+            with cost_accumulator.isolated_op(), provider_budget.limited(1) as budget:
+                await embedder._embed_one_raw("q")
+        return budget
+
+    budget = asyncio.run(check())
+    ((sent,),) = [budget.sends]
+    assert sent.model == "text-embedding-3-small" and sent.reserved > 0 and sent.reported
+    assert not budget.refused
 
 
 @pytest.mark.parametrize(

@@ -120,6 +120,27 @@ def test_a_model_named_local_is_unpriced_off_the_free_path(
     assert not cost_accumulator.is_priced(name)
 
 
+def test_a_bedrock_model_named_local_is_unpriced() -> None:
+    from server.llm import bedrock
+    from server.llm.client import LLMResult
+    from server.observability import cost_accumulator
+
+    class Span:
+        priced: bool | None = None
+
+        def record_usage(self, *_: object, priced: bool, **__: object) -> None:
+            self.priced = priced
+
+        def record_content(self, **_: object) -> None:
+            pass
+
+    span = Span()
+    result = LLMResult(text="ok", tokens_in=7, tokens_out=1, provider="bedrock", model="local")
+    with cost_accumulator.isolated_op() as acc:
+        bedrock._record(span, result, "s", "u")
+    assert list(acc.by_model) == ["bedrock:local"] and span.priced is False
+
+
 @pytest.mark.parametrize(
     "route",
     [

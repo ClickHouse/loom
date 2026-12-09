@@ -54,11 +54,12 @@ def configuration_error() -> str:
         return "budget_required"
     if not cost_accumulator.is_priced_for(definition.price_model, embedding=False):
         return "model_price_unknown"
-    if (
-        definition.provider != "fake"
-        and not definition.free
-        and not any(cost_accumulator.PRICE_PER_1K_TOKENS[definition.price_model])
-    ):
+    # Exempt: the fake route, and the `local` entry itself on a free local server; a zero
+    # reference the operator names (LOOM_ASSISTANT_PRICE_MODEL) is refused as anywhere.
+    exempt = definition.provider == "fake" or (
+        definition.free and definition.price_model == LOCAL_MODEL_PRICE
+    )
+    if not exempt and not any(cost_accumulator.PRICE_PER_1K_TOKENS[definition.price_model]):
         return "model_price_unknown"
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():
