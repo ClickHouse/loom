@@ -31,7 +31,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import ch_workloads, tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -363,6 +363,7 @@ def _matches(search: SearchSet) -> Any:
     return matches
 
 
+@ch_workloads.scheduled
 async def search_at(
     input: MemorySearchInput, instants: Instants, *, searched: Sequence[Kind] = MEMORY_KINDS
 ) -> MemorySearchOutput:

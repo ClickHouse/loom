@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 
 import anyio
 
+from server.core import ch_workloads
 from server.core.ch import class_timeout_s, current_query_tag, query_tag, statement_timeout
 
 log = logging.getLogger("loom.request_tail")
@@ -172,7 +173,11 @@ def retain_publication(
     target = _publication_group.get()
     if target is None:
         target = tail.publications
-    target[id(owner)] = _Publication(owner, copy_context(), check, fresh, fence)
+    context = copy_context()
+    # The check runs as the answer is published, past the search: a full workload there would
+    # read as lost evidence, not as the 429 it is.
+    context.run(ch_workloads.WORKLOAD.set, "")
+    target[id(owner)] = _Publication(owner, context, check, fresh, fence)
     return True
 
 

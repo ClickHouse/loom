@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +20,7 @@ from server.core.errors import RateLimitedError
 from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_search_fakes import install_search_fakes
 
 _OK = SimpleNamespace(column_names=["k"], result_rows=[("a",)])
@@ -172,6 +174,37 @@ async def test_a_searchs_deferred_legs_keep_the_workload_and_a_joined_load_does_
         assert ch_workloads.WORKLOAD.get() == "gold"
 
 
+async def test_the_patch_part_reading_every_org_shares_runs_in_no_workload() -> None:
+    from server.core.vectors import patch_parts
+
+    seen: list[str] = []
+
+    class _Client:
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            seen.append(ch_workloads.WORKLOAD.get())
+            return [{"patch_parts": 0}]
+
+    with ch_workloads.search_workload("gold"):
+        await patch_parts.probe_patch_parts(_Client(), "loom.t")
+    assert seen == [""]
+
+
+def test_an_answers_publication_check_runs_in_no_workload() -> None:
+    from server.core import request_tail
+
+    async def check() -> None:
+        return None
+
+    owner, tail = object(), request_tail._Tail()
+    token = request_tail._tail.set(tail)
+    try:
+        with ch_workloads.search_workload("gold"):
+            assert request_tail.retain_publication(owner, check, lambda: False)
+    finally:
+        request_tail._tail.reset(token)
+    assert tail.publications[id(owner)].context.run(ch_workloads.WORKLOAD.get) == ""
+
+
 # ---------------------------------------------------------------------------
 # What a server's refusal does.
 # ---------------------------------------------------------------------------
@@ -238,6 +271,52 @@ async def test_a_probe_answering_while_a_read_is_built_changes_nothing_it_sends(
     with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
         await c.query_all("SELECT k FROM t")
     assert "workload" not in c.sent[0]
+
+
+async def test_a_read_that_sent_the_workload_keeps_its_refusal_rules_if_dropped_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _usable("gold")
+    build = ch_mod.statement_settings
+
+    def refused_meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        ch_workloads.refused("gold", RuntimeError("672"))
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(ch_mod, "statement_settings", refused_meanwhile)
+    c = _client([_error(745)])
+    with ch_workloads.search_workload("gold"), pytest.raises(RateLimitedError):
+        await c.query_all("SELECT k FROM t")
+    assert c.sent[0]["workload"] == "gold"
+
+
+async def test_a_slot_wait_refusal_reruns_only_a_read_that_sent_the_wait() -> None:
+    # A 115 naming the setting that this read did not send (a misspelling's hint) is raised.
+    _usable("gold", slot_wait=False)
+    c = _client([_error(115, _SLOT_WAIT_UNKNOWN)])
+    with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
+        await c.query_all("SELECT k FROM t")
+    assert len(c.sent) == 1
+
+
+async def test_the_orgs_slot_wait_replaces_a_traffic_classs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "ch_settings_by_traffic_class",
+        '{"production": {"workload_admission_timeout_ms": 5}}',
+    )
+    token = ch_mod.traffic_class_var.set(("production", ""))
+    try:
+        _usable("gold", slot_wait=False)
+        with ch_workloads.search_workload("gold"):
+            assert "workload_admission_timeout_ms" not in await _sent()
+        _usable("gold")
+        with ch_workloads.search_workload("gold"):
+            assert (await _sent())["workload_admission_timeout_ms"] == 1000
+    finally:
+        ch_mod.traffic_class_var.reset(token)
 
 
 _QUANTIZED_UNKNOWN = (
@@ -327,20 +406,6 @@ async def test_a_search_never_waits_for_the_probe_it_starts(
     assert ch_workloads.sendable("gold")
 
 
-async def test_a_probe_runs_once_the_last_one_expired(monkeypatch: pytest.MonkeyPatch) -> None:
-    probes: list[int] = []
-
-    async def probe() -> None:
-        probes.append(1)
-
-    monkeypatch.setattr(ch_workloads, "probe", probe)
-    monkeypatch.setattr(settings, "memory_search_workload_probe_interval_s", 60)
-    ch_workloads._probed_at = 0.0  # its interval has passed
-    ch_workloads.for_org("gold-org")
-    await asyncio.wait_for(ch_workloads._probing, 1)
-    assert probes == [1]
-
-
 async def test_a_failed_probe_sends_no_workload(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ch_cluster", "loom")
     _usable("gold")
@@ -354,18 +419,22 @@ async def test_a_failed_probe_sends_no_workload(monkeypatch: pytest.MonkeyPatch)
     assert len(sent) == 1  # only a missing cluster is asked again of this server alone
 
 
-async def test_a_probe_that_ran_starts_no_other_until_its_interval_passed(
+async def test_a_probe_runs_again_once_its_interval_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ch_workloads, "time", clock)
+    monkeypatch.setattr(settings, "memory_search_workload_probe_interval_s", 60)
+
     async def answer(sql: str) -> Any:
         return _rows("a", "26.11.3.10", True, _TREE)
 
     sent = _probe_answers(monkeypatch, answer)
-    ch_workloads.for_org("gold-org")
-    await asyncio.wait_for(ch_workloads._probing, 1)
-    ch_workloads.for_org("gold-org")
-    await asyncio.wait_for(ch_workloads._probing, 1)
-    assert len(sent) == 1 and ch_workloads.sendable("gold")
+    for step in (0, 59.9, 0.1):
+        clock.advance(step)
+        ch_workloads.for_org("gold-org")
+        await asyncio.wait_for(ch_workloads._probing, 1)  # type: ignore[arg-type]
+    assert len(sent) == 2 and ch_workloads.sendable("gold")
 
 
 async def test_a_refusal_during_a_probe_outlives_its_answer(
@@ -548,11 +617,27 @@ async def test_a_search_with_a_time_field_runs_in_its_orgs_workload(scans: list[
     assert scans == ["gold"]
 
 
-async def test_a_search_outside_a_request_runs_in_no_workload(scans: list[str]) -> None:
+async def test_a_search_no_request_counts_runs_in_no_workload(scans: list[str]) -> None:
     from server.memory.app.search import handle_memory_search
 
     await handle_memory_search(_input())  # a worker's or the CLI's
+    with tenant_slots.hold("gold-org"), tenant_slots.uncounted():
+        await handle_memory_search(_input())  # code.ask's cached enrichment
     assert scans and set(scans) == {""}
+
+
+async def test_search_query_with_a_time_field_runs_in_the_orgs_workload(
+    scans: list[str],
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search.handler import _search_at
+    from server.memory.app.past_time import instants_of
+
+    instants = instants_of("search.query", known_as_of=None, as_of=datetime(2020, 1, 1, tzinfo=UTC))
+    assert instants is not None
+    with tenant_slots.hold("gold-org"):
+        await _search_at(SearchInput(org="gold-org", namespace="ns", query="q"), instants)
+    assert scans == ["gold"]
 
 
 class _Seen(Exception):

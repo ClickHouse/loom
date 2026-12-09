@@ -199,6 +199,7 @@ _WORKLOAD_UNUSABLE = (672, 673)
 # The workload's queue is full (745) or its slot wait ran out (1019).
 _WORKLOAD_FULL = (745, 1019)
 _UNKNOWN_SETTING = 115
+_SLOT_WAIT = "workload_admission_timeout_ms"
 
 
 def _sent_workload(sql: str) -> str:
@@ -712,13 +713,13 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` or `bulk_share()` block, for
-    a task whose work outlives the block or is shared beyond it: a load other requests join,
-    a deferred write. Its statements hold none of a best-effort claim's slots, are never
-    refused for them and keep no deadline of the claim's, and take no slot of the pool's
-    share; a `statement_timeout()` around the block (a claim's bound) still applies. It keeps
-    the search workload, which a search's deferred legs read in; a load other requests join
-    clears it (`grant_cache.shared_load`)."""
+    """A copy of the current context without its `best_effort()` or `bulk_share()` block,
+    for a task whose work outlives the block or is shared beyond it: a load other requests
+    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
+    never refused for them and keep no deadline of the claim's, and take no slot of the
+    pool's share; a `statement_timeout()` around the block (a claim's bound) still applies.
+    It keeps the search workload, which a search's deferred legs read in; a load other
+    requests join clears it (`grant_cache.shared_load`)."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
@@ -784,7 +785,11 @@ def _with_request_query_id(out: dict[str, Any]) -> dict[str, Any]:
 
 
 def statement_settings(
-    sql: str, extra: dict[str, Any] | None = None, cls: str | None = None, workload: str = ""
+    sql: str,
+    extra: dict[str, Any] | None = None,
+    cls: str | None = None,
+    workload: str = "",
+    slot_wait_ms: int = 0,
 ) -> dict[str, Any]:
     """`query_settings()` for one statement plus the class deadline as `max_execution_time`
     (the caller's own value wins); with LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST the digest
@@ -795,10 +800,10 @@ def statement_settings(
     A read statement (SELECT / WITH) issued under a traffic class also carries that class's
     settings from LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS (`priority`, `max_threads`, …) — the
     caller's own `extra` wins on a name it already sets, and neither setting changes which
-    rows the statement returns. `workload` names the org's ClickHouse workload (`ch_workloads`)
-    over a class's, for a read whose caller handles its refusals. A statement of a
-    coordination session carries none of them: a proof is never queued behind the reads of a
-    class above its caller's."""
+    rows the statement returns. `workload` and `slot_wait_ms` name the org's ClickHouse
+    workload (`ch_workloads`) and its slot wait over a class's, for a read whose caller
+    handles its refusals. A statement of a coordination session carries none of them: a
+    proof is never queued behind the reads of a class above its caller's."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -830,10 +835,12 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     if workload:
-        # The org's workload wins over a traffic class's, so its refusals are its own.
+        # The org's workload and slot wait replace a traffic class's, so its refusals are its
+        # own.
         out["workload"] = workload
-        if wait_ms := ch_workloads.slot_wait_ms():
-            out["workload_admission_timeout_ms"] = wait_ms
+        out.pop("workload_admission_timeout_ms", None)
+        if slot_wait_ms:
+            out["workload_admission_timeout_ms"] = slot_wait_ms
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
     if session is not None:
@@ -1686,11 +1693,13 @@ class CHClient:
         more without the fragment. The codec path is a speed-up; a read that
         fails for want of it is the wrong trade."""
 
-        async def _q(text: str, workload: str) -> Any:
+        async def _q(text: str, workload: str, wait_ms: int) -> Any:
             res = await self._statement_client().query(
                 text,
                 parameters=params or {},
-                settings=statement_settings(text, settings, cls="read", workload=workload),
+                settings=statement_settings(
+                    text, settings, cls="read", workload=workload, slot_wait_ms=wait_ms
+                ),
                 **_reader_auth(),
             )
             note_result_summary(res)
@@ -1698,8 +1707,11 @@ class CHClient:
 
         async def _scheduled(text: str) -> Any:
             workload = _sent_workload(text)
+            wait_ms = ch_workloads.slot_wait_ms() if workload else 0
             try:
-                return await self._with_retry(op_name, lambda: _q(text, workload), cls="read")
+                return await self._with_retry(
+                    op_name, lambda: _q(text, workload, wait_ms), cls="read"
+                )
             except Exception as e:
                 code = error_code(e)
                 if not workload:
@@ -1711,7 +1723,7 @@ class CHClient:
                     ) from e
                 if code in _WORKLOAD_UNUSABLE:
                     ch_workloads.refused(workload, e)
-                elif code == _UNKNOWN_SETTING and "workload_admission_timeout_ms" in str(e):
+                elif wait_ms and code == _UNKNOWN_SETTING and _SLOT_WAIT in str(e):
                     ch_workloads.slot_wait_refused(e)
                 else:
                     raise

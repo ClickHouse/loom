@@ -145,8 +145,9 @@ def _request_scans() -> _RequestScans | None:
     return scans
 
 
-def in_request() -> bool:
-    """Whether a request is running here, rather than a worker or the CLI."""
+def counted() -> bool:
+    """Whether this block's scans count on a running request: False for a worker's, the
+    CLI's and an `uncounted()` block's."""
     return _request_scans() is not None
 
 

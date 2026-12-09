@@ -143,11 +143,11 @@ ClickHouse's workload scheduling shares CPU and query slots between org classes.
 creates the workloads once, in SQL; Loom sends the reads of a memory search op
 (`memory.search`, its time-field form, `memory.search_trace`, `memory.ask`, and the ops that
 run them) into the one `LOOM_MEMORY_SEARCH_WORKLOADS` maps the org they read to: `{org:
-workload}`, with `"*"` for every other org and `""` for an org kept out of it. A search a
-worker or the CLI runs sends none, as it takes no vector-scan slot. The org's workload wins
-over a `workload` in `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`. Declaring a CPU resource switches
-off the server's own thread limit, so one root puts it back, and only a leaf can be
-selected:
+workload}`, with `"*"` for every other org and `""` for an org kept out of it. A search
+whose scans no request counts sends none: a worker's, the CLI's, and `code.ask`'s memory
+enrichment, whose answer is cached for every reader. The org's workload wins over a
+`workload` in `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`. Declaring a CPU resource switches off the
+server's own thread limit, so one root puts it back, and only a leaf can be selected:
 
 ```sql
 CREATE RESOURCE IF NOT EXISTS cpu (MASTER THREAD, WORKER THREAD);

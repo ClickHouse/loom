@@ -483,8 +483,9 @@ the vector scans every other org waits on. Two bounds keep that cost per tenant
 ClickHouse can also share the machine between org classes. With
 `LOOM_MEMORY_SEARCH_WORKLOADS` set, the reads of a memory search op (`memory.search`, its
 time-field form, `memory.search_trace`, `memory.ask`, and the ops that run them) name the
-workload the org they read maps to, in the request and the legs it starts, which an admin
-creates with its weights and limits ([search
+workload the org they read maps to, in the request and the legs it starts (a search no
+request counts, such as a worker's or `code.ask`'s cached enrichment, names none), which an
+admin creates with its weights and limits ([search
 workloads](../guides/performance-tuning.md#search-workloads),
 `server/core/ch_workloads.py`). A process sends one only while its last probe found it a
 leaf with a parent on every replica, each with a CPU resource; otherwise, and once a server

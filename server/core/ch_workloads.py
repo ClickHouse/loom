@@ -11,8 +11,9 @@ root is bounded by nothing. Each process probes that every
 `memory_search_workload_probe_interval_s`, beside the search that finds the last probe
 expired, and a search never waits for it. Until a probe answers, after a failed one, and for
 an org mapped to no workload, a search sends none and the org's vector-scan slots
-(`server.core.tenant_slots`) are its only bound. A search outside a request (a worker's, the
-CLI's) sends none either, as it takes no slot.
+(`server.core.tenant_slots`) are its only bound. A search whose scans no request counts (a
+worker's, the CLI's, `code.ask`'s memory enrichment, whose answer is cached for every
+reader) sends none either.
 
 Whether to send the workload, and its slot wait, is judged as each read is sent through
 `query_one`, `query_all` or `query_columns` (`server.core.ch`), which handle its refusals. A
@@ -83,12 +84,13 @@ def search_workload(name: str) -> Iterator[None]:
 
 def scheduled[**P, R](handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Run a memory search op, whose first argument is its input, in the workload of the org
-    it reads; the tasks it starts copy the context, and so the workload. A search outside a
-    request (a worker's, the CLI's) runs in none, as it takes no vector-scan slot."""
+    it reads; the tasks it starts copy the context, and so the workload. A search whose scans
+    no request counts (a worker's, the CLI's, `code.ask`'s cached enrichment) runs in none,
+    as it takes no vector-scan slot of its own."""
 
     @functools.wraps(handler)
     async def run(*args: P.args, **kwargs: P.kwargs) -> R:
-        if not tenant_slots.in_request():
+        if not tenant_slots.counted():
             return await handler(*args, **kwargs)
         with search_workload(for_org(str(args[0].org))):  # type: ignore[attr-defined]
             return await handler(*args, **kwargs)
