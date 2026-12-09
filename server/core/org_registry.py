@@ -9,11 +9,11 @@ writer's fence waits on), then returns the rows whose `change_seq` passed the cu
 `apply` installs what the read found once its transaction commits. A CLI holds no map
 and reads the one row it needs, a deleted row reading as none, as in the map.
 
-`check` refuses an org whose row is not `active`, a state this build does not know
-included, and returns what it found, so `tenancy.ensure_held` can refuse an org with no
-row where this cell would serve, record or place it. Required
-(`loom.org_registry_state.required_at`) is a Postgres fact, never cleared. With LOOM_CELL
-unset nothing here runs: an org is a token claim.
+`lookup` answers what the registry says about one org, and `server.auth.tenancy` turns
+the answer into a refusal: a row that is not `active` (a state this build does not know
+included) everywhere, no row only where this cell would serve, record or place the org.
+Required (`loom.org_registry_state.required_at`) is a Postgres fact, never cleared. With
+LOOM_CELL unset nothing here runs: an org is a token claim.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import time
 from typing import Any
 
 from server.core import pg
-from server.core.errors import BackendUnavailableError, OrgSuspendedError, caller_text
+from server.core.errors import BackendUnavailableError, caller_text
 from server.core.provider_process import process_identity
 
 log = logging.getLogger(__name__)
@@ -88,6 +88,15 @@ class RegistryAnswer:
     def missing(self) -> bool:
         """No row where the registry requires one."""
         return self.state is None and self.required
+
+    @property
+    def suspended(self) -> bool:
+        """A row in any state but `active`: suspended, or a state this build does not know."""
+        return self.state is not None and self.state != "active"
+
+    @property
+    def admits(self) -> bool:
+        return not (self.missing or self.suspended)
 
 
 _holds = False  # set by boot in a server process and the workers child on a cell
@@ -164,17 +173,12 @@ def apply(delta: Delta) -> None:
     _required = delta.required
 
 
-async def check(org: str) -> RegistryAnswer:
-    """`org`'s row, refused (403 ORG_SUSPENDED) when it is not `active`: from the map in a
-    process that holds one, else one point read, refused (503) when Postgres cannot
-    answer it."""
+async def lookup(org: str) -> RegistryAnswer:
+    """`org`'s row: from the map in a process that holds one, else one point read, refused
+    (503) when Postgres cannot answer it."""
     if _loaded:
-        found = RegistryAnswer(_orgs.get(org), _required)
-    else:
-        found = await _read_row(org)
-    if found.state is not None and found.state != "active":
-        raise OrgSuspendedError(org, found.state)
-    return found
+        return RegistryAnswer(_orgs.get(org), _required)
+    return await _read_row(org)
 
 
 async def _read_row(org: str) -> RegistryAnswer:

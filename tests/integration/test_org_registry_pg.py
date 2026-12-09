@@ -14,18 +14,13 @@ from typing import Any
 import pytest
 
 from server.core import background, cell, org_registry, pg
-from server.core.errors import OrgSuspendedError
 from server.core.provider_process import process_identity
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
 
 async def _state(org: str) -> str | None:
-    """`org`'s state as the gate judges it: its row's, refused or not."""
-    try:
-        return (await org_registry.check(org)).state
-    except OrgSuspendedError as e:
-        return str(e.extra["state"])
+    return (await org_registry.lookup(org)).state
 
 
 # A writer's upsert, taking the next change_seq; the tests write one row at a time.
@@ -128,7 +123,7 @@ async def test_a_refresh_acknowledges_and_reads_the_delta_in_its_transaction(
     assert cell.rows_read()
     assert commits == ["local"]  # its commit waits for no standby
     assert await _state("a") == "suspended"
-    assert (await org_registry.check("nobody")).missing  # required now
+    assert (await org_registry.lookup("nobody")).missing  # required now
     row = await writer.fetchrow("SELECT participant, orgs_seq, read_at FROM loom.cell_readers")
     # The seq applied before the read, stamped with the database's time for that read.
     assert (row["participant"], row["orgs_seq"]) == (str(process_identity()), 1)
@@ -148,14 +143,14 @@ async def test_the_sweep_drops_rows_not_read_for_a_day(writer: Any) -> None:
 
 
 async def test_the_point_read_answers_the_state_and_whether_required(writer: Any) -> None:
-    # No cell-state read has loaded the map, so `check` reads the one row, as a CLI does.
+    # No cell-state read has loaded the map, so `lookup` reads the one row, as a CLI does.
     await writer.execute(_WRITE, "a", "suspended")
     await writer.execute(_WRITE, "gone", "deleted")
     assert await _state("a") == "suspended"
     assert await _state("gone") is None  # a deleted row reads as none, as in the map
-    assert not (await org_registry.check("nobody")).missing
+    assert not (await org_registry.lookup("nobody")).missing
     await writer.execute("INSERT INTO loom.org_registry_state (required_at) VALUES (now())")
-    assert (await org_registry.check("nobody")).missing
+    assert (await org_registry.lookup("nobody")).missing
 
 
 async def test_the_registry_state_has_one_row(writer: Any) -> None:
@@ -166,5 +161,4 @@ async def test_the_registry_state_has_one_row(writer: Any) -> None:
         await writer.execute("INSERT INTO loom.org_registry_state (required_at) VALUES (now())")
     # A state a later build adds is stored; the gate refuses it.
     await writer.execute(_WRITE, "later", "a-later-state")
-    with pytest.raises(OrgSuspendedError, match="a-later-state"):
-        await org_registry.check("later")
+    assert (await org_registry.lookup("later")).suspended

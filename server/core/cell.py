@@ -563,15 +563,20 @@ async def refresh() -> bool:
     """Read the state rows and the session's marker (`_read_state`), one read at a time, so
     an early read (`read_again`) never lands before an older one. A failed read, or rows
     that do not decode, keeps the last view and is retried on schedule."""
-    global _view
     async with _reading:
-        try:
-            _view = _decoded(await _read_state())
-        except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
-            # The reason reaches callers in a 503: only what a caller may see.
-            _view = dataclasses.replace(_view, error=caller_text(e))
-            log.warning("cell state: read failed, keeping the last rows: %s", e)
-            return False
+        return await _refresh_held()
+
+
+async def _refresh_held() -> bool:
+    """`refresh`'s read, for a caller that holds `_reading`."""
+    global _view
+    try:
+        _view = _decoded(await _read_state())
+    except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
+        # The reason reaches callers in a 503: only what a caller may see.
+        _view = dataclasses.replace(_view, error=caller_text(e))
+        log.warning("cell state: read failed, keeping the last rows: %s", e)
+        return False
     return True
 
 
@@ -610,14 +615,16 @@ async def read_again() -> bool:
 async def _read_early() -> bool:
     global _early, _early_at
     await asyncio.sleep(max(0.0, _early_at + EARLY_READ_EVERY_S - time.monotonic()))
-    # A caller from here on may have come after the read starts: it waits for the next.
-    _early, _early_at = None, time.monotonic()
-    return await refresh()
+    async with _reading:
+        # The read starts now: every caller until here shares it, a later one waits for
+        # the next.
+        _early, _early_at = None, time.monotonic()
+        return await _refresh_held()
 
 
 def _early_done(task: asyncio.Task[bool]) -> None:
     global _early
-    if _early is task:  # cancelled before its read began
+    if _early is task:  # cancelled before it held the lock
         _early = None
 
 

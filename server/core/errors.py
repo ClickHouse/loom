@@ -447,7 +447,7 @@ class OrgSuspendedError(LoomServerError):
     """403 — the org a call acts in is not active in this cell's org registry: suspended,
     or in a state this build does not know (docs/architecture/cells.md, "The org
     registry"). The call wrote nothing; a platform admin can make the org active again.
-    The registry refuses calls only: background work already queued for the org runs."""
+    Background work already queued for the org runs, except a crawl source's sync."""
 
     code = "ORG_SUSPENDED"
     status_code = 403

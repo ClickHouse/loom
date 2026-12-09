@@ -139,11 +139,7 @@ def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
 
 
 async def _state(org: str) -> str | None:
-    """`org`'s state as the gate judges it: its row's, refused or not."""
-    try:
-        return (await org_registry.check(org)).state
-    except OrgSuspendedError as e:
-        return str(e.extra["state"])
+    return (await org_registry.lookup(org)).state
 
 
 def test_the_gate_migration_is_the_marker_file() -> None:
@@ -269,20 +265,20 @@ async def test_a_process_that_holds_no_registry_reads_as_before(
 
 
 @pytest.mark.asyncio
-async def test_check_refuses_every_state_but_active(orgs: _Orgs) -> None:
+async def test_only_an_active_row_admits(orgs: _Orgs) -> None:
     for org, state in [("ok", "active"), ("off", "suspended"), ("new", "provisioning")]:
         orgs.write(org, state)
     orgs.write("x", "deleted")
     assert await cell.refresh()
-    assert await org_registry.check("ok") == org_registry.RegistryAnswer("active", required=False)
-    with pytest.raises(OrgSuspendedError) as refused:
-        await org_registry.check("off")
-    assert (refused.value.code, refused.value.status_code) == ("ORG_SUSPENDED", 403)
-    with pytest.raises(OrgSuspendedError, match="provisioning"):
-        await org_registry.check("new")  # a state this build does not know
+    assert await org_registry.lookup("ok") == org_registry.RegistryAnswer("active", required=False)
+    assert (await org_registry.lookup("ok")).admits
+    # A state this build does not know is refused as a suspension is.
+    for org, state in [("off", "suspended"), ("new", "provisioning")]:
+        found = await org_registry.lookup(org)
+        assert (found.state, found.suspended, found.admits) == (state, True, False)
     # Not required: an org with no row, a deleted one included, is a token claim as before.
     for org in ("x", "other"):
-        assert not (await org_registry.check(org)).missing
+        assert (await org_registry.lookup(org)).admits
 
 
 @pytest.mark.asyncio
@@ -293,9 +289,9 @@ async def test_a_required_registry_finds_an_org_with_no_row_missing(orgs: _Orgs)
     assert await cell.refresh()
     orgs.write("gone", "deleted")
     assert await cell.refresh()
-    assert not (await org_registry.check("ok")).missing
+    assert not (await org_registry.lookup("ok")).missing
     for org in ("gone", "never"):
-        assert (await org_registry.check(org)).missing
+        assert (await org_registry.lookup(org)).missing
 
 
 @pytest.mark.asyncio
@@ -313,28 +309,49 @@ async def test_early_reads_are_shared_and_at_most_one_a_window(
 
 
 @pytest.mark.asyncio
+async def test_early_reads_do_not_pile_up_behind_a_slow_read(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop's read stays open for several windows while a caller arrives in each.
+    Fails when an early read gives up its place before it holds the lock: each window
+    then queues one more read behind the slow one."""
+    monkeypatch.setattr(cell, "EARLY_READ_EVERY_S", 0.02)
+    assert await cell.refresh()
+    orgs.paused = asyncio.Event()
+    loop_read = asyncio.create_task(cell.refresh())
+    callers = []
+    for _ in range(6):
+        callers.append(asyncio.create_task(cell.read_again()))
+        await asyncio.sleep(0.03)
+    waiting = [t for t in asyncio.all_tasks() if t.get_name() == "cell-early-read"]
+    assert len(waiting) == 1
+    orgs.paused.set()
+    assert await asyncio.gather(loop_read, *callers) == [True] * 7
+    assert orgs.cell_reads == 3  # the first, the loop's, and one early read for every caller
+
+
+@pytest.mark.asyncio
 async def test_a_cli_reads_the_one_row_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _Orgs()
     fake.write("off", "suspended")
     fake.write("gone", "deleted")
     monkeypatch.setattr(org_registry, "_read_row", _read_row)
     monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
-    assert not (await org_registry.check("new")).missing
-    with pytest.raises(OrgSuspendedError):
-        await org_registry.check("off")
+    assert not (await org_registry.lookup("new")).missing
+    assert (await org_registry.lookup("off")).suspended
     # A deleted row reads as none, as a server process's map has none: served while the
     # registry is not required, missing once it is.
-    assert await org_registry.check("gone") == org_registry.RegistryAnswer(None, required=False)
+    assert await org_registry.lookup("gone") == org_registry.RegistryAnswer(None, required=False)
     fake.required = True
-    assert (await org_registry.check("new")).missing
-    assert (await org_registry.check("gone")).missing
+    assert (await org_registry.lookup("new")).missing
+    assert (await org_registry.lookup("gone")).missing
 
     async def _down(*_a: Any) -> Any:
         raise ConnectionError("postgres is down")
 
     monkeypatch.setattr(pg, "fetchrow", _down)
     with pytest.raises(BackendUnavailableError, match="org registry"):
-        await org_registry.check("new")
+        await org_registry.lookup("new")
 
 
 class _Router:
@@ -383,11 +400,15 @@ def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> 
 async def test_ensure_held_refuses_a_suspended_org_it_holds(held_cell: _Orgs) -> None:
     held_cell.write("acme", "active")
     held_cell.write("off", "suspended")
+    held_cell.write("new", "provisioning")  # a state this build does not know
     assert await cell.refresh()
     await tenancy.ensure_held("acme", _auth("acme"))
     for auth in (_auth("off"), None, _auth("*"), _auth("home", Role.PLATFORM_ADMIN)):
-        with pytest.raises(OrgSuspendedError):
+        with pytest.raises(OrgSuspendedError) as refused:
             await tenancy.ensure_held("off", auth)
+        assert (refused.value.code, refused.value.status_code) == ("ORG_SUSPENDED", 403)
+    with pytest.raises(OrgSuspendedError, match="provisioning"):
+        await tenancy.ensure_held("new", _auth("new"))
 
 
 @pytest.mark.asyncio
@@ -562,7 +583,7 @@ async def test_with_loom_cell_unset_the_registry_is_never_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "cell", "")
-    monkeypatch.setattr(org_registry, "check", AsyncMock(side_effect=AssertionError("asked")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(side_effect=AssertionError("asked")))
     await tenancy.ensure_held("acme", _auth("acme"))
     await tenancy.ensure_held("acme", None)
 

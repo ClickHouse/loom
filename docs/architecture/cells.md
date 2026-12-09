@@ -1298,9 +1298,9 @@ read-only scope, lists any tenancy row the directory does not place.
 ## The org registry
 
 A cell's `loom.orgs` holds a registry row for each org placed on it, and a cell's processes
-judge an org by its row before they serve a call in it. They never write the table, and while it is
-empty and not required the gate refuses nothing. With `LOOM_CELL` unset, and under the
-ClickHouse authority, there is no registry: an org is a claim its tokens carry.
+judge an org by its row before they serve a call in it. They never write the table, and
+while it is empty and not required the gate refuses nothing. With `LOOM_CELL` unset, and
+under the ClickHouse authority, there is no registry: an org is a claim its tokens carry.
 
 - **The map.** Every server process and the workers child of a cell hold the live rows
   (every state but `deleted`) in memory (`server/core/org_registry.py`). Their first
@@ -1317,19 +1317,15 @@ ClickHouse authority, there is no registry: an org is a claim its tokens carry.
   commit, so a reader that has seen seq N has seen every commit below N.
 - **Acknowledgement.** The same transaction upserts the process's `loom.cell_readers` row:
   `read_at` on the cell Postgres's clock and `orgs_seq`, the seq the process had applied
-  before the read. It commits with `synchronous_commit = local`, so a stalled standby
-  never stops the cell-state read; an acknowledgement a failover loses only makes a fence
-  wait longer. The cell-state read therefore writes: a cell Postgres that answers reads
-  but refuses writes (a full disk or WAL volume, a read-only switchover,
-  `default_transaction_read_only`) fails every read, and once the reads have failed for
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` every process of the cell refuses every org
+  before the read. The participant is the process identity, so a server process and its
+  workers child are two. It commits with `synchronous_commit = local`, so a stalled standby
+  never stops the cell-state read, and a failover can lose its last acknowledgement. The
+  cell-state read therefore writes: a cell Postgres that answers reads but refuses writes (a
+  full disk or WAL volume, a read-only switchover, `default_transaction_read_only`) fails
+  every read, and a process whose reads have failed for
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` serves no org
   ([troubleshooting](../operations/troubleshooting.md#every-org-is-refused-on-a-cell-whose-state-reads-keep-failing)).
-  A fence on seq S that committed at t0 ends when every participant whose last read is
-  later than t0 minus T has read after t0 at `orgs_seq` S or above. T is the stale bound
-  plus one mode-cache period, the Postgres statement timeout and the write bound. A
-  participant whose last read is older than T serves nothing. The participant is the
-  process identity, so a server process and its workers child are two. The heartbeat
-  leader deletes rows not read for a day, in a task apart from its beat.
+  The heartbeat leader deletes rows not read for a day, in a task apart from its beat.
 - **The gate.** `tenancy.ensure_held` asks the registry about the org every verified call
   acts in, held orgs included. A row in any state but `active` answers 403 `ORG_SUSPENDED`,
   so a state a later build adds is refused here. A cross-org caller (a platform admin, a `*`
@@ -1351,9 +1347,10 @@ ClickHouse authority, there is no registry: an org is a claim its tokens carry.
 - **Required is a Postgres fact.** `required_at` is set once and never cleared. A CLI's org
   declaration (`check_orgs`) and an instance import reach `ensure_held` and are refused for
   an org with no row, and `loom cell place` refuses every org while it is set.
-- **Calls, not workers.** The registry refuses calls and the paths above. Background
-  workers do not ask it: work already queued for a suspended org (extraction, curation,
-  profile consolidation, webhook deliveries, source syncs) keeps running. A check before
+- **Calls, not workers.** The registry refuses calls and the paths above. Background workers
+  ask it only through a crawl's authority check, so a crawl source's sync is refused for a
+  suspended org. Other work already queued for one (extraction, curation, profile
+  consolidation, webhook deliveries, syncs of other sources) keeps running. A check before
   each worker claim comes with org offboarding, behind a marker migration of its own.
 
 A build ships the gate one release before anything writes `loom.orgs`: its ClickHouse
