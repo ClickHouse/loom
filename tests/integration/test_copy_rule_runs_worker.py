@@ -5,11 +5,11 @@ worker's own name.
 
 The pass runs in this process, as the supervisor would call it, on the store the server
 under test writes to, to its end on an event loop of its own: the tests are plain
-functions, as the calls they make over HTTP are. The statement that names the due rules runs as the worker runs
-it, and a rule of another test's org is dropped before its turn, so each test asserts on
-the rules it made. A rule is made due through the store: its run row is moved back in
-time. A schedule is stored only by a server that requires sign-in, so the file skips
-elsewhere.
+functions, as the calls they make over HTTP are. The statement that names the due rules
+runs as the worker runs it, and a rule of another test's org is dropped before its turn,
+so each test asserts on the rules it made. A rule is made due through the store: its run
+row is moved back in time. A schedule is stored only by a server that requires sign-in,
+so the file skips elsewhere.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -273,7 +273,7 @@ def test_a_paused_rule_is_not_run(
     assert sorted(rule.copies()) == ["runbook/deploys"]
 
 
-def test_a_pause_that_lands_after_the_page_read_stops_the_run(
+def test_a_pause_that_lands_after_the_due_read_stops_the_run(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,

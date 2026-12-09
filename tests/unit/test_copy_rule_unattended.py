@@ -450,9 +450,7 @@ async def test_a_slow_failed_attempt_is_recorded_and_not_made_again(
         clock[0] += bound + 1
         return "unverified"
 
-    monkeypatch.setattr(
-        copy_rule_unattended, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False
-    )
+    monkeypatch.setattr(copy_rule_unattended, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
     monkeypatch.setattr(copy_rule_unattended, "standing", slow)
     world.read = [_memory("a")]
