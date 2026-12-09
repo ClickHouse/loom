@@ -815,7 +815,6 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
 ) -> None:
     """The canonical key is a merged one whose head was pinned, locked or rewritten after
     the cluster read: the merge leaves it, and its cluster counts as failed."""
-
     inserted: list[Any] = []
 
     cluster = _two_row_cluster()
@@ -922,7 +921,6 @@ async def test_a_key_holding_a_head_the_merge_never_read_gives_way_to_the_cluste
 ) -> None:
     """The summary is not written over a live head it never read, protected or not: it
     takes the cluster's own key."""
-
     cluster = _two_row_cluster()
     unread = _existing("33333333-3333-3333-3333-333333333333", "taken").model_copy(
         update={"pinned": pinned}
@@ -952,7 +950,6 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
 ) -> None:
     """Clusters merge concurrently: the second to choose a key takes its own, whatever the
     first has written yet."""
-
     cluster = _two_row_cluster()
     read: list[str] = []
 
@@ -1070,7 +1067,6 @@ def _patch_retire(
     as rewritten since the read and the `gone` ones as deleted, then a
     `["search rows"]` for each search-row retire and a `["chunks", key]` for each chunk
     retire it makes."""
-
     batches: list[list[str]] = []
 
     async def _write(org, ids, build, *, skip, **_):
@@ -1167,6 +1163,7 @@ async def test_the_merged_row_a_summary_writes_over_loses_its_chunks_not_its_row
 @pytest.mark.parametrize(
     ("refusal", "drop", "reason"),
     [
+        ("_Blacklisted", "blacklisted", "the summary matches a blacklist pattern"),
         ("_HeldSince", "held_since_read", "a merged row changed since the read"),
         ("_Forgotten", "forgotten", "the summary repeats a forgotten value"),
         ("_KeyTaken", "key_taken", "no key was free for the summary"),
@@ -1176,8 +1173,8 @@ async def test_the_merged_row_a_summary_writes_over_loses_its_chunks_not_its_row
 async def test_a_cluster_the_merge_cannot_write_is_recorded_as_failed(
     monkeypatch: pytest.MonkeyPatch, refusal: str, drop: str, reason: str
 ) -> None:
-    """Counted, in the drop ledger and in a failed run row, and nothing written."""
-
+    """Counted, in the drop ledger and in a failed run row, and nothing written; the run's
+    reason is shown whole by `consolidations.list`."""
     ch = _CH(_two_row_cluster())
     _wire(
         monkeypatch,
@@ -1198,6 +1195,7 @@ async def test_a_cluster_the_merge_cannot_write_is_recorded_as_failed(
     assert not [t for t, _ in ch.inserts if t in ("loom.memory", "loom.memory_embeddings")]
     [run] = [r for t, rows in ch.inserts if t == "loom.consolidation_runs" for r in rows]
     assert (run["status"], run["failure_reason"]) == ("failed", reason)
+    assert consolidate._shown_failure(reason) == reason
 
 
 @pytest.mark.asyncio
@@ -1303,7 +1301,6 @@ async def test_a_high_summary_never_takes_a_merged_rows_key(
 ) -> None:
     """The merged row at the model's key keeps vectors only a fence would hide: the summary
     takes the cluster's own key, and the row is tombstoned with its vectors."""
-
     cluster = _two_row_cluster()
     over = next(r for r in cluster if r["memory_key"] == "dog_food")
     commits = _canonical_writes(monkeypatch, _existing(over["memory_id"], "dog_food"))
@@ -1384,7 +1381,6 @@ async def test_two_clusters_choosing_one_key_leave_it_to_the_one_whose_row_is_th
 ) -> None:
     """The first to read the key finds the other's row and takes its own key; the key is
     not left claimed, so the cluster holding that row writes over it."""
-
     owner = _two_row_cluster()  # dog_food (session '-') and dog_name
     other = [
         _cand("cat_food", "55555555-5555-5555-5555-555555555555", age_days=1, emb=[0, 1.0, 0, 0]),
@@ -1421,7 +1417,6 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The result and the retire name the key written, not the one the model chose."""
-
     ch = _CH(_two_row_cluster())
     _wire(monkeypatch, ch, _LLM(json.dumps({"canonical_key": "dog", "canonical_value": "v"})))
     kept: list[str] = []
@@ -1464,7 +1459,6 @@ async def test_a_merged_row_deleted_since_the_read_is_not_held(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Gone, not left live: nothing is recorded and the retire is complete."""
-
     cluster = _two_row_cluster()
     deleted = next(r for r in cluster if r["memory_key"] == "dog_name")
     dropped: list[str] = []
@@ -1481,7 +1475,6 @@ async def test_a_high_summary_with_its_own_key_taken_too_is_refused(
 ) -> None:
     """The model's key holds a merged row and the cluster's own key a row the merge never
     read: nothing is free, and neither key is read twice."""
-
     cluster = _two_row_cluster()
     own = consolidate._cluster_key("dog_food", cluster)
     read: list[str] = []

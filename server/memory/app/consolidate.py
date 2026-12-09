@@ -10,14 +10,19 @@ import re
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.error_summary import error_summary
-from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
+from server.core.errors import (
+    ChecksRequiredError,
+    LoomServerError,
+    ValidationError,
+    stored_caller_text,
+)
 from server.core.hashing import hash_text, sha256_value
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -623,16 +628,16 @@ async def _summary_target(
     raise _KeyTaken(canonical_key)
 
 
-def _unmerged_by(error: Exception, canonical_key: str) -> _Unmerged | None:
-    """The commit's refusal of the summary as the cluster's drop, or None for an error the
-    caller re-raises."""
+def _raise_unmerged(error: LoomServerError, canonical_key: str) -> NoReturn:
+    """Raises the commit's refusal of the summary as the cluster's drop, and any other
+    error unchanged."""
     if isinstance(error, AdmissionContendedError | MemoryErased):
-        return _HeldSince(canonical_key)
+        raise _HeldSince(canonical_key) from error
     if isinstance(error, ChecksRequiredError):
-        return _ChecksRequired(canonical_key)
+        raise _ChecksRequired(canonical_key) from error
     if isinstance(error, ValidationError) and error.extra.get("reason") == "forgotten":
-        return _Forgotten()
-    return None
+        raise _Forgotten() from error
+    raise error
 
 
 async def _write_canonical(
@@ -746,10 +751,8 @@ async def _write_canonical(
                 policy=policy,
                 on_commit=answer.mark_committed,
             )
-    except (AdmissionContendedError, MemoryErased, ChecksRequiredError, ValidationError) as e:
-        if (unmerged := _unmerged_by(e, canonical_key)) is None:
-            raise
-        raise unmerged from e
+    except LoomServerError as e:
+        _raise_unmerged(e, canonical_key)
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
     if _canonical_member(cluster, canonical_key) is not None:
@@ -1213,7 +1216,7 @@ def _shown_failure(reason: str) -> str:
         return reason
     # A parser reason may be stored after its kind (`ValueError: ...`): the same reason.
     own = reason.removeprefix("ValueError: ")
-    unmerged = {c.reason for c in (_Forgotten, _HeldSince, _KeyTaken, _EmbedFailed)}
+    unmerged = {c.reason for c in _Unmerged.__subclasses__()}
     if own.startswith(_OWN_REASONS) or own in unmerged or _SUMMARY.fullmatch(reason):
         return own
     return stored_caller_text(reason) or _UNSHOWN_FAILURE
