@@ -63,10 +63,10 @@ def run(
     for name in JOBS:  # the file lists each job after the ones it needs
         direct = set(_needs(JOBS[name]))
 
-        # needs.X.* is defined for a direct need only; anything else reads as ''.
-        def lookup(job: str, field: str, direct: set[str] = direct) -> str:
+        # needs.X.* is defined for a direct need only; on GitHub anything else is null.
+        def lookup(job: str, field: str, direct: set[str] = direct) -> str | None:
             if job not in direct:
-                return ""
+                return None
             return result[job] if field == "result" else outputs.get((job, field), "")
 
         context = {"N": lookup, "C": plain.__getitem__}

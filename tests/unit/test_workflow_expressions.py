@@ -7,9 +7,9 @@ import pytest
 
 from tests.unit.workflow_expressions import expression_value
 
-OUTPUTS = {("lite", "outputs.engine_published"): "false", ("lite", "result"): "success"}
+OUTPUTS = {("lite", "outputs.engine_published"): "false", ("lite", "result"): "failure"}
 INPUTS = {"inputs.release": True, "github.event_name": "push", "inputs.dry_run": None}
-CONTEXT = {"N": lambda job, field: OUTPUTS.get((job, field), ""), "C": INPUTS.__getitem__}
+CONTEXT = {"N": lambda job, field: OUTPUTS[job, field], "C": INPUTS.__getitem__}
 
 
 @pytest.mark.parametrize(
@@ -19,9 +19,10 @@ CONTEXT = {"N": lambda job, field: OUTPUTS.get((job, field), ""), "C": INPUTS.__
         ("${{ inputs.release && '--release' || '' }}", "--release"),
         ("${{ inputs.dry_run && 'x' || 'y' }}", "y"),
         ("inputs.dry_run && 'x'", None),
-        # needs.X.result and needs.X.outputs.Y read through N; a missing one is ''.
+        # needs.X.result and needs.X.outputs.Y read through N.
         ("needs.lite.outputs.engine_published == 'false'", True),
-        ("needs.lite.result == 'success' && needs.other.result", ""),
+        # A lite that did not succeed answers false before its output is read.
+        ("needs.lite.result == 'success' && needs.lite.outputs.engine_published", False),
         # `!=` stays a comparison; a lone `!` negates.
         ("github.event_name != 'workflow_dispatch'", True),
         ("!cancelled() && !inputs.dry_run", True),
@@ -34,3 +35,8 @@ def test_an_expression_answers_its_value(expression: str, value: object) -> None
 def test_a_negated_comparison_differs_from_github() -> None:
     # GitHub reads `!a == b` as `(!a) == b`, false here; Python's `not` binds looser.
     assert expression_value("!inputs.release == 'x'", CONTEXT) is True
+
+
+def test_a_loose_comparison_differs_from_github() -> None:
+    # GitHub's `==` coerces null and '' to 0, so this is true there; Python's is strict.
+    assert expression_value("inputs.dry_run == ''", CONTEXT) is False
