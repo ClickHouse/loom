@@ -385,11 +385,11 @@ the reason. That happens when:
 In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the build's
 notes. The stored row records the version that tried and those notes, and a later read by a
 build that has this rule, of the same or a lower version, serves it with the same notes and
-without a build. That holds whatever the cause but an `OVERLOADED` refusal (below), a
-passing failure on one host (a timed-out read, a git call that failed) included: the cost
+without a build. That holds for every cause but an `OVERLOADED` refusal (below), including
+any other passing failure on one host (a timed-out read, a git call that failed): the cost
 stays at one build per stored row and version, and the old brief answers until a build of a
 higher version tries again. Only a row whose marker could not be written, or whose notes
-name `OVERLOADED`, is built again by the next read.
+name `OVERLOADED`, is built again by a later read.
 
 A build refused with `OVERLOADED` (no pool or share slot, ClickHouse short of memory, or a
 note naming `OVERLOADED`) is the exception: it writes no marker. That server process serves

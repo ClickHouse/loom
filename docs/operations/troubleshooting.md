@@ -96,8 +96,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 - **Cause:** a ClickHouse statement ran past its class deadline (504 `BACKEND_TIMEOUT`), or
   every pooled ClickHouse connection of the process stayed busy (503 `OVERLOADED`). A
-  statement of `code.review_brief`'s build first waits for the pool's share up to its class
-  deadline (by default 30 s for a read); one refused after it fails its section, noted
+  statement of `code.review_brief`'s sections first waits for the pool's share up to its
+  class deadline (by default 30 s for a read); one refused after it fails its section, noted
   `(OVERLOADED: …)` in `degraded`, and the brief still answers. Under a sustained write
   rate, batched inserts (audit rows, transcript turns, the agent_events flush) hold their
   connection for up to `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the flush, and

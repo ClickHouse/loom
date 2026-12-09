@@ -1479,7 +1479,7 @@ from waiting behind requests, and requests from waiting behind it:
 | Gate         | Slots per process                                                 | What waits on it                                                                           | When it is full                                                   |
 | ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
 | Request pool | `LOOM_CH_POOL_MAXSIZE`                                            | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`                     |
-| Pool share   | half of `LOOM_CH_POOL_MAXSIZE`, at least one; none when unbounded | a statement of the review brief's build (`bulk_share()`), before its pool slot             | waits up to its class deadline (0: no ceiling), then the same 503 |
+| Pool share   | half of `LOOM_CH_POOL_MAXSIZE`, at least one; none when unbounded | a statement of the review brief's sections (`bulk_share()`), before its pool slot          | waits up to its class deadline (0: no ceiling), then the same 503 |
 | Streams      | 4 (`STREAM_SLOTS`)                                                | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                                      |
 | Heartbeats   | 1 (`HEARTBEAT_SLOTS`)                                             | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                                      |
 | Proofs       | 4 (`PROOF_SLOTS`)                                                 | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline                   |
@@ -1518,12 +1518,12 @@ passes runs before the leg enters the lane, and the tracker binding gate its his
 op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
 are never refused as best-effort work.
 
-The review brief's build waits where `lead` is refused: its reads are its answer, while
-`lead`'s are extras. Its sections start more statements at once than a process's pool holds,
-so they run in the pool's share (`bulk_share()`): half the pool per process, at least one
-slot, and none while the pool gate is off or on a record database's client. A statement past
-the share waits for one of its slots up to its class deadline (`LOOM_CH_TIMEOUT_READ_S` for
-a read; 0 is no ceiling), and is then refused with 503 `OVERLOADED` as any refusal: each
+The review brief's sections wait where `lead` is refused: their reads are the brief's
+answer, while `lead`'s are extras. They start more statements at once than a process's pool
+holds, so they run in the pool's share (`bulk_share()`): half the pool per process, at least
+one slot, and none while the pool gate is off or on a record database's client. A statement
+past the share waits for one of its slots up to its class deadline (`LOOM_CH_TIMEOUT_READ_S`
+for a read; 0 is no ceiling), and is then refused with 503 `OVERLOADED` as any refusal: each
 holder is bounded by its own deadlines, but the queue in front of a waiter grows with the
 briefs in flight on the process. With a share slot, a statement waits for its pool slot as
 any statement, and once more after 1 s when that wait runs out. Best-effort,

@@ -265,7 +265,7 @@ inserts, committed or batched, sequential re-reads), not process affinity.
 ### ClickHouse client
 
 `server/core/ch.py` gives each process one pool and one admission semaphore of the same
-size, and a share of half the pool, at least one slot, that the review brief's build waits
+size, and a share of half the pool, at least one slot, that the review brief's sections wait
 for first.
 
 | Setting                                         | Default | Effect                                                                                                                                                              |
@@ -284,7 +284,7 @@ for first.
 client timeout after the work was queued anyway. A short wait fails fast with a 503 the
 client retries. The gauges `loom.ch.pool.in_use`, `waiters`, `overloaded_total` and
 `timeouts_total` show which side is saturated, and `share_in_use` and `share_waiters` show
-the pool's share, where the review brief's build waits
+the pool's share, where the review brief's sections wait
 ([the pool's share](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 
 ### Traffic classes
