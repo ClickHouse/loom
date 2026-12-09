@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -30,7 +30,6 @@ from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
-from server.auth.bearer import missing_bearer
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import delegate
 from server.auth.directory import directory
@@ -139,20 +138,33 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
     return kept
 
 
-def caller(auth: AuthInfo | None) -> AuthInfo:
+def caller(auth: AuthInfo | None, org: str = "") -> AuthInfo:
     """Who an answer acts for: the presented token's principal, or with auth off the
-    single user, who reaches every namespace on this server without one."""
+    server's single user (`single_user`), in the asked `org` (the sign-up org where the
+    request names none, as on the chat route)."""
     if auth is not None:
         return auth
     if settings.auth_actually_required():
-        raise missing_bearer()
+        raise AuthInsufficientError("the assistant answers as its caller: present a token")
     return AuthInfo(
         subject=auth_off_subject(),
-        org=settings.self_signup_org,
+        org=org or settings.self_signup_org,
         namespaces=("*",),
         roles=(Role.ADMIN,),
         is_service_account=False,
     )
+
+
+def single_user(auth: AuthInfo) -> bool:
+    """Whether `auth` is the auth-off single user `caller` stands in for, not a presented
+    token: every verified token has an id (`jwt.token_id_of`)."""
+    return not auth.token_id and not settings.auth_actually_required()
+
+
+def _answer_claims(auth: AuthInfo, org: str, namespace: str) -> AuthInfo:
+    """The single user's answer token as the gate reads it: `viewer` on the namespace
+    alone, in `org`."""
+    return replace(auth, org=org, namespaces=(namespace,), roles=(Role.VIEWER,))
 
 
 def refuse_org_wide(auth: AuthInfo) -> None:
@@ -193,8 +205,11 @@ async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
                 reason="token_expires_soon",
                 left_s=left,
             )
+    # The single user needs no token, but the answer's tool calls present one: the gate
+    # decides that token, so an ask is admitted where its answer can read.
+    gated = _answer_claims(auth, org, namespace) if single_user(auth) else auth
     try:
-        await check_authorized(auth, Role.VIEWER, org, namespace)
+        await check_authorized(gated, Role.VIEWER, org, namespace)
     except PermissionError as e:
         if isinstance(e, LoomServerError):
             raise
@@ -208,6 +223,11 @@ async def asker_line(auth: AuthInfo, org: str, namespace: str) -> str:
     "how do I…" for this caller; it carries no subject or name, and grants nothing (the
     answer's token decides every read). Run once an answer is admitted, it never refuses
     one: a check that cannot run gives the role as unknown."""
+    if single_user(auth):
+        return (
+            "Loom, for how-to answers only: auth is off on this server, so this question "
+            "comes from its single user, who needs no token or grant for a call."
+        )
     try:
         role = await _gate_role(auth, org, namespace)
         place = _place(org, namespace)
@@ -287,16 +307,17 @@ async def _afford(org: str, namespace: str) -> None:
 async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bool = False) -> str:
     """The token one answer's tool calls read under: delegated from the caller's,
     `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
-    with the caller's token, subject or sign-in session. With auth off there is one user
-    and no token to delegate from: the answer's token is minted for it, with the same
-    role, namespace and lifetime."""
+    with the caller's token, subject or sign-in session. The auth-off single user has no
+    token to delegate from: its answer's token is minted with the same role, namespace
+    and lifetime (`_answer_claims`)."""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
-    if not settings.auth_actually_required():
+    if single_user(auth):
+        claims = _answer_claims(auth, org, namespace)
         return mint_token(
-            auth.subject,
-            org,
-            [namespace],
-            [Role.VIEWER.name.lower()],
+            claims.subject,
+            claims.org,
+            list(claims.namespaces),
+            [r.name.lower() for r in claims.roles],
             ttl_seconds=int(settings.assistant_answer_ttl_s),
             is_service_account=auth.is_service_account,
             consumer=ASSISTANT_CONSUMER,

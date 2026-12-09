@@ -596,10 +596,17 @@ def test_assistant_ask_over_mcp_on_another_toolset_refuses_an_answer_token(
     assert kw["error_code"] == "ASSISTANT_SELF_CALL"
 
 
-def test_with_auth_off_an_answer_acts_for_the_single_user(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_auth_off_an_answer_acts_for_the_single_user_in_the_asked_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    you = runtime.caller(None)
-    assert (you.subject, you.org) == ("you", settings.self_signup_org)
+    you = runtime.caller(None, "other-org")
+    assert (you.subject, you.org, you.token_id) == ("you", "other-org", "")
+    assert runtime.single_user(you)
+    # The chat route names no org: the sign-up org, as for every auth-off request.
+    assert runtime.caller(None).org == settings.self_signup_org
+    # A presented token is never the single user, with auth off too.
+    assert not runtime.single_user(_caller())
 
 
 def test_with_auth_off_a_tool_call_passes_the_dns_rebinding_check(
@@ -623,28 +630,158 @@ def test_with_auth_off_a_tool_call_passes_the_dns_rebinding_check(
     assert sent == [None]
 
 
-def test_with_auth_on_an_answer_without_a_token_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    from fastapi import HTTPException
-
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    with pytest.raises(HTTPException) as refused:
-        runtime.caller(None)
-    assert refused.value.status_code == 401
-
-
-def test_with_auth_off_the_answer_token_is_viewer_on_the_namespace_for_one_answer(
+def test_with_auth_on_an_answer_without_a_token_is_a_coded_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    with pytest.raises(AuthInsufficientError):
+        runtime.caller(None)
+    # Not the single user: auth is on.
+    assert not runtime.single_user(AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False))
+
+
+def test_with_auth_on_the_chat_route_without_a_token_is_a_401(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.assistant.app import routes
+
+    monkeypatch.setattr(routes, "verify_bearer_header", AsyncMock(return_value=None))
+    http, _rows = client
+    r = http.post(ROUTE, headers={"X-Loom-Namespace": NS}, json={"messages": QUESTION})
+    assert r.status_code == 401 and r.json()["detail"]["code"] == "AUTH_INVALID"
+
+
+def test_assistant_ask_over_open_mcp_with_auth_on_and_no_token_is_auth_insufficient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.transport.mcp_call as mcp_call
+    import server.transport.mcp_outcome as mcp_outcome
+    from tests.unit.mcp_probe import serve_probe
+
+    serve_probe(monkeypatch)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    params = {
+        "name": "loom_assistant_ask",
+        "arguments": {"org": "acme", "namespace": "n", "question": "hi"},
+    }
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=None))
+    assert out["result"]["isError"] is True
+    assert out["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+
+
+@pytest.fixture
+def auth_off(world: _World, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Auth off with the real gate, `check_acted_for` and token mint: only the gate's
+    reads are faked (the namespace directory, the code registry, the grant rows).
+    `restricted` names the restricted namespaces and `grants` the single user's grants
+    by namespace; `minted` holds each answer token's claims."""
     import jwt
 
+    from server.auth import authz
+    from server.core import grant_cache
+    from server.operations.base import grant_rank
+
+    state = SimpleNamespace(restricted=set(), grants={}, minted=[])
+
+    class Directory:
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            return namespace in state.restricted
+
+        def code_entry(self, org: str, namespace: str) -> None:
+            return None
+
+    async def restricted(org: str, namespace: str) -> bool:
+        return namespace in state.restricted
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = {ns: grant_rank(r) for ns, r in state.grants.items()} if subject == "you" else {}
+        return grant_cache.GrantMap(ranks=ranks, held=(subject,))
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
+        role = state.grants.get(namespace) if subject == "you" else None
+        return Role[role.upper()] if role else None
+
+    real_mint = runtime.mint_token
+
+    def mint(*args: Any, **kw: Any) -> str:
+        token = real_mint(*args, **kw)
+        state.minted.append(jwt.decode(token, options={"verify_signature": False}))
+        return token
+
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    token = asyncio.run(runtime.answer_token(runtime.caller(None), ORG, NS))
-    claims = jwt.decode(token, options={"verify_signature": False})
-    assert claims["sub"] == "you" and claims["org"] == ORG
+    monkeypatch.setattr(runtime, "check_authorized", authz.check_authorized)
+    monkeypatch.setattr(authz, "may_be_restricted", restricted)
+    monkeypatch.setattr(authz, "directory", lambda: Directory())
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", AsyncMock(return_value=False))
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(runtime, "mint_token", mint)
+    return state
+
+
+def test_with_auth_off_an_ask_in_another_org_is_admitted_and_answers_there(
+    auth_off: SimpleNamespace, world: _World
+) -> None:
+    from server.assistant.api.models import AssistantAskInput
+    from server.assistant.app import ask
+
+    async def run() -> Any:
+        return await ask.handle_assistant_ask(
+            AssistantAskInput(org="other-org", namespace=NS, question="How many memories?")
+        )
+
+    assert "other-org" != settings.self_signup_org
+    out = asyncio.run(run())
+    assert out.answer
+    # Minted for the asked org and namespace, never delegated.
+    (claims,) = auth_off.minted
+    assert (claims["sub"], claims["org"]) == ("you", "other-org")
+    assert claims["namespaces"] == [NS] and claims["roles"] == ["viewer"]
+    assert world.delegated == {} and runtime._running == {}
+
+
+def test_with_auth_off_the_chat_route_answers_in_a_restricted_namespace_the_user_holds(
+    client: Any, auth_off: SimpleNamespace, native_model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.assistant.app import routes
+    from server.auth import authz
+
+    monkeypatch.setattr(routes, "verify_bearer_header", AsyncMock(return_value=None))
+    monkeypatch.setattr(routes, "check_acted_for", authz.check_acted_for)
+    auth_off.restricted = {NS}
+    auth_off.grants = {NS: "admin"}
+    http, rows = client
+    headers = {"X-Loom-Namespace": NS}
+    r = http.post(ROUTE, headers=headers, json={"messages": QUESTION})
+    assert r.status_code == 200, r.text
+    (claims,) = auth_off.minted
+    assert (claims["sub"], claims["org"]) == ("you", settings.self_signup_org)
     assert claims["namespaces"] == [NS] and claims["roles"] == ["viewer"]
     assert claims["consumer"] == ASSISTANT_CONSUMER
     assert claims["jti"].startswith(runtime.ANSWER_JTI_PREFIX)
     assert claims["exp"] - claims["iat"] == int(settings.assistant_answer_ttl_s)
+    # Where the answer's token could not read, nothing is minted or spent: refused first.
+    auth_off.grants = {}
+    r = http.post(ROUTE, headers=headers, json={"messages": QUESTION})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert len(auth_off.minted) == 1 and native_model == ["model", "stream"]
+    assert [row["error_code"] for row in rows][-1] == "AUTH_INSUFFICIENT"
+
+
+def test_with_auth_off_a_presented_token_keeps_the_delegation_path(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    asyncio.run(runtime.answer_token(_caller(), ORG, NS))
+    assert world.delegated["minted"] == ("alice", "loom-assistant")
+
+
+def test_with_auth_off_the_asker_line_says_auth_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
+    line = asyncio.run(runtime.asker_line(runtime.caller(None), ORG, NS))
+    assert "auth is off" in line and "token" in line and "admin" not in line
 
 
 @pytest.fixture

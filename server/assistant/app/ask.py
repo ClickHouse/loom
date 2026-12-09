@@ -8,7 +8,7 @@ from server.auth.context import current_auth
 
 
 async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
-    auth = runtime.caller(current_auth())
+    auth = runtime.caller(current_auth(), inp.org)
     messages = [m.model_dump() for m in inp.history] + [{"role": "user", "content": inp.question}]
     answer = await runtime.ask(auth, inp.org, inp.namespace, messages)
     return AssistantAskOutput(

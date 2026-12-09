@@ -33,9 +33,19 @@ Admission checks the caller's viewer role, narrowed reads, expiry, org model-cal
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
 asker's own subject, for this namespace and answer lifetime, ending with the caller's
-session or revocation. No global service account authorizes a tool call. With auth
-off the asker is the single user, and the answer's token is minted for it with the same
-role, namespace and lifetime, so a tool call still cannot write.
+session or revocation. No global service account authorizes a tool call.
+
+With auth off, a request without a token asks as the server's single user, in the
+org it names (the chat route's is the sign-up org). The user has no token to delegate
+from, so the answer's token is minted for it with the same role, namespace and
+lifetime, and a tool call still cannot write. Admission gates that token, not the
+user: the user reaches every namespace without a token, but the answer's tool calls
+present one, which a restricted namespace or a collection admits only where the user
+holds a grant. An ask is admitted where its answer can read, and refused before any
+model spend elsewhere. A request that presents a token keeps the delegated path. In
+open mode MCP serves a request whose bearer fails verification as one with no token,
+but it refuses an answer token or one delegated from one: served with no token, a tool
+call would reach what the single user reaches.
 
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
@@ -658,7 +668,8 @@ ceiling. A zero cost ceiling refuses calls.
 
 ## Who can use it
 
-Viewer access to the namespace is required; with auth off, the single user has it. A model-call switch
+Viewer access to the namespace is required. With auth off, the single user asks, and
+its answer's token needs a grant in a restricted namespace or a collection. A model-call switch
 or an unreadable budget refuses further work. The analysis user remains a separate
 read-only database boundary; a model never receives database credentials.
 

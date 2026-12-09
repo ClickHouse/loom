@@ -26,7 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.app import runtime, service
 from server.auth.authz import check_acted_for
-from server.auth.bearer import verify_bearer_header
+from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo
@@ -50,6 +50,7 @@ from server.observability.traffic_class import (
     set_current_traffic_class,
 )
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,8 @@ def _refusal(e: BaseException) -> LoomServerError | HTTPException:
 
 async def _bearer(request: Request) -> AuthInfo:
     auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    if auth is None and settings.auth_actually_required():
+        raise missing_bearer()  # a 401, so the dashboard signs in again
     return runtime.caller(auth)
 
 
