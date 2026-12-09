@@ -89,6 +89,50 @@ async def test_the_reads_off_the_sort_key_take_their_keys_from_the_index_first()
     }
 
 
+async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> None:
+    ch = _links_ch(
+        _link("a", 1),  # live
+        _link("b", 1),
+        _link("b", 2, gone=True),  # deleted
+        _link("c", 1, gone=True),
+        _link("c", 2),  # written again
+        _link("d", 1),  # another memory
+    )
+    ids = [ID[n] for n in "abc"]
+    assert sorted(r["memory_key"] for r in await code_links.for_memories("o", ids, ch=ch)) == [
+        "k-a",
+        "k-c",
+    ]
+    states = await code_links.link_states("o", "n", ids, ch=ch)
+    assert sorted(r["mid"] for r in states) == [ID["a"], ID["c"]]
+    idents = [("n", "a", "-", "-", f"k-{n}") for n in "abc"] + [("other", "a", "-", "-", "k-d")]
+    got = await code_links.live_links("o", idents, ch=ch)
+    # k-d is another namespace's identity: its key is in the list, its link is not served
+    assert sorted((r["memory_key"], r["version"]) for r in got) == [("k-a", 1), ("k-c", 2)]
+
+
+async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:
+    reads: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: object = None) -> list:
+            reads.append(sql)
+            return []
+
+    await code_links.for_memories("o", [ID["a"]], ch=_CH())
+    await code_links.link_states("o", "n", [ID["a"]], ch=_CH())
+    await code_links.live_links("o", [("n", "a", "-", "-", "k-a")], ch=_CH())
+    by_key = f"({code_links._KEY}) IN (SELECT {code_links._KEY} FROM loom.memory_code_links WHERE"
+    assert len(reads) == 3 and all(by_key in sql for sql in reads)
+    assert [sql.split(by_key)[1].strip() for sql in reads] == [
+        "org = {org:String} AND memory_id IN {ids:Array(UUID)})",
+        "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)})",
+        "org = {org:String} AND memory_key IN {mks:Array(String)}) AND (namespace, agent, "
+        "user_id, session_id, memory_key) IN {ids:Array(Tuple(String, String, String, String, "
+        "String))}",
+    ]
+
+
 def _memory(
     key: str,
     mid: str,
