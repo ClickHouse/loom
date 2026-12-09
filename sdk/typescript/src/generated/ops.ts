@@ -1831,6 +1831,7 @@ export interface CodeReviewBriefOutput {
   source?: "precomputed" | "built" | "built_from_mirror" | "missing";
   ledger?: "" | "present" | "absent";
   stored?: boolean;
+  complete?: boolean;
   provenance?: Record<string, unknown>;
   overlay?: boolean;
   overlay_head_sha?: string;

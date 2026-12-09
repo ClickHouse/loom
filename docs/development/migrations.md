@@ -93,6 +93,20 @@ A migration file can carry comment directives the runner reads:
 | `-- loom: tolerate-error <code>`    | the file survives one named server error (for example a setting only some servers accept) |
 | `-- loom: rebuild-if-empty <table>` | declares a target sort or partition key for `<table>` (below)                             |
 | `-- loom: baseline covers N`        | the file replaces every file numbered N or lower that the repository no longer carries    |
+| `-- loom: view-cutover loom.<view>` | changes a refreshable view's query with no refresh racing it (below)                      |
+
+**View cutovers.** A file that declares `-- loom: view-cutover loom.<view>` hands its
+`INSERT` statements and the view's `ALTER TABLE ... MODIFY QUERY` to
+`server/core/schema/view_cutover.py`. It pauses the view (`SYSTEM PAUSE VIEW`, which lets
+a running refresh finish), or on a Shared or Replicated database, where any replica may
+refresh it, stops it on every replica (`SYSTEM STOP REPLICATED VIEW`). It waits until no
+replica runs a refresh, or on a Shared database with `LOOM_CH_CLUSTER` empty until the
+connected server runs none, at most `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S`. It then runs the
+statements in file order unless the view's query already outputs the new query's columns,
+and starts the view again. The new query must therefore change the view's output columns:
+one that changes only the query's logic would be taken as already run and skipped. A failed
+file leaves the view stopped, and a retry stops, drains and checks again, so the statements
+must be safe to run twice.
 
 **Baselines.** A baseline is numbered N, after the newest file it replaces. A fresh
 database runs it. A database whose ledger holds file N records it without running and

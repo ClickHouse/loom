@@ -40,6 +40,17 @@ The journal, numbering, runner directives and the rules for writing a migration 
   table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
   instead: the boot takes time in proportion to the table and needs free disk about its
   size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Postgres files under a running vacuum.** Under the Postgres authority each file of
+  `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
+  five times, about 35 s in all. A file that changes a table's storage parameters
+  (`023` to `026`, the vacuum settings of the swept tables) waits for a lock an
+  anti-wraparound vacuum of that table holds and does not yield. A process that boots
+  during such a vacuum fails its Postgres migrate after about 35 s, naming the table, and
+  exits; it restarts and fails the same way until the vacuum ends
+  (`pg_stat_progress_vacuum` shows it). The files before it stay applied, so the next
+  boot resumes at the one that failed. During a rolling upgrade the new pods do not
+  become ready and the old build keeps serving. Nothing has to be undone: wait for the
+  vacuum, or retry the boot.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
@@ -747,10 +758,10 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-After a rollback to a build before `168_code_paths_staging.sql`, an index another Loom
+After a rollback to a build before `169_code_paths_staging.sql`, an index another Loom
 instance shipped stays at its last applied shipment: the pending batches are not applied
 and expire, both operations answer as unknown, and the older build's workers take the
-entry over as the paragraph above says (rule 160).
+entry over as the paragraph above says (rule 161).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

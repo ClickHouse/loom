@@ -223,7 +223,7 @@ async def _release(
     row["description"] = f"Released by {actor_subject}" + (f" ({reason})" if reason else "")
     row["updated_at"] = max(now, existing.get("updated_at") or now)
     rewritten.append(True)
-    with identity_write():
+    with identity_write(org):
         await ch.insert("loom.namespaces", [row])
 
     # A bot's exchange reads its live namespaces sequentially, so no token

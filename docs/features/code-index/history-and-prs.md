@@ -100,11 +100,13 @@ merged after it, is read as a commit the mirror lacks. A post-image the caller s
 and an author from the issue and PR mirror only for a PR that mirror does not record as
 merged after `history_until`.
 
-A read of the state or the records that fails places nothing, so the head is not read,
-and the server logs the failure as a warning. A read by `pr_number` then answers
-`head_not_in_mirror`. `code.conventions` answers with its diff-dependent rules `unknown`
-and the note `head_sha not placed`, and does not read the ledger's merge commit in the
-head's stead.
+A failed read of the PR head or the branch tip in the mirror, of the state or of the records
+places nothing, so the head is not read. The server logs the failure as a warning, and the
+response lists it in `degraded`: `code_index: pr_head_unread` for a read by `pr_number`,
+whose overlay is then off with `error`; `git_mirror: open_head_unread` for an open PR's
+brief; `code_index: head_unplaced` for `code.conventions`, which answers with its
+diff-dependent rules `unknown` and the note `head_sha not placed`, and does not read the
+ledger's merge commit in the head's stead.
 
 Each such read places its head again, ahead of any cached post-image. One git process
 reads the PR head and the branch tip, and the mirror answers an ancestry question once
@@ -114,8 +116,11 @@ either changes while the mirror stands still.
 
 An open read that builds no brief names why in `overlay_note`: the mirror's gap
 (`no_git_mirror: ...` or `no_git_history: ...`), `head_not_in_mirror`, `no_merge_base`
-(noted `git_mirror: brief_missing (no_merge_base)`) or `no_repo_entry`; otherwise it is ''
-(a failed build is named in `degraded`).
+(noted `git_mirror: brief_missing (no_merge_base)`), `no_repo_entry`, or `error` for a
+failed read of the PR head, the branch tip or the merge base (noted
+`git_mirror: open_head_unread`, `git_mirror: branch_tip_unread` or
+`git_mirror: merge_base_unread`); otherwise it is '' (a failed build is named in
+`degraded`).
 
 `code.blame_range` and `code.first_build` also answer across the branches of one
 repository. For them a commit counts when the indexed head of the addressed namespace
@@ -355,6 +360,22 @@ values are tried in this order:
   file-level, every setting is known and the rationale `clear` or `none`; each claim
   rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
+
+`complete` is true when a brief was served whole and the response has no `degraded`. A brief
+is whole when its build would store it, whichever sections a read serves. So these are not
+complete: a brief one of whose reads failed or fell back, or whose diff was not read (for an
+open PR, also one that came back empty with changed files); an open PR's brief whose overlay
+was off or that a later read may complete (a changed file not reached, another head parsed);
+a missing brief; and a stale brief served in place of a rebuild, whether or not the rebuild
+ran. A limit every build meets again leaves it true, as a cap or a token cut does: an
+overlay file whose parse raised, ran past its limits or is over the ingest cap, or a blame
+read past its time limit (the blame and its window graph, a candidate's change diff, the
+search for its merge commit); a timed-out blame is `blame_timed_out` among the blame
+section's causes. A cap names what it left out in its section's causes, and a token cut
+marks the section `truncated`. A stored brief is served as the build that stored it judged
+it, so one an earlier build stored over a failed git read it did not list can answer
+complete. The request ledger row records `out_complete` as `'true'` or `'false'`; a row an
+older build wrote has none.
 
 The brief caps its fan-out: coverage claims for the first six touched definitions and four
 settings, regression records for the first six touched definitions (a name in two files is

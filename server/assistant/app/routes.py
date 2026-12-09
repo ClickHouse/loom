@@ -70,9 +70,12 @@ def _refusal(e: BaseException) -> LoomServerError | HTTPException:
 
 
 async def _bearer(request: Request) -> AuthInfo:
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    # `op`: the route's rows count as assistant.ask's in the request metrics.
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+    )
     if auth is None and settings.auth_actually_required():
-        raise missing_bearer()  # a 401, so the dashboard signs in again
+        raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
     return runtime.caller(auth)
 
 

@@ -278,6 +278,23 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
     ),
+    # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
+    # expired ingestion jobs. Always on, whatever pg_delivery_enabled says: switching
+    # delivery off must not stop retention; idle under the ClickHouse authority.
+    _Worker(
+        "pg_retention_sweep",
+        "server.memory.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+    ),
+    _Worker(
+        "knowledge_pg_retention_sweep",
+        "server.knowledge.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+    ),
     # Clears the payloads of the Postgres authority's revisions every ClickHouse backup
     # holds; idle under the ClickHouse authority.
     _Worker(

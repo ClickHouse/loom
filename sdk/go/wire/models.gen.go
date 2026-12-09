@@ -2411,6 +2411,7 @@ type CodeReviewBriefOutput struct {
 	Source         *string                                `json:"source,omitempty"`
 	Ledger         *string                                `json:"ledger,omitempty"`
 	Stored         *bool                                  `json:"stored,omitempty"`
+	Complete       *bool                                  `json:"complete,omitempty"`
 	Provenance     *map[string]json.RawMessage            `json:"provenance,omitempty"`
 	Overlay        *bool                                  `json:"overlay,omitempty"`
 	OverlayHeadSHA *string                                `json:"overlay_head_sha,omitempty"`

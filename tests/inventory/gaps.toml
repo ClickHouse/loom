@@ -230,8 +230,6 @@
 "setting:memory_usage_fold_max_memories_per_pass" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_usage_fold_pass_time_budget_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:namespace_gc_sagas_per_pass" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
-"setting:namespace_ontology_cardinality_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
-"setting:namespace_taxonomy_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:observe_extract_buffer_min_observations" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:ops_op_mix_min_writes" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:ops_op_mix_reads_per_write_warn" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }

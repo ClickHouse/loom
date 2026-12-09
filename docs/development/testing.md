@@ -156,6 +156,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no namespace filter and would drain those tests' rows. A worker whose pass takes one item
   of a queue every tenant shares, such as `knowledge_ingest`, is exercised by running the
   test's own item as a pass runs one (`ingest_run.take_and_run`).
+- `tests/integration/test_write_statement_shapes.py` compares the ClickHouse statements
+  of the memory and knowledge writes it lists (`WRITES`), and of the reads it sends with
+  no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
+  after a change to one of those statements, run `make write-shapes` against a server
+  from the changed tree under the ClickHouse storage authority, and commit the rewritten
+  files with the change.
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.

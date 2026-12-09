@@ -48,7 +48,7 @@ async def ensure_tracker_registered(
         if restricted and str(row.get("classification") or "standard") != "restricted":
             narrowed = dict(row)
             narrowed.update(classification="restricted", visibility="private", updated_at=now)
-            with identity_write():
+            with identity_write(org):
                 await client.insert("loom.namespaces", [narrowed])
             from server.identity.app.namespace_classification import note_restricted
 
@@ -56,7 +56,7 @@ async def ensure_tracker_registered(
             logger.warning("qa namespace %s/%s narrowed to restricted", org, namespace)
         _DONE.add(key)
         return False
-    with identity_write():
+    with identity_write(org):
         await client.insert(
             "loom.namespaces",
             [

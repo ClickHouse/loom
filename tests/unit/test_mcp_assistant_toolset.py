@@ -824,8 +824,8 @@ def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(tenancy, "_held", {"acme"})
-    monkeypatch.setattr(tenancy, "_not_held", {})
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._not_held.clear()
+    tenancy._elsewhere.clear()
     RecordingCH(strict=False).install(monkeypatch)
     return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
 
@@ -836,7 +836,7 @@ def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
     from server.auth import tenancy
 
     admin = _admin_of_unheld_org(monkeypatch)
-    monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
+    tenancy._elsewhere.put("o", "us-1")
     return admin
 
 

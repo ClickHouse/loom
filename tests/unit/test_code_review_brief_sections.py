@@ -18,7 +18,7 @@ import pytest
 
 import server.code.app.review_brief as h
 from server.code.api.models_history import CodeSymbolHistoryInput
-from server.code.api.models_review import CodeReviewBriefInput
+from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, review_brief_sources
 from server.core.errors import caller_text
@@ -3918,28 +3918,32 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def _build_for_merge(repo: Any, org: str, ns: str, **kw: Any) -> dict[str, Any]:
         state["built"].append(kw)
-        payload = await review_brief_build.build_brief(
-            rb.BriefInputs(
-                org=org,
-                ns=ns,
-                pr_number=kw["pr_number"],
-                merge_sha=kw["merge_sha"],
-                title=kw["title"],
-                changed_paths=kw["changed_paths"],
-                diff=DIFF,
-                diff_unread=False,
-                parent_sha=PARENT,
-                indexed_commit=SHA,
-                path_prefixes=kw["path_prefixes"],
-            ),
-            call=_Calls(),
-            repo=_Repo(),
-            tracker_rows=_tracker_not_bound,
-            now=_fixed_now,
-        )
-        await repo.insert_rows(
-            "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
-        )
+        with degradations.unit():
+            payload = await review_brief_build.build_brief(
+                rb.BriefInputs(
+                    org=org,
+                    ns=ns,
+                    pr_number=kw["pr_number"],
+                    merge_sha=kw["merge_sha"],
+                    title=kw["title"],
+                    changed_paths=kw["changed_paths"],
+                    diff=DIFF,
+                    diff_unread=False,
+                    parent_sha=PARENT,
+                    indexed_commit=SHA,
+                    path_prefixes=kw["path_prefixes"],
+                ),
+                call=state.get("call") or _Calls(),
+                repo=_Repo(),
+                tracker_rows=state.get("tracker_rows") or _tracker_not_bound,
+                now=_fixed_now,
+            )
+            # the real build's store rule, without its mirror reads
+            why = review_brief_build.mark_held_back(payload)
+        if not why:
+            await repo.insert_rows(
+                "code_review_briefs", [review_brief_build.brief_row(org, ns, payload)]
+            )
         return payload
 
     monkeypatch.setattr(review_brief_build, "build_for_merge", _build_for_merge)
@@ -4288,6 +4292,160 @@ async def test_unknown_pr_is_missing_not_an_error(wired: dict[str, Any]) -> None
     assert out.source == "missing" and out.sections == {} and out.decisions == {}
     assert repo.inserted == [] and wired["built"] == []
     assert wired["traces"][-1]["abstain"] is True and wired["traces"][-1]["verdict"] == "no_brief"
+
+
+class _LedgerUnreadCalls(_Calls):
+    """A sub-op that answers but notes the merge ledger it could not read."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "code.symbol_history":
+            degradations.partial("code_index", "merge_ledger_unread", RuntimeError("down"))
+        return await super().__call__(op, body)
+
+
+class _NewSideUnreadCalls(_Calls):
+    """An impact whose read of the new side failed, which it reports as a cause only."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.impact":
+            out = {**out, "causes": [*(out.get("causes") or []), "new_side_failed"]}
+        return out
+
+
+async def _tracker_unavailable(
+    org: str, ns: str, pr: int, syms: list[dict[str, Any]]
+) -> tuple[str, list[dict[str, Any]]]:
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    raise TrackerUnavailable("tracker down")
+
+
+def _fail_blame(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _Calls(fail={"code.blame_range"})
+
+
+def _note_ledger_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _LedgerUnreadCalls()
+
+
+def _new_side_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _NewSideUnreadCalls()
+
+
+def _tracker_down(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["tracker_rows"] = _tracker_unavailable
+
+
+def _trunk_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import memory_links
+
+    def _raise(org: str, ns: str) -> str:
+        raise RuntimeError("trunk unread")
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", _raise)
+
+
+def _rationale_without_mirror(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision names a setting to check, and this host has no mirror to read the diff
+    from."""
+    from server.code.app import memory_links
+    from server.code.app.index import mirrors
+    from server.memory.app import code_plane_reads
+
+    async def _decisions(org: str, trunk: str, paths: Any, **kw: Any) -> Any:
+        row = {
+            "memory_key": "design/new-flag",
+            "tags": ["decision", "constraint"],
+            "pinned": False,
+            "code_state": "fresh",
+            "line": "- design/new-flag [constraint, decision]: Keep `new_flag` off …",
+            "text": "Keep `new_flag` off in the history file: CI randomizes it.",
+        }
+        return code_plane_reads.DecisionRows([row], [])
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _decisions)
+
+    async def _history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        assert kw == {"clone": False}  # a brief read never starts a clone
+        return "", "no_git_mirror: not cloned on this host"
+
+    monkeypatch.setattr(mirrors, "_present", lambda cfg: False)
+    monkeypatch.setattr(h, "history_dir", _history_dir)
+
+
+def _diff_unread(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return out.sections["rationale"]["verdict"] == "unknown" and any(
+        d.startswith("git_mirror: diff_unread") for d in body["degraded"]
+    )
+
+
+def _cap_coverage(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
+
+
+def _capped(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return "not_claimed:1" in out.sections["tests"]["causes"]
+
+
+def _new_side_failed(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    # listed nowhere else, so this case reaches `complete` through the held-back brief alone
+    return out.sections["symbols"]["failed"] == ["code.impact:new_side_failed"] and (
+        "degraded" not in body
+    )
+
+
+def _truncated(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return any(section["truncated"] for section in out.sections.values())
+
+
+_PR = {"pr_number": 117354}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setup", "inp", "complete", "shows"),
+    [
+        pytest.param(None, _PR, True, None, id="clean"),
+        pytest.param(_fail_blame, _PR, False, None, id="section_raised"),
+        pytest.param(_note_ledger_unread, _PR, False, None, id="sub_op_note"),
+        pytest.param(_tracker_down, _PR, False, None, id="tracker_unavailable"),
+        pytest.param(_new_side_unread, _PR, False, _new_side_failed, id="failed_without_note"),
+        pytest.param(
+            _new_side_unread, {**_PR, "sections": ["paths"]}, False, None, id="failed_unserved"
+        ),
+        pytest.param(_trunk_unread, _PR, False, None, id="rationale_unread"),
+        pytest.param(_rationale_without_mirror, _PR, False, _diff_unread, id="diff_no_mirror"),
+        pytest.param(_cap_coverage, _PR, True, _capped, id="caps_only"),
+        pytest.param(None, {**_PR, "token_budget": 50}, True, _truncated, id="token_cut"),
+        pytest.param(None, {"pr_number": 1}, False, None, id="missing"),
+    ],
+)
+async def test_complete_is_true_only_when_a_brief_is_served_with_nothing_degraded(
+    wired: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    setup: Any,
+    inp: dict[str, Any],
+    complete: bool,
+    shows: Any,
+) -> None:
+    """A cap or a token cut is a limit, not a fallback; any degraded note, and no brief,
+    is not complete."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    wired["repo"] = _HandlerRepo(stored=None)
+    if setup is not None:
+        setup(wired, monkeypatch)
+    degradations.begin()
+    out = await h.handle_code_review_brief(CodeReviewBriefInput(**inp))
+    body = response_body(OPERATIONS_BY_NAME["code.review_brief"], {}, out)
+    assert out.complete is complete and body["complete"] is complete
+    if complete:
+        assert "degraded" not in body and not rb.failed_reads(out.sections)
+    if shows is not None:
+        assert shows(out, body)
 
 
 def test_input_validates_names_and_the_key_rule_is_the_handlers() -> None:

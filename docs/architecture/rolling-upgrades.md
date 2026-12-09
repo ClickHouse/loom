@@ -2975,13 +2975,28 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
 
-160. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
+     `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
+     `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
+     for one org, which never matches a sentinel's empty org, and a live tail of the
+     ledger rows with `ts > max(ts_hwm)`. The new query still writes `ts_hwm` = max(ts)
+     of its refresh on every data row, capped at ClickHouse's clock, so N-1 counts no
+     row twice except one stamped ahead of that clock, which it counts twice until the
+     clock passes its `ts`; uncapped, that row would hide every org's later events from
+     N-1. It misses the rows with a `ts` at or below the max that the 70 s
+     `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
+     one refresh. Budgets read the ledger and are unaffected. A rollback keeps N's query,
+     so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
+     step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
+     new rollup, and the mixed-version gate does not check this rule.
+
+161. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `168_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `169_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes. So
-     while any live replica's schema version is below 168, or no heartbeat has been
+     while any live replica's schema version is below 169, or no heartbeat has been
      read, N refuses `code.paths_ingest` with a 503 and a 30-second retry: no batch
      exists before the fleet is on N. N-1's erasure purges both tables, which it finds
      in the live schema. After a rollback pending batches are not applied and expire;
@@ -3035,7 +3050,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 160);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 161);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
