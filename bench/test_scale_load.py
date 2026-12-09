@@ -394,6 +394,10 @@ def test_a_fleet_that_would_send_no_write_is_refused_before_it_connects(
     monkeypatch.setattr(scale_load, "ch_client", connect)
     with pytest.raises(SystemExit, match="send no write"):
         fleet(argparse.Namespace(rate=0.5, seconds=1.0, env=".env"))
+    # one write is enough: the run goes on to connect
+    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    with pytest.raises(AssertionError, match="connected"):
+        fleet(argparse.Namespace(rate=1.0, seconds=1.0, env=".env"))
 
 
 def test_each_command_runs_its_function_and_a_run_gets_a_fresh_org(

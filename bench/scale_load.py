@@ -1031,6 +1031,43 @@ def _part_rates_after(ch: Any, t0: float, t1: float) -> dict[str, dict[str, floa
     return part_rates(ch, t0, t1)
 
 
+def _sampled_run[T](
+    ch: Any, env: dict[str, str], settle: float, drive: Callable[[], tuple[float, float, T]]
+) -> tuple[float, float, T, dict[str, Any]]:
+    """Run `drive` (which returns its window's start, end and result) between the parts
+    sampled before it and `settle` seconds after it, sampling about once a second on a
+    client of its own; return the window, the result and the backlog figures every run
+    reports."""
+    before = _partition_sample(ch)
+    limits = _insert_limits(ch)
+    samples: list[dict[str, Any]] = []
+    sample_errors: list[str] = []
+    stop = threading.Event()
+    # a daemon thread: an interrupted run takes its sampler down with it
+    watcher = threading.Thread(
+        target=_sample_every_second,
+        args=(ch_client(env), stop, samples, sample_errors),
+        daemon=True,
+    )
+    watcher.start()
+    t0, t1, result = drive()
+    # Merges go on after the writes stop: the settle shows whether they drain the backlog.
+    time.sleep(settle)
+    stop.set()
+    watcher.join()
+    after = _after_run(lambda: _partition_sample(ch))
+    figures = {
+        "backlog": backlog(before, samples, after if isinstance(after, dict) else None),
+        "after_sample": "measured" if isinstance(after, dict) else after,
+        "settle_s": settle,
+        "samples": len(samples),
+        "samples_failed": len(sample_errors),
+        "limits": limits,
+        "host_load_1m": round(os.getloadavg()[0], 1),
+    }
+    return t0, t1, result, figures
+
+
 def publish_parts(args: argparse.Namespace) -> None:
     """A flush's inserts into the memory tables straight into ClickHouse, at the most a
     process's flushes send on average: `--publishers` loops, each offering every
@@ -1052,9 +1089,6 @@ def publish_parts(args: argparse.Namespace) -> None:
     _new_org(ch, args.org, env)
     numbers = itertools.count(0, args.keys)
     publishers_stop = threading.Event()
-    sampler_stop = threading.Event()
-    samples: list[dict[str, Any]] = []
-    sample_errors: list[str] = []
     counts: list[Counter[str]] = [Counter() for _ in range(args.publishers)]
 
     def publish(client: Any, sent: Counter[str]) -> None:
@@ -1081,39 +1115,30 @@ def publish_parts(args: argparse.Namespace) -> None:
             due += args.interval_ms / 1000
             publishers_stop.wait(max(0.0, due - time.monotonic()))
 
-    before = _partition_sample(ch)
-    limits = _insert_limits(ch)
-    # daemon threads: an interrupted run takes its sampler and publishers down with it
-    watcher = threading.Thread(
-        target=_sample_every_second,
-        args=(ch_client(env), sampler_stop, samples, sample_errors),
-        daemon=True,
-    )
-    watcher.start()
-    # Each publisher connects before the window starts, so a slow connect is not counted as
-    # time it could have sent in.
-    loops = []
-    for sent in counts:
-        try:
-            client = ch_client(env)
-        except Exception as e:  # noqa: BLE001 — a publisher that cannot connect is counted
-            sent[f"connect: {type(e).__name__}"] += 1
-            continue
-        loops.append(threading.Thread(target=publish, args=(client, sent), daemon=True))
-    t0 = time.time()
-    for t in loops:
-        t.start()
-    time.sleep(args.seconds)
-    publishers_stop.set()
-    # The window ends when the last insert does: an insert in flight at the stop is sent,
-    # and its parts count.
-    for t in loops:
-        t.join()
-    t1 = time.time()
-    time.sleep(args.settle)
-    sampler_stop.set()
-    watcher.join()
-    after = _after_run(lambda: _partition_sample(ch))
+    def drive() -> tuple[float, float, None]:
+        # Each publisher connects before the window starts, so a slow connect is not counted
+        # as time it could have sent in; daemon threads: an interrupted run takes its
+        # publishers down with it.
+        loops = []
+        for sent in counts:
+            try:
+                client = ch_client(env)
+            except Exception as e:  # noqa: BLE001 — a publisher that cannot connect is counted
+                sent[f"connect: {type(e).__name__}"] += 1
+                continue
+            loops.append(threading.Thread(target=publish, args=(client, sent), daemon=True))
+        t0 = time.time()
+        for t in loops:
+            t.start()
+        time.sleep(args.seconds)
+        publishers_stop.set()
+        # The window ends when the last insert does: an insert in flight at the stop is
+        # sent, and its parts count.
+        for t in loops:
+            t.join()
+        return t0, time.time(), None
+
+    t0, t1, _, figures = _sampled_run(ch, env, args.settle, drive)
     rates = _after_run(lambda: _part_rates_after(ch, t0, t1))
     sent = sum(counts, Counter())
     out = {
@@ -1126,13 +1151,7 @@ def publish_parts(args: argparse.Namespace) -> None:
         "sent": dict(sent),
         "sent_batches_per_s": round(sent["batches"] / max(1e-9, t1 - t0), 1),
         "part_rates": rates,
-        "backlog": backlog(before, samples, after if isinstance(after, dict) else None),
-        "after_sample": "measured" if isinstance(after, dict) else after,
-        "settle_s": args.settle,
-        "samples": len(samples),
-        "samples_failed": len(sample_errors),
-        "limits": limits,
-        "host_load_1m": round(os.getloadavg()[0], 1),
+        **figures,
     }
     print(json.dumps(out, indent=1))
     _save(args.out, out)
@@ -1157,9 +1176,6 @@ def fleet(args: argparse.Namespace) -> None:
     _new_org(ch, args.org, env)
     urls = [u.strip() for u in args.base_url.split(",") if u.strip()]
     rng = random.Random()
-    samples: list[dict[str, Any]] = []
-    sample_errors: list[str] = []
-    stop = threading.Event()
 
     async def drive_open_loop() -> tuple[list[float], Counter[str], int, float]:
         lat: list[float] = []
@@ -1192,23 +1208,12 @@ def fleet(args: argparse.Namespace) -> None:
             await c.aclose()
         return lat, errors, skipped, sent_for
 
-    before = _partition_sample(ch)
-    limits = _insert_limits(ch)
-    # a daemon thread: an interrupted run takes its sampler down with it
-    watcher = threading.Thread(
-        target=_sample_every_second,
-        args=(ch_client(env), stop, samples, sample_errors),
-        daemon=True,
-    )
-    watcher.start()
-    t0 = time.time()
-    lat, errors, skipped, sent_for = asyncio.run(drive_open_loop())
-    t1 = time.time()
-    # Merges go on after the writes stop: the settle shows whether they drain the backlog.
-    time.sleep(args.settle)
-    stop.set()
-    watcher.join()
-    after = _after_run(lambda: _partition_sample(ch))
+    def drive() -> tuple[float, float, tuple[list[float], Counter[str], int, float]]:
+        t0 = time.time()
+        result = asyncio.run(drive_open_loop())
+        return t0, time.time(), result
+
+    t0, t1, (lat, errors, skipped, sent_for), figures = _sampled_run(ch, env, args.settle, drive)
     # The run's keys in ClickHouse at the settle's end (the org had none before it), read
     # before the part-log flush can wait: below the writes served, publication fell behind.
     keys_published = _after_run(lambda: published(ch, args.org))
@@ -1226,14 +1231,8 @@ def fleet(args: argparse.Namespace) -> None:
         "served_rate": round(len(lat) / max(1e-9, t1 - t0), 1),
         "writes": _summary(lat, dict(errors)),
         "part_rates": rates,
-        "backlog": backlog(before, samples, after if isinstance(after, dict) else None),
-        "after_sample": "measured" if isinstance(after, dict) else after,
-        "settle_s": args.settle,
         "published": keys_published,
-        "samples": len(samples),
-        "samples_failed": len(sample_errors),
-        "limits": limits,
-        "host_load_1m": round(os.getloadavg()[0], 1),
+        **figures,
     }
     print(json.dumps(out, indent=1))
     _save(args.out, out)

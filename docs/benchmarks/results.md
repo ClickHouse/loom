@@ -1374,11 +1374,11 @@ whatever earlier writes were doing, up to 512 in flight) at 15 and 150 a second 
 replicas of two web workers each (Postgres authority, small data, 4 GiB of memory for
 ClickHouse). At 15 a second the host completed 8.6 a second; at 150 the 512-write cap held
 what was sent to 57 a second, and the host completed 24 a second. ClickHouse got 4.3 to 5.7
-new parts a second per memory table, no partition passed 55 active parts
+new parts a second per memory table, no memory-table partition passed 55 active parts
 (`parts_to_delay_insert` is 1,000) and at most 11 merges ran at once; their one sample after
-the writes, taken after a log flush of unrecorded length, shows every partition back to 9
-active parts or fewer and no merge running, but cannot time how long that took. The refusals
-were the host's limits, all 503s: `PROJECTION_BEHIND`, `ADMISSION_CONTENDED` and
+the writes, taken after a log flush of unrecorded length, shows every memory-table partition
+at 9 active parts or fewer and no merge running, but cannot time how long that took. The
+refusals were the host's limits, all 503s: `PROJECTION_BEHIND`, `ADMISSION_CONTENDED` and
 `OVERLOADED`. A rate of 1,500 a second would only raise the writes not sent at the cap, and
 was not run.
 
