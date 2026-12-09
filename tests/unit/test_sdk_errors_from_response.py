@@ -164,6 +164,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "NAMESPACE_HOLDS_ASSIGNED_SOURCE": PreconditionFailed,
     # A removed assignment's copies are still queued for retirement: mapped by status.
     "SOURCE_RETIRING": PreconditionFailed,
+    # A paused worker source takes no refresh request: mapped by status.
+    "SOURCE_PAUSED": PreconditionFailed,
     "CLAIM_LOST": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "SOURCE_ADDRESS_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "COLLECTION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status

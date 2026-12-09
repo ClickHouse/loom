@@ -1165,6 +1165,25 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     assert fake.rows == before
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"mine_decisions": True}, {"mine_decisions": False}, {"include": ["pdf"]}],
+    ids=["mining-on", "mining-off", "include"],
+)
+def test_a_pause_beside_another_change_of_a_worker_source_is_refused_as_one(fake, change):
+    """Fails when `paused` beside another change of a worker source writes a row, or is
+    answered with that change's own refusal instead of the worker source's."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], credential_mode="worker", access=domain.MIRRORED_ACCESS
+    )
+    before = dict(fake.rows)
+    body = _update(paused=True, **change)
+    assert _code(app.handle_knowledge_source_update(body)) == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
+
+
 @pytest.mark.parametrize("after_lease", [False, True])
 def test_rotate_refuses_a_worker_source(fake, monkeypatch, after_lease):
     asyncio.run(app.handle_knowledge_source_add(_add()))
