@@ -40,11 +40,13 @@
 //   test` is `gradlew test`). Flags, paths and every later word are left
 //   out: two calls that differ in them are one. A name that would say
 //   nothing of what ran is no name. There are three, each with a word after
-//   it: a runner that is the call's program (`make -j8 check`,
-//   `npm --prefix web run build`), where a redirect after it leaves the
-//   runner (`make > build.log`); the `run` of a tool whose `run` takes a
-//   program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
-//   `go run ./cmd/server`); and a shell, an interpreter or a wrapper that a
+//   it: a runner that is the call's program or that a word before it
+//   starts (`make -j8 check`, `npm --prefix web run build`,
+//   `uv run make -j8 check`), where a redirect after it leaves the runner
+//   (`make > build.log`); the `run` of a tool whose `run` takes a program
+//   or a file and the `exec` of `npm`, `pnpm` or `yarn` (`RUN_TAKES`:
+//   `uv run --extra dev pytest`, `go run ./cmd/server`,
+//   `npm exec -- tsc`); and a shell, an interpreter or a wrapper that a
 //   word before it starts (`starts`: `uv run python scripts/build.py`,
 //   `npx tsx build.ts`, `pnpm exec node build.js`). Any other word after a
 //   program is its own: a target, a script, a folder or a filter

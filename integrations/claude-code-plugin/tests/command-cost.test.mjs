@@ -59,6 +59,8 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["mytool --token abc123 serve", ["mytool"]],
     // A program written as a path is named by the path's last part.
     ["./gradlew test --info", ["gradlew test"]],
+    ["./gradlew --info test", ["gradlew"]],
+    ["pnpm tsx build.ts", ["pnpm tsx"]],
     [".venv/bin/python -m pytest tests", ["python -m pytest tests"]],
     ["python3.11 -m pytest -q", ["python3.11 -m pytest"]],
     // A command that only assigns adds nothing, whatever it assigns.
@@ -84,7 +86,7 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["cargo nextest run --workspace", ["cargo nextest run"]],
     ["pre-commit run --all-files", ["pre-commit run"]],
     ["coverage run -m pytest", ["coverage run"]],
-    // After a program that carries nothing, such a word is a folder or a filter.
+    // After a program that starts nothing, such a word is a folder or a filter.
     ["mypy python --strict", ["mypy python"]],
     ["ruff check node --fix", ["ruff check node"]],
     ["cargo test timeout --release", ["cargo test timeout"]],
@@ -95,7 +97,7 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["npm run profile -- --prod", ["npm run profile"]],
     ["just watch --port 3000", ["just watch"]],
     ["tox run -e py311", ["tox run"]],
-    // A bare word after a carrying word reads as its subcommand.
+    // A bare word after a word that starts a program reads as its subcommand.
     ["npx tsx build", ["npx tsx build"]],
     // A redirect between a runner and its target leaves the runner.
     ["make 2>err.log check", ["make"]],
@@ -146,13 +148,15 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "cargo +nightly test",
     "gradle :app:test",
     "python -m tox -e py311",
-    // A name whose last word only carries another command.
+    // A name whose last word only starts another command.
     "uv run python scripts/build.py",
     "uv run bash deploy.sh",
     "uv run --extra dev pytest",
     "npx tsx build.ts",
     "go run ./cmd/server",
     "cargo run --release",
+    "cargo run > out.log",
+    "pdm run watch --port 3000",
     "pnpm exec node build.js",
     "npm exec -- tsc",
     "uv run make -j8 check",

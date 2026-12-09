@@ -2486,10 +2486,12 @@ test run, or a build and an echo of its status. Each command of the call is one 
   are timed whatever they start, a script that deploys or publishes included
   (`make deploy`, `npm publish`). A name that would say nothing of what ran is no name,
   and its call is not noted. There are three, each with a word after it: a runner that
-  is the call's program (`make -j8 check`, `make V=1 check`,
-  `npm --prefix web run build`), where a redirect after it leaves the runner
-  (`make > build.log`); the `run` of a tool whose `run` takes a program or a file
-  (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`); and a
+  is the call's program or that a word before it starts (`make -j8 check`,
+  `make V=1 check`, `npm --prefix web run build`, `uv run make -j8 check`), where a
+  redirect after it leaves the runner (`make > build.log`); the `run` of a tool whose
+  `run` takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn`
+  (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`,
+  `npm exec -- tsc`); and a
   shell, an interpreter or a wrapper started by `npx`, `bunx`, the `run` of `uv`,
   `poetry`, `pdm`, `hatch` or `pipenv`, or the `exec` of `npm`, `pnpm` or `yarn`
   (`uv run python scripts/build.py`, `npx tsx build.ts`, `pnpm exec node build.js`).
@@ -2560,9 +2562,12 @@ command or an inline script is charged to the call's programs. The same programs
 folders, or with different flags or paths, are one entry, which holds the longest. The
 time of a script that `source` runs, of what `find -exec` starts and of a later stage of
 a pipeline (`cat list | xargs make`) is charged to the call's programs too. A call
-with a flag between such a `run` and what it starts is not noted
-(`uv run --frozen pytest`), and a wrapper script of a build tool is no runner
-(`./gradlew --info test` is `gradlew`). A redirect between a runner and its target
+with a flag between the `run` of `uv`, `poetry`, `pdm`, `hatch` or `pipenv` and what it
+starts is not noted (`uv run --frozen pytest`), nor is one whose script after that `run`
+is spelled like a wrapper (`pdm run watch --port 3000`) or one that sends a `run`'s
+output to a file (`cargo run > out.log`). A wrapper script of a build tool is no runner
+(`./gradlew --info test` is `gradlew`), and an interpreter that `pnpm`, `yarn` or `bun`
+starts with no `exec` stays in the name (`pnpm tsx build.ts` is `pnpm tsx`). A redirect between a runner and its target
 leaves the runner (`make 2>err.log check` is `make`), and a bare word after a word
 that starts a program reads as that program (`npx tsx build` is named). It notes no call with a wrapper or a script
 file, so a repository whose slow command is `bash scripts/test.sh` gets no line. A

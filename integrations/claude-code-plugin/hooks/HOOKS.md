@@ -2161,10 +2161,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     added to a variable) is of unknown cost. Flags, paths and every
     later word are left out. A name that would say nothing of what ran is
     no name. There are three, each with a word after it: a runner that
-    is the call's program (`make -j8 check`, `make V=1 check`), where a
+    is the call's program or that a word before it starts
+    (`make -j8 check`, `make V=1 check`, `uv run make -j8 check`), where a
     redirect after it leaves the runner; the `run` of a tool whose `run`
-    takes a program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
-    `go run ./cmd/server`); and a shell, an interpreter or a word of
+    takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn`
+    (`RUN_TAKES`: `uv run --extra dev pytest`, `go run ./cmd/server`,
+    `npm exec -- tsc`); and a shell, an interpreter or a word of
     `OTHER_COMMAND` that the word before it starts (`starts`:
     `uv run python scripts/build.py`, `npx tsx build.ts`,
     `pnpm exec node build.js`). Any other word after a program is its
@@ -2232,9 +2234,14 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     that pair, and the time of a quick command, an inline script, a
     script that `source` runs, what `find -exec` starts and a later stage
     of a pipeline is charged to the call's programs. A call with a flag
-    between such a `run` and what it starts is not noted
-    (`uv run --frozen pytest`), and a wrapper script of a build tool is
-    no runner (`./gradlew --info test` is `gradlew`). It notes no call with a substitution,
+    between the `run` of `uv`, `poetry`, `pdm`, `hatch` or `pipenv` and
+    what it starts is not noted (`uv run --frozen pytest`), nor is one
+    whose script after that `run` is spelled like a wrapper
+    (`pdm run watch --port 3000`) or one that sends a `run`'s output to a
+    file (`cargo run > out.log`). A wrapper script of a build tool is no
+    runner (`./gradlew --info test` is `gradlew`), and an interpreter that
+    `pnpm`, `yarn` or `bun` starts with no `exec` stays in the name
+    (`pnpm tsx build.ts` is `pnpm tsx`). It notes no call with a substitution,
     a loop, a shell keyword as a word (`echo done`), a wrapper, a script
     file or a later `cd`, and reads no later stage of a pipeline. The same
     programs in two folders, or with different flags or paths, are one
