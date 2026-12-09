@@ -43,7 +43,7 @@ _NOT_READS = {
         "hold_for_republish", "hold_heads", "release_held",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
-    # the token it returns.
+    # the token it returns; `expire` is one autocommit delete.
     "pg_jobs": {"project", "insert", "adopt", "take", "save", "request_cancel", "expire"},
     # Writes, each in its own transaction (an upsert returns the rows it wrote, a delete
     # what it removed, `forget_published` also the snapshots later rows serve, which only
@@ -68,6 +68,10 @@ _CALLERS = {
     "writes it decides commit",
     "server/knowledge/workers/pg_delivery.py": "counts the backlog for a gauge; sends nothing",
     "server/memory/workers/pg_delivery.py": "counts the backlogs for gauges; sends nothing",
+    "server/knowledge/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a "
+    "gauge; sends nothing",
+    "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
+    "sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect compares (sends nothing); a job reaches "
     "ClickHouse from `ingest_run._take`'s durable read or a save",

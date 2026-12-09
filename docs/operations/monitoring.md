@@ -375,6 +375,64 @@ Alerts:
 | `loom.pg.backlog{state="parked"}`                 | above 0                         | a delivery ClickHouse kept refusing, or one a restore reconcile holds (its `last_error` says which)                                                                       | the delivery's `last_error` ([storage authority](../architecture/storage-authority.md#delivery)) |
 | no `loom.pg.backlog` point from any process       | for 3 export periods            | the reading stopped: the backlog read fails, no delivery pass starts, or the time between two passes' starts (a pass and the interval after it) passes two export periods | the `backlog not read` warning in the `pg_delivery` and `knowledge_pg_delivery` workers' logs    |
 
+### Retention sweeps
+
+Under the Postgres authority the `pg_retention_sweep` and `knowledge_pg_retention_sweep`
+workers delete expired idempotency keys, deletion evidence, settled deliveries and
+ingestion jobs ([storage authority](../architecture/storage-authority.md#retention-sweeps)),
+and read the swept tables' vacuum statistics first in each pass. A pass's row in
+`loom.worker_status` carries the rows each sweep deleted (`expired_keys`,
+`expired_evidence`, `swept_settled`, `expired_jobs`), `rescans_failed` and
+`sweep_seconds`, the time its batches ran.
+
+| Gauge                                      | Reads                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.pg.sweep_backlog_age_s{table}`       | seconds since the first row the sweep would delete from its cursor became deletable; 0 for none. Rows below the cursor show once a rescan reaches them                                                                                                                                                                                                                          |
+| `loom.pg.sweep_rescan_age_s{table}`        | seconds since the sweep last completed a walk from the head of its index, read from its stored cursor, so a restart keeps it; no point before the first                                                                                                                                                                                                                         |
+| `loom.pg.table.dead_tuples{table}`         | `n_dead_tup` of a swept table; it restarts at 0 with the statistics (a failover, a crash restart)                                                                                                                                                                                                                                                                               |
+| `loom.pg.table.dead_tuple_ratio{table}`    | dead rows over `pg_class.reltuples`, which a failover keeps; no point before the table's first vacuum or analyse                                                                                                                                                                                                                                                                |
+| `loom.pg.table.vacuum_age_seconds{table}`  | seconds since the table's last vacuum; no point with none on record                                                                                                                                                                                                                                                                                                             |
+| `loom.pg.table.xid_age{table}`             | `age(relfrozenxid)` of a swept table                                                                                                                                                                                                                                                                                                                                            |
+| `loom.pg.database.xid_age`, `mxid_age`     | `age(datfrozenxid)` and `mxid_age(datminmxid)` of the database: its oldest table sets them, `memory_revisions` included. Postgres stops taking writes near 2^31                                                                                                                                                                                                                 |
+| `loom.pg.database.oldest_xmin_age{holder}` | transaction ids since the oldest one each holder keeps vacuum's horizon at, 0 for none: `backend` (a session's snapshot or open transaction in this database, or a physical walsender's, which carries a standby's feedback), `replication_slot` (a slot's `xmin`) and `prepared_xact`. A running lazy VACUUM and a logical walsender show a `backend_xmin` and are not counted |
+| `loom.pg.database.catalog_xmin_age`        | transaction ids since the oldest `catalog_xmin` of a replication slot: a lagging logical slot. It holds back vacuum of the system catalogs, not of Loom's tables, and so has no alert of its own; the `datfrozenxid` it holds back shows in `xid_age`                                                                                                                           |
+| `loom.pg.sweep_reading_age_s{table}`       | seconds since the table's backlog was last read                                                                                                                                                                                                                                                                                                                                 |
+| `loom.pg.stats_reading_age_s{worker}`      | seconds since the worker last read the vacuum statistics                                                                                                                                                                                                                                                                                                                        |
+
+The gauges above the last two are dropped two export periods after their reading, so a
+process that lost the workers lease stops exporting them. The two reading ages are
+exported however old: a process whose readings stopped exports a growing age. Several
+processes may export at once; read the gauges with `max` and the reading ages with `min`.
+
+Between two passes' readings are at most a pass deadline plus the idle interval (70 s at
+the defaults), so every alert on a cut gauge reads it through `max_over_time` over 5
+minutes. The window must stay longer than the pass deadline (four
+`LOOM_PG_DELIVERY_INTERVAL_SECONDS`, at least 60 s) plus
+`LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS` when those change.
+
+| Signal                                                            | Alert when                                | Means                                                                                              | First step                                                                                                                                     |
+| ----------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.pg.sweep_backlog_age_s` by `table`                          | above 900 s for 15 minutes                | the sweep is behind: caught up it reads about 0, and at most a pass and an interval                | the runbook below                                                                                                                              |
+| `loom.pg.sweep_rescan_age_s` by `table`                           | above `2 × LOOM_PG_SWEEP_RESCAN_SECONDS`  | rows below the cursor have gone uncollected that long: rescans fail, usually under a held horizon  | `rescans_failed` and the noted failures on the worker's passes, then the horizon alert                                                         |
+| `loom.pg.table.dead_tuples` and `dead_tuple_ratio` by `table`     | above 10,000 and above 0.2 for 30 minutes | vacuum is not keeping up with the table                                                            | `pg_stat_progress_vacuum`, the horizon alert, then the autovacuum cost parameters ([Postgres operations](./postgres.md#vacuum-and-wraparound)) |
+| `loom.pg.database.xid_age`, `mxid_age` or `loom.pg.table.xid_age` | above 1,000,000,000                       | freezing is falling behind toward the 2^31 limit at which Postgres stops taking writes             | [Postgres operations](./postgres.md#vacuum-and-wraparound)                                                                                     |
+| `loom.pg.database.oldest_xmin_age` by `holder`                    | above 10,000,000 for 5 minutes            | something holds the horizon: vacuum removes no dead row in any table of the database while it does | by `holder`: `pg_stat_activity` (`backend_xmin`, `xact_start`, `state`), `pg_replication_slots` (`xmin`, `active`) or `pg_prepared_xacts`      |
+| `min` by `table` of `loom.pg.sweep_reading_age_s`, or no point    | above `2 × LOOM_PG_SWEEP_RESCAN_SECONDS`  | sweep readings stopped: the longest a table goes unread on purpose is a failed rescan's interval   | the `backlog of ... not read` warning in the retention workers' logs, then their status                                                        |
+| `min` by `worker` of `loom.pg.stats_reading_age_s`, or no point   | above 5 minutes                           | statistics readings stopped: the read fails, or no retention pass starts                           | the `vacuum statistics not read` warning in the retention workers' logs, then their status                                                     |
+
+The last two read "no point" only under the Postgres authority, where the workers run.
+
+Runbook for a sweep that stays behind. Read the worker's recent passes in
+`loom.worker_status`. A pass that ends behind ran its batches for half its pass
+deadline (`sweep_seconds` about 30 at the defaults); the cell's ceiling for that table
+is its rows over `sweep_seconds` in such a pass (`expired_keys / sweep_seconds` for
+idempotency keys). Passes that do not end behind while the age grows are failing:
+the worker's failure streak and `last_error`, or the rescan alert. Passes that end behind
+while the age keeps growing over an hour mean the cell's traffic is past one sweeper,
+which the design has no setting to raise: close the cell to new orgs with
+`loom cell limit --cell <cell> --closed` so the next org is placed elsewhere, and move an
+org whose own rate is the cause to another cell.
+
 ### Integrity invariants
 
 Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,

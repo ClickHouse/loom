@@ -650,33 +650,73 @@ async def parked_count() -> int:
     )
 
 
-async def sweep_erasure_evidence(limit: int) -> int:
-    """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS."""
-    n = await pg.fetchval(
+async def sweep_erasure_evidence(
+    limit: int, after: datetime | None = None
+) -> tuple[int, datetime | None]:
+    """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
+    oldest first from `after` (the retention worker's cursor). Returns how many, and the
+    latest erasure time deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_documents WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_documents "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
-        "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
-        "SELECT count(*) FROM gone",
+        "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING erased_at) "
+        "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
         limit,
+        after,
     )
-    return int(n)
+    return int(row[0]), row[1]
 
 
-async def sweep_settled(limit: int) -> int:
-    """Delete up to `limit` settled deliveries (`complete`) whose lease is older than the
-    insert bound: no request they replaced can still land a row."""
-    n = await pg.fetchval(
+async def erasure_evidence_age(after: datetime | None = None) -> float:
+    """Seconds since the first id `sweep_erasure_evidence` would delete from `after`
+    passed its hours; 0 for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - erased_at - make_interval(hours => $1)) "
+        "FROM loom.erased_documents WHERE erased_at < now() - make_interval(hours => $1) "
+        "AND erased_at >= coalesce($2::timestamptz, '-infinity') ORDER BY erased_at LIMIT 1",
+        settings.pg_erasure_evidence_hours,
+        after,
+    )
+    return float(age or 0)
+
+
+# A settled delivery whose lease is older than the insert bound ($1): no request it
+# replaced can still land a row. From the cursor ($2) on.
+_SETTLED = (
+    "settled AND lease_until < now() - make_interval(secs => $1) "
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+)
+
+
+async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
+    """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
+    lease first from `after` (the retention worker's cursor). Returns how many, and the
+    latest lease deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.knowledge_deliveries WHERE ctid IN ("
-        "  SELECT ctid FROM loom.knowledge_deliveries "
-        "  WHERE settled AND lease_until < now() - make_interval(secs => $1) "
-        "  ORDER BY lease_until LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
-        "SELECT count(*) FROM gone",
+        f"  SELECT ctid FROM loom.knowledge_deliveries WHERE {_SETTLED} "
+        "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
+        "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
+        after,
         limit,
     )
-    return int(n)
+    return int(row[0]), row[1]
+
+
+async def settled_age(after: datetime | None = None) -> float:
+    """Seconds since the first delivery `sweep_settled` would delete from `after` passed
+    the insert bound; 0 for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - lease_until - make_interval(secs => $1)) "
+        f"FROM loom.knowledge_deliveries WHERE {_SETTLED} ORDER BY lease_until LIMIT 1",
+        pg.insert_bound_s(),
+        after,
+    )
+    return float(age or 0)
 
 
 async def drop_version(org: str, namespace: str, source_uri: str, version: int) -> list[float]:
