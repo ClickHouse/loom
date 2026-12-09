@@ -144,7 +144,7 @@ An unknown name has `known=false` and the other fields empty. `mcp` is a fact of
 
 `operations` is empty for a package over its byte or file limit.
 
-The report is answered four times. `skill.check` and `skill.save` read the text and answer each name at its first mention; a save stores the names. `skill.get` and a publish through [`skill.decide`](#a-decision) answer the stored names of a revision, judged against the build that answers: a stored name has no place in the text, so `path` is empty and `line` is 0.
+Five operations answer the report. `skill.check`, `skill.save` and `skill.fork` read the text and answer each name at its first mention; a save and a fork store the names. `skill.get` and a publish through [`skill.decide`](#a-decision) answer the stored names of a revision, judged against the build that answers: a stored name has no place in the text, so `path` is empty and `line` is 0.
 
 The report never refuses and never changes `ok`. It is a match on names, not a reading of the text, and it has known false matches, [counted on the repository's skills](#measured-on-the-repositorys-skills):
 
