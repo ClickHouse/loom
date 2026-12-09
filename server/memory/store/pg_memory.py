@@ -319,12 +319,13 @@ def policy_scopes(org: str) -> list[tuple[str, str]]:
     return [("", "*"), (org, "*")]
 
 
-async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
-    """The generations an admission in (org, namespace) is judged at: the policy
-    scopes' current ones and the namespace's published watermark, the last seq
-    below which every revision's memory row and search document are in ClickHouse, a
-    parked revision's left out and a stub's document counted as in. What committed
-    after it is the gap the commit checks (`pg_admission`)."""
+async def capture(org: str, namespace: str) -> tuple[dict[tuple[str, str], int], int]:
+    """The generations an admission in (org, namespace) is judged at, and the
+    namespace's current generation from the same read. The generations are the policy
+    scopes' current ones and the namespace's published watermark, the last seq below
+    which every revision's memory row and search document are in ClickHouse, a parked
+    revision's left out and a stub's document counted as in. What committed after it is
+    the gap the commit checks (`pg_admission`)."""
     if pg.unstorable([org, namespace]):
         # Refused as the commit's `encode_row` would refuse it, before Postgres does.
         raise ValidationError(
@@ -343,13 +344,16 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
         [s[0] for s in scopes],
         [s[1] for s in scopes],
     )
-    got = {
-        (r["org"], r["scope"]): int(
-            r["generation"] if r["published"] is None else min(r["published"], r["generation"])
-        )
-        for r in rows
-    }
-    return {s: got.get(s, 0) for s in scopes}
+    generations = dict.fromkeys(scopes, 0)
+    current = 0
+    for r in rows:
+        scope = (r["org"], r["scope"])
+        seq = int(r["generation"])
+        published = r["published"]
+        generations[scope] = seq if published is None else min(int(published), seq)
+        if scope == (org, namespace):
+            current = seq
+    return generations, current
 
 
 def policy_part(generations: Mapping[tuple[str, str], int], org: str) -> dict[tuple[str, str], int]:
