@@ -17,20 +17,10 @@
   export periods is dropped (`loom.pg.backlog_reading_age_s` says how old each is), so when
   the time between two passes' starts (a pass and the interval after it) passes two
   export periods, no point is exported until the next pass reads.
-- The retention workers' gauges (`server.workers.pg_sweep`), each a reading of the last
-  retention pass under the same two-export-period rule: by swept table,
-  `loom.pg.sweep_backlog_age_s` (seconds since the first row the sweep would delete
-  from its cursor became deletable, 0 for none) and `loom.pg.sweep_rescan_age_s`
-  (seconds since the sweep last completed a walk from the head of its index, read from
-  its stored cursor; none before the first); from each pass's statistics read, by
-  table, `loom.pg.table.dead_tuples`, `loom.pg.table.dead_tuple_ratio` (over
-  `pg_class.reltuples`; none before the table's first vacuum or analyse),
-  `loom.pg.table.vacuum_age_seconds` (none with no vacuum on record) and
-  `loom.pg.table.xid_age`; and from the memory worker's, `loom.pg.database.xid_age`,
-  `loom.pg.database.mxid_age`, `loom.pg.database.oldest_xmin_age` {holder} and
-  `loom.pg.database.catalog_xmin_age`. Their reading ages, `loom.pg.sweep_reading_age_s`
-  {table} and `loom.pg.stats_reading_age_s` {worker}, are exported without the cut, so a
-  process whose readings stopped exports a growing age instead of nothing.
+- The retention workers' gauges (`server.workers.pg_sweep`): sweep backlog and rescan
+  ages, the swept tables' vacuum statistics and the database's ages and horizon, each a
+  reading of the last retention pass under the same two-export-period rule, and their
+  reading ages exported without it (docs/operations/monitoring.md#retention-sweeps).
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
   (`observability.audit`, `pg_publish`), under either authority. Memory rows and search

@@ -3,8 +3,10 @@
 batches from the cursor each pass leaves, at a rate well above a cell's arrival rate; a
 batch from the cursor reads no more index pages under a held transaction horizon than
 on a table with no deleted head; a rescan the statement timeout cuts there is a noted
-failure, not a failed pass; the horizon and statistics reads see what vacuum sees,
-without a grant; the swept tables carry their vacuum settings, one migration file each.
+failure, not a failed pass; two copies of a pass at once delete no live row, and a row
+one skipped goes at the next rescan; the horizon and statistics reads see what vacuum
+sees, without a grant; the swept tables carry their vacuum settings, one migration file
+each.
 Each test runs in a database of its own (`_pg_database`); needs only LOOM_PG_DSN."""
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -24,7 +27,9 @@ import pytest
 
 from server.core import pg
 from server.core.schema import pg_migrate
+from server.knowledge.workers import pg_retention_sweep as knowledge_worker
 from server.memory.workers import pg_retention_sweep as memory_worker
+from server.observability import pg_pipeline
 from server.settings import settings
 from server.workers import pass_context, pg_sweep
 from tests.integration._pg_database import own_database
@@ -164,30 +169,51 @@ async def test_one_sweeper_deletes_well_above_a_cells_key_rate(
         assert rate >= 5_000, rate
 
 
-async def _buffers(admin: Any, sql: str, *args: Any) -> int:
-    """Shared buffers the statement touched (hit or read), rolled back."""
+def _nodes(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes, stack = [], [plan]
+    while stack:
+        nodes.append(stack.pop())
+        stack.extend(nodes[-1].get("Plans", []))
+    return nodes
+
+
+async def _explain(admin: Any, sql: str, *args: Any) -> tuple[int, set[str]]:
+    """Shared buffers (hit or read) of the statement's keyset walk, its `LIMIT` and what
+    feeds it, and the indexes the walk reads; rolled back. A batch's outer delete joins
+    on ctid, by a scan of the whole heap while the table is small and by ctid lookups
+    once it is large, so it is not counted."""
     tx = admin.transaction()
     await tx.start()
     try:
-        # The plan of a large table: a small one's planner would scan the heap instead.
-        await admin.execute("SET LOCAL enable_seqscan = off")
-        await admin.execute("SET LOCAL enable_bitmapscan = off")
         raw = await admin.fetchval(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}", *args)
     finally:
         await tx.rollback()
-    plan = json.loads(raw)[0]["Plan"]
-    return int(plan["Shared Hit Blocks"]) + int(plan["Shared Read Blocks"])
+    (walk,) = [n for n in _nodes(json.loads(raw)[0]["Plan"]) if n["Node Type"] == "Limit"]
+    indexes = {n["Index Name"] for n in _nodes(walk) if "Index Name" in n}
+    return int(walk["Shared Hit Blocks"]) + int(walk["Shared Read Blocks"]), indexes
 
 
-_FROM_CURSOR = (
-    "DELETE FROM loom.idempotency WHERE ctid IN (SELECT ctid FROM loom.idempotency "
-    "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
-    "ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED)"
-)
-_AGE_FROM_CURSOR = (
-    "SELECT expires_at FROM loom.idempotency WHERE expires_at < now() "
-    "AND expires_at >= coalesce($1::timestamptz, '-infinity') ORDER BY expires_at LIMIT 1"
-)
+@dataclass
+class _Explained:
+    sql: str
+    args: tuple[Any, ...]
+    buffers: int
+    indexes: set[str]
+
+
+def _explain_idempotency_reads(monkeypatch: pytest.MonkeyPatch, admin: Any) -> list[_Explained]:
+    """Each statement on loom.idempotency the server sends (`idempotency.sweep_expired`,
+    `expired_age`), first run under EXPLAIN (ANALYZE, BUFFERS) on `admin`."""
+    seen: list[_Explained] = []
+    real = pg.fetchrow
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        if "FROM loom.idempotency" in sql:
+            seen.append(_Explained(sql, args, *await _explain(admin, sql, *args)))
+        return await real(sql, *args)
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    return seen
 
 
 async def _hold_horizon(dsn: str) -> Any:
@@ -204,31 +230,43 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
 ) -> None:
     async with _authority(monkeypatch) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 20_000)
-        await admin.execute(_KEYS, "late", "1 day", 2_000)  # expire after the first ones
         await admin.execute("VACUUM ANALYZE loom.idempotency")
-        fresh = await _buffers(admin, _FROM_CURSOR, None)
-        fresh_age = await _buffers(admin, _AGE_FROM_CURSOR, None)
+        seen = _explain_idempotency_reads(monkeypatch, admin)
         holder = await _hold_horizon(dsn)
         try:
-            # As a pass leaves it: the 20,000 deleted, the cursor at the largest of them.
-            cursor = await admin.fetchval(
-                "WITH gone AS (DELETE FROM loom.idempotency WHERE key_hash LIKE 'x%' "
-                "RETURNING expires_at) SELECT max(expires_at) FROM gone"
-            )
-            from_head = await _buffers(admin, _FROM_CURSOR, None)
-            from_cursor = await _buffers(admin, _FROM_CURSOR, cursor)
-            age_from_cursor = await _buffers(admin, _AGE_FROM_CURSOR, cursor)
+            # Pass 1 walks a table with no deleted head, and leaves one behind it.
+            run, ctx = await _pass(memory_worker)
+            first = list(seen)
+            deleted, cursor = await _until_idle(memory_worker, ctx.cursor)
+            assert run.deleted["expired_keys"] + deleted["expired_keys"] == 20_000
+            await admin.execute(_KEYS, "late", "1 day", 2_000)  # expire after the first ones
+            from_head = await _explain(admin, first[1].sql, 500, None)
+            seen.clear()
+            # Pass 2 as a new process's supervisor binds it, with the stored cursor.
+            run, _ = await _pass(memory_worker, cursor)
+            assert run.deleted["expired_keys"] == 2_000
+            second = list(seen)
+            age, batch = second[0], second[1]
         finally:
             await holder.close()
-        # From the head the batch walks the dead head's index and heap pages first.
-        assert from_head > from_cursor + 100, (from_head, from_cursor)
-        assert from_cursor <= fresh + 5, (from_cursor, fresh)
-        assert age_from_cursor <= fresh_age + 5, (age_from_cursor, fresh_age)
+        assert all(e.indexes == {"idempotency_expiry"} for e in first + second)
+        first_age, *first_batches = first
+        assert first_age.args == (None,) and first_batches[0].args[1] is None
+        assert age.args[0] is not None and batch.args[1] == age.args[0]
+        # Within a pass, each batch from the last one's key reads what the first did.
+        assert max(b.buffers for b in first_batches[1:]) <= first_batches[0].buffers + 5
+        # Across passes, from the cursor, as on a table with no deleted head.
+        assert batch.buffers <= first_batches[0].buffers + 5, (batch, first_batches[0])
+        assert age.buffers <= first_age.buffers + 5, (age, first_age)
+        # From the head the same batch walks the dead head's index and heap pages first.
+        assert from_head[0] > batch.buffers + 100, (from_head, batch)
 
 
 async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import asyncio
+
     async with _authority(monkeypatch, pg_statement_timeout_ms=100) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 1_000_000)
         await admin.execute("VACUUM ANALYZE loom.idempotency")
@@ -251,9 +289,13 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
             run, ctx = await _pass(memory_worker, json.dumps(stale))
             assert run.rescans_failed == 1 and run.deleted["expired_keys"] == 10
             assert ctx.failures[0][0] == "expired_keys rescan"
-            # Within the interval the next pass does not rescan.
+            rescan_age = time.time() - pg_pipeline._sweep_rescans["idempotency"][0]
+            assert rescan_age >= 60
+            # Within the interval the next pass does not rescan, and the rescan age grows.
+            await asyncio.sleep(1)
             run, ctx = await _pass(memory_worker, ctx.cursor)
             assert run.rescans_failed == 0
+            assert time.time() - pg_pipeline._sweep_rescans["idempotency"][0] > rescan_age
             row = await admin.fetchrow(pg._DATABASE_STATS)
             assert int(row["backend"]) >= int(await admin.fetchval("SELECT txid_current()")) - (
                 xid_at_hold
@@ -274,6 +316,69 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
         assert run.rescans_failed == 0 and run.deleted["expired_keys"] == 1
         c, completed, tried = json.loads(done.cursor)["expired_keys"]
         assert c is not None and completed is not None and completed >= tried
+
+
+async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_the_rescan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    import asyncpg
+
+    async with _authority(monkeypatch) as (dsn, admin):
+        await admin.execute(_KEYS, "x", "3 days", 20_000)
+        await admin.execute(_KEYS, "live", "-1 day", 100)
+        await admin.execute(
+            "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state, "
+            "next_attempt_at, created_at, updated_at, user_id, version, row) SELECT 'o', 'n', "
+            "'j' || g, 's://a', 'done', now(), now() - $1::text::interval, "
+            "now() - $1::text::interval + g * interval '1 microsecond', '-', 1, '{}' "
+            "FROM generate_series(1, $2) g",
+            "40 days",
+            5_000,
+        )
+        await admin.execute(
+            "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state, "
+            "next_attempt_at, created_at, updated_at, user_id, version, row) SELECT 'o', 'n', "
+            "'live' || g, 's://a', 'done', now(), now(), now() - interval '1 day', '-', 1, '{}' "
+            "FROM generate_series(1, 50) g"
+        )
+        # Two copies of each pass at once, as a lease handover can run them: a deadlock
+        # or a lock wait past the statement timeout fails a pass.
+        runs = await asyncio.gather(
+            _pass(memory_worker),
+            _pass(memory_worker),
+            _pass(knowledge_worker),
+            _pass(knowledge_worker),
+        )
+        deleted = sum(r.deleted["expired_keys"] for r, _ in runs[:2])
+        jobs = sum(r.deleted["expired_jobs"] for r, _ in runs[2:])
+        rest, cursor = await _until_idle(memory_worker, runs[0][1].cursor)
+        more, _ = await _until_idle(knowledge_worker, runs[2][1].cursor)
+        assert deleted + rest["expired_keys"] == 20_000
+        assert jobs + more["expired_jobs"] == 5_000
+        assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 100
+        assert await admin.fetchval("SELECT count(*) FROM loom.knowledge_jobs") == 50
+
+        # A row another transaction holds is skipped, and the cursor passes it.
+        await admin.execute(_KEYS, "y", "1 day", 1_000)
+        locker = await asyncpg.connect(dsn)
+        try:
+            await locker.execute("BEGIN")
+            await locker.execute(
+                "SELECT 1 FROM loom.idempotency WHERE key_hash = 'y500' FOR UPDATE"
+            )
+            run, ctx = await _pass(memory_worker, cursor)
+            assert run.deleted["expired_keys"] == 999
+        finally:
+            await locker.close()
+        run, ctx = await _pass(memory_worker, ctx.cursor)
+        assert run.deleted["expired_keys"] == 0  # from the cursor, past the row
+        state = json.loads(ctx.cursor)
+        state["expired_keys"][2] = int(time.time()) - 3600  # a rescan is due
+        run, ctx = await _pass(memory_worker, json.dumps(state))
+        assert run.deleted["expired_keys"] == 1
+        assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 100
 
 
 @contextlib.asynccontextmanager

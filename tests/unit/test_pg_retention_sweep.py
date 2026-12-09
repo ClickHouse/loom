@@ -162,7 +162,7 @@ async def test_the_cursor_only_moves_forward(wall: ManualClock) -> None:
     assert _state(ctx) == [_us(c), WALL + 600, WALL + 600]
 
 
-async def test_a_rescan_runs_once_per_interval_and_completes_at_the_cursor(
+async def test_a_rescan_runs_once_per_interval_and_completes_on_a_short_batch(
     wall: ManualClock,
 ) -> None:
     c = T0 + timedelta(seconds=10)
@@ -319,6 +319,52 @@ async def test_an_ordinary_batch_that_raises_fails_the_pass_and_keeps_the_last_c
     with pytest.raises(pg.PostgresUnavailableError):
         await _run([sweep])
     assert _state(ctx)[0] == _us(T0 + timedelta(seconds=1))
+
+
+async def test_one_sweeps_failure_leaves_the_others_their_turns_then_fails_the_pass(
+    wall: ManualClock,
+) -> None:
+    async def down(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
+        raise pg.PostgresUnavailableError("down")
+
+    b, c = _Table(700), _Table(3)
+    cursor = json.dumps({"a": [_us(T0), WALL, WALL], "b": [_us(T0), WALL, WALL]})
+    ctx = _pass(cursor)  # c has no state: its rescan is due
+    with pytest.raises(pg.PostgresUnavailableError):
+        await _run(
+            [
+                pg_sweep.Sweep("a", "a", down, _Table(0).due_age),
+                b.sweep("b", "b"),
+                c.sweep("c", "c"),
+            ]
+        )
+    assert b.keys == [] and c.keys == [] and len(b.calls) == 2
+    assert _state(ctx, "a") == [_us(T0), WALL, WALL]
+    assert _state(ctx, "c") == [_us(T0 + timedelta(seconds=2)), WALL, WALL]
+
+
+async def test_a_rescan_counts_as_tried_only_once_its_first_batch_is_issued(
+    wall: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that ends before a sweep's turn leaves that sweep's rescan due."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(pg_sweep, "_clock", clock)
+    a, b = _Table(5000), _Table(3)
+
+    async def slow(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
+        clock.advance(10)
+        return await a.delete(limit, after)
+
+    stale = WALL - 900
+    cursor = json.dumps({"a": [_us(T0), stale, stale], "b": [None, stale, stale]})
+    ctx = _pass(cursor)
+    sweeps = [pg_sweep.Sweep("a", "a", slow, a.due_age), b.sweep("b", "b")]
+    await pg_sweep.run(WORKER, sweeps, 500, 10)
+    assert b.calls == [] and _state(ctx, "a")[2] == WALL
+    assert _state(ctx, "b") == [None, stale, stale]
+    ctx = _pass(ctx.cursor)
+    await pg_sweep.run(WORKER, sweeps, 500, FAR)
+    assert b.calls == [None] and _state(ctx, "b") == [_us(T0 + timedelta(seconds=2)), WALL, WALL]
 
 
 @pytest.mark.parametrize("stop", [asyncio.CancelledError, pass_context.PassStopped])

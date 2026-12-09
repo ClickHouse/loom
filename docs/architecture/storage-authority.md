@@ -1007,7 +1007,10 @@ its cursor and tries again after the interval, so a held horizon costs one timed
 statement per sweep per interval. Deletes made while the horizon is held free no space
 until it ends, and the rows below a cursor can wait for the first rescan after it. With
 no cursor and no completed rescan (the cursor was lost and the rescan failed) a sweep
-waits for that next rescan.
+waits for that next rescan. A rescan counts as tried once its first batch is sent, so a
+pass that ends before a sweep's turn leaves its rescan due. Any other batch that fails
+fails the pass, once the worker's other sweeps have had their turns, so one table's
+failure stops retention on none of the others.
 
 One sweeper per table is the design: at the default batch a sweep deletes thousands of
 rows a second of loop time, several times the idempotency keys a cell is sized for, and

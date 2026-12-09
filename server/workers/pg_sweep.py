@@ -1,28 +1,9 @@
-"""The loop of the Postgres retention workers (`pg_retention_sweep`,
-`knowledge_pg_retention_sweep`): keyset batches of deletes, one per sweep in turn.
-
-Each sweep deletes rows past their retention in the order of an indexed time
-(`delete(limit, after)`, in the store module that owns its SQL) and starts at the
-largest key it has deleted, its cursor, not at the head of its index: the entries of
-rows already deleted stay in the index until vacuum removes them, which a held
-transaction horizon stops, and a walk from the head reads every one of them again.
-
-The cursor is the pass's (`pass_context.set_cursor`, kept in `loom.worker_status`), so a
-restarted process or another replica resumes it. It is one JSON object keyed by sweep
-name, each value `[c, done, tried]`: the cursor in microseconds since the epoch, the
-wall time (epoch seconds) of the last completed rescan and that of the last rescan
-attempt, each null when unknown. It only moves forward.
-
-Rows can arrive below a cursor (one a concurrent sweep held under SKIP LOCKED, a job
-saved with an older time, a delivery settled after its lease), so once every
-LOOM_PG_SWEEP_RESCAN_SECONDS a sweep walks from the head again, until a batch comes
-back short or reaches its cursor. A rescan batch that fails is a noted failure, not a
-failed pass: the sweep goes on from its cursor, and tries again after the interval. With
-no cursor and no completed rescan the sweep's position is unknown, and it waits for that
-next rescan. Any other batch that fails fails the pass.
-
-A pass runs batches until each sweep comes back short or half the pass deadline has
-gone, so it ends with its result rather than in the supervisor's cancellation.
+"""The loop of the Postgres retention workers: keyset batches of deletes, one per sweep in
+turn, each from the largest key the sweep has deleted, its cursor. The cursor is the
+pass's (`pass_context.set_cursor`), one JSON object keyed by sweep name, each value
+`[cursor_us, done, tried]`: microseconds since the epoch, and the epoch seconds of the
+last completed rescan from the head and of the last attempt, each null when unknown.
+Why, and the rescan rule: docs/architecture/storage-authority.md#retention-sweeps.
 """
 
 from __future__ import annotations
@@ -40,6 +21,7 @@ from server.core.error_summary import error_summary
 from server.observability import pg_pipeline
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +65,7 @@ class SweepRun:
 @dataclass
 class _State:
     # The largest order key deleted, in microseconds since the epoch.
-    c: int | None = None
+    cursor_us: int | None = None
     # Wall times (epoch seconds) of the last completed rescan and the last attempt.
     done: int | None = None
     tried: int | None = None
@@ -126,8 +108,8 @@ def decode(text: str, names: Sequence[str]) -> dict[str, _State]:
     states = {}
     for name in names:
         try:
-            c, done, tried = saved[name]
-            states[name] = _State(_int_or_none(c), _int_or_none(done), _int_or_none(tried))
+            cursor_us, done, tried = saved[name]
+            states[name] = _State(_int_or_none(cursor_us), _int_or_none(done), _int_or_none(tried))
         except (KeyError, TypeError, ValueError):
             states[name] = _State()
     return states
@@ -135,7 +117,7 @@ def decode(text: str, names: Sequence[str]) -> dict[str, _State]:
 
 def encode(states: dict[str, _State]) -> str:
     return json.dumps(
-        {name: [s.c, s.done, s.tried] for name, s in states.items()}, separators=(",", ":")
+        {name: [s.cursor_us, s.done, s.tried] for name, s in states.items()}, separators=(",", ":")
     )
 
 
@@ -151,20 +133,39 @@ def _plan(state: _State, now: int) -> _Walk | None:
     """Where the sweep walks this pass; None: its position is unknown until its next
     rescan."""
     if state.tried is None or now - state.tried >= settings.pg_sweep_rescan_seconds:
-        state.tried = now
-        return _Walk(None, rescan=True, until=state.c)
-    if state.c is not None:
-        return _Walk(_time(state.c))
+        return _Walk(None, rescan=True, until=state.cursor_us)
+    if state.cursor_us is not None:
+        return _Walk(_time(state.cursor_us))
     if state.done is not None and state.done >= state.tried:
         # The last walk from the head came back short and nothing was deleted since.
         return _Walk(None)
     return None
 
 
+async def run_worker(
+    worker: str, tables: Sequence[str], sweeps: Sequence[Sweep], *, database: bool = False
+) -> SweepRun:
+    """One pass of a retention worker: the statistics read, then its sweeps. Idle under
+    the ClickHouse authority, and once a pass deleted nothing and left no sweep behind."""
+    if not pg.enabled():
+        pass_context.mark_idle()
+        return SweepRun()
+    until = budget_end(worker)
+    with record_pass(worker) as rec:
+        await read_stats(worker, tables, database=database)
+        result = await run(worker, sweeps, settings.pg_delivery_batch_rows, until)
+        rec.outcome = result.outcome()
+    if not sum(result.deleted.values()) and not result.behind:
+        pass_context.mark_idle()
+    return result
+
+
 async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) -> SweepRun:
     """One pass of `worker`'s sweeps, batches of `batch` rows until each is caught up or
     the clock passes `until`. Leaves each sweep's state as the pass's cursor after every
-    batch, so a pass that fails or is cut keeps what it did."""
+    batch, so a pass that fails or is cut keeps what it did. A failed batch other than
+    a rescan's takes its sweep out of the turn, and the pass raises the first such
+    error once the other sweeps are done."""
     now = int(_now())
     states = decode(pass_context.resume_cursor(), [s.name for s in sweeps])
     walks = {}
@@ -175,12 +176,12 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
         walk = _plan(state, now)
         if walk is not None:
             walks[s.name] = walk
+            await _read_due_age(worker, s, _time(state.cursor_us))
+    # The decoded state, so a cursor this build cannot read is not kept.
     pass_context.set_cursor(encode(states))
-    for s in sweeps:
-        if s.name in walks:
-            await _read_due_age(worker, s, _time(states[s.name].c))
 
     result = SweepRun(deleted={s.name: 0 for s in sweeps})
+    failed: Exception | None = None
     started = _clock()
     turn = [s for s in sweeps if s.name in walks]
     while turn and _clock() < until:
@@ -188,12 +189,20 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
             if _clock() >= until:
                 break
             pass_context.check_stop()
-            more = await _batch(worker, s, states[s.name], walks[s.name], batch, result)
+            try:
+                more = await _batch(worker, s, states[s.name], walks[s.name], batch, result)
+            except Exception as e:  # noqa: BLE001 — one table's failure must not stop the others
+                log.warning("%s: sweep of %s failed: %s", worker, s.table, error_summary(e))
+                if failed is None:
+                    failed = e
+                more = False
             pass_context.set_cursor(encode(states))
             if not more:
                 turn.remove(s)
     result.behind = [s.name for s in turn]
     result.seconds = _clock() - started
+    if failed is not None:
+        raise failed
     return result
 
 
@@ -201,9 +210,12 @@ async def _batch(
     worker: str, s: Sweep, state: _State, walk: _Walk, batch: int, result: SweepRun
 ) -> bool:
     """One batch of `s`; False when the sweep is done for this pass."""
+    if walk.rescan and walk.after is None:
+        # A rescan's first batch: it is tried from here, whatever this batch does.
+        state.tried = int(_now())
     try:
         n, last = await s.delete(batch, walk.after)
-    except Exception as e:
+    except Exception as e:  # a rescan's failure must not fail the pass
         if not walk.rescan:
             raise
         # The walk from the head crosses every dead entry a held horizon keeps: go on
@@ -212,12 +224,12 @@ async def _batch(
         result.rescans_failed += 1
         log.warning("%s: rescan of %s failed: %s", worker, s.table, error_summary(e))
         walk.rescan = False
-        walk.after = _time(state.c)
-        return state.c is not None
+        walk.after = _time(state.cursor_us)
+        return state.cursor_us is not None
     result.deleted[s.name] += n
     key = None if last is None else _micros(last)
     if key is not None:
-        state.c = key if state.c is None else max(state.c, key)
+        state.cursor_us = key if state.cursor_us is None else max(state.cursor_us, key)
     short = n < batch
     if walk.rescan:
         walk.after = last
@@ -225,7 +237,7 @@ async def _batch(
             state.done = int(_now())
             walk.rescan = False
     if not walk.rescan:
-        walk.after = _time(state.c)
+        walk.after = _time(state.cursor_us)
     return not short
 
 

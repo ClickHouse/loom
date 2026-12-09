@@ -9,10 +9,7 @@ LOOM_PG_DELIVERY_ENABLED says; idle under the ClickHouse authority.
 
 from __future__ import annotations
 
-from server.core import pg
-from server.settings import settings
-from server.workers import pass_context, pg_sweep
-from server.workers.status import record_pass
+from server.workers import pg_sweep
 
 WORKER = "pg_retention_sweep"
 TABLES = ("idempotency", "erased_memories", "memory_deliveries")
@@ -39,14 +36,4 @@ def sweeps() -> list[pg_sweep.Sweep]:
 
 
 async def run_pass() -> pg_sweep.SweepRun:
-    if not pg.enabled():
-        pass_context.mark_idle()
-        return pg_sweep.SweepRun()
-    until = pg_sweep.budget_end(WORKER)
-    with record_pass(WORKER) as rec:
-        await pg_sweep.read_stats(WORKER, TABLES, database=True)
-        run = await pg_sweep.run(WORKER, sweeps(), settings.pg_delivery_batch_rows, until)
-        rec.outcome = run.outcome()
-    if not sum(run.deleted.values()) and not run.behind:
-        pass_context.mark_idle()
-    return run
+    return await pg_sweep.run_worker(WORKER, TABLES, sweeps(), database=True)
