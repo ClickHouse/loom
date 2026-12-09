@@ -571,6 +571,12 @@ member's own namespace starts with the team's standing rules without asking for 
   guide, or the reader takes up another namespace, so it sits in the pack's stable prefix.
 - **A served row is recorded under its own namespace** in the served counters and the
   read receipts. A guide is no memory row and has neither.
+- **What a search adds when asked.** A `memory.search` with `namespace_scope: "taken_up"`
+  also answers up to three accepted rows of the taken-up namespaces that match its
+  query, pinned or not, in `taken_up_results`, apart from the addressed namespace's own
+  results, which stay as they are
+  ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
+  accepted is not a row of the namespace and is never answered.
 
 ## Reading a namespace's health
 

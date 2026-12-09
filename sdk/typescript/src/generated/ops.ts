@@ -7439,6 +7439,7 @@ export interface MemorySearchHit {
   similarity: number;
   below_threshold?: boolean | null;
   governed?: boolean | null;
+  author?: string | null;
   tags?: string[] | null;
   reinforcement_count?: number | null;
   used_count?: number | null;
@@ -9813,7 +9814,7 @@ export interface MemorySearchInput {
   memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
   tags?: string[];
   scope?: "private" | "shared";
-  namespace_scope?: "this" | "all_mine" | null;
+  namespace_scope?: "this" | "all_mine" | "taken_up" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   alpha?: number;
@@ -9892,6 +9893,7 @@ export interface MemorySearchInput {
 
 export interface MemorySearchOutput {
   results: MemorySearchHit[];
+  taken_up_results?: MemorySearchHit[];
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;
@@ -9947,7 +9949,7 @@ export interface MemorySearchTraceInput {
   memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
   tags?: string[];
   scope?: "private" | "shared";
-  namespace_scope?: "this" | "all_mine" | null;
+  namespace_scope?: "this" | "all_mine" | "taken_up" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   alpha?: number;

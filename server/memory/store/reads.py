@@ -943,6 +943,44 @@ async def actors_by_key(
     return out
 
 
+async def live_rows_by_key(
+    org: str,
+    keys: Sequence[tuple[str, str]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], list[dict[str, str]]]:
+    """The live rows under each (namespace, memory_key), read inside `scope`, as
+    `{agent, user_id, session_id, actor, sensitivity, content_sha256}`: one entry per
+    row, a row with no recorded actor included, so a caller knows the sensitivity and
+    the content hash of the row a hit came from."""
+    if not keys:
+        return {}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "keys": sorted({(str(n), str(k)) for n, k in keys})}
+    where = [
+        "org = {org:String}",
+        "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}",
+        "tombstoned_at IS NULL",
+        *scope_where(scope, params),
+    ]
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, memory_key, agent, user_id, session_id, actor, sensitivity,
+               content_sha256
+        FROM loom.memory FINAL
+        WHERE {" AND ".join(where)}
+        """,
+        params=params,
+    )
+    out: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for r in rows:
+        row = {c: str(r[c]) for c in ("agent", "user_id", "session_id", "actor", "sensitivity")}
+        row["content_sha256"] = hash_text(r.get("content_sha256"))
+        out.setdefault((str(r["namespace"]), str(r["memory_key"])), []).append(row)
+    return out
+
+
 async def session_writers(
     keys: Sequence[tuple[str, str, str, str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str, str, str, str], str]:

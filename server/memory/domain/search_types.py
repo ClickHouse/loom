@@ -7,7 +7,7 @@ cycle.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Protocol
 
@@ -382,6 +382,33 @@ def hit_row_key(hit: Any, namespace: str = "") -> RowKey:
         session_id,
         str(getattr(hit, "memory_key", "") or ""),
     )
+
+
+def rows_of_hit(
+    rows: Mapping[tuple[str, str], Sequence[Mapping[str, str]]], hit: Any, namespace: str = ""
+) -> list[Mapping[str, str]]:
+    """The rows of `rows`, read by (namespace, memory_key) with each row's `agent`,
+    `user_id` and `session_id`, that a hit may have come from: those under its key,
+    narrowed by the identity the hit carries where its leg read one."""
+    kept = list(rows.get(hit_row(hit, namespace)) or [])
+    is_fact_row = names_row(hit) and getattr(hit, "source", "fact") != "chunk"
+    row = hit_row_key(hit, namespace) if is_fact_row else None
+    # A fact hit names its memory row. A chunk's identity is its chunk row's, and a shared
+    # hit's the promoted row's, which has no row here: both narrow by the hit's own
+    # user, session and agent fields.
+    narrow: list[tuple[str, Any]]
+    if row is not None and row.agent != SHARED_AGENT:
+        narrow = [("agent", row.agent), ("user_id", row.user_id), ("session_id", row.session_id)]
+    else:
+        narrow = [
+            ("user_id", getattr(hit, "user_id", "")),
+            ("session_id", getattr(hit, "session_id", "")),
+            ("agent", getattr(hit, "_row_agent", None)),
+        ]
+    for col, value in narrow:
+        if value:
+            kept = [r for r in kept if r[col] == value]
+    return kept
 
 
 @dataclass(frozen=True)

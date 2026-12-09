@@ -20606,6 +20606,7 @@
         "query",
         "top_k",
         "search_mode",
+        "namespace_scope",
         "json_agent"
        ]
       }
@@ -20765,6 +20766,25 @@
       },
       {
        "option_strings": [
+        "--namespace-scope"
+       ],
+       "dest": "namespace_scope",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "this",
+        "all_mine",
+        "taken_up"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Namespaces to read: this (the addressed one), all_mine (also your own namespaces) or taken_up (the addressed one, and up to three hits from the namespaces you took up, printed after it). Default: the deployment's.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--json-agent"
        ],
        "dest": "json_agent",
@@ -20775,7 +20795,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit `{command, query, results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
+       "help": "Emit `{command, query, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
        "metavar": null
       }
      ]

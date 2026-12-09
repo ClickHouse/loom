@@ -70,7 +70,7 @@ from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, PackedEvidence, pack_evidence
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.read_receipts import MEMORY, Item
-from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.memory.domain.search_types import hit_row, rows_of_hit
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations
@@ -598,12 +598,9 @@ _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section shor
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
     """`_PackState.taken_up_others`, read: the fan-out's own gates decide what is
     readable, and `taken_up` only narrows it."""
-    from server.auth.fanout import namespaces_to_search
-    from server.identity.app.namespace_membership import taken_up
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
-    split = await namespaces_to_search(input.org, input.namespace, "all_mine", kinds="memory")
-    others = [ns for ns in split.read if ns != input.namespace]
-    return await taken_up(input.org, others) if others else []
+    return await taken_up_memory_namespaces(input.org, input.namespace)
 
 
 @dataclass(frozen=True, slots=True)
@@ -846,25 +843,7 @@ def _hit_author(
     # Governed text is the approved shared copy, not a same-key private row.
     if getattr(h, "governed", False):
         return author_label([])
-    rows = actors.get(hit_row(h, input.namespace)) or []
-    is_fact_row = names_row(h) and getattr(h, "source", "fact") != "chunk"
-    row = hit_row_key(h, input.namespace) if is_fact_row else None
-    # A fact hit names its memory row. A chunk's identity is its chunk row's, and a shared
-    # hit's the promoted row's, which has no actor here: both narrow by the hit's own
-    # user, session and agent fields.
-    narrow: list[tuple[str, Any]]
-    if row is not None and row.agent != SHARED_AGENT:
-        narrow = [("agent", row.agent), ("user_id", row.user_id), ("session_id", row.session_id)]
-    else:
-        narrow = [
-            ("user_id", getattr(h, "user_id", "")),
-            ("session_id", getattr(h, "session_id", "")),
-            ("agent", getattr(h, "_row_agent", None)),
-        ]
-    for col, value in narrow:
-        if value:
-            rows = [r for r in rows if r[col] == value]
-    names = {r["actor"] for r in rows}
+    names = {r["actor"] for r in rows_of_hit(actors, h, input.namespace)}
     return label(names if len(names) == 1 else [])
 
 

@@ -10,7 +10,7 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app.search import past_time, pg_validation, term_leg
+from server.memory.app.search import past_time, pg_validation, taken_up, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
 from server.memory.app.search.budget import SearchBudget
@@ -348,6 +348,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         if reread_result is not None:
             reread_result.top_k_ceiling = _top_k_ceiling
             return reread_result  # the re-read pass credited what it serves
+
+        # The taken-up namespaces are read beside the rest of the pass that is served.
+        run.side_tasks.append(taken_up.launch(ctx))
 
         # Auto-touch: recall-usage events, if this reader is credited — for the pass that is
         # served, once (a pass merged into its parent leaves it to the parent).

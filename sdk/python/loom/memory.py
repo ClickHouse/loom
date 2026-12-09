@@ -2622,7 +2622,9 @@ class MemoryClient:
             "bm25_hybrid", "related", "graph", "temporal".
           • `namespace_scope=None` — the deployment default (`this`).
             "all_mine" also reads the caller's own namespaces, up to the
-            fan-out cap; "this" pins the addressed one.
+            fan-out cap; "this" pins the addressed one; "taken_up" reads the
+            addressed one as "this" does and answers up to three hits of the
+            namespaces the caller took up in `taken_up_results`.
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a

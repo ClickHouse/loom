@@ -10459,6 +10459,7 @@ type MemorySearchHit struct {
 	Similarity         float64               `json:"similarity"`
 	BelowThreshold     Optional[bool]        `json:"below_threshold,omitempty"`
 	Governed           Optional[bool]        `json:"governed,omitempty"`
+	Author             Optional[string]      `json:"author,omitempty"`
 	Tags               Optional[[]string]    `json:"tags,omitempty"`
 	ReinforcementCount Optional[int64]       `json:"reinforcement_count,omitempty"`
 	UsedCount          Optional[int64]       `json:"used_count,omitempty"`
@@ -10602,6 +10603,7 @@ type MemorySearchOutput struct {
 	Mirrored                  *bool                                `json:"mirrored,omitempty"`
 	Degraded                  *[]string                            `json:"degraded,omitempty"`
 	Results                   []MemorySearchHit                    `json:"results"`
+	TakenUpResults            *[]MemorySearchHit                   `json:"taken_up_results,omitempty"`
 	Coverage                  Optional[Coverage]                   `json:"coverage,omitempty"`
 	CodeNote                  *string                              `json:"code_note,omitempty"`
 	ReaderBlock               *string                              `json:"reader_block,omitempty"`

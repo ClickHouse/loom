@@ -122,7 +122,7 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `entity_filter`                                                | Rows naming these entities.                                                                                                                       |
 | `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                      |
 | `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                 |
-| `namespace_scope`                                              | `this` (default) or `all_mine` (also the caller's own namespaces, up to the fan-out cap; the rest come back in `namespaces_skipped`).             |
+| `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).    |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                        |
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
@@ -141,6 +141,43 @@ query handles and query tokens found in the summary vocabulary. The 257th distin
 seed also returns `VECTOR_INPUT_TOO_LARGE`. Narrow the query or filter before retrying.
 This refusal propagates through search retries, `memory.ask` and `loom_search`;
 these paths do not replace the refused read with an empty or partial result.
+
+`namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
+second list, `taken_up_results`: up to three hits from the memory namespaces the caller
+took up ([what a session is given from other namespaces](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)
+says what taking a namespace up is).
+
+- **The home results do not move.** `results`, `abstain` and its code, `retrieval_risk`,
+  `candidates_total`, the page handle and `next` are those of the same request with
+  `this`. The taken-up hits are answered whether or not the home search abstains.
+- **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
+  once, for three rows, by the dense leg with the request's query vector and filters.
+  No model is called and the query is not embedded again. `namespaces_searched` names
+  the addressed namespace and then each taken-up namespace whose read completed;
+  `namespaces_skipped` names the ones after the third. The three hits with the highest
+  similarity are answered.
+- **What drops a hit.** Its namespace's own verdict abstains; its similarity is below
+  that namespace's abstain threshold; its row is graded `high` or is no longer live;
+  under the Postgres memory authority, the authority no longer serves it; or its content
+  is that of a hit of `results` or of a taken-up hit with a higher similarity.
+- **What a hit carries.** Its `namespace`, its excerpt and `author`: the recorded writer
+  of its row, `""` when its rows name none or more than one. `bodies`, `include_usage`,
+  `include_duplicates` and `explain` do not apply to it. It earns no recall credit, and
+  it is recorded in the served counters and the read receipts under its own namespace.
+- **A read that fails.** A namespace whose read fails or takes more than 300 ms is left
+  out, and `degraded` names `taken_up_namespace_dropped`. When the read of which
+  namespaces were taken up fails (`taken_up_unread`), or the read of the rows behind the
+  hits fails or takes more than 300 ms (`taken_up_rows_unread`), no taken-up hit is
+  answered. The search itself answers in each case.
+- **Who gets none.** A token bounded to one user or session, a request whose
+  `read_scope` is below `namespace`, a request for a parked `page`, and a request that
+  sends a time field.
+- **Under an `all_mine` default.** Where the deployment's default scope is `all_mine`
+  the value reads as `all_mine`: the hits of every namespace the caller reads are in
+  `results`, and `taken_up_results` is empty.
+
+Only `memory.search` takes the value: `memory.ask`, `search.query` and the other
+operations with a `namespace_scope` answer 422 to it.
 
 ### Kinds
 
