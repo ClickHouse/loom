@@ -1020,7 +1020,6 @@ async def _maybe_rechunk(
             action=action,
             stages=stages,
             legacy=legacy,
-            value=value,
         )
         if action == "first":
             await _publish_extractor(

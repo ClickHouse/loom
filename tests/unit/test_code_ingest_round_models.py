@@ -71,6 +71,22 @@ _FILES = (("src/a.cpp", _A), ("src/b.cpp", _B))
 
 
 @pytest.mark.asyncio
+async def test_a_parse_that_did_not_run_makes_no_model_calls(monkeypatch):
+    from server.code.app.index import ingest_parse
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+
+    def not_run(*_):
+        raise ParseTimeout("process unavailable", ran=False)
+
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", not_run)
+    repo, llm, emb = _Repo(), _LLM(), _Emb()
+    await _round(repo, llm, emb)
+    assert not llm.calls
+    assert not emb.batches
+    assert not _rows(repo)
+
+
+@pytest.mark.asyncio
 async def test_python_prefetch_does_not_fail_facet_extraction(caplog) -> None:
     sources = {"src/cli.py": b"def main():\n    return 1\n"}
     reads = RoundReads(_Repo(), "o", "code-ns")
@@ -190,6 +206,127 @@ def test_the_card_is_read_once_for_the_round() -> None:
 
 
 # ---- the write buffer's flush rule ----------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["code_symbols", "code_edges", "code_call_sites_unresolved"])
+async def test_file_identities_publish_only_after_the_rounds_content(table, monkeypatch):
+    repo = _Repo()
+    reads = RoundReads(repo, "o", "code-ns")
+    original = repo.insert_rows
+
+    async def failed(kind, rows):
+        if kind == table:
+            raise RuntimeError("content write failed")
+        await original(kind, rows)
+
+    monkeypatch.setattr(repo, "insert_rows", failed)
+    await reads.insert_rows("code_chunks", [{"path": "reference.txt", "chunk_id": "r"}])
+    await reads.insert_rows("code_files", [{"path": "reference.txt"}])
+    await reads.insert_rows(table, [{"path": "terminal.cpp", "name": "f"}])
+    await reads.insert_rows("code_files", [{"path": "terminal.cpp"}])
+    with pytest.raises(RuntimeError, match="content write failed"):
+        await reads.flush()
+    assert [kind for kind, _ in repo.inserts] == ["code_chunks"]
+    assert reads.unwritten == {table: 1, "code_files": 2}
+    monkeypatch.setattr(repo, "insert_rows", original)
+    await reads.insert_rows("code_files", [{"path": "later.cpp"}])
+    with pytest.raises(RuntimeError, match="lost buffered writes"):
+        await reads.flush()
+    assert not any(kind == "code_files" for kind, _ in repo.inserts)
+    assert reads.unwritten["code_files"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_round_batches_file_identities_after_content():
+    repo = _Repo()
+    reads = RoundReads(repo, "o", "code-ns")
+    await reads.insert_rows("code_files", [{"path": "a.cpp"}])
+    await reads.insert_rows("code_chunks", [{"path": "a.cpp", "chunk_id": "a"}])
+    await reads.insert_rows("code_files", [{"path": "b.cpp"}])
+    await reads.insert_rows("code_symbols", [{"path": "b.cpp", "name": "f"}])
+    await reads.flush()
+    assert [kind for kind, _ in repo.inserts] == ["code_chunks", "code_symbols", "code_files"]
+    assert len(repo.inserts[-1][1]) == 2
+    assert reads.flushes == 1
+
+
+@pytest.mark.asyncio
+async def test_an_empty_poisoned_flush_cannot_advance_commit_progress(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import pass_commit
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    repo, progress = _Repo(), []
+    original = repo.insert_rows
+
+    async def failed(table, rows):
+        if table == "code_edges":
+            raise RuntimeError("edge write failed")
+        await original(table, rows)
+
+    async def ingest_failed(reads, org, ns, **kwargs):
+        await reads.insert_rows("code_edges", [{"path": kwargs["path"]}])
+        try:
+            await reads.flush()
+        except RuntimeError:
+            pass  # a per-file graph stage reports the error in its stats
+        return FileIngestStats(path=kwargs["path"], error="edges: RuntimeError")
+
+    monkeypatch.setattr(repo, "insert_rows", failed)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    monkeypatch.setattr(RoundReads, "prefetch", AsyncMock())
+    monkeypatch.setattr(pass_commit, "_prefetch_round_models", AsyncMock())
+    result = CodeIngestResult()
+    with pytest.raises(RuntimeError, match="lost buffered writes"):
+        await pass_commit._ingest_commit_files(
+            repo,
+            "o",
+            "code-ns",
+            "/git",
+            "c" * 40,
+            [SimpleNamespace(path=p, status="M") for p in ("a.cpp", "b.cpp")],
+            embedder=_Emb(),
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=None,
+            result=result,
+            gitrepo=SimpleNamespace(show_file=AsyncMock(return_value=_A)),
+            ingest_file=ingest_failed,
+            tombstone_file=AsyncMock(),
+            on_round=AsyncMock(side_effect=progress.append),
+        )
+    assert progress == []
+    assert result.files_indexed == 0
+    assert not repo.inserts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize("failed_at", ["code_chunks", "code_symbols", "code_files"])
+async def test_sorted_flush_counts_the_failed_suffix(monkeypatch, failed_at, cancelled):
+    repo = _Repo()
+    reads = RoundReads(repo, "o", "code-ns")
+    original = repo.insert_rows
+
+    async def failed(table, rows):
+        if table == failed_at:
+            raise asyncio.CancelledError() if cancelled else RuntimeError("write failed")
+        await original(table, rows)
+
+    monkeypatch.setattr(repo, "insert_rows", failed)
+    for table in ("code_files", "code_chunks", "code_symbols"):
+        await reads.insert_rows(table, [{"path": "a.cpp", "name": "f"}])
+    with pytest.raises(asyncio.CancelledError if cancelled else RuntimeError):
+        await reads.flush()
+    ordered = ["code_chunks", "code_symbols", "code_files"]
+    boundary = ordered.index(failed_at)
+    assert [table for table, _ in repo.inserts] == ordered[:boundary]
+    assert reads.unwritten == {table: 1 for table in ordered[boundary:]}
 
 
 class _Probe(_Repo):

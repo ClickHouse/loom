@@ -460,7 +460,7 @@ async def _reextract_one(
             out.retry_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
-        if getattr(stats, "error", ""):
+        if getattr(stats, "error", "") and not getattr(stats, "parse_terminal", False):
             out.errors += 1
             out.retry_paths.append(path)
             return

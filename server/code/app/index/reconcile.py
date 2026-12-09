@@ -431,9 +431,14 @@ class HealResult:
         """One ingested file's counts (`scoped`: the heal ran under a stage scope)."""
         self.files += 1
         self.file_stats.append(stats)
-        if getattr(stats, "error", "") and not str(stats.error).startswith("skipped: "):
+        incomplete = (
+            getattr(stats, "error", "")
+            and not str(stats.error).startswith("skipped: ")
+            and not getattr(stats, "parse_terminal", False)
+        )
+        if incomplete:
             self.errors += 1
-        if getattr(stats, "skipped", False) and not getattr(stats, "error", ""):
+        if getattr(stats, "skipped", False) and not incomplete:
             self.skipped_paths.append(path)
         self.chunks_new += stats.chunks_new
         self.chunks_moved += stats.chunks_moved

@@ -152,6 +152,12 @@ class _StubRepo:
     async def name_candidates(self, *_: Any) -> dict[str, Any]:
         return {}
 
+    async def live_paths_named(self, *_: Any) -> list[str]:
+        return []
+
+    async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if rows:
             self.inserts.append((table, rows))

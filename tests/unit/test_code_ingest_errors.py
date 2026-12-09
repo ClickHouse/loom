@@ -93,9 +93,7 @@ async def test_parse_failure_lands_in_index_error(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.asyncio
-async def test_chunk_failure_writes_only_the_file_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The RecursionError case: the commit must not abort, the file must not
-    vanish from every report."""
+async def test_chunk_failure_keeps_the_file_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def _boom(pf: Any, max_chars: int = 0, **_kw: Any) -> Any:
         raise RecursionError("maximum recursion depth exceeded")
@@ -107,10 +105,49 @@ async def test_chunk_failure_writes_only_the_file_row(monkeypatch: pytest.Monkey
     assert stats.error.startswith("chunk: RecursionError")
     assert stats.chunks_new == 0
     tables = [t for t, _ in repo.inserts]
-    assert tables == ["code_files"]
-    (file_row,) = repo.file_rows()
-    assert file_row["index_error"] == stats.error
-    assert file_row["chunk_count"] == 0
+    assert tables == []
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_failure_does_not_settle_a_terminal_parse(monkeypatch):
+    def failed_parse(*_):
+        raise RuntimeError("grammar failed")
+
+    def failed_chunks(*_, **__):
+        raise RecursionError("chunking failed")
+
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", failed_parse)
+    monkeypatch.setattr(ingest, "_chunks_for", failed_chunks)
+    repo = _StubRepo()
+    stats = await _ingest(repo)
+    assert stats.error == "chunk: RecursionError"
+    assert not stats.parse_terminal
+    assert not repo.inserts
+
+
+@pytest.mark.asyncio
+async def test_a_failed_scoped_header_read_is_not_identical(monkeypatch):
+    from hashlib import sha256
+
+    async def failed_header(*_, **__):
+        raise ConnectionError("header unavailable")
+
+    monkeypatch.setattr(ingest_edges, "header_context", failed_header)
+    repo = _StubRepo()
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha="c" * 40,
+        embedding_model="m",
+        stages=frozenset({"edge"}),
+        live_content_hash=sha256(_SRC).hexdigest(),
+    )
+    assert stats.error == "edges: ConnectionError"
+    assert not stats.identical
+    assert not repo.inserts
 
 
 @pytest.mark.asyncio
@@ -126,8 +163,263 @@ async def test_edge_failure_keeps_chunks_and_symbols(monkeypatch: pytest.MonkeyP
     tables = [t for t, _ in repo.inserts]
     assert "code_chunks" in tables and "code_symbols" in tables
     assert stats.edges_new == 0
-    (file_row,) = repo.file_rows()
-    assert file_row["index_error"] == stats.error
+    assert not repo.file_rows()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefetched", [False, True])
+@pytest.mark.parametrize("edges_only", [False, True])
+@pytest.mark.parametrize("failure", ["terminal", "not-ran", "lock", "process"])
+async def test_parser_outcome_survives_prefetch(monkeypatch, prefetched, edges_only, failure):
+    from server.code.app.index.dependents import reextract_paths
+    from server.code.app.index.round_reads import RoundReads
+    from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
+
+    errors = {
+        "terminal": ParseTimeout("limit"),
+        "not-ran": ParseTimeout("limit", ran=False),
+        "lock": LockGaveUp("busy"),
+        "process": OSError("cannot start"),
+    }
+
+    def failed_parse(*_):
+        raise errors[failure]
+
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", failed_parse)
+    repo = _StubRepo()
+    parsed = None
+    if prefetched:
+        reads = RoundReads(repo, "o", "code-ns")
+        await reads.prefetch({"src/a.cpp": _SRC}, edges_only=edges_only)
+        parsed = reads.parsed["src/a.cpp"]
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha="c" * 40,
+        embedding_model="m",
+        parsed=parsed,
+        edges_only=edges_only,
+    )
+    assert stats.parse_terminal is (failure == "terminal")
+    if not edges_only:
+        from server.code.app.index.pass_budget import CodeIngestResult
+        from server.code.app.index.pass_commit import _count_file
+
+        counted = CodeIngestResult()
+        _count_file(counted, stats, [])
+        assert counted.files_indexed == int(failure == "terminal")
+        assert counted.files_errored == 1
+    if failure != "terminal" or edges_only:
+        assert not repo.inserts
+    else:
+        assert repo.file_rows()[0]["index_error"] == stats.error
+        assert not any(
+            t in {"code_edges", "code_call_sites_unresolved", "code_caller_guards"}
+            for t, _ in repo.inserts
+        )
+
+    async def show(*_, **__):
+        return _SRC
+
+    async def returned(*_, **__):
+        return stats
+
+    result = await reextract_paths(
+        repo,
+        "o",
+        "code-ns",
+        ["src/a.cpp"],
+        commit_sha="c" * 40,
+        git_dir="/g",
+        show_file=show,
+        ingest_file=returned,
+        embedding_model="m",
+    )
+    assert result.errors == (0 if failure == "terminal" else 1)
+    assert result.retry_paths == ([] if failure == "terminal" else ["src/a.cpp"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("failure", ["header", "guard", "miss"])
+async def test_failed_graph_work_keeps_the_reconcile_retry_anchor(monkeypatch, existing, failure):
+    from server.code.app.index import ingest_reconcile, reconcile
+
+    class Repo(_StubRepo):
+        async def file_identities(self, org, ns):
+            assert (org, ns) == ("o", "code-ns")
+
+            return [(r["path"], r["indexed_commit"], r["blob_sha"]) for r in self.file_rows()]
+
+    repo = Repo()
+    if existing:
+        pf = ingest_parse.parse_file("src/a.cpp", _SRC)
+        await repo.insert_rows(
+            "code_files",
+            [
+                ingest._file_row(
+                    "o",
+                    "code-ns",
+                    path="src/a.cpp",
+                    pf=pf,
+                    source=_SRC,
+                    commit_sha="b" * 40,
+                    chunk_count=1,
+                    error="",
+                )
+            ],
+        )
+    original_rows = list(repo.file_rows())
+    original = {
+        "header": (ingest_edges, "header_context"),
+        "guard": (ingest_reconcile, "_reconcile_call_guards"),
+        "miss": (repo, "live_call_misses_for_path"),
+    }
+    module, attr = original[failure]
+    saved = getattr(module, attr)
+
+    async def failed(*_, **__):
+        raise RuntimeError("read or write failed")
+
+    monkeypatch.setattr(module, attr, failed)
+    source = _SRC + b"int h() { return g(); }\n"
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        source=source,
+        commit_sha="c" * 40,
+        embedding_model="m",
+    )
+    assert stats.error
+    assert not stats.identical
+    assert repo.file_rows() == original_rows
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.pass_commit import _count_file
+
+    counted = CodeIngestResult()
+    _count_file(counted, stats, [])
+    assert counted.files_indexed == 0 and counted.files_errored == 1
+    assert counted.chunks_new == stats.chunks_new
+
+    async def tree(*_):
+        from server.code.app.index.gitrepo import blob_sha
+
+        return {"src/a.cpp": blob_sha(source)}
+
+    result = await reconcile.find_stale_paths(
+        repo=repo,
+        git_dir="/g",
+        org="o",
+        ns="code-ns",
+        head="c" * 40,
+        ls_tree_blobs=tree,
+        in_scope=lambda _: True,
+    )
+    assert result.stale == (["src/a.cpp"] if existing else [])
+    assert list(result.missing) == ([] if existing else ["src/a.cpp"])
+    monkeypatch.setattr(module, attr, saved)
+    retried = await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        source=source,
+        commit_sha="c" * 40,
+        embedding_model="m",
+    )
+    assert not retried.error
+    assert repo.file_rows()[-1]["indexed_commit"] == "c" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["terminal", "not-ran", "write"])
+async def test_dependency_page_advances_only_after_a_source_verdict(monkeypatch, failure):
+    from server.code.app.index.dependents import reextract_paths
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+
+    repo = _StubRepo()
+    if failure == "write":
+
+        async def failed_write(*_, **__):
+            raise RuntimeError("miss write failed")
+
+        monkeypatch.setattr(repo, "live_call_misses_for_path", failed_write)
+    else:
+
+        def failed_parse(*_):
+            raise ParseTimeout("limit", ran=failure == "terminal")
+
+        monkeypatch.setitem(ingest_parse._PARSERS, "cpp", failed_parse)
+
+    async def show(*_, **__):
+        return _SRC
+
+    result = await reextract_paths(
+        repo,
+        "o",
+        "code-ns",
+        ["src/a.cpp"],
+        commit_sha="c" * 40,
+        git_dir="/g",
+        show_file=show,
+        ingest_file=ingest.ingest_file,
+        embedding_model="m",
+    )
+    assert result.errors == int(failure != "terminal")
+    assert result.retry_paths == ([] if failure == "terminal" else ["src/a.cpp"])
+    assert result.skipped == int(failure == "terminal")
+    assert not repo.inserts
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_terminal_parse_preserves_metadata_and_records_the_error(monkeypatch):
+    from hashlib import sha256
+
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+
+    row = ingest._file_row(
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        pf=ingest_parse.parse_file("src/a.cpp", _SRC),
+        source=_SRC,
+        commit_sha="b" * 40,
+        chunk_count=2,
+        error="",
+    )
+
+    class Repo(_StubRepo):
+        async def live_files_for_path(self, *_):
+            return [row]
+
+    def failed(*_):
+        raise ParseTimeout("limit")
+
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", failed)
+    repo = Repo()
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha="c" * 40,
+        embedding_model="m",
+        stages=frozenset({"guard"}),
+        live_content_hash=sha256(_SRC).hexdigest(),
+    )
+    assert stats.parse_terminal and not stats.identical
+    (recorded,) = repo.file_rows()
+    assert recorded["index_error"] == "parse: ParseTimeout"
+    assert recorded["version"] > row["version"]
+    assert {k: v for k, v in recorded.items() if k not in {"index_error", "version"}} == {
+        k: v for k, v in row.items() if k not in {"index_error", "version"}
+    }
 
 
 def test_error_text_names_the_stage_and_the_kind_only() -> None:

@@ -417,3 +417,65 @@ async def test_name_table_revisions_distinguish_repairs_in_the_same_second(walk,
     before = repair.name_revision(walk.repo.state)
     await reconcile.record_name_table(walk.repo, "o", "n", "head", by="heal", files=1, errors=0)
     assert repair.name_revision(walk.repo.state) != before
+
+
+@pytest.mark.asyncio
+async def test_pending_receipt_survives_a_non_symbol_target_change(walk, monkeypatch):
+    for _ in range(3):
+        await walk.step()
+    monkeypatch.setattr(es, "extractor_stamp", lambda: "next")
+    monkeypatch.setattr(es, "stage_stamps", lambda: {**CUR, "chunk": "c2"})
+    walk.repo.state.update(_state("next", {"completed": True}, stages={**CUR, "chunk": "c2"}))
+    assert walk.repo.state["extractor_stamp"]["value"] == "next"
+    assert repair.pending(walk.repo.state)
+    for _ in range(3):
+        await walk.step()
+    assert not repair.pending(walk.repo.state)
+    assert repair.read(walk.repo.state)["target"] == "next"
+    assert walk.edges[-3:] == [["a.cpp"], ["b.cpp"], ["c.py"]]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_symbol_stage_restarts_definitions_before_edges(walk):
+    for _ in range(3):
+        await walk.step()
+    walk.repo.state.update(_state("new", {"completed": True}, stages=CUR))
+    walk.repo.state.pop("extractor_stamp_symbol")
+    await walk.step()
+    assert walk.definitions == [["a.cpp"], ["b.cpp"], ["c.py"], ["a.cpp"]]
+    assert walk.edges == [["a.cpp"]]
+    assert repair.read(walk.repo.state)["phase"] == "definitions"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["chunk", "guard"])
+@pytest.mark.parametrize("missing", [False, True], ids=["rolled-back", "missing"])
+async def test_pending_edges_do_not_skip_an_outstanding_stage_heal(walk, stage, missing):
+    for _ in range(3):
+        await walk.step()
+    walk.repo.state.update(_state("new", {"completed": True}, stages=CUR))
+    if missing:
+        walk.repo.state.pop(f"extractor_stamp_{stage}")
+    else:
+        walk.repo.state[f"extractor_stamp_{stage}"]["value"] = "stale"
+    await walk.step()
+    assert walk.definitions[-1] == ["a.cpp"]
+    assert len(walk.definitions) == 4
+    assert walk.edges == [["a.cpp"]]
+    assert repair.read(walk.repo.state)["phase"] == "definitions"
+
+
+def test_terminal_parser_verdicts_do_not_block_a_heal():
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.app.index.reconcile import HealResult
+
+    result = HealResult()
+    result.count(
+        "bad.cpp",
+        FileIngestStats(
+            path="bad.cpp", skipped=True, error="parse: ParseTimeout", parse_terminal=True
+        ),
+        scoped=True,
+    )
+    assert result.errors == 0
+    assert result.skipped_paths == ["bad.cpp"]

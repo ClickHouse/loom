@@ -249,6 +249,8 @@ async def _ingest_commit_files(
             )
         finally:
             await reads.flush()  # The round's buffered rows
+            if reads.unwritten:
+                raise RuntimeError("round lost buffered writes")
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(round_entries)
@@ -378,7 +380,11 @@ def _count_file(
     stats: Any,
     changed_symbols: list[dict[str, Any]],
 ) -> None:
-    result.files_indexed += 1
+    result.files_indexed += int(
+        not stats.error
+        or getattr(stats, "parse_terminal", False)
+        or stats.error.startswith("skipped: ")
+    )
     if stats.error:
         result.files_errored += 1
     result.chunks_new += stats.chunks_new

@@ -52,18 +52,12 @@ async def prepare(
     action: str,
     stages: frozenset[str],
     legacy: dict[str, Any],
-    value: str,
 ) -> dict[str, Any]:
     detail = read(state)
-    legacy_target = str(legacy.get("target") or value)
-    foreign_definitions = (
-        detail.get("phase") == "edges"
-        and action == "heal"
-        and "symbol" in stages
-        and legacy_target != current
-    )
+    legacy_target = str(legacy.get("target") or "")
+    foreign_heal = detail.get("phase") == "edges" and action == "heal" and legacy_target != current
     if detail.get("target") == current and not (
-        foreign_definitions or (detail.get("completed") and action == "heal" and "symbol" in stages)
+        foreign_heal or (detail.get("completed") and action == "heal" and "symbol" in stages)
     ):
         if detail.get("completed") and pending(state):
             detail.update(phase="edges", through="", completed=False)
@@ -71,6 +65,10 @@ async def prepare(
         return detail
     # Completed symbol walks from builds without this row still owe an edge walk.
     historical = action == "converged" and legacy.get("completed") and not detail
+    if action == "converged" and pending(state):
+        detail.update(target=current, phase="edges", through="", completed=False)
+        await write(repo, cfg, detail)
+        return detail
     if (action == "heal" and ("symbol" in stages or pending(state))) or historical:
         detail = {
             "target": current,

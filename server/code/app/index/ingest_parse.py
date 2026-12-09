@@ -164,7 +164,7 @@ def parse_timed_out(error: str) -> bool:
 
 def parse_for_round(
     path: str, source: bytes, denylist: Denylist | None = None
-) -> tuple[ParsedFile | None, str] | None:
+) -> tuple[ParsedFile | None, str, bool] | None:
     """The parse `ingest_file` will make of this source, done ahead for a round's name
     prefetch — or None when `ingest_file` would refuse the file before parsing
     (denylisted, binary, over the byte cap), so no refused file is parsed."""
@@ -176,7 +176,7 @@ def parse_for_round(
     cap = int(_settings.code_ingest_max_file_bytes)
     if cap and len(source) > cap:
         return None
-    return parse_for_ingest(path, source)
+    return parse_with_outcome(path, source)
 
 
 def _parse_python(path: str, source: bytes) -> ParsedFile:

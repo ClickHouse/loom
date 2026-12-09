@@ -23,6 +23,129 @@ from tests.integration.test_code_reconcile_dependents import (
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.mark.parametrize("completed", [False, True])
+async def test_a_converged_non_symbol_heal_resumes_the_stored_dependency_receipt(
+    env, monkeypatch, completed
+):
+    from server.code.app.index import ingest_pass, rechunk_dependents, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller, definer = "src/a/caller.cpp", "src/b/lib.cpp"
+    source = b"namespace DB {\nint run0() { return helper(); }\n}\n"
+    head = _commit(work, {caller: source, definer: _LIB_HELPER})
+    await _index(repo, cfg, embedder, head, [caller, definer])
+    helper = await _helper_id(repo, cfg)
+    assert await _declined(repo, cfg, caller)
+    assert not await _edges_to(repo, cfg, caller, helper)
+    revision = rechunk_dependents.name_revision(await repo.all_state(cfg.org, cfg.namespace))
+    await rechunk_dependents.write(
+        repo,
+        cfg,
+        {
+            "target": "old",
+            "phase": "edges",
+            "head": head,
+            "through": caller,
+            "completed": completed,
+            "name_revision": revision,
+        },
+    )
+    with git_text_source(cfg.git_dir, head):
+        healed = await reconcile.heal(
+            repo,
+            cfg,
+            head,
+            [definer],
+            embedder=embedder,
+            stages=frozenset({"chunk"}),
+            live_hashes=await repo.live_file_hashes(cfg.org, cfg.namespace),
+        )
+    assert healed.errors == 0
+    stages = {s: f"next-{s}" for s in extractor_stamp.STAGES}
+    monkeypatch.setattr(extractor_stamp, "extractor_stamp", lambda: "next")
+    monkeypatch.setattr(extractor_stamp, "stage_stamps", lambda: stages)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        "next",
+        detail=json.dumps({"completed": True, "stages": ["chunk"]}),
+    )
+    for stage, stamp in stages.items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    assert rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace))
+    result = CodeIngestResult()
+    for _ in range(3):
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    assert result.errors == []
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    assert not rechunk_dependents.pending(state)
+    assert rechunk_dependents.read(state)["target"] == "next"
+    assert len(await _edges_to(repo, cfg, caller, helper)) == 1
+    assert await _declined(repo, cfg, caller) == []
+
+
+@pytest.mark.parametrize("failure", ["terminal", "not-ran", "write"])
+async def test_dependency_frontier_distinguishes_parse_verdicts_from_incomplete_writes(
+    env, monkeypatch, failure
+):
+    from server.code.app.index import ingest_parse, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller, definer = "src/a/caller.cpp", "src/b/lib.cpp"
+    source = b"namespace DB {\nint run0() { return helper(); }\n}\n"
+    head = _commit(work, {caller: source, definer: _LIB_HELPER})
+    await _index(repo, cfg, embedder, head, [caller, definer])
+    before = await repo.live_files_for_path(cfg.org, cfg.namespace, caller)
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    await rechunk_dependents.write(repo, cfg, detail)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    result = CodeIngestResult()
+    parser, insert = ingest_parse._PARSERS["cpp"], repo.insert_rows
+
+    def failed_parse(path, body):
+        if path == caller:
+            raise ParseTimeout("limit", ran=failure == "terminal")
+        return parser(path, body)
+
+    async def failed_write(table, rows):
+        if table == "code_edges" and rows:
+            raise RuntimeError("edge write failed")
+        await insert(table, rows)
+
+    with monkeypatch.context() as fault:
+        if failure == "write":
+            fault.setattr(repo, "insert_rows", failed_write)
+        else:
+            fault.setitem(ingest_parse._PARSERS, "cpp", failed_parse)
+        if failure == "terminal":
+            assert not await rechunk_dependents.repair(
+                repo, cfg, head, detail, [caller, definer], result, None
+            )
+        else:
+            error = "edge write failed" if failure == "write" else "dependency repair failed"
+            with pytest.raises(RuntimeError, match=error):
+                await rechunk_dependents.repair(
+                    repo, cfg, head, detail, [caller, definer], result, None
+                )
+    saved = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert saved["through"] == (caller if failure == "terminal" else "")
+    assert await repo.live_files_for_path(cfg.org, cfg.namespace, caller) == before
+    for _ in range(2):
+        await rechunk_dependents.repair(repo, cfg, head, detail, [caller, definer], result, None)
+    saved = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert saved["through"] == definer
+
+
 @pytest.mark.parametrize("gains_definition", [True, False], ids=["added", "removed"])
 @pytest.mark.parametrize("legacy_completed", [False, True], ids=["migration", "legacy-completed"])
 @pytest.mark.parametrize("transient_failure", [False, True], ids=["healthy", "retry"])
@@ -534,3 +657,76 @@ async def test_same_symbol_keys_with_a_changed_return_type_rebind_the_receiver(
     assert {(s["name"], s["symbol_id"]) for s in after} == keys
     assert await targets() == {"src.b.lib::A::dispatchWork"}
     assert _commit_id(work) == head
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "changed-file"])
+@pytest.mark.parametrize("failure", ["read", "timeout"])
+async def test_failed_header_work_remains_stale_until_reconcile_retries(
+    env, monkeypatch, existing, failure
+):
+    from server.code.app.index import ingest_headers, reconcile
+    from server.code.app.index.gitrepo import blob_sha
+    from server.code.app.index.ingest import ingest_file
+    from tests.integration.test_code_reconcile_dependents import (
+        _reconcile,
+        _reconcile_detail,
+        _text,
+    )
+    from tests.unit.test_code_ctor_edges_header import _HEADER, _SOURCE, W1
+
+    repo, cfg, work, embedder = env
+    path, header = "src/Processors/Holder.cpp", "src/Processors/Holder.h"
+    first = _commit(work, {path: _SOURCE, header: _HEADER})
+    await _index(repo, cfg, embedder, first, [header, path] if existing else [header])
+    before_files = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
+    before_edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    source = b"\n" + _SOURCE
+    head = _commit(work, {path: source})
+    ingest_headers.forget_header(cfg.org, cfg.namespace, header)
+
+    async def failed_read(*_, **__):
+        raise ConnectionError("header read failed")
+
+    with monkeypatch.context() as fault:
+        if failure == "read":
+            fault.setattr(ingest_headers, "_header_text", failed_read)
+        else:
+            fault.setattr(ingest_headers, "_add_header", lambda *_: (1.0, True))
+        stats = await ingest_file(
+            repo,
+            cfg.org,
+            cfg.namespace,
+            path=path,
+            source=source,
+            commit_sha=head,
+            embedding_model=embedder.model_name,
+            embedder=embedder,
+        )
+    assert stats.error and not stats.identical
+    assert await repo.live_files_for_path(cfg.org, cfg.namespace, path) == before_files
+    assert (
+        await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter") == before_edges
+    )
+    selected = await reconcile.find_stale_paths(
+        repo=repo,
+        git_dir=cfg.git_dir,
+        org=cfg.org,
+        ns=cfg.namespace,
+        head=head,
+        in_scope=lambda p: p.startswith("src/"),
+    )
+    assert selected.stale == ([path] if existing else [])
+    assert list(selected.missing) == ([] if existing else [path])
+
+    result = await _reconcile(repo, cfg, head)
+    assert result.healed == int(existing)
+    detail = await _reconcile_detail(repo, cfg)
+    assert detail["backfilled"] == int(not existing)
+    (row,) = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
+    assert _text(row["indexed_commit"]) == head
+    assert _text(row["blob_sha"]) == blob_sha(source)
+    assert row["index_error"] == ""
+    edges = await _edges_to(repo, cfg, path, W1)
+    assert any(
+        e["from_qualified_name"] == "DB::Holder::Holder" and int(e["line"]) == 14 for e in edges
+    )
