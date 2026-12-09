@@ -479,6 +479,7 @@ fn completion_connect_refusal_allows_corrected_completion() {
 #[test]
 fn completion_admission_refusal_allows_corrected_completion() {
     for (status, code) in [
+        (400, "IDENTITY_INCOMPLETE"),
         (429, "RATE_LIMITED"),
         (403, "AUTH_INSUFFICIENT"),
         (403, "POLICY_FORBIDDEN"),
@@ -510,22 +511,29 @@ fn completion_admission_refusal_allows_corrected_completion() {
 }
 
 #[test]
-fn unrecognized_forbidden_completion_remains_unknown() {
-    let server = Server::new(vec![
-        begin("run"),
-        Response::Refusal(403, json!({"detail":{"code":"FORBIDDEN"}})),
-    ]);
-    let mut run = server.client().start_run("task").unwrap();
-    server.request("/v1/run.begin");
-    assert!(run.complete("first").is_err());
-    server.request("/v1/run.complete");
-    assert_eq!(run.state(), RunState::CompletionUnknown);
-    assert_eq!(
-        run.pending_completion().unwrap().final_response.as_deref(),
-        Some("first")
-    );
-    assert!(run.complete("again").is_err());
-    server.finish();
+fn unrecognized_completion_refusals_remain_unknown() {
+    for (status, code) in [
+        (400, "INVALID_INPUT"),
+        (403, "FORBIDDEN"),
+        (403, "IDENTITY_INCOMPLETE"),
+        (500, "IDENTITY_INCOMPLETE"),
+    ] {
+        let server = Server::new(vec![
+            begin("run"),
+            Response::Refusal(status, json!({"detail":{"code":code}})),
+        ]);
+        let mut run = server.client().start_run("task").unwrap();
+        server.request("/v1/run.begin");
+        assert!(run.complete("first").is_err());
+        server.request("/v1/run.complete");
+        assert_eq!(run.state(), RunState::CompletionUnknown);
+        assert_eq!(
+            run.pending_completion().unwrap().final_response.as_deref(),
+            Some("first")
+        );
+        assert!(run.complete("again").is_err());
+        server.finish();
+    }
 }
 
 #[test]

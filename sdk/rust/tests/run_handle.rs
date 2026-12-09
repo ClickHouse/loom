@@ -1041,6 +1041,7 @@ async fn completion_connect_refusal_allows_corrected_completion() {
 #[tokio::test]
 async fn completion_admission_refusals_allow_corrected_completion() {
     for (status, code) in [
+        (400, "IDENTITY_INCOMPLETE"),
         (401, "AUTH_INVALID"),
         (403, "AUTH_INSUFFICIENT"),
         (403, "POLICY_FORBIDDEN"),
@@ -1076,8 +1077,59 @@ async fn completion_admission_refusals_allow_corrected_completion() {
 }
 
 #[tokio::test]
-async fn unrecognized_and_truncated_forbidden_completions_remain_unknown() {
+async fn identity_refusal_allows_completion_after_credential_correction() {
+    struct CurrentToken(std::sync::Mutex<&'static str>);
+
+    impl CredentialProvider for CurrentToken {
+        fn token(&self) -> CredentialFuture<'_> {
+            let token = self.0.lock().unwrap().to_string();
+            Box::pin(async move { Ok(token) })
+        }
+    }
+
+    let server = Server::new(vec![
+        begin("run"),
+        Reply::Json(400, json!({"detail":{"code":"IDENTITY_INCOMPLETE"}})),
+        complete("run", "completed"),
+    ]);
+    let provider = Arc::new(CurrentToken(std::sync::Mutex::new("namespace-token")));
+    let client = Client::builder("org", "ns", "agent")
+        .base_url(&server.url)
+        .credential_provider(provider.clone())
+        .retry(RetryPolicy::disabled())
+        .build()
+        .unwrap();
+    let mut run = client
+        .start_run_with_options(
+            RunBeginInput::new("goal").user_id("user"),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        "Bearer namespace-token"
+    );
+    *provider.0.lock().unwrap() = "own-session-token";
+    assert!(run.complete("first").await.is_err());
+    let refused = server.request().await;
+    assert_eq!(refused.headers["authorization"], "Bearer own-session-token");
+    assert_eq!(refused.body["session_id"], "-");
+    assert_eq!(run.state(), RunState::Active);
+    assert!(run.pending_completion().is_none());
+    *provider.0.lock().unwrap() = "namespace-token";
+    run.complete("corrected").await.unwrap();
+    let corrected = server.request().await;
+    assert_eq!(corrected.headers["authorization"], "Bearer namespace-token");
+    assert_eq!(corrected.body["final_response"], "corrected");
+}
+
+#[tokio::test]
+async fn unrecognized_and_truncated_completion_refusals_remain_unknown() {
     for reply in [
+        Reply::Json(400, json!({"detail":{"code":"INVALID_INPUT"}})),
+        Reply::Json(500, json!({"detail":{"code":"IDENTITY_INCOMPLETE"}})),
+        Reply::Json(403, json!({"detail":{"code":"IDENTITY_INCOMPLETE"}})),
         Reply::Json(403, json!({"detail":{"code":"FORBIDDEN"}})),
         Reply::Json(403, json!({"detail":"Forbidden"})),
         Reply::Json(500, json!({"detail":{"code":"POLICY_FORBIDDEN"}})),
@@ -1098,11 +1150,15 @@ async fn unrecognized_and_truncated_forbidden_completions_remain_unknown() {
 }
 
 #[tokio::test]
-async fn authorization_recovery_followed_by_ambiguous_completion_stays_unknown() {
-    for code in ["AUTH_INSUFFICIENT", "POLICY_FORBIDDEN"] {
+async fn admission_recovery_followed_by_ambiguous_completion_stays_unknown() {
+    for (status, code) in [
+        (400, "IDENTITY_INCOMPLETE"),
+        (403, "AUTH_INSUFFICIENT"),
+        (403, "POLICY_FORBIDDEN"),
+    ] {
         let server = Server::new(vec![
             begin("run"),
-            Reply::Json(403, json!({"detail":{"code":code}})),
+            Reply::Json(status, json!({"detail":{"code":code}})),
             Reply::Disconnect,
         ]);
         let mut run = server.client().start_run("goal").await.unwrap();

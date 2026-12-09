@@ -667,10 +667,10 @@ impl Client {
                     if api_error.as_ref().is_some_and(|error| {
                         error.handler_never_ran()
                             || (op == "run.complete"
-                                && error.status == 403
                                 && matches!(
-                                    error.code.as_str(),
-                                    "AUTH_INSUFFICIENT" | "POLICY_FORBIDDEN"
+                                    (error.status, error.code.as_str()),
+                                    (400, "IDENTITY_INCOMPLETE")
+                                        | (403, "AUTH_INSUFFICIENT" | "POLICY_FORBIDDEN")
                                 ))
                     }) {
                         if let Some(submission) = &submission {
