@@ -5982,10 +5982,12 @@ def test_past_time_shared_search_revoked_grant(
     another time. Once its grant is revoked it finds none of it, with the shared scope
     or the default one: the answer is the one its search with no time field gets."""
     nonce = _canary()
-    query = f"{nonce} renewal date"
+    # Words no other row of the collection holds: the canaries the other cases leave
+    # there match a query they share words with, and fill a short page before the copy.
+    query = f"{nonce} mooring fee"
     key = f"past-shared-{uuid.uuid4().hex[:8]}"
     asked = _shared_then(
-        ch_client, shared.org, shared.parent, key, f"the renewal date of lease {nonce}"
+        ch_client, shared.org, shared.parent, key, f"the mooring fee of berth {nonce}"
     )
     subject = f"sa:past-shared-{uuid.uuid4().hex[:6]}"
     token = _reader_token(shared.org, [shared.parent], "viewer", subject)
