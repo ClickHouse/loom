@@ -540,8 +540,9 @@ other. The address decides: a document a member stored under the source's addres
 (`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
 stays stored. A process reads a namespace's assigned sources and their `verified_at` at
 most once in 30 s and compares them with the bound on every request, so a changed bound
-applies to the next request. A request that cannot read them leaves out every address
-under `source-doc:` in the namespaces it reads, and its `degraded` notes say
+applies to the next request. A request that cannot read them, or whose namespaces not
+yet kept hold more than 10,000 assigned sources, leaves out every address under
+`source-doc:` in the namespaces it reads, and its `degraded` notes say
 `knowledge: copy_stamps_unread`.
 
 This is the one exception to the rule that Loom deletes only what its writer asked to

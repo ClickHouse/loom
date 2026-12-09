@@ -102,7 +102,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
   const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
   const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
-  // Its copies are still served: the line says for how long nobody verified them.
+  // Its copies are still stored: the line says for how long nobody verified them.
   const silent = assigned ? silentLine(s.sync, s.created_at) : "";
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);

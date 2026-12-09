@@ -141,11 +141,13 @@ def wait_until[T](
         time.sleep(interval)
 
 
-async def withheld_within_cache_life(check: Callable[[], bool]) -> bool:
-    """Whether `check` comes to hold while the server may still answer from a source's
-    stamp it read before the test back-dated it: the life of its stamp cache
-    (`copy_freshness.STAMP_CACHE_SECONDS`) and the time of a few calls. No wait when the
-    server holds no stamp of the namespace."""
+async def within_cache_life(check: Callable[[], bool]) -> bool:
+    """Whether `check` comes to hold while a process of the server may still answer from
+    a source's stamp it read before the stored one moved: the life of its stamp cache
+    (`copy_freshness.STAMP_CACHE_SECONDS`) and the time of a few calls. The stamp moves
+    when a test back-dates it and when a worker's commit verifies the source; each
+    request may reach another process, and only the one that took the commit drops its
+    stamp at once. No wait when no process holds a stamp of the namespace."""
     from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
 
     deadline = time.monotonic() + STAMP_CACHE_SECONDS + 30

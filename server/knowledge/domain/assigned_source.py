@@ -84,16 +84,12 @@ def copy_source_id(source_uri: str) -> str:
 _Pairs = list[tuple[str, str]]
 
 
-def _whole(pairs: _Pairs) -> Iterable[_Pairs]:
-    return (pairs,)
-
-
 def withheld_sql(
     pairs: Collection[tuple[str, str]],
     unread: Collection[str],
     params: dict[str, Any],
     *,
-    fields: Callable[[_Pairs], Iterable[_Pairs]] = _whole,
+    fields: Callable[[_Pairs], Iterable[_Pairs]],
 ) -> str:
     """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
     copy address of the `(namespace, source id)` `pairs` and every copy address of the

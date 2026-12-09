@@ -369,7 +369,10 @@ def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.Monkey
     namespace."""
     monkeypatch.setattr(assigned_source, "_COPY_ADDRESSES", "worker-copy/")
     params: dict[str, Any] = {}
-    assert assigned_source.withheld_sql([], [], params) == "" and params == {}
+    assert (
+        assigned_source.withheld_sql([], [], params, fields=lambda pairs: (pairs,)) == ""
+        and params == {}
+    )
 
     both = copy_freshness.Withheld(frozenset({("b", TWO), ("a", ONE)}), frozenset({"w", "v"}))
     assert both.sql(params) == (

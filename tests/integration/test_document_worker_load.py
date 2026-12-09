@@ -63,7 +63,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
-from tests.integration._eventually import overrides_adopted, withheld_within_cache_life
+from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration._resources import unique_org
 
 SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "80"))
@@ -688,7 +688,7 @@ async def test_every_source_imports_expires_and_imports_again(
         # A member's document inside an expired source's key range is stored (`_live`
         # above) and not found until the source's next turn ends without an error.
         for source in sample:
-            assert await withheld_within_cache_life(
+            assert await within_cache_life(
                 lambda source=source: (  # type: ignore[misc]
                     _found(control_plane_url, mint_test_token, source) == {"ledgers/signal.md"}
                 )
@@ -711,7 +711,12 @@ async def test_every_source_imports_expires_and_imports_again(
         }
         assert _copies(ch_client, org) == (total, total)
         for source in sample:  # its copies beside the member's two documents
-            assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS + 2, 50)
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    len(_found(control_plane_url, mint_test_token, source))
+                    == min(DOCUMENTS + 2, 50)
+                )
+            )
         assert not call.refused, call.refused
     _say(
         "import-expire-import",

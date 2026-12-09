@@ -217,7 +217,7 @@ async def hybrid_search(
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
-    plan = await vector_index_read.plan(q)
+    plan = await vector_index_read.plan(q, ch)
     if not plan.indexed:
         vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)

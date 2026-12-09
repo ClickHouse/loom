@@ -3,22 +3,24 @@ the server: search and the list of documents leave out the copies of a source no
 verified within the bound, delete nothing, and serve them again when the worker's next
 turn ends without an error.
 
-The server keeps a namespace's stamps for `STAMP_CACHE_SECONDS`, and a test back-dates a
-stamp behind its back, so a case waits for the condition it expects for at most that
-long (`withheld_within_cache_life`): no wait when the server holds no stamp of the
-namespace yet.
+Each process of the server keeps a namespace's stamps for `STAMP_CACHE_SECONDS`, a test
+back-dates a stamp behind their backs, and a worker's commit drops the stamp of the one
+process that took it. So a case waits for the condition it expects, withheld or served
+again, for at most that long (`within_cache_life`): no wait when no process holds a
+stamp of the namespace yet.
 """
 
 from __future__ import annotations
 
 import os
+import uuid
 from datetime import timedelta
 from typing import Any
 
 import httpx
 import pytest
 
-from tests.integration._eventually import overrides_adopted, withheld_within_cache_life
+from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration.test_knowledge_source_expiry import (
     _assign,
     _bound,
@@ -33,6 +35,8 @@ from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claim
 
 TWO_DAYS = timedelta(days=2)
 QUERY = "kiln firing log shelves before dusk"
+# An exact key: a query of this one identifier runs the exact-key leg.
+KEY = "kiln_log"
 
 
 def _searched(base: str, token: str, org: str, **more: Any) -> set[tuple[str, str]]:
@@ -70,6 +74,109 @@ def _stored(ch_client: Any, org: str, prefix: str) -> tuple[int, int, int, Any]:
         parameters=at,
     ).result_rows
     return int(documents[0]), int(chunks[0]), int(chunks[1]), chunks[2]
+
+
+def _keyed(ch_client: Any, org: str) -> None:
+    """Give every chunk of the org's home the exact key `KEY`, as an extractor gives the
+    block that defines it: a worker uploads text, and a text chunk has no key."""
+    ch_client.command(
+        "ALTER TABLE loom.chunks UPDATE keys = [{key:String}] WHERE org = {org:String}"
+        " AND namespace = {ns:String} SETTINGS mutations_sync = 2",
+        parameters={"org": org, "ns": HOME, "key": KEY},
+    )
+
+
+def _stale_and_fresh(
+    base: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, label: str
+) -> tuple[str, str, str]:
+    """An org whose home holds one copy of a source nobody verified for two days and
+    one of a source verified an hour ago, each with the key `KEY`, and of which the
+    server has read no stamp: the org and the two copies' address prefixes, the
+    withheld source's first."""
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, label)
+    _assign(base, _host(mint_test_token, org), org, "fresh-notes")
+    ids = _imported(base, worker, org, {"notes", "fresh-notes"})
+    _keyed(ch_client, org)
+    _left(ch_client, org, "notes", "ok", TWO_DAYS)
+    _left(ch_client, org, "fresh-notes", "ok", timedelta(hours=1))
+    return org, f"source-doc:{ids['notes']}:", f"source-doc:{ids['fresh-notes']}:"
+
+
+def _by_key(base: str, token: str, org: str) -> set[str]:
+    """The addresses the exact-key leg found: the hits that say which key matched."""
+    found = _post(
+        base, token, "knowledge.search", {"org": org, "namespace": HOME, "query": KEY, "top_k": 20}
+    )
+    assert found.status_code == 200, found.text[:300]
+    return {hit["source_uri"] for hit in found.json()["results"] if KEY in hit["keys_matched"]}
+
+
+def _search_query(base: str, token: str, org: str) -> set[str]:
+    """The addresses in the knowledge section of a `search.query`."""
+    body = {"org": org, "namespace": HOME, "query": QUERY, "top_k": 20}
+    found = _post(base, token, "search.query", body)
+    assert found.status_code == 200, found.text[:300]
+    return {hit["source_uri"] for hit in found.json()["knowledge"]["results"]}
+
+
+def _stack(base: str, token: str, org: str) -> set[str]:
+    """The addresses in the knowledge section of a `memory.stack`."""
+    body = {"org": org, "namespace": HOME, "agent": "reader", "seed_query": QUERY}
+    built = _post(
+        base, token, "memory.stack", {**body, "include_knowledge": True, "knowledge_top_k": 20}
+    )
+    assert built.status_code == 200, built.text[:300]
+    return {e["memory_key"] for e in built.json()["entries"] if e["section"] == "knowledge"}
+
+
+# Each read that ranks chunks, by the leg it runs.
+LEGS: dict[str, Any] = {
+    "vector": lambda *at: _found(*at, search_mode="semantic"),
+    "lexical": lambda *at: _found(*at, search_mode="lexical"),
+    "keys": _by_key,
+    "search.query": _search_query,
+    "memory.stack": _stack,
+}
+
+
+async def _legs(ch_client: Any, org: str, *namespaces: str) -> dict[str, set[str]]:
+    """The addresses each leg over `loom.chunks` returns for the org's home and
+    `namespaces`, run in the test process: the vector leg asked with a stored chunk's
+    own vector, the lexical leg and the exact-key leg."""
+    from server.knowledge.app import search
+
+    ((model, vector),) = ch_client.query(
+        "SELECT embedding_model, embedding FROM loom.chunks WHERE org = {org:String}"
+        " AND namespace = {ns:String} LIMIT 1",
+        parameters={"org": org, "ns": HOME},
+    ).result_rows
+    q = search.HybridSearchQuery(
+        org,
+        (HOME, *namespaces),
+        model,
+        list(vector),
+        20,
+        keys=[KEY],
+        tokens=["kiln", "firing"],
+        idfs=[1.0, 1.0],
+        avgdl=10.0,
+    )
+    return {
+        "vector": {hit.source_uri for hit in await search.hybrid_search(q)},
+        "lexical": {hit.source_uri for hit in await search.lexical_search(q)},
+        "keys": {hit.source_uri for hit in await search.keys_search(q)},
+    }
+
+
+async def _listed_here(org: str, *namespaces: str) -> set[str]:
+    """The addresses the list statement returns for the org's home and `namespaces`,
+    run in the test process as `knowledge.list` runs it."""
+    from server.knowledge.app import copy_freshness
+    from server.knowledge.store import documents as documents_repo
+
+    held = await copy_freshness.withheld(org, [HOME, *namespaces])
+    rows = await documents_repo.list_with_chunk_counts(org, [HOME, *namespaces], exclude=held.sql)
+    return {row["source_uri"] for row in rows}
 
 
 def _reader(mint_test_token: Any, org: str, *namespaces: str) -> str:
@@ -112,7 +219,7 @@ async def test_copies_unverified_for_two_days_are_not_found_by_search_or_list(
     assert before[0] == 1 and before[1] >= 1
 
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
-    assert await withheld_within_cache_life(lambda: not _found(control_plane_url, reader, org))
+    assert await within_cache_life(lambda: not _found(control_plane_url, reader, org))
     for more in (
         {"search_mode": "semantic"},
         {"search_mode": "lexical"},
@@ -128,9 +235,10 @@ async def test_copies_unverified_for_two_days_are_not_found_by_search_or_list(
 async def test_the_worker_verifies_and_they_are_found_again_with_no_embedder_call(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when the copies of a withheld source are not served by the first search and
-    list after its worker's turn ends without an error, or when serving them again
-    uploads, chunks or embeds anything: the source's chunk rows have not moved."""
+    """Fails when the copies of a withheld source are not served by search and the list
+    within the cache's life after its worker's turn ends without an error, or when
+    serving them again uploads, chunks or embeds anything: the source's chunk rows have
+    not moved."""
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-verify"
     )
@@ -138,15 +246,21 @@ async def test_the_worker_verifies_and_they_are_found_again_with_no_embedder_cal
     source_id = _imported(control_plane_url, worker, org, {"notes"})["notes"]
     prefix = f"source-doc:{source_id}:"
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
-    assert await withheld_within_cache_life(lambda: not _found(control_plane_url, reader, org))
+    assert await within_cache_life(lambda: not _found(control_plane_url, reader, org))
     before = _stored(ch_client, org, prefix)
 
     answer = _verified_again(control_plane_url, worker, org)
     assert answer["status"] == "ok" and answer["retired"] == 0
 
-    found = _found(control_plane_url, reader, org)
-    assert len(found) == 1 and all(uri.startswith(prefix) for uri in found)
-    assert _listed(control_plane_url, reader, org) == found
+    def served() -> bool:
+        found = _found(control_plane_url, reader, org)
+        return (
+            len(found) == 1
+            and all(uri.startswith(prefix) for uri in found)
+            and _listed(control_plane_url, reader, org) == found
+        )
+
+    assert await within_cache_life(served)
     assert _stored(ch_client, org, prefix) == before
 
 
@@ -200,7 +314,7 @@ async def test_a_fresh_source_and_a_persons_document_elsewhere_are_still_served(
     def served() -> bool:
         return not any(uri.startswith(stale) for uri in _found(control_plane_url, reader, org))
 
-    assert await withheld_within_cache_life(served)
+    assert await within_cache_life(served)
     for read in (_found, _listed):
         uris = read(control_plane_url, reader, org)
         assert "ledgers/kiln.md" in uris and len(uris) == 2, uris
@@ -237,14 +351,112 @@ async def test_a_members_document_under_a_withheld_prefix_is_withheld_with_it(
     def only_the_annex() -> bool:
         return _searched(control_plane_url, reader, org, **both) == {("annex", inside)}
 
-    assert await withheld_within_cache_life(only_the_annex)
+    assert await within_cache_life(only_the_annex)
     assert inside not in _listed(control_plane_url, reader, org)
     assert _stored(ch_client, org, f"source-doc:{source_id}:")[0] == 2
 
     _verified_again(control_plane_url, worker, org)
-    again = _searched(control_plane_url, reader, org, **both)
-    assert {(HOME, inside), ("annex", inside)} <= again and len(again) == 3
-    assert inside in _listed(control_plane_url, reader, org)
+
+    def served_again() -> bool:
+        again = _searched(control_plane_url, reader, org, **both)
+        return (
+            {(HOME, inside), ("annex", inside)} <= again
+            and len(again) == 3
+            and inside in _listed(control_plane_url, reader, org)
+        )
+
+    assert await within_cache_life(served_again)
+
+
+@pytest.mark.parametrize("leg", sorted(LEGS))
+def test_every_leg_that_ranks_chunks_leaves_withheld_copies_out(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, leg: str
+) -> None:
+    """Fails when the vector leg, the lexical leg, the exact-key leg, the knowledge leg
+    of `search.query` or the knowledge leg of `memory.stack` returns a copy of a source
+    not verified within the withhold bound. Each returns the copy of a source verified
+    an hour ago in the same namespace, so the leg ran and ranks a copy of that form."""
+    org, stale, fresh = _stale_and_fresh(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-legs"
+    )
+    uris = LEGS[leg](control_plane_url, _reader(mint_test_token, org), org)
+    assert any(uri.startswith(fresh) for uri in uris), uris
+    assert not any(uri.startswith(stale) for uri in uris), uris
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["auth_off", "reserved_namespace", "answer_token"])
+async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_mirror_are_withheld_too(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    connected: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+) -> None:
+    """Fails when a withheld copy is served to a caller for whom no mirror plan is made:
+    with authentication off, for a request that also names a reserved namespace, or
+    for an answer token that does not mirror. The first two run the legs and the list
+    statement in the test process; the token's request goes to the server. Each serves
+    the copy of a source verified an hour ago."""
+    from server.auth.jwt import mint_token
+    from server.knowledge.app import copy_freshness
+    from server.settings import settings
+
+    org, stale, fresh = _stale_and_fresh(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-callers"
+    )
+    if caller == "answer_token":
+        answer = mint_token(
+            "vera",
+            org,
+            [HOME],
+            ["viewer"],
+            ttl_seconds=600,
+            is_service_account=False,
+            session_id=str(uuid.uuid4()),
+            consumer="loom-assistant",
+            jti="assistant-answer-" + str(uuid.uuid4()),
+            session_protection=False,
+            answer_mirrors=False,
+        )
+        reads = {
+            "search": _found(control_plane_url, answer, org),
+            "list": _listed(control_plane_url, answer, org),
+        }
+    else:
+        if caller == "auth_off":
+            monkeypatch.setattr(settings, "auth_required", False)
+            assert not settings.auth_actually_required()
+        beside = ("acl-" + "0" * 24,) if caller == "reserved_namespace" else ()
+        copy_freshness.reset()
+        try:
+            reads = await _legs(ch_client, org, *beside)
+            reads["list"] = await _listed_here(org, *beside)
+        finally:
+            copy_freshness.reset()
+    for read, uris in reads.items():
+        assert any(uri.startswith(fresh) for uri in uris), (read, uris)
+        assert not any(uri.startswith(stale) for uri in uris), (read, uris)
+
+
+def test_the_list_under_the_postgres_authority_leaves_them_out(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when `knowledge.list` of a server of the Postgres authority lists a copy of
+    a source not verified within the withhold bound, or leaves out the copy of a source
+    verified an hour ago. The list statement is the ClickHouse one under both
+    authorities; the Postgres authority then keeps the rows its heads serve."""
+    health = httpx.get(f"{control_plane_url}/v1/health", timeout=30).json()
+    if health.get("storage_authority") != "postgres":
+        pytest.skip("the server under test is not of the Postgres authority")
+    org, stale, fresh = _stale_and_fresh(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-postgres"
+    )
+    uris = _listed(control_plane_url, _reader(mint_test_token, org), org)
+    assert any(uri.startswith(fresh) for uri in uris), uris
+    assert not any(uri.startswith(stale) for uri in uris), uris
 
 
 def test_the_statement_and_the_read_of_one_document_agree_on_every_address(ch_client: Any) -> None:
@@ -297,13 +509,13 @@ async def test_stamps_that_cannot_be_read_withhold_every_assigned_copy(
     connected: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a request whose stamps cannot be read lists a copy address, a fresh
-    source's included, leaves out a document at an ordinary address, is not noted
+    """Fails when a request whose stamps cannot be read finds or lists a copy address, a
+    fresh source's included, leaves out a document at an ordinary address, is not noted
     `copy_stamps_unread`, or keeps the failure so that the next request does not read
-    again. The list statement runs in the test process, where the registry read fails."""
+    again. The legs and the list statement run in the test process, where the registry
+    read fails."""
     from server.knowledge.app import copy_freshness
     from server.knowledge.domain.assigned_source import assigned_uri
-    from server.knowledge.store import documents as documents_repo
     from server.observability import degradations
 
     org, worker = _assigned(
@@ -316,24 +528,26 @@ async def test_stamps_that_cannot_be_read_withhold_every_assigned_copy(
         control_plane_url, writer, "knowledge.add", {"org": org, "namespace": HOME, **own}
     )
     assert added.status_code == 200, added.text[:300]
+    _keyed(ch_client, org)
+    reads = ("vector", "lexical", "keys", "list")
 
-    async def listed() -> set[str]:
-        held = await copy_freshness.withheld(org, [HOME])
-        rows = await documents_repo.list_with_chunk_counts(org, [HOME], exclude=held.sql)
-        return {row["source_uri"] for row in rows}
+    async def read() -> dict[str, set[str]]:
+        return {**await _legs(ch_client, org), "list": await _listed_here(org)}
 
     async def refused(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("registry down")
 
+    own_only = {"ledgers/kiln.md"}
     copy_freshness.reset()
     degradations.begin()
     with monkeypatch.context() as patched:
         patched.setattr(copy_freshness.store, "assigned_in", refused)
-        assert await listed() == {"ledgers/kiln.md"}
+        assert await read() == dict.fromkeys(reads, own_only)
         assert degradations.current() == ["knowledge: copy_stamps_unread"]
     # The failure was not kept: the next request reads the stamps and serves the copy.
     degradations.begin()
-    assert await listed() == {"ledgers/kiln.md", assigned_uri(source_id, "page-1")}
+    served = own_only | {assigned_uri(source_id, "page-1")}
+    assert await read() == dict.fromkeys(reads, served)
     assert degradations.current() == []
     copy_freshness.reset()
 
@@ -366,4 +580,4 @@ async def test_the_smaller_of_the_two_bounds_applies(
             assert cleared.status_code == 200, cleared.text[:300]
             await overrides_adopted()
     # Under the default bound again the same copy is withheld, with no new stamp.
-    assert await withheld_within_cache_life(lambda: not _found(control_plane_url, reader, org))
+    assert await within_cache_life(lambda: not _found(control_plane_url, reader, org))

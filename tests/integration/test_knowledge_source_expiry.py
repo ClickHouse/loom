@@ -24,7 +24,7 @@ from unittest import mock
 import httpx
 import pytest
 
-from tests.integration._eventually import withheld_within_cache_life
+from tests.integration._eventually import within_cache_life
 from tests.integration._resources import unique_org
 from tests.integration.test_assigned_source_ch import _aged, _row
 from tests.integration.test_source_worker_turn_ch import (
@@ -179,7 +179,7 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
         with _pass_over(entry):
             await cleanup.run_once()
         assert not await queue.pending(entry)
-        assert await withheld_within_cache_life(lambda: hits() == {outside})
+        assert await within_cache_life(lambda: hits() == {outside})
         assert live() == sorted([*copies, inside, outside])
         assert state()["detail"]["last_full_at"]
 
@@ -190,7 +190,8 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
         with _pass_over(entry):
             await cleanup.run_once()
         assert await queue.pending(entry)
-        assert hits() == {outside} and not any(held(uri) for uri in copies)
+        assert await within_cache_life(lambda: hits() == {outside})
+        assert not any(held(uri) for uri in copies)
         assert live() == sorted([inside, outside])
 
         # The source stays registered and says when its copies went; no turn starts
@@ -219,7 +220,8 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
             {**at, "name": "notes", "claim": again["claim"], **_upload("page-1", text)},
         )
         assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
-        assert put.json()["source_uri"] == copies[0] and hits() == {outside}
+        assert put.json()["source_uri"] == copies[0]
+        assert await within_cache_life(lambda: hits() == {outside})
         ended = _post(
             control_plane_url,
             worker,
@@ -228,7 +230,7 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
             | {"listing": "complete"},
         )
         assert ended.status_code == 200, ended.text[:300]
-        assert hits() == {copies[0], inside, outside}
+        assert await within_cache_life(lambda: hits() == {copies[0], inside, outside})
     finally:
         await ch.disconnect()
         if pg.enabled():

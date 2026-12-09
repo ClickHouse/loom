@@ -378,7 +378,8 @@ class VectorIndexSkip(BaseModel):
     namespace: str
     # Why this search ranked it by brute force: `building` (the index is not ready),
     # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
-    # (the request carries a filter), `page_size` (the request asks for too many rows),
+    # (the request carries a filter, or a source of the namespace is withheld),
+    # `page_size` (the request asks for too many rows),
     # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
     # last ten minutes) or `failed` (a read of the index failed, timed out or came back
     # short).
