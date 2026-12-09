@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
@@ -152,6 +153,9 @@ def test_the_keys_a_caller_holds_go_to_the_search(monkeypatch: pytest.MonkeyPatc
     _pack(exclude_keys=["repo:abc/test-cost/pytest"])
     _pack()
     assert [s.exclude_keys for s in seen] == [["repo:abc/test-cost/pytest"], []]
+    # The search's own bound, so the pack never hands it a list it refuses.
+    with pytest.raises(ValidationError):
+        _pack(exclude_keys=[f"k{i}" for i in range(201)])
 
 
 @pytest.mark.parametrize(

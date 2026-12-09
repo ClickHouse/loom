@@ -56,7 +56,6 @@ import {
   renderRecall,
 } from "../lib/prompt-recall.mjs";
 import { readCache } from "../lib/repo-scope.mjs";
-import { conventionsOn, seenReport, testReportOn } from "../lib/test-report.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -116,15 +115,16 @@ function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
  *  searches and match every prompt about the repository: the pack is asked to
  *  leave them out (`exclude_keys`), so its hits are the next ones. A row that
  *  gives no line (lib/test-cost.mjs, lib/command-flags.mjs) is left out too.
- *  The libraries are loaded only for such a prompt. */
-async function rowsInOwnLines(payload, prompt, token, scope) {
-  const sessionId = payload.session_id;
-  if (hookClient() !== "claude-code" || !testReportOn() || !sessionId || !scope.repo?.id) return [];
-  if (!pickAsked(codeLookup(prompt, token), token) || !gitToplevel(payload.cwd || process.cwd())) return [];
-  const [{ costKey }, { flagsKey }] = await Promise.all([
+ *  The rows' libraries are loaded only for a bug report of Claude Code. */
+async function rowsInOwnLines(sessionId, prompt, token, cwd, scope) {
+  if (hookClient() !== "claude-code" || !sessionId || !scope.repo?.id) return [];
+  if (!pickAsked(codeLookup(prompt, token), token) || !gitToplevel(cwd)) return [];
+  const [{ conventionsOn, seenReport, testReportOn }, { costKey }, { flagsKey }] = await Promise.all([
+    import("../lib/test-report.mjs"),
     import("../lib/test-cost.mjs"),
     import("../lib/command-flags.mjs"),
   ]);
+  if (!testReportOn()) return [];
   return [seenReport(sessionId) && costKey(scope), conventionsOn() && flagsKey(scope)].filter(Boolean);
 }
 
@@ -169,7 +169,7 @@ async function main() {
 
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
-  const excludeKeys = await rowsInOwnLines(payload, prompt, token, scope);
+  const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
   // One number for both ends: the hook stops waiting at `bound`, and the server
   // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
