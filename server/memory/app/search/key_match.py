@@ -317,6 +317,16 @@ async def _key_match_rows(
     return await each(_rows_for_ns)(ctx.namespaces)
 
 
+def _arm(input: Any) -> tuple[str, list[str]] | None:
+    """The arm's mode and the query's stems; None when the arm does not run (off, the fast
+    recipe, fewer than two stems). The launch and the stage both ask here, so they agree."""
+    mode = key_match_mode(input)
+    if mode == "off" or getattr(input, "recipe", "") == "fast":
+        return None
+    stems = key_match_query_stems(input.query)
+    return (mode, stems) if len(stems) >= 2 else None
+
+
 def launch_key_match(
     ctx: SearchContext,
 ) -> asyncio.Task[list[tuple[str, list[dict[str, Any]], bool]]] | None:
@@ -325,19 +335,23 @@ def launch_key_match(
     pool (`_reason_before_pool`). None otherwise; `_run_key_match_pool` then reads after
     the legs, as the gate's other reasons need the pool."""
     input = ctx.input
-    mode = key_match_mode(input)
-    if mode == "off" or getattr(input, "recipe", "") == "fast" or not key_match_enabled(input):
+    if (arm := _arm(input)) is None:
         return None
-    stems = key_match_query_stems(input.query)
-    if len(stems) < 2:
-        return None
+    mode, stems = arm
     if mode == "gated" and not _reason_before_pool(
         str(getattr(input, "search_mode", "") or ""),
         str(getattr(input, "recipe", "") or ""),
         bool(ctx.endpoint),
     ):
         return None
-    task = create_deferred_task(_key_match_rows(ctx, stems, None))
+    from server.observability.otel import traced
+
+    async def _read() -> list[tuple[str, list[dict[str, Any]], bool]]:
+        # Its own span: beside the legs no stage's span is open to carry the read's numbers.
+        with traced("ch.query.memory_embeddings.key_match", namespaces=len(ctx.namespaces)):
+            return await _key_match_rows(ctx, stems, None)
+
+    task = create_deferred_task(_read())
     task.add_done_callback(_retain_task_result)
     return task
 
@@ -354,12 +368,9 @@ async def _run_key_match_pool(
     Rows already in the pool only gain the component. Additive and fail-open; the mode
     (`key_match_mode`: gated by default) decides whether it runs."""
     input = ctx.input
-    mode = key_match_mode(input)
-    if mode == "off" or getattr(input, "recipe", "") == "fast":
+    if (arm := _arm(input)) is None:
         return
-    stems = key_match_query_stems(input.query)
-    if len(stems) < 2:
-        return
+    mode, stems = arm
     ctx.actual_work["key_match_stems"] = len(stems)
     ctx.actual_work["key_match_mode"] = mode
     component_only = False

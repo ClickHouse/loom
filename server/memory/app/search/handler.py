@@ -85,7 +85,7 @@ async def _run_retrieval_stages(
     _summary_task: asyncio.Task[Any],
     _observation_task: asyncio.Task[Any] | None,
     _entity_summary_task: asyncio.Task[Any] | None,
-    _key_match_task: asyncio.Task[Any] | None = None,
+    _key_match_task: asyncio.Task[Any] | None,
 ) -> None:
     """Phase 16: the retrieval pipeline over ctx, in order — vector legs, sub-queries, set
     expansion, anchor and key-match pools, the shared-definition check, global fusion,
