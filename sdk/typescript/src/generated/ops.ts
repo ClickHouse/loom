@@ -5915,6 +5915,12 @@ export interface KnowledgeSourceSync {
   copies_expired_at?: string;
   /** Only for a source assigned to a worker subject: true while it is not paused, its last turn ended ok or importing, and nobody verified it for more than a day; it */
   silent?: boolean;
+  /** Only for a source assigned to a worker subject: when its copies stop being served unless its worker verifies the connection first, ISO UTC to the second; a time */
+  copies_withheld_at?: string;
+  /** Only for a source assigned to a worker subject: when its copies are deleted unless its worker verifies the connection first, ISO UTC to the second; once it has  */
+  copies_delete_at?: string;
+  /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has n */
+  copies_withheld?: number | null;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;
@@ -6012,11 +6018,13 @@ export interface KnowledgeSourceCopyCounts {
   expired_sources_week?: number;
   /** Assigned sources for which `sync.silent` holds. */
   silent_sources?: number;
+  /** Assigned sources whose copies are withheld now with their deletion still ahead (`sync.copies_withheld` is a number), whether or not they hold a copy. */
+  withheld_sources?: number;
 }
 
 export interface KnowledgeSourceListOutput {
   sources?: KnowledgeSourceEntry[];
-  /** How many of the listed assigned sources are silent, and how many lost their copies to the age bound this week; zeros in a namespace with none. */
+  /** How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespa */
   copy_counts?: KnowledgeSourceCopyCounts;
   enabled?: boolean;
   accepts_sources?: boolean;

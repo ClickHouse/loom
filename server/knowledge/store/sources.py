@@ -24,6 +24,8 @@ Which documents are a source's: see `SYNC_WORKER_ACTOR`.
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -38,6 +40,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
+    copy_source_sql,
     decode_assigned_source,
 )
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
@@ -1362,6 +1365,38 @@ async def count_assigned_copies(
     return int((row or {}).get("n") or 0)
 
 
+async def count_copies_by_source(
+    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """How many live copies each assigned source of `source_ids` owns
+    (`assigned_copies`), by source id: one statement, grouped by the source id each copy
+    address names. A source that owns none is absent. The statement reads the key range
+    the sources' addresses share, one source's own range when one is asked, and its ids
+    take a further parameter for each list past one form field (`ch_params`)."""
+    ids = sorted(set(source_ids))
+    if not ids:
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        # The longest start, character by character, that the asked addresses share.
+        "prefix": os.path.commonprefix([assigned_prefix(source_id) for source_id in ids]),
+        "actor": SYNC_WORKER_ACTOR,
+        "limit": len(ids),
+    }
+    source = copy_source_sql(params)
+    asked: list[str] = []
+    for n, some in enumerate(ch_params.chunks(ids)):
+        params[f"ids{n or ''}"] = some
+        asked.append(f"{source} IN {{ids{n or ''}:Array(String)}}")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {source} AS copy_source, count() AS n {_ASSIGNED_COPIES} "
+        f"AND ({' OR '.join(asked)}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
+        params=params,
+    )
+    return {str(r["copy_source"]): int(r["n"]) for r in rows}
+
+
 __all__ = [
     "ASSIGNED_PAGE_SIZE",
     "AssignedRow",
@@ -1381,6 +1416,7 @@ __all__ = [
     "assigned_stored_at",
     "copies_at",
     "count_assigned_copies",
+    "count_copies_by_source",
     "count_documents",
     "directory_row",
     "document_at",

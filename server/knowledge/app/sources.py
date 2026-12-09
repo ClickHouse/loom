@@ -87,6 +87,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorker,
 )
 from server.knowledge.app import (
+    copy_freshness,
     source_access,
     source_probes,
     source_publication,
@@ -536,40 +537,70 @@ def assigned_interval(config: AssignedSourceConfig) -> int:
     )
 
 
-def _assigned_sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSourceSync:
+def _assigned_sync(
+    src: KnowledgeSource, state: dict[str, str] | None, now: datetime
+) -> KnowledgeSourceSync:
     """The sync block of a source assigned to a worker subject, shown to every reader of
-    the namespace: its turn's state holds counts and codes, never a document."""
+    the namespace: its turn's state holds counts and codes, never a document. `now` is
+    the one time a request compares every source with. A source whose copies are
+    withheld at `now` with their deletion still ahead answers `copies_withheld` 0, for
+    its caller to set to the copies the source holds."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return KnowledgeSourceSync()
     detail = domain.json_object((state or {}).get("detail", ""))
-    now = utc_now()
+    turn = schedule.turn_state(detail)
+    created_at = as_aware_utc(src.created_at) or now
     shown = schedule.shown(detail, version=src.version, interval=assigned_interval(config), now=now)
     if config.paused:
         shown["next_due_at"] = ""
     # The retirement pass's own predicate, so the list and the pass count the same sources.
     shown["silent"] = schedule.silent(
-        schedule.turn_state(detail),
-        created_at=as_aware_utc(src.created_at) or now,
+        turn,
+        created_at=created_at,
         paused=config.paused,
         now=now,
         max_age=int(settings.knowledge_source_worker_copy_max_age_seconds),
     )
+    # The stamp the withhold check judges by; a paused source has the times of any other.
+    times = copy_freshness.times(schedule.verified_stamp(turn, created_at=created_at))
+    shown["copies_withheld_at"] = times.withheld_at.replace(microsecond=0).isoformat()
+    shown["copies_delete_at"] = times.delete_at.replace(microsecond=0).isoformat()
+    shown["copies_withheld"] = 0 if times.withheld(now) else None
     return KnowledgeSourceSync(**shown)
 
 
+async def _count_withheld(
+    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+) -> None:
+    """Set `copies_withheld` of every listed source whose copies are withheld to the
+    live copies it holds: one statement for all of them, and none when no source is
+    withheld."""
+    withheld = {
+        s.source_id: e.sync
+        for s, e in zip(found, entries, strict=True)
+        if e.sync.copies_withheld is not None
+    }
+    if not withheld:
+        return
+    counts = await store.count_copies_by_source(org, namespace, list(withheld))
+    for source_id, sync in withheld.items():
+        sync.copies_withheld = counts.get(source_id, 0)
+
+
 def _copy_counts(
-    found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+    found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry], now: datetime
 ) -> KnowledgeSourceCopyCounts:
     """The list's counts over its assigned sources, from the sync blocks it built."""
-    now = utc_now()
     assigned = [e.sync for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
     return KnowledgeSourceCopyCounts(
         expired_sources_week=sum(
             schedule.expired_within(sync.copies_expired_at, now=now) for sync in assigned
         ),
         silent_sources=sum(sync.silent for sync in assigned),
+        # By time alone: a withheld source that holds no copy counts.
+        withheld_sources=sum(sync.copies_withheld is not None for sync in assigned),
     )
 
 
@@ -710,6 +741,7 @@ async def handle_knowledge_source_list(
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
+    now = utc_now()
     for s in found:
         owned, details = await _source_access(s, caller)
         assigned, selection = _assignment(s)
@@ -729,7 +761,7 @@ async def handle_knowledge_source_list(
                 created_at=_iso(s.created_at),
                 sync=_sync(s, states.get(s.name))
                 if details
-                else _assigned_sync(s, states.get(s.name)),
+                else _assigned_sync(s, states.get(s.name), now),
                 access_rule=_access_rule(
                     s, items_shown=details or bool(assigned), selection=selection
                 ),
@@ -737,10 +769,11 @@ async def handle_knowledge_source_list(
                 worker=await _worker_registration(s, viewer),
             )
         )
+    await _count_withheld(input.org, input.namespace, found, entries)
     return KnowledgeSourceListOutput(
         accepts_sources=await _source_refusal(input.org, input.namespace) is None,
         sources=entries,
-        copy_counts=_copy_counts(found, entries),
+        copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )
@@ -785,13 +818,17 @@ async def handle_knowledge_source_inspect(
             created_at=_iso(src.created_at),
             sync=_sync(src, states.get(src.name))
             if details
-            else _assigned_sync(src, states.get(src.name)),
+            else _assigned_sync(src, states.get(src.name), utc_now()),
             access_rule=_access_rule(
                 src, items_shown=details or bool(assigned), selection=selection
             ),
             mine_decisions=domain.mines(src),
             worker=await _worker_registration(src, _WorkerViewer(caller)),
         )
+        if output.sync.copies_withheld is not None:
+            output.sync.copies_withheld = await store.count_assigned_copies(
+                src.org, src.namespace, src.source_id
+            )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(
                 plan, src.namespace, limit=200, source_id=src.source_id

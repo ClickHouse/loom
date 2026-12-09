@@ -7039,6 +7039,7 @@ type KnowledgeSourceCheckOutput struct {
 type KnowledgeSourceCopyCounts struct {
 	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
 	SilentSources      *int64 `json:"silent_sources,omitempty"`
+	WithheldSources    *int64 `json:"withheld_sources,omitempty"`
 }
 
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
@@ -7280,6 +7281,9 @@ type KnowledgeSourceSync struct {
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	Silent             *bool             `json:"silent,omitempty"`
+	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
+	CopiesWithheld     Optional[int64]   `json:"copies_withheld,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
