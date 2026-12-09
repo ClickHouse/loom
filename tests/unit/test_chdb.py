@@ -92,6 +92,43 @@ def test_capabilities_refuse_an_engine_without_a_server_uuid() -> None:
         chdb.require_capabilities(_Engine("00000000-0000-0000-0000-000000000000"))
 
 
+class _Refusing:
+    """An engine whose first probe fails with text that quotes a statement."""
+
+    def query(self, sql: str) -> Any:
+        raise RuntimeError("Code: 46. Unknown function stem: SELECT secret FROM other.rows")
+
+
+def test_a_refused_capability_probe_names_the_fix_and_keeps_no_engine_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING"), pytest.raises(chdb.ChdbUnavailable) as refused:
+        chdb.require_capabilities(_Refusing())
+    assert "lacks stem() or lowerUTF8() (RuntimeError;" in refused.value.reason
+    assert "secret" not in refused.value.reason and str(refused.value) == refused.value.reason
+    assert "SELECT secret FROM other.rows" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("Code: 76. DB::Exception: Cannot lock file /x/status", "is already running there"),
+        ("Unknown option 'embedded_keeper'", "has no embedded Keeper"),
+        ("Bad option: Unknown option", "has no embedded Keeper"),
+    ],
+)
+def test_a_failed_start_the_engine_explains_is_refused_in_looms_words(
+    tmp_path: Path, text: str, said: str
+) -> None:
+    refusal = chdb._start_refusal(RuntimeError(text), tmp_path)
+    assert refusal is not None and said in refusal.reason
+    assert text not in refusal.reason
+
+
+def test_a_failed_start_of_another_kind_is_left_to_its_own_error(tmp_path: Path) -> None:
+    assert chdb._start_refusal(RuntimeError("Code: 241. Memory limit exceeded"), tmp_path) is None
+
+
 @pytest.mark.parametrize(
     ("method", "kwargs"),
     [

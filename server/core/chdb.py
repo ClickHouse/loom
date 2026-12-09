@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from server.core.ch_errors import error_code
+from server.core.errors import caller_text
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -81,7 +82,13 @@ _temp_dir: Path | None = None
 
 
 class ChdbUnavailable(RuntimeError):
-    """The installed chDB cannot run Loom: missing, or older than `MIN_CHDB_CORE`."""
+    """The installed chDB cannot run Loom: missing, or older than `MIN_CHDB_CORE`.
+    `reason` is the message, in Loom's words: it names the fix and quotes no engine
+    text."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def data_path() -> Path:
@@ -132,20 +139,28 @@ def sync_client(
             settings={"session_timezone": "UTC", "mutations_sync": 0, **(client_settings or {})},
         )
     except Exception as e:
-        if f"Code: {DIRECTORY_LOCKED}." in str(e):
-            raise ChdbUnavailable(
-                f"another process has {path} open: Loom Lite is already running there"
-            ) from None
-        if "embedded_keeper" in str(e) or "Unknown option" in str(e):
-            raise ChdbUnavailable(
-                f"the installed chDB has no embedded Keeper: "
-                f"pip install 'chdb-core>={MIN_CHDB_CORE}'"
-            ) from None
+        if (refusal := _start_refusal(e, path)) is not None:
+            raise refusal from None
         raise
     # UTC whatever the host's zone, as server.core.ch pins the HTTP client.
     client.server_tz = UTC
     _keep_temporary_files_in(path)
     return client
+
+
+def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
+    """What a failed start means when the engine's text names a cause Loom knows, else
+    None. The text is read here and kept nowhere."""
+    text = str(e)
+    if f"Code: {DIRECTORY_LOCKED}." in text:
+        return ChdbUnavailable(
+            f"another process has {path} open: Loom Lite is already running there"
+        )
+    if "embedded_keeper" in text or "Unknown option" in text:
+        return ChdbUnavailable(
+            f"the installed chDB has no embedded Keeper: pip install 'chdb-core>={MIN_CHDB_CORE}'"
+        )
+    return None
 
 
 def _keep_temporary_files_in(path: Path) -> None:
@@ -179,9 +194,10 @@ def require_capabilities(client: Any) -> None:
     try:
         client.query("SELECT stem('running', 'english'), lowerUTF8('Ä')")
     except Exception as e:  # noqa: BLE001 — any refusal means the same fix
+        log.warning("chDB refused stem() or lowerUTF8(): %s", str(e)[:300])
         raise ChdbUnavailable(
-            f"the installed chDB lacks stem() or lowerUTF8() ({str(e).splitlines()[0][:120]}): "
-            f"pip install 'chdb-core>={MIN_CHDB_CORE}'"
+            f"the installed chDB lacks stem() or lowerUTF8() ({caller_text(e)}; the log has "
+            f"the engine's text): pip install 'chdb-core>={MIN_CHDB_CORE}'"
         ) from None
     rows = client.query(
         "SELECT count() FROM system.tables "
