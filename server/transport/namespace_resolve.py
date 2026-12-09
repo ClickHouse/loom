@@ -298,10 +298,10 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     (`namespace_membership.holds_live_row`); a closed one is when the caller holds none
     there either and the token's claim does not name it (`authz.names_namespace`: such a
     token knows the name, and the gate's refusal, which names it too, tells it nothing
-    new); any other is not. Beside it, whether a read
-    it needed failed, which keeps the name from the caller too. A namespace the cached
-    classification and the repository entries call standard, and that the snapshot holds
-    as not closed (`may_be_closed`), reads nothing."""
+    new); any other is not. Beside it, whether a read it needed failed, which keeps the
+    name from the caller too. A namespace the cached classification and the repository
+    entries call standard, and that the snapshot holds as not closed (`may_be_closed`),
+    reads nothing."""
     from server.auth.authz import may_be_restricted, names_namespace
     from server.core.logging_config import log_value
     from server.identity.app.namespace_classification import (

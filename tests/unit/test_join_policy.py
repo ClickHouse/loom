@@ -274,7 +274,10 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "('o', 'mem-closed', 'memory', 'public', 'closed', 0, 'standard', 1, now(), now())",
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
         " granted_by, version) VALUES "
+        # alice's rows under her two spellings: the admin grant counts, whatever the order.
+        "('o', 'mem-closed', 'Alice@X.com', 'admin', 'active', now(), 'ann', 1), "
         "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'mem-closed', 'alice@x.com', 'writer', 'pending', now(), 'ann', 1), "
         "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1)",
     )
 
@@ -291,7 +294,7 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
     monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
 
     async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
-        return [subject, "carol@x.com"] if subject == "carol" else [subject]
+        return [subject, {"carol": "carol@x.com", "alice": "alice@x.com"}.get(subject, subject)]
 
     monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
 
@@ -317,7 +320,7 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "code-open": ("none", ""),
     }
     assert standing("tok", "viewer", creator="alice") == {
-        "mem-closed": ("member", "viewer"),
+        "mem-closed": ("member", "admin"),
         "code-open": ("none", ""),
     }
     assert listed("alice", "viewer") == ["mem-closed", "code-open"]
