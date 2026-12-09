@@ -769,9 +769,9 @@ async def test_a_debug_pack_never_asks_the_retry_judge(search_env, llm_attempts)
     assert "judge" not in llm_attempts
 
 
-def test_only_a_read_that_may_call_out_runs_set_expansion_legs() -> None:
+def test_an_llm_free_read_collects_no_set_expansion_phrases() -> None:
     # Each phrase is another embedding call and another vector leg. A pack's read is
-    # LLM-free whatever its recipe, and a prompt that says "children" is not a set question.
+    # LLM-free whatever its recipe; `_llm_free` is how context.pack marks it.
     from server.memory.app.search.plan import _collect_set_expansion
 
     question = "how many siblings and children do I have?"

@@ -69,7 +69,7 @@ def _collect_set_expansion(input: MemorySearchInput, actual_work: dict[str, Any]
     """Phase 6: the set-question instance phrases, de-duplicated — the parser's deterministic
     collective-noun phrases, no model call, which ride the sub-query fusion as extra vector
     legs. None for an LLM-free read (the fast posture, a pack, or the process-wide switch):
-    each phrase is another embedding call and another leg, and such a read makes one."""
+    each phrase is another embedding call and another leg."""
     if _is_llm_free(input):
         phrases: list[str] = []
     else:
