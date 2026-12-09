@@ -299,6 +299,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     probe_listener = boot.start_probe_listener()
     track(boot.start_runtime_overrides())
+    track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)
     from server.insights.app import analysis as _analysis
 

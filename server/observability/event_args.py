@@ -592,16 +592,19 @@ def _retrieval_work_columns(work: Any) -> dict[str, str]:
 
 
 def request_work_columns(work: Any) -> dict[str, str]:
-    """The request's own work bag (`core.request_work`) flattened
-    onto the row: `out_ch_statements`,
-    `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from the
-    response summaries of every statement the request issued;
-    `out_injected_facts` / `out_injected_chunks` from identifier injection;
-    `schema_skipped` — the tables a pending migration creates that a leg tried
-    to read and continued without; and, when the handler marked stages of its
-    own and the result carries no `retrieval_work` partition (memory.ask), the
-    `out_stage_ms` stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    """The request's own work bag (`core.request_work`) flattened onto the row:
+    `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from
+    the response summaries of every statement the request issued; `out_ch_refused`, its
+    statements refused OVERLOADED, best-effort ones included (stream and heartbeat gates
+    aside); `out_ch_share_wait_ms` and `out_ch_share_peak`, the longest wait for a slot of
+    the pool's share and the most share slots held at once; `out_pg_statements`,
+    `out_pg_elapsed_ms`, `out_pg_wait_ms` from the bag's pooled Postgres statements and wait;
+    `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
+    — the tables a pending migration creates that a leg tried to read and continued without;
+    and, when the handler marked stages of its own and the result carries no
+    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the bag's
+    partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
+    nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -613,6 +616,22 @@ def request_work_columns(work: Any) -> dict[str, str]:
             out[RESULT_PREFIX + "ch_read_bytes"] = str(int(getattr(work, "ch_read_bytes", 0) or 0))
             elapsed = float(getattr(work, "ch_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "ch_elapsed_ms"] = f"{elapsed:.1f}"
+        refused = int(getattr(work, "ch_refused", 0) or 0)
+        if refused > 0:
+            out[RESULT_PREFIX + "ch_refused"] = str(refused)
+        share_wait = float(getattr(work, "ch_share_wait_ms", 0.0) or 0.0)
+        if share_wait > 0:
+            out[RESULT_PREFIX + "ch_share_wait_ms"] = f"{share_wait:.1f}"
+        share_peak = int(getattr(work, "ch_share_peak", 0) or 0)
+        if share_peak > 0:
+            out[RESULT_PREFIX + "ch_share_peak"] = str(share_peak)
+        pg_statements = int(getattr(work, "pg_statements", 0) or 0)
+        pg_wait_ms = float(getattr(work, "pg_wait_ms", 0.0) or 0.0)
+        if pg_statements > 0 or pg_wait_ms > 0:
+            out[RESULT_PREFIX + "pg_statements"] = str(pg_statements)
+            pg_elapsed_ms = float(getattr(work, "pg_elapsed_ms", 0.0) or 0.0)
+            out[RESULT_PREFIX + "pg_elapsed_ms"] = f"{pg_elapsed_ms:.1f}"
+            out[RESULT_PREFIX + "pg_wait_ms"] = f"{pg_wait_ms:.1f}"
         facts = int(getattr(work, "injected_facts", 0) or 0)
         chunks = int(getattr(work, "injected_chunks", 0) or 0)
         if facts or chunks:
@@ -703,10 +722,17 @@ def _at(result: dict[str, Any], path: str) -> Any:
 
 def _found_rows(field: str, rows: list[Any]) -> int:
     """How many of `rows` are a find: in `code.symbol`'s presence answer (`presence`) only a
-    row whose verdict is "present" counts; every other list counts each row."""
-    if field != "presence":
-        return len(rows)
-    return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
+    row whose verdict is "present" counts, and in the worklist's kinds (`kinds`) only a
+    kind whose `total` is above 0; every other list counts each row."""
+    if field == "presence":
+        return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
+    if field == "kinds":
+        return sum(
+            1
+            for row in rows
+            if isinstance(row, dict) and isinstance(row.get("total"), int) and row["total"] > 0
+        )
+    return len(rows)
 
 
 def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
@@ -766,6 +792,9 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         "out_ch_statements",
         "out_ch_read_rows",
         "out_ch_read_bytes",
+        "out_ch_refused",
+        "out_ch_share_peak",
+        "out_pg_statements",
         "out_injected_facts",
         "out_injected_chunks",
     )
@@ -777,9 +806,10 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         and value.isascii()
         and value.isdigit()
     }
-    elapsed = args.get("out_ch_elapsed_ms")
-    if isinstance(elapsed, str) and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", elapsed):
-        kept["out_ch_elapsed_ms"] = elapsed
+    for key in ("out_ch_elapsed_ms", "out_ch_share_wait_ms", "out_pg_elapsed_ms", "out_pg_wait_ms"):
+        ms = args.get(key)
+        if isinstance(ms, str) and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", ms):
+            kept[key] = ms
     if args.get("out_status") in PRIVATE_STATUSES:
         kept["out_status"] = args["out_status"]
     return kept

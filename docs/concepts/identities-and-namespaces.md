@@ -114,22 +114,28 @@ rows.
 | `requires_approval` | `true`, `false`                                 | Read only under `inherit`: every join then waits for an admin (`grants.approve`).                                                         |
 | `classification`    | `standard` (default), `restricted`              | Switches every widening default off (below).                                                                                              |
 
-On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join
-is pending until an admin approves it; on `approval` every join is pending; `closed`
-refuses joins.
+On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join is
+pending until an admin approves it; on `approval` every join is pending; `closed` refuses
+joins. A restricted namespace (by its directory row or, for a repository, its config)
+admits nobody at once: unless its rule is `closed`, a join for more than a caller holds
+there is pending, as on `approval`, and to a caller with no grant or request there
+`namespace.join` answers as for an absent name, except on a repository (a `code` directory
+row) whose rule resolves to `approval`, where their join is pending too.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
 namespace's org, names the namespace literally (not through `*`), holds a role there that
 reaches the operation's role, and the token's own subject holds a live direct grant.
-An authenticated platform administrator using its own unscoped authority can also read
-registered repositories, including restricted ones, subject to deployment tenancy and
-the restricted serving kill switch. This does not extend to scoped or delegated tokens,
-impersonation, writes or restricted namespaces that are not repositories
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
+also read registered repositories, including restricted ones, subject to deployment
+tenancy and the restricted serving kill switch. This does not extend to writes or
+restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
-`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
-caller cannot read, and each admitted request is audited. The step-by-step setup is in
+`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace
+exists. Fan-outs, context packs and rollups skip restricted namespaces the caller cannot
+read, and each admitted request is audited. The step-by-step setup is in
 [Tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## Roles
@@ -155,13 +161,15 @@ carry away. Code namespaces have readers (`viewer`) and maintainers (`admin`) an
 
 A call on `(org, namespace)` is allowed when the namespace is not restricted (or passes
 the restricted checks) and either the token's own role for that namespace reaches the
-operation's role, or a live grant does. A platform administrator's own unscoped
-authority reaches every namespace of every org but a restricted one or a repository,
+operation's role, or a live grant does. A token that wields `platform_admin` reaches
+every namespace of every org but a restricted one or a repository,
 whatever its token names, though an `ns_write` claim still bounds its checks at writer
-or above. A third-party client's sign-in session has none of it: it keeps its claim
-and grants, and, holding the role, still passes every other check that admits the
-role, though it changes no person's sign-in and registers no platform-admin bot
-([the gate](../architecture/security.md#the-gate), step 8).
+or above ([the gate](../architecture/security.md#the-gate), step 8). Only Loom's own
+sign-in (the dashboard, `loom login`) and an operator's or a platform-admin bot's token
+wield the role. A third-party client's sign-in session, a scoped or delegated token and
+a subject a trusted caller acts for count it as `writer` at every check: they keep their
+claim and grants and nothing more
+([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A
@@ -437,7 +445,7 @@ carries its term and aliases, its `verdict` (`governed` or `lapsed`), the `lapse
 definition that holds it, as `name` and the `winner`'s key (the latest promotion wins, a
 tie settled by its promotion event). One past the ceiling is `capped`, and its source is
 not read. The dashboard's Review queue shows this list on its **Definitions** tab
-([the admin drawer](../features/dashboard.md#the-admin-drawer)).
+([the Review queue](../features/dashboard.md#the-review-queue)).
 
 ### Definitions that differ
 
@@ -454,9 +462,18 @@ string, so two definitions that say the same in another case or spacing do not d
 Each dispute carries its `names` (names held by the same definitions are one dispute), its
 `state` and its `claims` in key order: each definition's key, id, version, content hash,
 term, aliases, `body` and `applies_to`. None is preferred: the read marks no row, writes
-nothing and changes no search result, so a caller shows both or asks which applies. The
+nothing and changes no search ranking, so a caller shows both or asks which applies. The
 claim an admin approved is the one whose key a `governed: true` search hit carries. `term`
-narrows the answer to the dispute that holds one name.
+narrows the answer to the dispute that holds one name. A name whose dispute is neither
+`alternatives` nor `allowed` is listed on the namespace's
+[worklist](../features/namespaces-and-sharing.md#disputed-definitions-in-the-worklist)
+until a definition is revised or both are recorded as applying.
+
+One definition per name is governed in a namespace. A promotion under a name another
+shared definition holds is refused (409 `DEFINITION_NAME_TAKEN`) whatever scope it
+declares, so a second team's definition stays a row saved for the whole namespace with
+its declared `applies_to`. A search that serves the governed one carries the other with
+it ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
 
 A definition says which team or product it is for in its value's `applies_to`: an object
 of `team`, `product` or both, each a string of at most 64 characters. A claim's
@@ -473,9 +490,13 @@ A dispute's `state` is `alternatives` when every two of its claims whose texts d
 separated: the definitions are for different teams or products, and a caller asks which
 applies. It is `allowed` when every such pair is separated or covered by a decision that
 both apply, at least one of them by a decision: an admin recorded that the definitions
-differ on purpose, and a caller shows both. Otherwise it is `suspected`: the definitions
-may contradict each other. Each pair check counts as 16 characters against the 256 KiB a
-call reads, and a dispute whose pairs that bound does not pay for stays `suspected`.
+differ on purpose, and a caller shows both. It is `confirmed` when every such pair is
+separated, covered by a decision that both apply or covered by a confirmation that the
+two disagree, at least one of them by a confirmation: an admin looked and recorded that
+the definitions disagree, and nothing is settled. Otherwise it is `suspected`: the
+definitions may contradict each other, and no current record covers every pair that
+differs. Each pair check counts as 16 characters against the 256 KiB a call reads, and a
+dispute whose pairs that bound does not pay for stays `suspected`.
 
 A decision that two definitions both apply is bound to both texts. It is recorded with
 the content hash of each definition, and it covers the pair only while both definitions
@@ -485,6 +506,15 @@ so a third definition under the name whose text differs leaves the dispute `susp
 dispute's `exceptions` lists the decisions recorded for pairs of its claims: the two keys
 (`memory_key_a`, `memory_key_b`), `allowed_at`, `allowed_by`, the `reason`, and `current`,
 which is false once either text changed.
+
+A confirmation that two definitions disagree is bound to both texts the same way: it
+holds the content hash of each definition and counts only while both still have those
+hashes, so an edit to either returns the dispute to `suspected`. A dispute's
+`confirmations` lists them, apart from `exceptions`: the two keys, `confirmed_at`,
+`confirmed_by` (the actor of the token that recorded it), the `reason`, and `current`. A
+confirmation settles nothing. It prefers neither definition and exempts no write, and a
+`confirmed` dispute stays unresolved wherever a dispute is read: a search hit that is
+one of its definitions still says so, and `namespace.worklist` still lists the name.
 
 A name leaves the answer when its definitions say the same, and reads as `alternatives`
 or `allowed` when they are meant to differ. A dispute is settled with one of four calls:
@@ -497,7 +527,7 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   confidence, sensitivity label, validity, source trace, source resource and character
   limit, and its `source_class` when that is `derived`, `external` or `imported`. Leave
   out any other `source_class`, which the server decides, and a `source_trace` that starts
-  with `copy_rule:`: `memory.set` refuses both from a caller (422). This is an edit: a
+  with `copy_rule:` or `correction:`: `memory.set` refuses both from a caller (422). This is an edit: a
   governed definition lapses (`changed`) until an admin promotes the edited text with its
   hash. The name keeps one shared definition, and promoting a second is refused (409
   `DEFINITION_NAME_TAKEN`).
@@ -524,6 +554,14 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   hashes, the dispute stays `suspected`, and one of the other three calls settles it.
   `conflicts.allowlist_remove` with the two keys ends the decision.
 
+An admin who looked and found a real disagreement records it without settling it:
+`conflicts.resolve` with `decision: "confirm"` and the fields of the decision that both
+apply
+([a confirmed disagreement](../features/memory/conflicts-and-refusal.md#a-confirmed-disagreement)).
+The dispute then reads `confirmed` until either definition is edited, one of the four
+calls above settles it, or `conflicts.allowlist_remove` with the two keys withdraws the
+confirmation.
+
 The read compares at most `memory_shared_definitions_max` definitions, in key order, and
 sets `capped` when it left some out. Raising `memory_shared_definitions_max` compares
 more; it also raises the promotion ceiling and the number of definitions the term leg
@@ -546,6 +584,14 @@ admin, **Allow both** on a name whose two definitions disagree.
 `memory.search` serves a governed definition first when the query names its term or one of
 its aliases, marked `governed: true`. This term leg runs wherever `memory.search` runs:
 inside `memory.ask` and `context.pack`, and in `loom_search`'s memory section.
+
+A governed hit says whether another live definition of the namespace holds one of its
+names with different text, and carries those definitions in
+`use_guidance.definition_dispute`
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+The copy is compared through the row it was promoted from, at the text it holds. Where
+two governed copies share a name, both of their source rows are definitions of that
+name, so the copy the search serves, the latest promotion, carries the other.
 
 - **What it reads.** The names of the live shared definitions of the addressed namespace
   only, whatever `namespace_scope` fans out over, at most `memory_shared_definitions_max` of
@@ -584,7 +630,7 @@ inside `memory.ask` and `context.pack`, and in `loom_search`'s memory section.
   `below_threshold` is never set. A response that serves one has `abstain` false;
   `retrieval_confidence` and `retrieval_risk` describe the other hits.
 - **When it is off.** A page handle, and a field that asks for other rows: `memory_type`,
-  `tags` or `category` (not with `tags_soft` or `category_soft`), `as_of`, `min_body_chars`,
+  `tags` or `category` (not with `tags_soft` or `category_soft`), `min_body_chars`,
   `recent_first` or `anchor_first` above 0, or `legs` without `memory`. An invalid Unicode
   query turns it off when the bounded Unicode check reads it; a query beyond that check's
   work bound reports `timed_out` before validation. A field that says whose rows to read

@@ -319,14 +319,18 @@ async def allowlist_list(
     limit: int = 100,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Active (non-tombstoned) allowlist entries for one namespace."""
+    """Active (non-tombstoned) allowlist entries for one namespace. `bound` says the
+    pair holds a content hash: it exempts only the texts it was allowed for. A
+    confirmation that two definitions disagree exempts nothing and is not listed."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
-        SELECT memory_key_a, memory_key_b, allowed_at, allowed_by, reason
+        SELECT memory_key_a, memory_key_b, allowed_at, allowed_by, reason,
+               (content_sha256_a != '' OR content_sha256_b != '') AS bound
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
+          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
         ORDER BY allowed_at DESC
         LIMIT {lim:UInt32}
         """,
@@ -349,6 +353,73 @@ async def allowlist_insert(
         rows,
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
+
+
+async def allowlist_pairs(
+    org: str,
+    namespace: str,
+    pairs: list[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """The content hashes each live pair of `pairs` holds, by pair: ('', '') for an
+    exception by key. Each pair is in canonical (min, max) order. No pair, no
+    statement."""
+    if not pairs:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
+        FROM loom.conflict_allowlist FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND tombstoned_at IS NULL
+          AND (memory_key_a, memory_key_b) IN {pairs:Array(Tuple(String, String))}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
+    )
+    return {
+        (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
+        for r in rows
+    }
+
+
+async def pair_still_held(
+    org: str,
+    namespace: str,
+    key_a: str,
+    sha256_a: str,
+    key_b: str,
+    sha256_b: str,
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether one writer identity's live rows under the two keys hold the two texts
+    with these stored content hashes. A row stored without a content hash matches no
+    text."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT 1 FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN ({a:String}, {b:String})
+          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
+        GROUP BY agent, user_id, session_id
+        HAVING countIf(memory_key = {a:String} AND content_sha256 = {sha_a:String}) > 0
+           AND countIf(memory_key = {b:String} AND content_sha256 = {sha_b:String}) > 0
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "a": key_a,
+            "b": key_b,
+            "sha_a": sha256_a,
+            "sha_b": sha256_b,
+        },
+    )
+    return row is not None
 
 
 async def allowlist_exists(
@@ -425,19 +496,28 @@ async def namespace_write_row(
 
 async def allowlisted_peers(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
-) -> set[str]:
-    """The keys a live allowlist pair joins to `memory_key`."""
+) -> dict[str, tuple[str, str]]:
+    """The keys a live allowlist pair joins to `memory_key`, each with the content
+    hashes the pair holds: the one kept for `memory_key`, then the one kept for the
+    peer. Both are '' on an exception by key. A confirmation that two definitions
+    disagree exempts no write and is not read."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT memory_key_a, memory_key_b
+        SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
+          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
           AND (memory_key_a = {k:String} OR memory_key_b = {k:String})
         """,
         params={"org": org, "ns": namespace, "k": memory_key},
     )
-    return {
-        r["memory_key_b"] if r["memory_key_a"] == memory_key else r["memory_key_a"] for r in rows
-    }
+    peers: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
+        if r["memory_key_a"] == memory_key:
+            peers[r["memory_key_b"]] = (a, b)
+        else:
+            peers[r["memory_key_a"]] = (b, a)
+    return peers

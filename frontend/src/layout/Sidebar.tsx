@@ -3,12 +3,12 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
-import { navigationHref, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
+import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHasAutoResolved, sharedSkillDraftCount } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
-import { roleOnNamespace } from "../lib/namespaceRole";
+import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { DOCS_URL } from "../lib/docsLinks";
 import { isMemoryNamespace } from "../lib/namespace";
@@ -30,13 +30,11 @@ export interface NavItem {
   scope?: "namespace" | "org" | "deployment";
   /** The tooltip's scope read-out, where the scope alone does not say it. */
   hint?: string;
-  /** The query the entry opens its page with (a tab of it); absent opens the page as it was. */
-  query?: Record<string, string>;
   badge?: number;
   // Tone steers the dot's color so a warning (over-cap) reads
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
-  badgeTone?: "default" | "warn" | "accent";
+  badgeTone?: "default" | "warn";
 }
 
 // The phone's More dialog uses the same destinations so route labels stay in sync.
@@ -50,6 +48,8 @@ export const RAIL_GROUPS: NavGroup[] = [
     label: "Context",
     items: [
       { id: "memories", label: "Memories", icon: "clock", scope: "namespace" },
+      // Every role reads review work, so the page is a rail entry; `railGroups` lists it by role.
+      { id: "admin:review_queue", label: "Review queue", icon: "flash", scope: "namespace" },
       {
         id: "knowledge",
         label: "Library",
@@ -83,12 +83,48 @@ export const RAIL_GROUPS: NavGroup[] = [
 export const MAIN: NavItem[] = RAIL_GROUPS.flatMap((g) => g.items);
 export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "gear", scope: "namespace" };
 
+/** How the rail lists Review queue: not at all, as an entry, or as an entry with its count. */
+export type ReviewEntry = "hidden" | "listed" | "counted";
+
+/** Review queue's place in the rail for a caller. A namespace that holds no memory has no
+ *  entry, and neither has a role still being read, so the rail never shows an entry it then
+ *  takes away. A known role reads the count. A role that settled unknown (the membership
+ *  read failed, or it holds no active grant here) keeps the entry, so the page stays
+ *  reachable, and reads no count: an unknown role makes no request. */
+export function reviewEntry(
+  whoami: WhoAmI | null,
+  read: NamespaceRoleRead,
+  namespace: string,
+  mine: MyNamespaceEntry[] | null,
+): ReviewEntry {
+  if (!whoami || read.loading || !isMemoryNamespace(namespace, mine)) return "hidden";
+  return read.role ? "counted" : "listed";
+}
+
+/** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
+ *  listed with its badge. The badge counts the review items waiting: open conflicts,
+ *  pending proposals and skill drafts. A count that is not known adds nothing. The sidebar
+ *  and the phone's More sheet both list these. */
+export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavGroup[] {
+  if (entry === "listed") return RAIL_GROUPS;
+  const conflicts = badges?.conflicts;
+  return RAIL_GROUPS.map((g) => ({
+    label: g.label,
+    items: g.items.flatMap((item): NavItem[] => {
+      if (item.id !== "admin:review_queue") return [item];
+      if (entry === "hidden") return [];
+      // Open conflicts warn; otherwise the entry keeps the Auto-resolved tab's icon.
+      const icon = conflicts ? "warning" : item.icon;
+      return [{ ...item, icon, badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + (badges?.skillDrafts ?? 0) }];
+    }),
+  }));
+}
+
 /** A rail entry that leaves the dashboard: its page opens in a new tab. */
 export type NavLink = Omit<NavItem, "id"> & { href: string };
 export const DOCS_LINK: NavLink = { label: "Documentation", icon: "book", href: DOCS_URL };
 
-// Admin drawer items. Review queue is added by `adminItems` for an admin of a memory
-// namespace, so it can be found with nothing pending or after a failed count.
+// Admin drawer items.
 //
 // Badges are layered on at render time by `adminItems` so the
 // labels can come straight from the const while count / warning
@@ -128,8 +164,9 @@ export const ADMIN_BASE: NavItem[] = ADMIN_GROUPS.flatMap((g) => g.items);
 
 /** A view that lives in the admin drawer: the `admin:` ids and the routes
  * filed there under a stable non-prefixed id (Flow). The drawer opens on a deep link to
- *  any of them. */
+ *  any of them. Review queue keeps its `admin:` id and address and is a rail entry. */
 export function isDrawerView(v: View): boolean {
+  if (v === "admin:review_queue") return false;
   return (
     v.startsWith("admin:") ||
     ADMIN_BASE.some((i) => i.id === v) ||
@@ -142,9 +179,11 @@ export function isDrawerView(v: View): boolean {
 // of these (you can't manage who has access without seeing the list).
 export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "Users", icon: "users", scope: "org" }];
 /** Platform-admin-only items: the deployment's own settings, which apply to every org and
- *  which `/v1/admin/settings.*` serves to a platform admin alone. */
+ *  which `/v1/admin/settings.*` serves to a platform admin alone, and its instance
+ *  transfers, which move whole orgs. */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },
+  { id: "admin:transfers", label: "Instance transfers", icon: "share-network", scope: "deployment" },
 ];
 /** The drawer's Access group: the operator entries shown to platform / org admins. */
 const ACCESS_GROUP: NavGroup = { label: "Access", items: ADMIN_OPERATOR_ONLY };
@@ -159,16 +198,13 @@ export function operatorItems(whoami: WhoAmI | null): NavItem[] {
   ];
 }
 
-/** The drawer items a caller may see, in their groups — Review queue leads Review while
- *  there is something to review; Users in the Access group only for platform / org admins,
- *  the Deployment group only for platform admins. */
+/** The drawer items a caller may see, in their groups — Users in the Access group only for
+ *  platform / org admins, the Deployment group only for platform admins. */
 export function groupAdminItems(visible: NavItem[]): NavGroup[] {
   const byId = new Map(visible.map((i) => [i.id, i] as const));
   const out: NavGroup[] = [];
-  const review = byId.get("admin:review_queue");
   for (const g of [...ADMIN_GROUPS, ACCESS_GROUP, DEPLOYMENT_GROUP]) {
     const items = g.items.map((i) => byId.get(i.id)).filter((i): i is NavItem => !!i);
-    if (g.label === "Review" && review) items.unshift(review);
     if (items.length > 0) out.push({ label: g.label, items });
   }
   return out;
@@ -176,9 +212,8 @@ export function groupAdminItems(visible: NavItem[]): NavGroup[] {
 
 /** The Admin entries a caller sees, in the drawer's order, with their badges. None unless
  *  the caller admins the namespace (an admin grant from list_mine, or an admin claim), so a
- *  viewer never sees an entry with a 403 behind it. Review queue leads while there is
- *  something to review; the operator entries follow the caller's claims. The sidebar and
- *  the phone's More sheet both list these. */
+ *  viewer never sees an entry with a 403 behind it. The operator entries follow the
+ *  caller's claims. The sidebar and the phone's More sheet both list these. */
 export function adminItems(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
@@ -188,51 +223,21 @@ export function adminItems(
   if (!isNamespaceAdmin(whoami, mine, namespace)) return [];
   const memory = isMemoryNamespace(namespace, mine);
   // Over cap on Usage is a warning dot; Agents counts the clients new in the last 24 h.
-  const items = [...ADMIN_BASE, ...operatorItems(whoami)]
-    // A suite covers memory keys: a code index or a tracker namespace has no entry for it.
-    .filter((item) => memory || item.id !== "admin:suites")
-    .map((item): NavItem => {
-      if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
-      if (item.id === "admin:agents" && badges?.newAgents)
-        return { ...item, badge: badges.newAgents, badgeTone: "accent" };
-      return item;
-    });
-  if (!memory) return items;
-  const conflicts = badges?.conflicts;
-  // The Review queue counts the review items waiting: open conflicts, pending proposals and
-  // skill drafts. A count that is not known adds nothing.
-  const review: NavItem = {
-    id: "admin:review_queue",
-    label: "Review queue",
-    // Open conflicts warn; otherwise the entry shows the Auto-resolved tab's icon.
-    icon: conflicts ? "warning" : "flash",
-    badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + (badges?.skillDrafts ?? 0),
-  };
-  return [review, ...items];
-}
-
-/** The Review queue entry of a writer who does not admin a memory namespace: it opens the
- *  Stewardship tab, where a writer records a review. No count: a review that is due is not
- *  counted. An admin has the drawer's entry instead, and a role not yet read has neither. */
-export function writerReviewItem(
-  whoami: WhoAmI | null,
-  mine: MyNamespaceEntry[] | null,
-  namespace: string,
-): NavItem | null {
-  if (roleOnNamespace(whoami, mine, namespace) !== "writer" || !isMemoryNamespace(namespace, mine)) return null;
-  return {
-    id: "admin:review_queue",
-    label: "Review queue",
-    icon: "flash",
-    scope: "namespace",
-    query: { tab: "stewardship" },
-  };
+  return (
+    [...ADMIN_BASE, ...operatorItems(whoami)]
+      // A suite covers memory keys: a code index or a tracker namespace has no entry for it.
+      .filter((item) => memory || item.id !== "admin:suites")
+      .map((item): NavItem => {
+        if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
+        if (item.id === "admin:agents" && badges?.newAgents) return { ...item, badge: badges.newAgents };
+        return item;
+      })
+  );
 }
 
 export function Sidebar() {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
-  const navigate = useStore((s) => s.navigate);
   const identity = useStore((s) => s.identity);
   const collapsed = useStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
@@ -253,31 +258,32 @@ export function Sidebar() {
   const whoami = useStore((s) => s.whoami);
   const myNamespaces = useStore((s) => s.myNamespaces);
   // The drawer may stay fail-open (a transient list_mine failure must not hide an admin's
-  // controls, and deep links still resolve), but the polls that badge it need a POSITIVE
-  // admin signal — an admin claim or an active admin grant on this namespace.
-  // `isNamespaceAdmin` is true when list_mine failed ("unknown"), and a token-only
-  // principal on a jwt-only namespace has no user row, so its list_mine is empty or
-  // fails; polling on "unknown" would fire conflicts.list + cost.budget_status every 30 s
-  // into AUTH_INSUFFICIENT. Unknown does not poll.
+  // controls, and deep links still resolve), but the polls need a POSITIVE signal: a role
+  // known from a claim or an active grant on this namespace. `isNamespaceAdmin` is true
+  // when list_mine failed ("unknown"), and a token-only principal on a jwt-only namespace
+  // has no user row, so its list_mine is empty or fails; polling on "unknown" would fire
+  // conflicts.list + cost.budget_status every minute into AUTH_INSUFFICIENT. Unknown does
+  // not poll.
   const namespaceHere = identity?.namespace ?? "";
-  const roleHere = roleOnNamespace(whoami, myNamespaces, namespaceHere);
+  const roleRead = useNamespaceRoleRead(namespaceHere);
+  const roleHere = roleRead.role;
   // The badges count conflicts, proposals, budget and agents of the memory plane; a code
-  // index or a tracker namespace has none, so its admin is not polled for them either.
-  const pollsBadges = roleHere === "admin" && isMemoryNamespace(namespaceHere, myNamespaces);
+  // index or a tracker namespace has none, so no role is polled for them there.
+  const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
+  const pollsBadges = review === "counted";
 
+  const rail = railGroups(review, badges);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
-  const writerReview = writerReviewItem(whoami, myNamespaces, namespaceHere);
-  const pending = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
 
   // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
-  // on identity change and refresh every 60s. All four are fail-quiet — a missing
-  // backend op just leaves its badge hidden. Only for a known admin of this
-  // namespace: otherwise a viewer-only token draws AUTH_INSUFFICIENT 403s on every page
-  // load, and a token-only principal through the fail-open gate. Each call also passes
-  // `canCall` so the rule lives in one place. The reads leave AFTER the page's
-  // first paint, on idle — a badge number is not what the person is waiting for — and the
-  // last answer is remembered for the session, so a full reload shows the badges at once
-  // from it and refreshes them behind.
+  // on identity change and refresh every 60s. All are fail-quiet — a missing backend op
+  // just leaves its badge hidden. Only for a known role on this namespace: a token-only
+  // principal would draw AUTH_INSUFFICIENT 403s on every page load. A viewer and a writer
+  // read the review count alone; the other reads badge the drawer, which an admin alone
+  // sees. Each call also passes `canCall` so the rule lives in one place. The reads leave
+  // AFTER the page's first paint, on idle — a badge number is not what the person is
+  // waiting for — and the last answer is remembered for the session, so a full reload
+  // shows the badges at once from it and refreshes them behind.
   const badgeKey = identity ? `badges:${identity.org}/${identity.namespace}` : "";
   // A badge belongs to one namespace: on a switch, show the new namespace's remembered
   // answer or nothing — never the previous namespace's numbers — and make its first read
@@ -324,8 +330,11 @@ export function Sidebar() {
             }),
         );
       }
+      // The three reads below are an admin's, as its drawer is: a viewer's token reaches
+      // them too, and a viewer has no entry that would show their answers.
+      const drawer = roleHere === "admin";
       // The Review queue shows the Auto-resolved tab only to a role that reaches both.
-      if (canCall("memory.auto_retirements", roleHere, whoami) && canCall("audit.list", roleHere, whoami)) {
+      if (drawer && canCall("memory.auto_retirements", roleHere, whoami) && canCall("audit.list", roleHere, whoami)) {
         tasks.push(
           // Whether the Auto-resolved tab has a row (`hasAutoResolved` says what it reads).
           // Shared with the Review queue page, which asks the same question.
@@ -338,7 +347,7 @@ export function Sidebar() {
             }),
         );
       }
-      if (canCall("cost.budget_status", roleHere, whoami)) {
+      if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
           sharedBudgetStatus({ org: identity.org, namespace: identity.namespace })
             .then((s) => {
@@ -353,7 +362,7 @@ export function Sidebar() {
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.
-      if (canCall("agents.connected", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+      if (drawer && canCall("agents.connected", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
           countNewAgents({ org: identity.org, namespace: identity.namespace, window_hours: 24 })
@@ -434,8 +443,7 @@ export function Sidebar() {
       {/* Main nav — anchors so cmd-click opens in a new tab. Padded, not margined, so the
           scroll box leaves room for the first and last items' focus ring. */}
       <nav className="flex-1 px-3 pt-3 pb-2 overflow-y-auto" aria-label="Sections">
-        {/* A writer's Review queue entry is a last group of its own. */}
-        {[...RAIL_GROUPS, ...(writerReview ? [{ label: "Review", items: [writerReview] }] : [])].map((g, gi) => (
+        {rail.map((g, gi) => (
           <div
             key={g.label}
             className={`${NAV_LIST} ${gi === 0 ? "" : collapsed ? "pt-2 mt-2 border-t border-border" : "pt-4"}`}
@@ -447,7 +455,7 @@ export function Sidebar() {
                 item={item}
                 active={view === item.id || (item.id === "memories" && (view === "recall" || view === "copy-rules"))}
                 collapsed={collapsed}
-                onActivate={() => (item.query ? navigate(item.id, { query: item.query }) : setView(item.id))}
+                onActivate={() => setView(item.id)}
               />
             ))}
           </div>
@@ -468,22 +476,12 @@ export function Sidebar() {
                 </span>
                 Admin
               </span>
-              <span className="flex items-center gap-2">
-                {!!pending && !adminOpen && (
-                  <span>
-                    <span className="sr-only">, {pending} to review</span>
-                    <span aria-hidden="true">
-                      <NavBadge count={pending} tone={badges?.conflicts ? "warn" : "default"} collapsed={false} />
-                    </span>
-                  </span>
-                )}
-                <Icon
-                  name="chevron-down"
-                  size="sm"
-                  aria-hidden="true"
-                  className={`transition-transform ${adminOpen ? "rotate-180" : ""}`}
-                />
-              </span>
+              <Icon
+                name="chevron-down"
+                size="sm"
+                aria-hidden="true"
+                className={`transition-transform ${adminOpen ? "rotate-180" : ""}`}
+              />
             </button>
 
             {adminOpen && (
@@ -587,7 +585,7 @@ function NavBtn({
   // middle-click works, and "Copy link" gives a usable URL.
   const anchor = (
     <a
-      href={external ? item.href : item.query ? navigationHref(item.id, item.query) : viewHref(item.id)}
+      href={external ? item.href : viewHref(item.id)}
       target={external ? "_blank" : undefined}
       rel={external ? "noreferrer" : undefined}
       onClick={(e) => {
@@ -644,15 +642,7 @@ function collapsedName(item: NavItem | NavLink): string {
 }
 
 /** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention". */
-export function NavBadge({
-  count,
-  tone,
-  collapsed,
-}: {
-  count: number;
-  tone: "default" | "warn" | "accent";
-  collapsed: boolean;
-}) {
+export function NavBadge({ count, tone, collapsed }: { count: number; tone: "default" | "warn"; collapsed: boolean }) {
   const pin = collapsed ? "absolute -top-0.5 -right-0.5" : "";
   if (count >= 999) {
     return (

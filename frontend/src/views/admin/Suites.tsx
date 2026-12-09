@@ -564,8 +564,8 @@ function SuitePage({ name }: { name: string }) {
           className="mb-3"
           text={
             untaken
-              ? "This server did not take the requirement: it runs a release that does not check a required suite. Accepting a proposal on these keys needs no results. Turn it on again once the server is upgraded."
-              : "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds proposals on these keys. Turn it off again once the server is upgraded."
+              ? "This server did not take the requirement: it runs a release that does not check a required suite. A write of new text or an acceptance on these keys needs no results. Turn it on again once the server is upgraded."
+              : "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds writes of new text on these keys. Turn it off again once the server is upgraded."
           }
         />
       )}
@@ -602,8 +602,8 @@ function SuitePage({ name }: { name: string }) {
   );
 }
 
-/** The switch that makes a suite's checks a condition of accepting a proposal. */
-const REQUIRE_LABEL = "Require passing results to accept a proposal";
+/** The switch that makes a suite's checks a condition of every write of new text under its keys. */
+const REQUIRE_LABEL = "Require passing results for new text under these keys";
 
 /** What Publish is about to send, by kind of change, before it sends it. */
 function PublishDialog({
@@ -645,7 +645,7 @@ function PublishDialog({
       open
       onOpenChange={(open) => !open && !busy && onCancel()}
       title={`Publish ${name}?`}
-      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? "; proposals on these keys wait for new results" : ""}.`}
+      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? `; every write of new text under these keys is refused until results are recorded for revision ${fmtInt(revision + 1)}` : ""}.`}
       className="w-full max-w-[520px]"
     >
       <div className="space-y-3">
@@ -778,8 +778,8 @@ function SuiteBody({
             aria-describedby={`${panels}required`}
           />
           <p id={`${panels}required`} className={`${MUTED_LINE} mt-1`}>
-            Holds proposals on these keys. A direct write, a definition draft approved in the review queue and a
-            promotion are not checked.
+            Every write of new text under these keys is refused until passing results are recorded for that text: a
+            direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.
           </p>
         </div>
       </section>

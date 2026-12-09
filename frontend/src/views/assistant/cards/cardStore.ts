@@ -7,6 +7,7 @@ import {
   inspectKnowledge,
   inspectMemories,
   mentorBrief,
+  namespaceFindingsHistory,
   namespaceInventory,
   namespaceWorklist,
   storedToken,
@@ -26,7 +27,8 @@ import { isOpAbsent } from "../../../lib/opAbsent";
 import { useStore } from "../../../lib/state";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
-import { tokenReadScope } from "../tokenScope";
+import { narrowedToken, tokenReadScope } from "../tokenScope";
+import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
 
@@ -82,13 +84,37 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
   };
 }
 
+/** The stored finding counts beside an audit, as the card keeps them. The server refuses
+ *  them to a token narrowed to one user or session, so such a token is not asked. A server
+ *  that does not serve the op adds nothing; any other failure is said in the card and
+ *  never fails it. */
+function readOverTime(scope: { org: string; namespace: string }, signal: AbortSignal): Promise<OverTimeRead> {
+  if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
+  return namespaceFindingsHistory(scope, { signal })
+    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
+}
+
+/** The audit and the stored counts, read together under one signal. The audit decides the
+ *  card: its failure is the card's, whatever the counts answered. The audit's window does
+ *  not reach the counts, which are stored at each report's default inputs. */
+async function readAudit(
+  scope: { org: string; namespace: string },
+  windowSeconds: number | undefined,
+  signal: AbortSignal,
+): Promise<NamespaceAuditResult & OverTimeRead> {
+  const stored = readOverTime(scope, signal);
+  const audit = await auditNamespace(scope, { windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+  return { ...audit, ...(await stored) };
+}
+
 function read(card: TurnCard, scope: { org: string; namespace: string }, signal: AbortSignal): Promise<unknown> {
   const a = card.args;
   switch (card.op) {
     case "namespace.inventory":
       return namespaceInventory(scope, { signal });
     case "namespace.audit":
-      return auditNamespace(scope, { windowSeconds: a.windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+      return readAudit(scope, a.windowSeconds, signal);
     case "mentor.brief":
       return mentorBrief(scope, { agent: a.agent || undefined, windowSeconds: a.windowSeconds, signal });
     case "memory.inspect":
@@ -129,9 +155,20 @@ function lineOf(op: CardOp, data: unknown): string {
     case "namespace.tune":
       return `Improvements: ${plural((data as NamespaceTune).proposals.length, "draft")}.`;
     case "namespace.worklist": {
-      // Every waiting row, listed or not; a row under two kinds counts in both, as it shows.
-      const waiting = (data as NamespaceWorklist).kinds.reduce((n, k) => n + k.total, 0);
-      return waiting === 0 ? "Worklist: nothing waiting." : `Worklist: ${waiting} waiting.`;
+      const worklist = data as NamespaceWorklist;
+      // Everything that waits in the kinds read for the caller, listed or not; a row under
+      // two kinds counts in both, as it shows. A kind that was not read adds no zero: the
+      // line says that some kinds are missing, and why.
+      const waiting = worklist.kinds.reduce((n, k) => n + k.total, 0);
+      const causes = new Set((Array.isArray(worklist.not_listed) ? worklist.not_listed : []).map((k) => k.cause));
+      const floor = worklist.kinds.some((k) => k.capped) ? "at least " : "";
+      const said =
+        waiting > 0
+          ? `Worklist: ${floor}${waiting} waiting`
+          : `Worklist: nothing waiting${causes.size > 0 ? " in the kinds you can list" : ""}`;
+      const role = causes.has("role") ? "; some kinds are not shown to your role" : "";
+      const unread = causes.has("unavailable") ? "; some kinds could not be read" : "";
+      return `${said}${role}${unread}.`;
     }
     case "graph":
       return "Relationships: open the graph from the card.";

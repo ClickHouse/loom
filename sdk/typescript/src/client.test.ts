@@ -100,6 +100,21 @@ describe("LoomClient", () => {
     expect(read.report?.target_changed).toBe(false);
   });
 
+  it("keeps a category register answer without written apart from a checked write", async () => {
+    // A server that does not check `if_match_sha256` answers without `written`.
+    const answers = [
+      '{"category_id":"c","embedded":true,"ignored_args":["if_match_sha256"]}',
+      '{"category_id":"c","embedded":true,"written":true}',
+    ];
+    const fetch = async () => new Response(answers.shift(), { status: 200 });
+    const c = new LoomClient(new Transport({ baseUrl: "http://x", fetch }));
+    const input = { org: "o", namespace: "n", name: "billing", if_match_sha256: "absent" };
+    const unchecked = await c.call("namespace.register_category", input);
+    const checked = await c.call("namespace.register_category", input);
+    expect(unchecked.written).toBeUndefined();
+    expect(checked.written).toBe(true);
+  });
+
   it("exposes every generated group as a property", () => {
     const { c } = client();
     for (const g of new Set(OPS.map((o) => o.group))) {

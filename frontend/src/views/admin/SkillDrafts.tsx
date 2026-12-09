@@ -17,7 +17,7 @@ import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { NotServed } from "../skills/NotServed";
-import { authorName } from "../skills/revision";
+import { authorName, reviewQuery } from "../skills/revision";
 
 const HEADERS = [{ label: "Skill" }, { label: "Draft" }, { label: "Saved by" }, { label: "Saved", width: "120px" }];
 
@@ -31,14 +31,6 @@ function draftLabel(row: SkillRow): string {
 /** A draft whose author's token is a service account's: the server records such an author
  *  as `process:<subject>`. */
 const savedByService = (author: string) => author.startsWith("process:");
-
-/** The address of a skill's page on Changes at one revision: where a draft is read and
- *  decided. */
-const reviewQuery = (row: SkillRow, revision: number) => ({
-  skill: `${row.namespace}/${row.name}`,
-  revision: String(revision),
-  tab: "changes",
-});
 
 /**
  * Skills: the skill drafts that wait in the namespace, one row a skill, with who saved the
@@ -169,7 +161,7 @@ export function SkillDraftsPanel() {
             const draft = row.open_draft;
             // Only a row the read answered a draft for: the tab infers none.
             if (!draft) return [];
-            const query = reviewQuery(row, draft.revision);
+            const query = reviewQuery(row.namespace, row.name, draft.revision);
             return [
               {
                 id: row.name,

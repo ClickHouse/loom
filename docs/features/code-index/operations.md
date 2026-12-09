@@ -175,15 +175,14 @@ measured in production. Raise them with a multiplier in
 `LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A
 tracker statement of `changed_by` can keep running on the tracker's server after
 the wall; the answer does not wait for it.
-The answers' ClickHouse statements hold a bounded share of the pool
+The answers' ClickHouse statements hold a bounded number of the pool's slots
 (`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
 [statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
-gives the share, each call's width and the work that runs outside it. An answer
-that does not come back reads `{"unread": why}`, and the rest of the response is
-served:
+gives that number, each call's width and the work that runs outside it. An answer that does
+not come back reads `{"unread": why}`, and the rest of the response is served:
 
 - `deadline`: still running when the budget ran out.
-- `busy`: other calls held the share, or the pool had no slot free at once.
+- `busy`: other calls held the block's pool slots, or the pool had no slot free at once.
 - `failed`: the op raised.
 - `policy`: a history policy rule denies the op.
 - `ambiguous`: the op refused an ambiguous name.
@@ -194,13 +193,13 @@ each answer that read `busy` or `failed`, as
 `code.symbol: lead_tested_unread (busy)`; a `failed` one names the error the op
 raised. The other kinds are not listed: each is a limit working, not a fallback.
 
-The uses brief and the definitions are fitted to `token_budget` first; a block
-that does not fit what they leave is withheld whole. When less than 0.1 s is left
-for the answers, none starts and the block is left out, so the call keeps the
-budget it has without the block. A block whose answers all came back as `busy`,
-`policy` or `unresolved` before any of them read in the share is served, and its
-call keeps that budget too. `lead: false` leaves the block out.
-`code.edit_context` has no `lead` block; it reads the definition's tests itself.
+The uses brief and the definitions are fitted to `token_budget` first; a block that does not
+fit what they leave is withheld whole. When less than 0.1 s is left for the answers, none
+starts and the block is left out, so the call keeps the budget it has without the block. A
+block whose answers all came back as `busy`, `policy` or `unresolved` before any of them
+held one of the block's pool slots is served, and its call keeps that budget too.
+`lead: false` leaves the block out. `code.edit_context` has no `lead` block; it reads the
+definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping
@@ -238,6 +237,29 @@ none of the definition's leads. `test_link_state` is `executed` or
 `linked` when a call chain links a test to it and `unlinked` when none does.
 `unlinked` is not proof that no test runs it.
 
+A name that resolves to one declaration also carries the calls around it, so a
+signature change and the body's contracts need no `code.callers` or
+`code.symbol` call. `callers` is the compact block `uses_brief` gives
+`code.symbol` (`count`, `files`, at most eight `top` sites, `truncated`,
+`epistemic`) without the call sites in test paths, which `examples` serves. A
+hub, with more production call sites than one read takes, answers `{count_floor,
+skipped: "hub", epistemic}` instead, its floor counting the production sites
+read; `code.callers` lists them. `callees` lists at most eight functions the
+repository defines that the body calls, in call order, each with its `name`,
+`signature` and the call site's `path` and `line`; `callees_truncated` says the
+read stopped among the body's own callees. `false` does not prove the list
+complete: when the compiler-resolved calls alone fill the read, callees only the
+parser resolved are not read. A recursive call is listed in `callers`, as a call
+site into the definition, and left out of `callees`. A type carries neither: the
+lines that name it are a grep of the whole index, which `code.symbol` lists for
+one type. An overload, a name with several definitions and several members a
+file clue matched carry neither. Both are read beside the body within one
+`LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in `tokens_returned`; a block
+whose read fails or runs past the bound is left out and named in `degraded`, and
+a callee has `signature: ""` when the index holds no readable signature for it
+or the signature read failed or ran past the bound, which is also named in
+`degraded`.
+
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the
 indexed head. A file renamed since is read at its new path, and a line moves by
@@ -256,20 +278,28 @@ suffix: a name the commit holds no file at is refused. `at_commit` with `clues`,
 which are text of the indexed head, is refused too.
 
 `diff` takes a unified diff in place of `names`. Each run of changed lines becomes a
-`path:line` name on the diff's old side, with the file's old path: the first line the
-run removes or rewrites, or the line that added lines follow (line 1 at the top of the
-file), and a name on a decorator whose `@` line the hunk shows, that line or a line of
-its call, moves down past the decorators the hunk shows to the definition they
-decorate. The old side is the revision the index holds, as for a working tree's diff,
-or `at_commit`, such as a merged PR's merge base. The first eight names are read as
-`names`, and the response's `names_not_read` lists the rest, up to 256, to send as
-`names`, eight per call, with the same `at_commit`; `names_not_listed` counts any past
-those. A file the diff adds, copies or deletes names no line, and neither does a file
-the index reads no definitions from, such as docs or plain config (by the language the
-index recorded for the file, or by its path alone for a file it does not hold or whose
-last ingest failed), or a path that a `path:line` name cannot spell, such as
-`Makefile`, so the eight go to source files. `diff` with `name`, `names` or `clues` is
-refused, and so is a diff that names no line.
+`path:line` name on the diff's old side, with the file's old path: the first line the run
+removes or rewrites, or the line that added lines follow (line 1 at the top of the file),
+and a name on a decorator whose `@` line the hunk shows, that line or a line of its call,
+moves down past the decorators the hunk shows to the definition they decorate. The old side
+is the revision the index holds, as for a working tree's diff, or `at_commit`, such as a
+merged PR's merge base. The first `LOOM_CODE_EDIT_CONTEXT_DIFF_NAMES` names (64, live) are
+read in one call, as one batch of `names`, so names of one definition share a read; the
+batch reads at most eight names, files, git diffs and caller lessons at a time; the caller
+lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's reads, so a
+batch that reads longer than that serves none. Its read sources are read for each eight
+targets in order, one round after another, each with the caps and bound one call of eight
+names has; a definition an earlier round read is not read again. A batch of more than eight
+names is priced by its `diff_batch` budget (12,800 ms), one of eight or fewer by
+`named_batch`. The response's `names_not_read` lists any past the setting, up to 256, to
+send as `names`, eight per call, with the same `at_commit`; `names_not_listed` counts any
+past the 256 it lists. As in a batch of `names`, a name whose read fails (a git diff under
+`at_commit` that times out, a file it refuses) fails the whole call. A file the diff adds,
+copies or deletes names no line, and neither does a file the index reads no definitions
+from, such as docs or plain config (by the language the index recorded for the file, or by
+its path alone for a file it does not hold or whose last ingest failed), or a path that a
+`path:line` name cannot spell, such as `Makefile`, so the reads go to source files. `diff`
+with `name`, `names` or `clues` is refused, and so is a diff that names no line.
 
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path

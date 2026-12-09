@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal  # noqa: E402
+from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_rb_gen.py"
 OUT_DIR = ROOT / "sdk" / "ruby" / "lib" / "clickhouse" / "loom" / "generated"
@@ -176,7 +176,19 @@ def build_ops() -> str:
             f"{str(facts.read_only).lower()}, {json.dumps(facts.role)}, "
             f"{json.dumps(facts.maturity)}, {_words(fields)}, {_words(required)}),"
         )
-    out += ["      }.freeze", ""]
+    out += [
+        "      }.freeze",
+        "",
+        "      # Each op whose answer carries the coverage block: the request fields that ask it",
+        "      # for another time, and the answer field that holds the block.",
+        "      PAST_TIME_OPS = {",
+        *[
+            f"        {json.dumps(name)} => [{_words(list(fields))}, {json.dumps(block)}].freeze,"
+            for name, (fields, block) in past_time_ops().items()
+        ],
+        "      }.freeze",
+        "",
+    ]
     for group in sorted(groups):
         out += _group_class(group, groups[group])
     out += ["      # The class of each op group, by name.", "      GROUPS = {"]

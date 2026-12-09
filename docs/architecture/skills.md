@@ -143,14 +143,48 @@ An unknown name has `known=false` and the other fields empty. `mcp` is a fact of
 
 `operations` is empty for a package over its byte or file limit.
 
-The report never refuses and never changes `ok`. It is a match on names, not a reading of the text, and it has known false matches:
+The report never refuses and never changes `ok`. It is a match on names, not a reading of the text, and it has known false matches, [counted on the repository's skills](#measured-on-the-repositorys-skills):
 
 - **An example value.** A code span that shows a made-up key or setting shaped like a tool name is reported as an unknown tool.
-- **A name written with a wildcard.** `tracker.source.*` is taken as `tracker.source`, which no build holds.
+- **A name written with a wildcard.** `tracker.source.*` is taken as `tracker.source` and `loom_code_*` as the tool `loom_code_`; no build holds either.
 - **A section that names removed things on purpose.** A migration note that lists retired ops reports each as unknown.
 - **A file name.** A code span such as `memory.md` is a dotted name whose first segment is an op group.
 
 A tool name qualified by a host (a server prefix before `loom_`) is not matched, and argument names are not checked.
+
+### Measured on the repository's skills
+
+`tests/unit/test_skill_operations_measured.py` runs the report over every skill folder this repository tracks and compares each name with a table of labels, one entry a skill text, decided by reading the text. It counts three things:
+
+- **A false match**: an answered name the text does not mean as an operation or tool.
+- **A miss**: a name the text means as an operation or tool, written outside a code span or behind a host's prefix, which the report does not answer.
+- **Not served**: a name the text means as an operation or tool that the build's registry lacks.
+
+| Skill text                                                        | Names answered | False matches | Misses | Not served |
+| ----------------------------------------------------------------- | -------------- | ------------- | ------ | ---------- |
+| `.claude/skills/loom-bench`                                       | 1              | 0             | 0      | 0          |
+| `.claude/skills/loom-debug`                                       | 2              | 0             | 0      | 0          |
+| `.claude/skills/loom-file-issue`                                  | 3              | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-code`                | 22             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 31             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-mentor`              | 68             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-setup`               | 1              | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 30             | 1             | 0      | 0          |
+| `skills/loom`                                                     | 118            | 0             | 0      | 0          |
+| `skills/loom-code`                                                | 24             | 0             | 0      | 0          |
+| `skills/loom-memory`                                              | 32             | 1             | 0      | 0          |
+| `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
+| Total                                                             | 355            | 4             | 0      | 0          |
+
+26 skill texts are measured; 12 of them name no operation and have no row. 9 more folders are copies that answer the same names as a text above and are counted once.
+
+A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
+
+The counts are those of a build with `mcp_code_upload_tools` off, the default. No repository skill names a tool that setting adds, so they are the same with it on.
+
+`python -m pytest tests/unit/test_skill_operations_measured.py` reproduces the counts. It fails when a row, the total or the sentence under the table differs from the labels, and when a repository skill names an operation or tool the labels lack.
 
 ## The command
 
@@ -214,7 +248,7 @@ The rows record acts, never a state. `server.identity.domain.skill_state.fold` i
 - **The served revision.** Among the rows that are not a `save`, a `reject` or a `delete`, the highest `seq` decides. It serves only when every row of that `seq` is a `publish` of one revision and one hash, and that revision is not void.
 - **Each revision's state.** `draft` (no decision names it), `published` (it is served), `rejected`, `superseded` (it was published and another revision is served) or `withdrawn` (it was published and nothing is served). A decision names a revision by number and hash, so text never reads as decided under a hash it does not have.
 - **The skill's state.** `published` when a revision is served, `archived` when a row that decides serves nothing, and `unpublished` otherwise.
-- **The open draft.** The latest revision, when its state is `draft`.
+- **The open draft.** The latest revision, when its state is `draft`. The namespace's [worklist](../features/namespaces-and-sharing.md#skill-drafts-in-the-worklist) lists it to the namespace's writers until an admin decides it.
 - **The next numbers.** One above the highest `revision` and the highest `seq` of any row, the rows of void revisions included, so a number is never given twice.
 
 The fold fails closed: an `archive`, an act the build does not know, and rows that share the deciding `seq` and disagree all serve nothing. It is pure, and it reads the rows in one order whatever order they came in, so two replicas that read the same rows answer the same state.

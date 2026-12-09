@@ -431,14 +431,15 @@ async def test_llm_response_cache_statements_pass_the_analyzer_and_round_trip(ch
 
 
 class _RecordingCH:
-    """Async stub for the erasure repo: records every statement, counts 0."""
+    """Async stub for the erasure repo: records every statement, counts 0 and answers
+    the pre-copy marker read (`m`) as a deployment with no pre-copy does."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_one(self, sql, params=None):
         self.calls.append((sql, params or {}))
-        return {"n": 0}
+        return {"n": 0, "m": []}
 
     async def query_all(self, sql, params=None):
         self.calls.append((sql, params or {}))
@@ -536,7 +537,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     statements = [
         (sql, params)
         for sql, params in ch.query_all_calls
-        if sql.lstrip().upper().startswith("SELECT")
+        if sql.lstrip().upper().startswith(("SELECT", "WITH"))
     ]
     assert len(statements) == 3, [s[:40] for s, _ in statements]
     for sql, params in statements:
@@ -643,8 +644,9 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     # The missing-embedding reconcile excludes `high` rows; both windows.
     from server.memory import store as memory_repo
 
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, since_seconds=600, ch=ch)  # type: ignore[arg-type]
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, org_filter="o", ch=ch)  # type: ignore[arg-type]
+    scan = memory_repo.find_memories_without_embedding_rows
+    await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
+    await scan(batch_size=5, embedding_model="m", org_filter="o", ch=ch)  # type: ignore[arg-type]
     assert len(ch.calls) == 12
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):
@@ -664,9 +666,9 @@ async def test_consumer_aggregates_and_the_audit_view_pass_the_analyzer(ch_clien
     from server.insights.store import admin as admin_repo
 
     ch = StubCH()
-    await admin_repo.consumers(86_400, 200, org="clickhouse", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumers(86_400, 200, orgs=["clickhouse"], ch=ch)  # type: ignore[arg-type]
     await admin_repo.consumers(7 * 86_400, 200, ch=ch)  # type: ignore[arg-type]
-    await admin_repo.consumer_outcomes(86_400, 200, org="clickhouse", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumer_outcomes(86_400, 200, orgs=["clickhouse"], ch=ch)  # type: ignore[arg-type]
     assert len(ch.query_all_calls) == 3
     for i, (sql, params) in enumerate(ch.query_all_calls):
         assert "PREWHERE" not in sql.upper()
@@ -1327,7 +1329,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 3, "rows, counts, folded reinforcement"
     statements += ch.query_all_calls
     tagging = StubCH()
-    await admin_repo.consumer_tagging(3600, 10, org="o", ch=tagging)  # type: ignore[arg-type]
+    await admin_repo.consumer_tagging(3600, 10, orgs=["o"], ch=tagging)  # type: ignore[arg-type]
     statements += tagging.query_all_calls
     assert len(statements) == 7
     for sql, params in statements:
@@ -1429,7 +1431,7 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
             if "loom._migration_lock" in sql:
                 return await self.leases.query_one(sql, params)
             # `engine` makes the run-claims step see its KeeperMap table and submit its delete.
-            return {"n": 1, "engine": "KeeperMap"}
+            return {"n": 1, "engine": "KeeperMap", "m": []}
 
         async def execute(self, sql, params=None):
             if "loom._migration_lock" in sql:

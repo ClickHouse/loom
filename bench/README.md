@@ -124,8 +124,8 @@ built from it is right.
   codes, paraphrases, old and current policy versions, multi-document
   questions), and the top-hit similarity on answerable and unanswerable
   queries; `--param KEY=VALUE` sets one ranking knob of the search
-  (`SEARCH_FIELDS` in the harness); filters, scope and depth are refused.
-  `--compare` pairs `--out` reports offline: a treatment's passes against a
+  (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
+  date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
   baseline, with the bootstrap interval over the fixture's clusters.
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
@@ -355,6 +355,25 @@ Latency, throughput and storage at scale.
   providers. Writes go under a per-run org (`write-rate-<run>`); the in-process
   run deletes its conversation rows at the end, the server run keeps its rows,
   so point it at a private ClickHouse.
+- **`write_parity.py`** — write latency of the working tree against its base
+  (`git merge-base HEAD origin/main`, or `--base`), per op, mode and storage
+  authority: both builds run from source on copies of one store of 250,000 keys
+  with ten versions each (`write_parity_store.py` builds it with
+  `scale_load.py`'s generator; under the Postgres authority the rows are copied
+  into a Postgres container of the run, kept as a template database that each
+  round's database is created from). Three pairs of the base against itself come
+  first; the rig is valid when their spread is at most 5% for p50 and 10% for
+  p95. Then six interleaved pairs: the median ratio of a hot path may reach 1.03
+  for p50 and 1.05 for p95, of `memory.promote` and `memory.demote` 1.25, and an
+  op whose ratio from `system.query_log` disagrees by more than 0.02 is
+  `inconclusive`. A change that is `over` on a hot path does not ship on by
+  default: the work it adds goes behind one boolean setting that is off by
+  default, and the bar is not waived; `memory.promote` and `memory.demote` are
+  held to 1.25 and take no setting. Free with the fake providers; it starts and
+  removes its own ClickHouse and Postgres containers (docker).
+  `make write-parity [BASE=<rev>] [AUTHORITY=clickhouse|postgres] [OUT=<file>]`
+  (each authority in turn without `AUTHORITY`); `--noise-only`, `--keys`,
+  `--versions-per-key` and `--calls-divisor` make a smaller run.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or

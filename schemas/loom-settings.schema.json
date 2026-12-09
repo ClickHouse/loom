@@ -225,7 +225,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected and the SPA synthesizes a local identity. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, a call without one acts as the single user, and so does the dashboard. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
@@ -601,7 +601,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Keeper holders a fenced writer acquires or releases at once (1–256), capped by a bounded HTTP connection pool."
+          "description": "Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP connection pool; when none is held, they are taken in one insert and released in one delete."
         },
         "clickstack_database": {
           "default": "",
@@ -1079,6 +1079,20 @@
           "type": "integer",
           "description": "A file's chunk descriptions in flight at once; 1 = serial."
         },
+        "code_disk_check_interval_s": {
+          "default": 0.5,
+          "maximum": 60,
+          "minimum": 0.05,
+          "type": "number",
+          "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples."
+        },
+        "code_edit_context_diff_names": {
+          "default": 64,
+          "maximum": 64,
+          "minimum": 8,
+          "type": "integer",
+          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
+        },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
           "exclusiveMinimum": 0,
@@ -1162,7 +1176,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block."
+          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s, scaled by LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call no `lead` block."
         },
         "code_entry_lock_wait_s": {
           "default": 14400.0,
@@ -1535,6 +1549,12 @@
           "type": "number",
           "description": "Seconds a repository's error-code table is cached for message search."
         },
+        "code_min_free_disk_gb": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "GiB a code-index job leaves free on the filesystems it writes: the C/C++ full index stops at or below it. Positive; sampled, not reserved."
+        },
         "code_mirror_clone_wait_s": {
           "default": 10.0,
           "exclusiveMinimum": 0,
@@ -1825,12 +1845,12 @@
         "code_sandbox_max_pids": {
           "default": 2048,
           "type": "integer",
-          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide)."
+          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower)."
         },
         "code_sandbox_memory_mb": {
           "default": 16384,
           "type": "integer",
-          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses."
+          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit."
         },
         "code_sandbox_required": {
           "default": false,
@@ -2345,7 +2365,7 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, the functions_first kind prior ranks functions first, and a name that a report with a pasted block writes without an owner places no class, struct or Java record and no member function named after one). Under the cap nothing changes. 0 = off."
         },
         "code_search_report_prose": {
           "default": false,
@@ -2416,7 +2436,7 @@
         "code_self_service_platform_admin_only": {
           "default": false,
           "type": "boolean",
-          "description": "True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to platform admins: a token scoped to namespaces, or a trusted caller acting for another subject, is refused too. False: each op's own role decides."
+          "description": "True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False: each op's own role decides."
         },
         "code_setting_control": {
           "default": "",
@@ -2539,7 +2559,7 @@
         "code_symbol_uses_hub_fan_in": {
           "default": 200,
           "type": "integer",
-          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites. 0 = never."
+          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. 0 = never."
         },
         "code_test_gate_run_templates": {
           "default": "",
@@ -2668,6 +2688,11 @@
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
         },
+        "copy_rule_runs_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off refuses a service account's `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+        },
         "cors_origins": {
           "default": "",
           "type": "string",
@@ -2717,7 +2742,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where an auth-off call that names no namespace lands, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -2918,12 +2943,12 @@
         "embedding_worker_orphan_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass."
+          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. The full join queues only a key with no live embedding row. A key that holds a vector of other text is queued by the other passes alone: at 0 it keeps that vector until it is written again or `memory.reindex` runs with `force`."
         },
         "embedding_worker_orphan_recent_seconds": {
           "default": 900,
           "type": "integer",
-          "description": "Age window, seconds, of the memories a non-full orphan pass checks."
+          "description": "Age window, seconds, of the memories a non-full orphan pass checks. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or these passes find nothing. The full scan then queues a key with no live embedding row, and a key that holds a vector of other text, which these passes alone queue, keeps it until it is written again or `memory.reindex` runs with `force`. 0 = full join every pass, with the same result."
         },
         "entity_communities_enabled": {
           "default": false,
@@ -3163,6 +3188,12 @@
           "type": "number",
           "description": "Seconds a subject's grant rows are cached for the namespace gate, which caps a token's claim at the grant it holds there. The backstop: a grant change reaches other processes through the per-org grant watermark (acl_watermark_poll_seconds), and this bounds one whose watermark row was never written. SCIM and bot final decisions use this TTL from read start. A complete enforced-cell SCIM check has a separate 30-second ceiling, so its cross-process observation bound is the larger of this TTL and that check's budget; a smaller positive read timeout reduces the latter."
         },
+        "graph_relink_interval_s": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row (at least 60)."
+        },
         "hsts_max_age_seconds": {
           "default": 31536000,
           "minimum": 0,
@@ -3208,7 +3239,7 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token and revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch."
+          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token, revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch."
         },
         "inference_customer_format": {
           "default": "{org}",
@@ -3312,11 +3343,35 @@
           "type": "number",
           "description": "Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events."
         },
+        "instance_bundle_retention_hours": {
+          "default": 72,
+          "maximum": 8760,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer."
+        },
         "instance_heartbeat_seconds": {
           "default": 10.0,
           "minimum": 1.0,
           "type": "number",
           "description": "Seconds between this process's loom.instances heartbeats, each of which also compares it with the deployment's published configuration. A row not renewed for three intervals is not live."
+        },
+        "instance_transfer_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between instance-transfer passes. A pass runs one queued transfer."
+        },
+        "instance_transfer_max_pass_seconds": {
+          "default": 21600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not)."
+        },
+        "instance_transfer_work_dir": {
+          "default": "",
+          "type": "string",
+          "description": "Where a transfer writes its bundle, which it holds twice (the files and their tar); \"\" = the system temp dir."
         },
         "invite_ttl_seconds": {
           "default": 604800,
@@ -3911,6 +3966,12 @@
           "type": "integer",
           "description": "Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it."
         },
+        "knowledge_source_worker_copy_withhold_seconds": {
+          "default": 129600,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds after which the copies of a source assigned to a worker subject stop being served when its last turn with no error (`sync.verified_at`) is older. They are served again when a turn ends with no error, and nothing is deleted. The smaller of this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists everything once a day and misses one turn is still served."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,
@@ -3966,6 +4027,18 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after."
+        },
+        "knowledge_vector_index_max_namespaces_per_org": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index."
+        },
+        "knowledge_vector_index_min_chunks": {
+          "default": 200000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast."
         },
         "langfuse_capture_io_level": {
           "default": "off",
@@ -4138,7 +4211,7 @@
         "mail_from": {
           "default": "",
           "type": "string",
-          "description": "The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
+          "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -6017,7 +6090,7 @@
           "default": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one erasure saga purges, oldest write first (at least 1)."
+          "description": "Namespaces one erasure saga purges (at least 1)."
         },
         "namespace_gc_idle_hours": {
           "default": 24,
@@ -6159,7 +6232,7 @@
         "oidc_backchannel_base_url": {
           "default": "",
           "type": "string",
-          "description": "Origin used for server-side sign-in calls to the issuer, preserving its Host header. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged."
+          "description": "Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged."
         },
         "oidc_client_id": {
           "default": "",
@@ -6189,7 +6262,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "IdP group (exact `groups` entry, verified ID token) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
+          "description": "IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
@@ -6264,7 +6337,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds before an unmatched embedding counts as orphaned, so a write whose two rows land apart is not taken for a deletion."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write)."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,
@@ -6374,6 +6447,11 @@
           "type": "integer",
           "description": "Seconds a password set-up link stays valid, at most a week (it sets a password once)."
         },
+        "past_time_retained_from": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether an answer for another time reports where the namespace's retained history starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest version of the namespace, which reads the namespace's whole version range; off, the read only checks that the history reaches the time asked."
+        },
         "pg_admission_deadline_ms": {
           "default": 3000,
           "minimum": 100,
@@ -6420,7 +6498,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's generation, which an erasure of the scope holds while it runs) before answering a retryable 503, so a long erasure does not hold every pooled connection it blocks; also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+          "description": "Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before answering a retryable 503, so a long erasure or forget does not hold every pooled connection it blocks. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_delivery_batch_rows": {
           "default": 500,
@@ -6567,6 +6645,12 @@
           "type": "string",
           "description": "History policy over the agent trace: \"off\" reads/writes nothing; \"shadow\" records verdicts in loom.policy_decisions without blocking; \"enforce\" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do."
         },
+        "policy_namespace_rows_ttl_seconds": {
+          "default": 300,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs."
+        },
         "procedure_strike_limit": {
           "default": 3,
           "type": "integer",
@@ -6632,7 +6716,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`."
+          "description": "Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`; a local embedding check has no deadline."
         },
         "public_base_url": {
           "default": "",
@@ -6772,7 +6856,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,
@@ -6979,7 +7063,7 @@
           "exclusiveMinimum": 0,
           "maximum": 30,
           "type": "number",
-          "description": "Seconds one email's whole send may take, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request."
+          "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
         },
         "storage_authority": {
           "default": "clickhouse",
@@ -7516,12 +7600,12 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,
           "type": "integer",
-          "description": "Caller-side budget per read, ms: past it the read is `tracker_unavailable` and counts against the breaker."
+          "description": "Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker."
         },
         "tracker_live_cache_ttl_s": {
           "default": 300.0,
@@ -7531,7 +7615,7 @@
         "tracker_live_checks_budget_ms": {
           "default": 8000,
           "type": "integer",
-          "description": "Budget of the per-test history read, ms: play scans the whole window by its time key, far past the 300 ms interactive budget."
+          "description": "Budget of the CI-checks reads behind the test signal (a test's history, the fail-hour baseline, its co-failure hours), ms: far past the 300 ms default."
         },
         "tracker_live_serve": {
           "default": true,
@@ -7541,12 +7625,12 @@
         "tracker_live_text_budget_ms": {
           "default": 900,
           "type": "integer",
-          "description": "Budget of the text-index reads (similar bugs, threads, changelog, PRs by path, area escalations / incidents by term), ms; above the 300 ms interactive budget."
+          "description": "Budget of the tracker reads that ask for it, the text-index and graph reads among them, ms; above the 300 ms default."
         },
         "tracker_live_timeout_s": {
           "default": 1.5,
           "type": "number",
-          "description": "Per-statement `max_execution_time` on the remote, seconds; the client's receive timeout is this plus 5 s."
+          "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
         "tracker_org": {
           "default": "",

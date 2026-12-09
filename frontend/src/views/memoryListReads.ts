@@ -3,6 +3,7 @@ import {
   bulkGetMemories,
   listMemories,
   searchMemory,
+  type Coverage,
   type Identity,
   type MemoryListEntry,
   type SearchHit,
@@ -629,4 +630,122 @@ export function useMemoryListRead({
     listedIn,
     retry,
   };
+}
+
+/** The rows a list at another time shows of an entry: the fields of a card, with when the
+ *  version was recorded. `verdict`, `withheld` and `since` come with every entry. */
+const PAST_LIST_FIELDS = ["memory_key", "memory_type", "value", "agent", "user_id", "session_id", "recorded_at"];
+/** The keys one page of a list at another time reduces. */
+export const PAST_PAGE = 100;
+
+/** An answer without `coverage` is today's rows from a server that did not read the time
+ *  fields: it is an error, never shown as the rows of then. */
+export const LIST_NOT_ANSWERED =
+  "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.";
+
+/** What a list of the namespace at the chosen times answered so far. */
+export type PastList =
+  | { state: "loading" }
+  | { state: "failed"; message: string }
+  | {
+      state: "answered";
+      entries: MemoryListEntry[];
+      /** Of the last page read that was not complete; of the last page read while every
+       *  page was. One incomplete page makes the rows on screen incomplete. */
+      coverage: Coverage;
+      /** The cursor of the next page; null after the last. */
+      nextCursor: string | null;
+      /** The last page read listed no entry: with a cursor, it ended at the keys a page
+       *  reads without listing one, before the end of the namespace. */
+      lastEmpty: boolean;
+      /** The next page is being read. */
+      more: boolean;
+      /** Why the next page did not load; "" when it did or none was asked. */
+      moreError: string;
+    };
+
+/**
+ * The Memories list at another time: the first page of the namespace's keys in key order,
+ * and each next page by its cursor when `loadMore` asks. It is read once and never polled:
+ * every page of one list reads the record time of the first. `retry` reads the first page
+ * again at the same times, after a read that failed.
+ */
+export function usePastMemoryList(
+  identity: Identity,
+  time: { knownAsOf: string | null; asOf: string | null },
+): { list: PastList; loadMore: () => void; retry: () => void } {
+  const [list, setList] = useState<PastList>({ state: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  // The parts, not the object: a parent rebuilds the identity on each render.
+  const { org, namespace } = identity;
+  const { knownAsOf, asOf } = time;
+  // The read the rows on screen belong to: a page that lands for an earlier one is dropped.
+  const readRef = useRef<{ signal: AbortSignal; live: () => boolean } | null>(null);
+  const page = (signal: AbortSignal, cursor?: string) =>
+    listMemories({ org, namespace, agent: "*", user_id: "*", session_id: "*" }, PAST_PAGE, {
+      knownAsOf: knownAsOf ?? undefined,
+      asOf: asOf ?? undefined,
+      cursor,
+      fields: PAST_LIST_FIELDS,
+      previewChars: CARD_VALUE_CHARS,
+      signal,
+    });
+
+  useAbortableEffect(
+    async (signal, live) => {
+      readRef.current = { signal, live };
+      setList({ state: "loading" });
+      try {
+        const r = await page(signal);
+        if (!live()) return;
+        setList(
+          r.coverage
+            ? {
+                state: "answered",
+                entries: r.entries,
+                coverage: r.coverage,
+                nextCursor: r.next_cursor ?? null,
+                lastEmpty: r.entries.length === 0,
+                more: false,
+                moreError: "",
+              }
+            : { state: "failed", message: LIST_NOT_ANSWERED },
+        );
+      } catch (e) {
+        if (live()) setList({ state: "failed", message: humanizeError(e, { read: true }) });
+      }
+    },
+    [org, namespace, knownAsOf, asOf, attempt],
+  );
+
+  const loadMore = () => {
+    const read = readRef.current;
+    if (!read || list.state !== "answered" || !list.nextCursor || list.more) return;
+    const cursor = list.nextCursor;
+    setList({ ...list, more: true, moreError: "" });
+    const settle = (next: (was: Extract<PastList, { state: "answered" }>) => PastList) => {
+      if (!read.live()) return;
+      setList((was) => (was.state === "answered" && was.nextCursor === cursor ? next(was) : was));
+    };
+    page(read.signal, cursor)
+      .then((r) => {
+        const coverage = r.coverage;
+        settle((was) =>
+          coverage
+            ? {
+                ...was,
+                entries: [...was.entries, ...r.entries],
+                // A complete page does not make an earlier incomplete one complete.
+                coverage: !was.coverage.complete && coverage.complete ? was.coverage : coverage,
+                nextCursor: r.next_cursor ?? null,
+                lastEmpty: r.entries.length === 0,
+                more: false,
+              }
+            : { ...was, more: false, moreError: LIST_NOT_ANSWERED },
+        );
+      })
+      .catch((e: unknown) => settle((was) => ({ ...was, more: false, moreError: humanizeError(e, { read: true }) })));
+  };
+
+  return { list, loadMore, retry: () => setAttempt((n) => n + 1) };
 }

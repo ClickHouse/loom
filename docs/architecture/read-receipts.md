@@ -54,6 +54,14 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `knowledge.get`                                     | the document                               | the handler, for an ordinary document         |
 | `skill.get`                                         | the served revision of a namespace's skill | the handler, where it answers the served text |
 
+A search hit that is a disputed definition carries the other definitions of its name
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+Each one is an item of the answer too, at the version the hit names for it, noted where
+the search reads the dispute. `memory.brief` serves an evidence entry for each hit and no
+other definition, so its items are the hits alone. `context.pack` lists the guidance of
+each hit it printed beside its text, so its items include the other definitions that
+guidance carries, in the namespace of the row they were listed with.
+
 The op the caller invoked writes the receipts. A handler another op runs (the search
 inside `memory.ask`, the stack inside `context.pack`) notes into the outer op's notes and
 writes nothing itself, so one answer has one set of receipts.
@@ -130,7 +138,9 @@ moves the row and its search document to different versions, and the version his
 
 The hash is left empty, and the version still recorded, for:
 
-- a high-sensitivity row: the hash of a short secret names it as well as the value does;
+- a high-sensitivity row, and a version that a read at another time serves of a key
+  labelled high-sensitivity in any version: the hash of a short secret names it as well
+  as the value does;
 - a redacted row: its stored hash is the removed text's;
 - a search hit ranked by a leg that reads no hash (the main fact leg and the
   `anchor_first` and `recent_first` tiers read it; the other legs record the version
@@ -238,6 +248,7 @@ namespace that holds the item, so one read over several namespaces writes under 
 | `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                           |
 | `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                           |
 | `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                           |
+| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                   |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
@@ -297,6 +308,32 @@ receipts a run is read by and never whose ([invariants](#invariants)).
 A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
 the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
 
+### The consumer
+
+Every caller of a receipted op leaves a receipt, so an item's receipts hold the reads
+that served it to an agent and the looks of a person who opened it in the dashboard.
+`consumer` tells the two apart. It is the request's named consumer
+(`current_named_consumer` in `server/memory/app/recall_credit.py`), read in the request's
+own context before the row is queued:
+
+| Source                                                                     | Who vouches for it                                                                                                                                       |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The token's `consumer` claim (`loom mint-token --consumer`)                | The server: the claim is bound when the token is minted, and a request under that token cannot name another.                                             |
+| `loom-assistant`, on a call through the assistant toolset                  | The server: the transport sets it over what the model sent, unless the token's claim names another consumer.                                             |
+| The request's `consumer` field (stripped, at most 64 characters) otherwise | Nobody: it is the client's own word. The dashboard (`loom-ui`) and the command line's inspection commands (`loom-cli-inspect`) name themselves this way. |
+
+A name keeps its printable characters only. A request that names no consumer stores an
+empty string. The subject class the other
+ledgers fall back to (`user`, `service-account`, `anonymous`) is never stored, so "named
+none" is one value.
+
+The column is a label, not an identity. A client whose token carries no claim can name
+itself an inspecting consumer, and its reads then leave a
+[count of served reads](#reading-the-table); a token minted with a `consumer` claim
+cannot. The column decides no access and no erasure, and it holds a client's name and no
+content. It is stored beside the identity columns and replaces none of them; on the six
+ops above, the named consumer also stands in for an agent the input cannot name.
+
 **Lifetime.** A receipt is a trace, not memory. Rows expire 190 days after `ts`: six
 calendar months are at most 184 days, so every receipt is kept for at least six months.
 Whole monthly parts are dropped, so a row can outlive the 190 days by the rest of its
@@ -304,9 +341,11 @@ month.
 
 ## Reading the table
 
-`run.reliance` serves one run's items in one namespace
-([the op that reads a run](#the-op-that-reads-a-run)); every other question is answered
-with SQL. Bound every statement by time: an item that is read often has many rows, and a
+`run.reliance` serves one run's items in the namespaces its caller names
+([the op that reads a run](#the-op-that-reads-a-run)), and `run.revision_runs` serves
+one item's revisions with the reads of each
+([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)); every
+other question is answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
 run's rows sit in every namespace it read.
 
 Which revision of an item a run saw:
@@ -346,6 +385,29 @@ only the version branch for it (an empty `sha256` would match every receipt with
 hash). A redacted row keeps its version, so a receipt without a hash stamped after the
 redaction names the row with its text removed. The answer is a lower bound: a read that
 left no receipt is not in it.
+
+How many requests an item was served to, and to how many readers:
+
+```sql
+SELECT uniqExact(request_id) AS requests,
+       uniqExact(lowerUTF8(if(user_id = '-', actor, user_id))) AS readers
+FROM loom.read_receipts
+WHERE org = {org:String} AND namespace = {namespace:String}
+  AND kind = 'memory' AND item_key = {key:String}
+  AND ts >= {since:DateTime}
+  AND consumer NOT IN ('loom-ui', 'loom-assistant', 'loom-cli-inspect')
+```
+
+A count of served reads leaves out the three inspecting consumers: a person who opens an
+item looks at it and is not served it. A row with no consumer counts: its request named
+none, or a build without the column wrote it ([rolling upgrades](#rolling-upgrades)).
+The filter is as reliable as the name it reads ([the consumer](#the-consumer)). The
+server's own counts take both fragments from `server/memory/store/receipt_reads.py`:
+`READER`, who read as one value (the user the read ran as, else the token's subject, in
+lower case), and `SERVED`, which binds the inspecting consumers from their one list
+(`INSPECTOR_CONSUMERS` in `server/observability/consumer.py`). `run.revision_runs`
+counts with both. `run.reliance` does not filter on the consumer: it lists what was read
+under a run's label, whichever client read.
 
 What a run read:
 
@@ -392,7 +454,7 @@ filed under the run's own id: those that named it in `run_id` and, over HTTP, th
 with it in `X-Loom-Run-Id`.
 
 `run.reliance` reads the session's run by the same form rule and the same window, in
-the one namespace its caller names ([the op that reads a run](#the-op-that-reads-a-run)).
+the namespaces its caller names ([the op that reads a run](#the-op-that-reads-a-run)).
 The two differ on the run's own id: this statement bounds it by the window too, which
 keeps it to the parts of the run's months, and the op reads it with no time bound. For
 a run whose reads under its own id fall inside its window, the op lists the items this
@@ -461,17 +523,52 @@ When writing a statement over the table:
 
 `run.reliance` reads the receipts of one run in the namespace its caller names, after
 the run's row in `loom.agent_runs`: a namespace that holds no run with the id answers
-`found: false` and reads no receipt. [What a run read](../features/runs.md#what-a-run-read)
+`found: false` and reads no receipt. The call may name other namespaces, whose receipts
+of the run the same statement reads. [What a run read](../features/runs.md#what-a-run-read)
 gives the answer's states and limits.
 
-- **One row an item.** The statement groups by `kind` and `item_key` and collects the
-  item's distinct `(content_sha256, version)` pairs, so its bound counts items and never
-  cuts inside one. The revisions are then grouped as the rule above says: on the hash
-  where there is one, on the version where there is none.
-- **The reported keys sort first**, then the items served most recently. A report holds
-  at most 500 keys and the answer 500 recorded items, so a cut answer still holds every
-  reported item's receipts: a report reads as not recorded only when the run has no
-  receipt of the item.
+```sql
+SELECT namespace, kind, item_key, max(ts) AS last_served,
+       arraySlice(arrayReverseSort(p -> (p.2, p.1),
+                                   groupUniqArray((content_sha256, version))),
+                  1, {pairs:UInt32}) AS seen
+FROM loom.read_receipts
+WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+  AND (namespace = {ns:String}
+       OR (ts >= toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))
+  AND run_id = {rid:String}
+GROUP BY namespace, kind, item_key
+ORDER BY (kind = 'memory' AND namespace = {ns:String}
+          AND has({reported:Array(String)}, item_key)) DESC,
+         last_served DESC, namespace, kind, item_key
+LIMIT {lim:UInt32}
+```
+
+`{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
+
+- **The named namespaces are checked before anything is read.** The handler passes the
+  run's namespace and every name to `readable_namespaces`, the check a document search
+  that names namespaces runs: each name is gated as a viewer's read of its own, a
+  restricted namespace included, and the first the caller may not read refuses the call.
+  The check runs before the run's row is read, so a refusal does not depend on whether
+  the run exists, and the statement binds only the names that passed.
+- **Another namespace is read inside the run's window.** A receipt of the run's own
+  namespace under the run's own id has no time bound (below). A receipt of any other
+  namespace counts only when stamped from `toStartOfSecond(started_at)` to the run's
+  close, or to now while the run is open. A run label is a client's value, so in a
+  namespace that does not hold the run's row the same label can be another client's
+  run: the window keeps the list to what the label read there while this run was open.
+- **One row an item.** The statement groups by `namespace`, `kind` and `item_key` and
+  collects the item's distinct `(content_sha256, version)` pairs, so its bound counts
+  items and never cuts inside one, and two namespaces that hold one key are two items.
+  The revisions are then grouped as the rule above says: on the hash where there is
+  one, on the version where there is none.
+- **The reported keys sort first**, then the items served most recently. A report names
+  memories of the run's own namespace, so only an item of that namespace sorts as
+  reported: another namespace's item with a reported key takes no reported place. A
+  report holds at most 500 keys and the answer 500 recorded items over every named
+  namespace together, so a cut answer still holds every reported item's receipts: a
+  report reads as not recorded only when the run has no receipt of the item.
 - **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
   version. An aggregate that stops at the first pairs it meets can keep a different set
   from one run of the statement to the next, and can drop the newest revision.
@@ -482,15 +579,18 @@ gives the answer's states and limits.
   the reads a resumed session labels after the close. The read takes the
   `(org, namespace)` prefix of the key and then tests the bloom filter on every granule
   of the namespace, so its cost grows with the receipts the namespace keeps, not with
-  the deployment's. The statement reads and groups every receipt under the label before
+  the deployment's. Each other namespace the call names is one more range of the key.
+  The window is on the key's last column, so it skips a granule only where the key
+  shows that every receipt in it is outside the window; the filter is tested on the
+  rest, and the window is applied to the rows the filter keeps. The statement reads and groups every receipt under the label before
   its `LIMIT`, so its cost also grows with the receipts that carry the run's id.
 - **The session's run, inside the run's window.** For a run whose row names a session's
   run (`session_run_of`), the same statement also reads the receipts under that id
   stamped from `toStartOfSecond(started_at)` to the run's close, or to now while the run
   is open: the window of the statement in [reading the table](#reading-the-table). The
   session's run is on every read of the session, so without the window a run would list
-  the session's whole history. The condition is
-  `run_id IN (<the run>, <the session's run>)` with the window on the second id alone:
+  the session's whole history. The condition replaces `run_id = {rid}` with
+  `run_id IN (<the run>, <the session's run>)` and the window on the second id alone:
   one statement, so an item read under both ids is one row that holds the pairs of
   both, and the `IN` is what the bloom filter prunes by. The window bounds what is
   grouped, not what is read: it is under `OR` with the run's own id, which has no bound,
@@ -498,15 +598,17 @@ gives the answer's states and limits.
   every granule of the namespace that holds a receipt of the session's run, whenever it
   was stamped. A run whose row names no session run is read by the one-id statement.
 - **The session's run never widens the read.** A stored `session_run` can be a client's
-  ([the receipt row](#the-receipt-row)), so it is read under the `(org, namespace)` the
-  caller named and was authorized on, as the run's own id is. At most it lists another
-  session's reads of that namespace's items, which a run id on a read already allows.
+  ([the receipt row](#the-receipt-row)), so it is read under the organization and the
+  namespaces the caller named and was authorized on, as the run's own id is. At most it
+  lists another session's reads of those namespaces' items, which a run id on a read
+  already allows.
 - **What the read costs.** Measured on a local ClickHouse, warm, for one run of 20 items
   with two threads: in a namespace of 4 million receipts the filter test takes 3 to 7 ms
   and the statement 36 to 55 ms; in one of 16 million, 14 to 38 ms and 49 to 111 ms. At
   that rate, 0.9 to 2.4 ms a million receipts, the filter test alone takes the op's
-  300 ms budget at 125 to 340 million receipts in one namespace. A `budget.violated`
-  event for `run.reliance` is the sign that a namespace has reached that size. A run id
+  300 ms budget at 125 to 340 million receipts in the namespaces one call reads. A
+  `budget.violated` event for `run.reliance` is the sign that the run's namespace, alone
+  or with the others a call names, holds that many receipts. A run id
   on 2 million receipts of distinct revisions makes one call use about 600 MB and take
   over a second. With the session's run the filter keeps the granules of both ids: in a
   namespace of 4 million receipts in 493 granules, 12 where the one-id statement keeps 7.
@@ -514,7 +616,12 @@ gives the answer's states and limits.
   second namespace of that size, in three monthly parts, the two-id statement keeps 24
   of 492 granules and reads 0.19 million rows. With the session's run on 2,000 more
   receipts of distinct items, stamped in the 40 days before the run opened, it keeps 242
-  of 494, in all three parts, and reads 1.96 million rows for the same 20 items.
+  of 494, in all three parts, and reads 1.96 million rows for the same 20 items. A call
+  that names 100 other namespaces is still one statement: where they hold 100,000 of an
+  organization's 500,000 receipts, it reads those 100,000 rows and none of a namespace
+  the call did not name
+  (`test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts` in
+  `tests/integration/test_run_reliance.py`).
 - **No hash in the answer.** A receipt written before a row was redacted or labelled
   high-sensitivity keeps that read's hash for the receipt's lifetime, and the hash of a
   short secret names it as well as the value does. The op groups and matches on the hash
@@ -526,10 +633,92 @@ gives the answer's states and limits.
   the caller's to shape and runs under the caller-shaped ceilings
   (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
   refusal names what narrows the read: one run id for each run, or, for a run that names
-  a session's run, the run's close and a new MCP session. A read past the read deadline
+  a session's run, the run's close and a new MCP session; and fewer namespaces first,
+  when the call named others. A read past the read deadline
   (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
   fails the op.
+
+### The op that reads an item's revisions
+
+`run.revision_runs` reads the served receipts of one item in a window and answers its
+revisions with the reads of each
+([what an item's revisions were served to](../features/runs.md#what-an-items-revisions-were-served-to)).
+It runs two statements over the item's range of the sort key, both with `READER` and
+`SERVED` from `server/memory/store/receipt_reads.py`.
+
+The pairs the record holds, most recently served first (`revision_pairs`):
+
+```sql
+SELECT version, content_sha256, count() AS receipts, max(ts) AS last_served
+FROM loom.read_receipts
+WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+  AND item_key = {key:String}
+  AND ts >= {since:DateTime} AND ts < {until:DateTime}
+  AND consumer NOT IN {inspectors:Array(String)}
+GROUP BY version, content_sha256
+ORDER BY last_served DESC, version DESC, content_sha256
+LIMIT {lim:UInt32}
+```
+
+The exact counts of the revisions listed (`revision_counts`), where `{pairs}` holds the
+pairs of those revisions and `{revs}` the number of the revision each pair belongs to:
+
+```sql
+SELECT rev, count() AS receipts, countIf(run_id = '-') AS unlabelled,
+       uniqExactIf(run_id, run_id != '-'
+                   AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')) AS runs,
+       uniqExactIf(run_id, match(run_id, '^mcp-[0-9a-f]{40}$')) AS session_runs,
+       uniqExact(lowerUTF8(if(user_id = '-', actor, user_id))) AS readers,
+       min(ts) AS first_served, max(ts) AS last_served
+FROM (
+    SELECT ts, run_id, user_id, actor,
+           {revs:Array(UInt16)}[indexOf({pairs:Array(Tuple(UInt64, String))},
+                                        (version, content_sha256))] AS rev
+    FROM loom.read_receipts
+    WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+      AND item_key = {key:String}
+      AND ts >= {since:DateTime} AND ts < {until:DateTime}
+      AND consumer NOT IN {inspectors:Array(String)}
+      AND (version, content_sha256) IN {pairs:Array(Tuple(UInt64, String))}
+)
+GROUP BY rev
+```
+
+- **Pairs become revisions in the process.** The first statement returns at most 513
+  pairs, and `entries_of` (`server/tasks/domain/revision_outcomes.py`) groups them with
+  `revisions_of`, the rule `run.reliance` uses: a pair with a hash is the revision of
+  that hash; a pair with a version and no hash joins the one revision that lists the
+  version, is a revision of its own when none does, and is unrecorded when two or more
+  do; a pair with neither is unrecorded. Past 512 pairs the oldest served are left out
+  and the total is answered as unknown.
+- **The counts are exact and come from the second statement.** A distinct count cannot
+  be summed from the first statement's rows: one run or one reader can hold several
+  pairs of one revision. The second statement maps each pair to its revision and counts
+  distinct labels and readers a revision.
+- **Two reads, no snapshot.** A receipt written between the two is counted by the
+  second alone, so a revision's `receipts` can exceed the sum the first statement held,
+  and a revision whose receipts expired or were erased between the two is left out of
+  the answer. Every count of one revision comes from one statement and agrees with the
+  others.
+- **Both statements take the item's range of the key.** `(org, namespace, kind,
+item_key)` is the key's prefix and `ts` its last column, so the window is a range of the
+  key and the month partition prunes by it. The cost grows with the item's receipts in
+  the window, not with the namespace's. For an item with 200,000 receipts in the
+  window among 2.3 million of its namespace, each statement reads 200,576 rows: the
+  granules that hold the item's range
+  (`test_an_item_with_200k_receipts_among_two_million_reads_only_its_range` in
+  `tests/integration/test_run_revision_runs.py`).
+- **The session's own run is told by its form.** A label of the form `mcp-` and 40
+  hexadecimal digits (`SESSION_RUN_ID_SQL` in `server/tasks/domain/session_runs.py`) is
+  an MCP session's run and counts under `session_runs`; every other label that is not
+  `-` counts under `runs`.
+- **No hash and no reader in the answer.** The statements group on the hash and count
+  readers; the answer carries versions and counts.
+- **A failed read fails the op**, and both statements run under the caller-shaped
+  ceilings: an item read more often than they allow in the window answers 422, which
+  says to send a shorter window. The op is refused to a narrowed token, since its
+  counts cover reads other users made.
 
 ## Cost
 
@@ -706,22 +895,30 @@ What a run does not reach:
 
 ## Rolling upgrades
 
-An older build's erasure saga has no step for `loom.read_receipts`, so the table gains no
-row while such a replica serves: a receipt is written only when every live replica's
-schema is at the table's migration or later (`every_live_replica_at` in
-`server/core/instances.py`). The gate also closes while the process has no recent read
-of the list of live replicas: with none, it cannot tell that no older replica serves.
-The process's heartbeat reads the list and waits for a connection-pool slot as a read
-does, so read load that fills the pool closes the gate while reads still answer. Answers
-in that time get no receipt. The process logs which of the two causes closed the gate,
-at most once a minute, with the answers not recorded since it started. That line and its
-total are the sign
+An older build's erasure saga has no step for `loom.read_receipts`, so no receipt enters
+the process's receipt queue while such a replica serves: an answer's receipt enters it
+only when every live replica's schema is at the table's migration or later
+(`every_live_replica_at` in `server/core/instances.py`). A receipt already in the
+process's receipt queue stays there until the process's sender writes it. The gate also
+closes while the process has no recent read of the list of live replicas: with none, it
+cannot tell that no older replica serves. The process's heartbeat reads the list and
+waits for a connection-pool slot as a read does, so read load that fills the pool closes
+the gate while reads still answer. Answers in that time get no receipt. The process logs
+which of the two causes closed the gate, at most once a minute, with the answers not
+recorded since it started. That line and its total are the sign
 ([checking that receipts are written](#checking-that-receipts-are-written)).
 
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
 the deployment (`loom settings set read_receipts_enabled false`) and runs
 `TRUNCATE TABLE loom.read_receipts SETTINGS max_table_size_to_drop = 0`, and runs it
-once more after the first older replica serves, for what this build wrote in between.
+again for what this build wrote in between: a process leaves the list of live replicas
+before its shutdown drain sends the receipts still in its receipt queue. The second
+truncate waits until every process of this build has exited and the send bound has
+passed since the last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by
+default). A receipt insert is not guarded and is a waited async insert, whose rows stay
+in ClickHouse's async insert queue when its query ends early, so elapsed time alone does
+not settle it: the operator also confirms that on every ClickHouse replica neither
+`system.processes` nor `system.asynchronous_inserts` shows an insert into the table.
 Without the setting, ClickHouse refuses to truncate a table above its
 `max_table_size_to_drop`, 50 GB by default. Once this build serves alone again,
 `loom settings reset read_receipts_enabled` turns receipts back on
@@ -737,12 +934,28 @@ gate holds the rollout for this: a run opened through an older replica is read b
 own id alone. A build without the published reads of a skill writes no receipt for a
 `skill.get` (rule 93).
 
+An older build writes its receipts without `consumer` (rule 120). The column's default
+fills the row, so it reads as naming no consumer, and a look the older build served
+counts as a served read until the receipt expires or is erased. The older build never
+reads the column, no gate holds the rollout, and a rollback leaves the column in place
+with nothing to undo. A process of this build that writes before the column's migration
+ran keeps its receipts: the insert leaves out a column the table did not have when the
+process first wrote to it, and those rows read as naming no consumer too. The process
+reads the table's columns once, so after the migration it still stores no consumer until
+it restarts or a failed insert makes it read them again.
+
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
 when this build serves the call and lacks them when an older replica does, and a
 reported key the session read then reads `not_recorded`. The dashboard's line under the
 list comes from the run's row, not from the answer, so it shows on either. Nothing is
 stored, and no gate holds the rollout.
+
+An older build's `run.reliance` has no `namespaces` (rule 134). Through an older
+replica a call that names other namespaces is answered for the run's namespace alone,
+with `namespaces` in `ignored_args` and no `namespace` on an item, and the dashboard
+then says that other namespaces were not read. An older build has no
+`run.revision_runs`: the call answers 404 there until every replica runs this build.
 
 An older build also takes the caller of the session's run from every argument a call
 names, where this build reads the keys the op's input declares (rule 78). Through an
@@ -768,8 +981,14 @@ and the rows an older build wrote stay as they are.
   neither.
 - An op that serves a run's receipts by `metadata.session_run` must scope them to what
   its caller may read itself: the value chooses which receipts, never whose.
-  `run.reliance` is the one op that serves receipts by it: under the `(org, namespace)`
-  its caller named, inside the run's window, for a value of the session-run form.
+  `run.reliance` is the one op that serves receipts by it: under the organization and
+  the namespaces its caller named and may read, inside the run's window, for a value of
+  the session-run form.
+- An op that serves a run's receipts of a namespace other than the run's checks the
+  caller's read of that namespace before it reads anything, and bounds those receipts
+  by the run's window: a run label chooses which receipts are listed, never whose.
+- A count of what an item was served to names no reader and carries no content hash,
+  and is refused to a token narrowed to a user or a session.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
   reads.
@@ -780,12 +999,19 @@ and the rows an older build wrote stay as they are.
   per-op item extractors, the sender)
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
 - `server/memory/store/read_receipts.py`
+- `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
+  every count of served reads shares; `revision_pairs`, `revision_counts`: the two
+  statements `run.revision_runs` runs) and `server/memory/app/receipt_reads.py`, which
+  serves them to another plane's handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under
 - `server/tasks/store/runs.py` (`receipted_items`, the statement `run.reliance` runs)
 - `server/tasks/domain/reliance.py` (`revisions_of`, `reliance`: the states)
+- `server/tasks/app/revision_runs.py` (`handle_run_revision_runs`) and
+  `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, the statements'
+  sentences)
 
 ## Related
 

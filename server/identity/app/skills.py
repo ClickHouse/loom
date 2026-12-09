@@ -26,6 +26,10 @@ A `skill.get` that answers the served text of a team skill notes a read receipt 
 kind `skill` (`read_receipts.note_skill`), unless the caller is an inspector
 (`INSPECTOR_CONSUMERS`): looking at a skill is not using it.
 
+A `skill.get` with `known_as_of` answers the revision that was published at that
+record time (`_team_get_at`): the acts recorded by then are folded as today's are, and
+the caller's access is today's.
+
 `session_listing` is what a context pack lists of the caller's namespaces: one line a
 published skill that asks to be listed (`skill_format.listing_line`). `skill.check` and
 `skill.get` answer the same line, and a line is no fetch: it notes no receipt.
@@ -40,12 +44,16 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server import __version__
+from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
+from server.core.datetimes import as_aware_utc
+from server.core.errors import PastTimeUnsupportedError
+from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
     SkillBinding,
@@ -65,6 +73,7 @@ from server.identity.api.models_skills import (
     SkillRow,
     SkillSource,
 )
+from server.identity.app import past_reads
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_drafts import by_skill
 
@@ -88,6 +97,7 @@ from server.identity.domain.skill_state import (
     DELETE,
     DRAFT,
     NEVER_DECIDE,
+    PUBLISH,
     PUBLISHED,
     REJECTED,
     SUPERSEDED,
@@ -96,6 +106,7 @@ from server.identity.domain.skill_state import (
     Row,
     SkillState,
     fold,
+    serving_ended,
 )
 from server.identity.store import skills as repo
 from server.memory.app import recall_credit
@@ -272,7 +283,7 @@ def _builtins() -> dict[str, _Builtin]:
     for name in _GUIDE_FILES:
         raw = (AGENT_GUIDE_DIR / name).read_bytes()
         guide.append(_File(name, len(raw), hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
-    found = [_builtin(AGENT_GUIDE_DIR.relative_to(REPO_ROOT).as_posix(), "guide", guide)]
+    found = [_builtin(AGENT_GUIDE_DIR.relative_to(SHIPPED_ROOT).as_posix(), "guide", guide)]
     entries, texts = shipped()
     for entry in entries:
         name = entry["frontmatter"]["name"]
@@ -328,7 +339,9 @@ async def reach(
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
     does not ask. A published revision is its namespace's readers' to read; a draft, its
     count and its existence are a writer's. One gate answers every role of a request.
-    With sign-in off every namespace is the one user's."""
+    For a platform admin's checks at writer or above that no claim or grant covers, it
+    reads the org's repository registry once when it asks about two or more namespaces
+    (`repositories_read_once`). With sign-in off every namespace is the one user's."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
@@ -339,9 +352,10 @@ async def reach(
         found = [] if settings.auth_actually_required() else list(namespaces)
         return found, set(found), set(found) if admin else set()
     gate = CachedGate(auth, org)
-    readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
-    writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
-    administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
+    with repositories_read_once(namespaces):
+        readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
+        writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
+        administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
     return readable, writable, administered
 
 
@@ -727,8 +741,156 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     return SkillGetOutput(**skill, **_revision_fields(input, state, revision, body, binding))
 
 
+# What a read at a time answers as it is now: who may read, and the states.
+_TODAYS = ("access", "state")
+
+
+def _times_readable(rows: Sequence[Row], now: SkillState, *, writer: bool) -> list[datetime]:
+    """The record times of a skill's rows that its caller may learn: every act's for a
+    writer of the namespace, and for any other reader the `publish` acts of the
+    revisions it reads by number. The time of a draft is its writers' to read."""
+    if writer:
+        return [as_aware_utc(row["at"]) for row in rows]
+    return [
+        as_aware_utc(row["at"])
+        for row in rows
+        if row["act"] == PUBLISH
+        and (revision := now.revisions.get(int(row["revision"]))) is not None
+        and revision.state in (PUBLISHED, SUPERSEDED)
+    ]
+
+
+def _counted_in_second(
+    rows: Sequence[Row], k_s: datetime, times: Sequence[datetime], retained_from: datetime | None
+) -> bool:
+    """Whether a row recorded in the second `k_s` decided the answer of a read at it or
+    dated its block: it is counted, and may have been written after the time asked.
+    `_served_at` folds every row of that second whoever asks. So beside the times the
+    caller may read, the `delete` the block is dated from counts, and so does every
+    act that decides what is served (an `archive`, a `publish` of a revision deleted
+    since). The answer changes at such a second, so naming it tells no time of a
+    draft. A `save` and a `reject` decide nothing a reader below writer is answered,
+    and stay unnamed. An older `delete` stays unnamed too: a read in its second is
+    before `retained_from` and already lists `before_retained_history`."""
+    return (
+        k_s in times
+        or k_s == retained_from
+        or any(row["act"] not in NEVER_DECIDE and as_aware_utc(row["at"]) == k_s for row in rows)
+    )
+
+
+async def _served_at(
+    input: SkillGetInput, rows: Sequence[Row], k_s: datetime, now: SkillState, *, writer: bool
+) -> SkillGetOutput | None:
+    """What was served at the second `k_s`, as the caller may read it now, without its
+    coverage; None for a read that finds nothing the caller may learn of. The acts
+    recorded by `k_s` are folded as today's are, so one rule says what was served. A
+    revision deleted since is void at every time: its text is never answered."""
+    held = [row for row in rows if as_aware_utc(row["at"]) <= k_s]
+    served = fold(held).served
+    if served is None:
+        # Nothing was published then: no skill to answer, and no text.
+        return SkillGetOutput()
+    ended = serving_ended(served, [row for row in rows if as_aware_utc(row["at"]) > k_s])
+    revision = now.revisions.get(served.revision)
+    if revision is None:
+        return SkillGetOutput(since="deleted", superseded_at=ended["at"] if ended else None)
+    if revision.content_sha256 != served.content_sha256:
+        return None
+    if not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
+        return None
+    with sequential_reads():
+        body = await repo.body(
+            input.org,
+            input.namespace,
+            input.name,
+            int(revision.row["seq"]),
+            revision.revision,
+            revision.content_sha256,
+        )
+    if body is None:
+        return None
+    current = revision.state == PUBLISHED
+    binding = SkillBinding(namespace=input.namespace, writable=writer)
+    return SkillGetOutput(
+        found=True,
+        namespace=input.namespace,
+        name=input.name,
+        kind=TEAM,
+        state=now.state,
+        history=_history(held, now) if input.history else [],
+        build_commit=settings.build_commit,
+        binding=binding,
+        recorded_at=served.row["at"],
+        since="current" if current else "changed",
+        superseded_at=ended["at"] if ended and not current else None,
+        **_revision_fields(input, now, revision, body, binding),
+    )
+
+
+async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetOutput:
+    """A namespace's skill as it was served at a record time. The caller's access is
+    today's, by the rules of a read by number: every read `_team_get` answers the empty
+    body for answers one here, with the block of a skill that holds no history. The
+    text of a revision that is no longer the published one comes as unserved text. A
+    time before the skill's newest `delete` is before its retained history. An
+    erasure of the namespace that may be removing the rows answers the same empty
+    body, and only a fetch of the text served now notes a receipt."""
+    instants = past_reads.record_instants(known_as_of, input.revision)
+    missing = SkillGetOutput(
+        coverage=past_reads.coverage(
+            instants, input.namespace, "skills", retained_from=None, todays=_TODAYS
+        )
+    )
+    readable, writable, _ = await reach(input.org, [input.namespace])
+    writer = bool(writable)
+    if not readable or (input.history and not writer):
+        return missing
+    # Sequential, as a read of today is: an archive or a delete another replica wrote
+    # decides what this one may answer.
+    with sequential_reads():
+        rows = await repo.skill_acts(input.org, input.namespace, input.name)
+    now = fold(rows)
+    if not rows or not (writer or now.served):
+        return missing
+    k_s = past_reads.second(instants)
+    answer = await _served_at(input, rows, k_s, now, writer=writer)
+    # After the rows were read: an erasure registered meanwhile is seen.
+    oldest = min(as_aware_utc(row["at"]) for row in rows)
+    if answer is None or await past_reads.fenced(input.org, input.namespace, oldest):
+        return missing
+    if answer.revision_state == PUBLISHED:
+        _note_fetch(input.namespace, input.name, now.revisions[answer.revision])
+    times = _times_readable(rows, now, writer=writer)
+    # A `delete` removes the rows of its revision, so the rows left are the skill's
+    # whole record only from its newest `delete` on, whether or not the removal ran.
+    # A `delete` older than every time the caller may read took nothing from their
+    # history and is not a time they may learn (a deleted draft's is its writers'),
+    # so their oldest readable time dates the block. A writer reads the time of every
+    # act, the `delete` among them, so no `delete` is older than theirs.
+    deleted = [as_aware_utc(row["at"]) for row in rows if row["act"] == DELETE]
+    retained_from = max([min(times), *deleted]) if times else None
+    block = past_reads.coverage(
+        instants,
+        input.namespace,
+        "skills",
+        retained_from=retained_from,
+        same_instant=_counted_in_second(rows, k_s, times, retained_from),
+        todays=_TODAYS,
+    )
+    return answer.model_copy(update={"coverage": block})
+
+
 @records_receipts()
 async def handle_skill_get(input: SkillGetInput) -> SkillGetOutput:
+    if input.known_as_of is not None:
+        if input.kind == BUILTIN:
+            raise PastTimeUnsupportedError(
+                "skill.get cannot read a built-in skill with known_as_of: a built-in is the "
+                "serving build's file and has no recorded history; send kind=team, or "
+                "leave known_as_of out"
+            )
+        return await _team_get_at(input, input.known_as_of)
     if input.kind == TEAM:
         return await _team_get(input)
     builtin = _builtins().get(input.name)

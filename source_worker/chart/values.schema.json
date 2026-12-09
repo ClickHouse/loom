@@ -34,6 +34,28 @@
         "enrollmentKeySecret": {
           "$ref": "#/definitions/objectName"
         },
+        "stateKeySecret": {
+          "$ref": "#/definitions/objectName"
+        },
+        "clientSecrets": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["secret", "key"],
+            "properties": {
+              "secret": {
+                "$ref": "#/definitions/objectName"
+              },
+              "key": {
+                "type": "string",
+                "maxLength": 62,
+                "pattern": "^client-[a-z0-9][a-z0-9-]{0,54}$"
+              }
+            }
+          }
+        },
         "proxyTlsSecret": {
           "$ref": "#/definitions/objectName"
         }

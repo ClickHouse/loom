@@ -58,11 +58,20 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
 import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
+import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
+import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
+import { useUrlParam } from "../lib/useUrlParam";
+import { MemoriesAtTime } from "./MemoriesAtTime";
+
+/** No time chosen: the live list. */
+const NO_TIME: PastTime = { knownAsOf: null, asOf: null };
 
 const NARROWED_DELETE =
   "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
+// Its chunk loads on the first open, so the page's first load does not carry it.
+const BulkExpireDialog = lazy(() => import("../flows/BulkExpireDialog").then((m) => ({ default: m.BulkExpireDialog })));
 
 // The cards the first screen shows. A page of a hundred mounts them all in one task
 // (395–681 ms of long tasks at 4x CPU, LCP 0.9–1.4 s); the first screen is about two
@@ -93,7 +102,15 @@ function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
 /** Memories: the list. What the namespace's usage says, read as a whole (the audit, the
  *  mentor, the inventory), is the assistant's starters: the page's Insights button. */
 export function Recent() {
-  return <MemoryList />;
+  // A time in the address (`?known_as_of=`, `?as_of=`) shows the list as recorded then,
+  // whichever control wrote it: Show under a memory's History switches the list behind it.
+  // The live list is not mounted beside it, so its 8-second refresh does not run.
+  const [time, setTime] = usePastTime();
+  // `?changed_since=` shows what changed after that record time in place of a list.
+  const changedSince = useUrlParam(CHANGED_SINCE);
+  if (changedSince) return <MemoriesChanged since={changedSince} />;
+  if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
+  return <MemoryList onTime={setTime} />;
 }
 
 /** Opens the assistant on its starters, nothing asked; while an answer streams the panel
@@ -120,8 +137,10 @@ function InsightsButton() {
   );
 }
 
-function MemoryList() {
+function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const identity = useIdentity();
+  // The two time fields wait behind the toolbar's button, so the first memory keeps its place.
+  const [timeOpen, setTimeOpen] = useState(false);
   // Add memory stays in view for a role that cannot write, unavailable with why. A role known
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
@@ -141,6 +160,13 @@ function MemoryList() {
   const deleteRoleReason = why("memory.delete_version");
   const deleteReason = deleteRoleReason ?? (narrowedToken(storedToken()) ? NARROWED_DELETE : null);
   const restoreReason = why("memory.restore");
+  // Expire by filter stays in view for a role that cannot call it, unavailable with why.
+  const expireReason = why("memory.apply");
+  const [expireOpen, setExpireOpen] = useState(false);
+  // A reason that appears while it is open closes it, so nothing is sent below the gate.
+  useEffect(() => {
+    if (expireReason) setExpireOpen(false);
+  }, [expireReason]);
   const selectable = !pinReason && !deleteRoleReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
@@ -185,7 +211,8 @@ function MemoryList() {
   const [query, setQuery] = useState("");
   // Another namespace's conflict keys and agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
-  // results the same way).
+  // results the same way). An open bulk expire closes with them: its preview was of the
+  // namespace the page has left, and its write would go to this one.
   const namespaceKey = `${identity.org}/${identity.namespace}`;
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
@@ -193,6 +220,7 @@ function MemoryList() {
     setConflictKeys(new Set());
     setAgentFilter(null);
     setSeenAgents([]);
+    setExpireOpen(false);
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -317,7 +345,7 @@ function MemoryList() {
   // are still the last read's, and count for nothing.
   const mine = useStore((s) => s.myNamespaces);
   const authOff = isAuthDisabled();
-  const onboarding = useOnboarding(whoami?.subject ?? (authOff ? "local" : ""), namespaceKey);
+  const onboarding = useOnboarding(whoami?.subject ?? "", namespaceKey);
   const plainRead =
     entries !== null &&
     listedIn === namespaceKey &&
@@ -708,6 +736,19 @@ function MemoryList() {
   const countShown = searching || refreshing ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
+  // Opens the time fields. The toolbar draws it from the `sm` width up, and a phone in
+  // the row its Filters button opens: a phone's toolbar has room for the search only.
+  const timeButton = (className: string) => (
+    <Button
+      type="empty"
+      htmlType="button"
+      className={className}
+      aria-expanded={timeOpen}
+      onClick={() => setTimeOpen((v) => !v)}
+    >
+      Another time
+    </Button>
+  );
   const statusSelect = (className: string) => (
     <Select
       value={status}
@@ -767,6 +808,15 @@ function MemoryList() {
                 on an empty conversation (New chat starts one). */}
             {!phone && <InsightsButton />}
             <NamespaceGuideButton identity={identity} compact={phone} />
+            {/* Not on a phone, for the same reason; an empty namespace keeps it, and its
+                preview says that nothing matches. */}
+            {!phone && (
+              <Unavailable reason={expireReason}>
+                <Button type="secondary" htmlType="button" onClick={() => setExpireOpen(true)}>
+                  Expire by filter
+                </Button>
+              </Unavailable>
+            )}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyNamespace && (
               <Unavailable reason={addReason}>
@@ -792,6 +842,18 @@ function MemoryList() {
         reason={addReason}
         onAdded={() => bumpMemoriesVersion()}
       />
+      {expireOpen && !expireReason && (
+        <Suspense fallback={null}>
+          <BulkExpireDialog
+            identity={identity}
+            agents={seenAgents}
+            // The agent the list is filtered by, else the only agent seen.
+            agent={listFilter.agent || (seenAgents.length === 1 ? seenAgents[0] : "")}
+            onClose={() => setExpireOpen(false)}
+            onExpired={bumpMemoriesVersion}
+          />
+        </Suspense>
+      )}
 
       {/* The search, the filters and where the list stands, in the one bar that stays at
           the top as the list scrolls, in every state: nothing moves when the rows land. A
@@ -849,17 +911,28 @@ function MemoryList() {
             Clear filters
           </Button>
         )}
+        {timeButton("hidden shrink-0 sm:inline-flex")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only; the filters open under it. */}
+      {/* A phone's toolbar has room for the search only; the filters open under it, and
+          Another time on a line of its own, which leaves the two selects their width. */}
       {phoneFilters && (
-        <div className="-mt-1 mb-3 flex items-center gap-2 sm:hidden">
-          {statusSelect("min-w-0 flex-1")}
-          {agentSelect("min-w-0 flex-1")}
-          {filtering && (
-            <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
-              Clear
-            </Button>
-          )}
+        <div className="-mt-1 mb-3 flex flex-col items-start gap-2 sm:hidden">
+          <div className="flex w-full items-center gap-2">
+            {statusSelect("min-w-0 flex-1")}
+            {agentSelect("min-w-0 flex-1")}
+            {filtering && (
+              <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
+                Clear
+              </Button>
+            )}
+          </div>
+          {timeButton("shrink-0")}
+        </div>
+      )}
+      {/* Under the phone's row, so the fields open below the button that opened them. */}
+      {timeOpen && (
+        <div className="mb-3">
+          <PastTimeControl time={NO_TIME} onChange={onTime} />
         </div>
       )}
       {!searching && !ranking && searchAbstain && (

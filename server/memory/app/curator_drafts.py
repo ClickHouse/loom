@@ -49,6 +49,7 @@ from server.core.naming import is_reserved_name
 from server.knowledge.api.models_citations import Citation, CitationRef
 from server.knowledge.app.citations import check_citations
 from server.knowledge.app.gap_drafts import BuiltGap
+from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text
 from server.llm import client as llm_client
 from server.llm import customer
@@ -207,14 +208,8 @@ async def _cited(
     )
     if any(a.verdict != "found" for a in answer.citations):
         return None
-    return {
-        "kind": "document",
-        "key": material.key,
-        "version": material.revision,
-        "sha256": answer.citations[0].text_sha256,
-        "recheck": [a.recheck for a in answer.citations],
-        "run_id": run_id,
-    }
+    kept = citation_pointer.pointer("document", material.key, material.revision, answer.citations)
+    return {**kept, "run_id": run_id}
 
 
 def candidate(

@@ -17,6 +17,7 @@ from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import suite_checks
+from server.knowledge.domain import citation_pointer
 from server.memory.api.models_proposals import (
     MemoryProposal,
     MemoryProposalDecideInput,
@@ -27,6 +28,7 @@ from server.memory.api.models_proposals import (
     ProposalAdviceReason,
     ProposalChecks,
 )
+from server.memory.app import proposal_citations
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
 from server.memory.domain.delete_marks import copy_rule_of
@@ -135,10 +137,24 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     contents = [(p.memory_key, stored[p.memory_id]) for p, _ in kept]
     checks = await _checks(ch, input.org, input.namespace, contents, scope)
     page: list[MemoryProposal] = []
+    cited: list[list[dict[str, Any]] | None] = []
     for p, version in kept:
-        p.value_preview = previews.get((p.memory_id, version), "")
+        preview = previews.get((p.memory_id, version))
+        p.value_preview = preview.text if preview else ""
         p.checks = checks.get((p.memory_key, stored[p.memory_id]))
         page.append(p)
+        cited.append(_references(p, preview, input.namespace))
+    # One quote check for the page, under the caller's token; none for a page that
+    # cites nothing.
+    counted = await proposal_citations.checked(
+        input.org,
+        input.namespace,
+        cited,
+        op="memory.proposals",
+        shape=proposal_citations.CITATIONS_SHAPE,
+    )
+    for p, check in zip(page, counted, strict=True):
+        p.citation_check = check
     if scope.narrowed:
         # A contradicting row outside the scope is not named, not even by its id.
         visible = await conflicts_repo.ids_in_scope(
@@ -152,6 +168,19 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     for p in page:
         _advise(p, usage_read=usage is not None, now=now)
     return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
+
+
+def _references(
+    p: MemoryProposal, preview: proposals_repo.Preview | None, namespace: str
+) -> list[dict[str, Any]] | None:
+    """The references the listed `p` keeps, from the `preview` read for it: none for a
+    row that cites nothing and for a `high` row, which is never read. None for any
+    other row with no preview: the second read did not answer the version the listing
+    located (as when the row is written again and merged between the two), so whether
+    it cites is not known, and it is not served as a row that cites nothing."""
+    if preview is not None:
+        return citation_pointer.parse(preview.grounding, preview.evidence, namespace)
+    return [] if p.sensitivity == "high" else None
 
 
 def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
@@ -233,6 +262,14 @@ async def handle_memory_proposal_decide(
     )
     # The Review queue badge counts the proposals: its cached counts are stale now.
     forget_review_counts(input.org, input.namespace)
+    # After the decisions are written: the counts report on an accepted row and hold
+    # nothing back. One quote check for the batch, none when no accepted row cites.
+    counted = await proposal_citations.checked(
+        input.org,
+        input.namespace,
+        [r.references if r.decided else [] for r in results],
+        op="memory.proposal_decide",
+    )
     return MemoryProposalDecideOutput(
         decided=sum(1 for r in results if r.decided),
         results=[
@@ -243,7 +280,8 @@ async def handle_memory_proposal_decide(
                 reason=r.reason,
                 code=r.code,
                 memory_id=r.memory_id,
+                citation_check=check,
             )
-            for r in results
+            for r, check in zip(results, counted, strict=True)
         ],
     )

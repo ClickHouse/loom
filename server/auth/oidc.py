@@ -12,9 +12,12 @@ When the IdP advertises `offline_access`, loom asks for it and keeps the IdP's
 refresh token (sealed). Every Loom refresh spends it at the IdP first, so a
 user the IdP has deactivated loses Loom at their next refresh.
 
-Loom's own calls to the IdP (discovery, token, revocation, its signing keys)
-follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL` those to the
-issuer's host go to that base instead, the issuer's host in `Host` (`_route`).
+Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
+signing keys) follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL`
+those to the issuer's host go to that base instead, the issuer's host in
+`Host` and its scheme and host as `X-Forwarded-Proto` and `X-Forwarded-Host`,
+which an IdP behind a TLS-terminating proxy builds its issuer and endpoint
+URLs from (`_route`).
 A bot trust's keys never do (`signing_key`).
 """
 
@@ -53,13 +56,27 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 
 
 def _route(url: str) -> tuple[str, dict[str, str]]:
-    """Route sign-in calls on the issuer's origin through the configured back channel."""
+    """Route sign-in calls on the issuer's origin through the configured back channel.
+
+    The headers name the issuer as the browser reaches it: `Host`, and the
+    forwarded scheme and host that an IdP behind a TLS-terminating proxy builds
+    its issuer and endpoint URLs from. The host carries the issuer's port when
+    the URL has one, as Loom's own router sends it, and there is no
+    `X-Forwarded-Port`: a provider that appends that header's port to the host
+    would otherwise name the port twice.
+    """
     base = settings.oidc_backchannel_base_url
     if not base or _origin(url) != _origin(settings.oidc_issuer):
         return url, {}
     to, target = urlsplit(base), urlsplit(url)
-    host = urlsplit(settings.oidc_issuer).netloc.rpartition("@")[2]
-    return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), {"Host": host}
+    issuer = urlsplit(settings.oidc_issuer)
+    host = issuer.netloc.rpartition("@")[2]
+    headers = {
+        "Host": host,
+        "X-Forwarded-Proto": issuer.scheme.lower(),
+        "X-Forwarded-Host": host,
+    }
+    return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), headers
 
 
 def _client() -> httpx.AsyncClient:
@@ -92,8 +109,8 @@ async def _discover() -> dict[str, Any]:
 
 # The whole IdP leg of a Loom refresh (discovery and the token call): the
 # SDK waits longer than this for a refresh, so it never gives up on one the
-# server is still answering. A platform-admin group check's key fetch runs
-# after it, under `oauth._REFRESH_DEADLINE_S`.
+# server is still answering. A platform-admin group check's key fetch and
+# UserInfo read run after it, under `oauth._REFRESH_DEADLINE_S`.
 _REFRESH_DEADLINE_S = 20
 
 
@@ -178,6 +195,7 @@ class Refreshed(NamedTuple):
 
     refresh_token: str  # the one to keep next (the IdP may rotate it)
     id_token: str  # the ID token the IdP issued with it, unverified; '' when it sent none
+    access_token: str  # the access token issued with it, for `with_userinfo`
 
 
 async def refresh(refresh_token: str) -> Refreshed:
@@ -195,7 +213,9 @@ async def refresh(refresh_token: str) -> Refreshed:
     except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as e:
         raise UpstreamUnavailable(type(e).__name__) from e
     return Refreshed(
-        str(tokens.get("refresh_token") or refresh_token), str(tokens.get("id_token") or "")
+        str(tokens.get("refresh_token") or refresh_token),
+        str(tokens.get("id_token") or ""),
+        str(tokens["access_token"]),
     )
 
 
@@ -242,8 +262,9 @@ async def check_callback_issuer(iss: str) -> bool:
 
 
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
-# rather than a token that fails. PyJWT wraps only URLError, TimeoutError and http.client's
-# errors, so a reset or TLS error while it reads the body comes through raw.
+# rather than a token that fails, and what `with_userinfo` raises when the provider's UserInfo
+# endpoint is away. PyJWT wraps only URLError, TimeoutError and http.client's errors, so a
+# reset or TLS error while it reads the body comes through raw.
 PROVIDER_AWAY = (jwt.PyJWKClientConnectionError, httpx.HTTPError, OSError)
 
 
@@ -311,16 +332,66 @@ async def verify_id_token_without_nonce(id_token: str) -> dict[str, Any]:
     return claims
 
 
+async def with_userinfo(claims: dict[str, Any], access_token: str) -> dict[str, Any]:
+    """Verified ID token `claims`, completed from the provider's UserInfo endpoint when they
+    lack `email_verified`, or `groups` while `LOOM_OIDC_PLATFORM_ADMIN_GROUP` is set: in the
+    code flow a provider may serve the scope claims only there (OpenID Connect Core 5.4), as
+    Okta does with `email_verified`. The reply counts only for the ID token's `sub`
+    (5.3.2). Where the ID token has no `email_verified`, UserInfo's `email` and
+    `email_verified` replace the ID token's address together, so its verification applies
+    only to the address it names; `groups` is filled only where the ID token has none. An
+    ID token's own `email_verified` or `groups` is never overridden. No subject, no
+    endpoint, a refused read or a reply that is not the subject's claims leaves `claims`
+    as they are, logged; an unreachable endpoint, a 5xx or a 429 raises one of
+    PROVIDER_AWAY."""
+    wanted = "email_verified" not in claims or (
+        bool(settings.oidc_platform_admin_group) and "groups" not in claims
+    )
+    if not wanted:
+        return claims
+    if not claims.get("sub"):  # nothing to bind a reply to: the token is not sent
+        log.warning("oidc: the ID token names no subject; its claims stand")
+        return claims
+    endpoint = (await _discover()).get("userinfo_endpoint")
+    if not endpoint:
+        log.warning("oidc: the provider lists no UserInfo endpoint; the ID token's claims stand")
+        return claims
+    url, headers = _route(str(endpoint))
+    async with _client() as c:
+        r = await c.get(url, headers={**headers, "Authorization": f"Bearer {access_token}"})
+    if r.status_code >= 500 or r.status_code == 429:  # away or throttled: raised, not a refusal
+        r.raise_for_status()
+    if r.status_code != 200:
+        log.warning("oidc: UserInfo answered %s; the ID token's claims stand", r.status_code)
+        return claims
+    try:
+        info = r.json()
+    except ValueError:  # a signed (JWT) reply or a proxy's page
+        log.warning("oidc: UserInfo's reply is not JSON; the ID token's claims stand")
+        return claims
+    if not isinstance(info, dict) or info.get("sub") != claims["sub"]:
+        log.warning("oidc: UserInfo's reply is not the ID token subject's; its claims stand")
+        return claims
+    merged = dict(claims)
+    if "email_verified" not in claims and "email" in info:
+        merged["email"], merged["email_verified"] = info["email"], info.get("email_verified")
+    if "groups" not in claims and "groups" in info:
+        merged["groups"] = info["groups"]
+    return merged
+
+
 def in_platform_admin_group(claims: dict[str, Any]) -> bool:
-    """Whether verified ID token `claims` list `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in their
-    `groups` claim, exactly. A `groups` that is not a list lists nothing."""
+    """Whether verified ID token `claims`, completed from UserInfo, list
+    `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in their `groups` claim, exactly. A `groups` that
+    is not a list lists nothing."""
     group = settings.oidc_platform_admin_group
     groups = claims.get("groups")
     return bool(group) and isinstance(groups, list) and group in groups
 
 
 def verified_email(claims: dict[str, Any]) -> str:
-    """The id_token's email when the IdP asserts it verified it, else ''.
+    """The email of verified ID token `claims`, completed from UserInfo, when the IdP
+    asserts it verified it, else ''.
     `email_verified` must be the boolean true (or the string "true" some IdPs
     send): a truthiness test would take the string "false" as verified."""
     flag = claims.get("email_verified")

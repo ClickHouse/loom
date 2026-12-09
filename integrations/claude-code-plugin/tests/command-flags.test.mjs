@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv } from "./host-env.mjs";
 import {
   KEYWORDS,
@@ -1104,10 +1104,10 @@ const SEARCH = {
 const BLOCK =
   "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n" +
   "- src/parser.py:10-14 combine";
-// Reads as a bug report: the prompt hook asks for the pick, and for the line.
+// Reads as a bug report: the pointer hook asks for the pick, and the row hook reads the row.
 const BUG = "Nested record prefixes raise an error before validation when the parser is given an empty prefix.";
 
-// The two requests of the hooks and the reply the prompt hook reads, as a
+// The two requests of the hooks and the reply the row hook reads, as a
 // checkout of ORIGIN sends and gets them: tests/unit/test_plugin_memory_contract.py
 // holds them to the server's wire models.
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/command-flags-wire.json", import.meta.url), "utf8"));
@@ -1230,15 +1230,10 @@ const OPEN = { programs: {} };
 /** The state the session's file holds. */
 const kept = (box) => stateOf(fs.readFileSync(box.runs, "utf8"));
 
-/** The prompt hook on `prompt`: alone, or in the launcher as Claude Code runs it. */
-const ask = (box, { prompt = BUG, extra, launcher = false, client = "" } = {}) =>
-  start(
-    launcher ? "loom-record.mjs" : "loom-prompt-pack.mjs",
-    "UserPromptSubmit",
-    box.env(extra),
-    { cwd: box.cwd, prompt },
-    client,
-  );
+/** The prompt's scripts on `prompt`, in the launcher as Claude Code runs
+ *  them, or the one `script` started on its own. */
+const ask = (box, { prompt = BUG, extra, script = "loom-record", client = "", cwd = box.cwd } = {}) =>
+  start(`${script}.mjs`, "UserPromptSubmit", box.env(extra), { cwd, prompt }, client);
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
 /** Every detached job of the sandbox is done. */
@@ -1265,7 +1260,6 @@ test("a session's runs are noted after its bug report read the row, and its end 
 }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  const quiet = { code: 0, stdout: "", stderr: "" };
   await begin(box);
   assert.deepEqual(kept(box), OPEN);
   // The session's bug report finds no row, and prints no line.
@@ -1275,16 +1269,16 @@ test("a session's runs are noted after its bug report read the row, and its end 
     [WIRE.requests["memory.get"]],
   );
   const text = () => fs.readFileSync(box.runs, "utf8");
-  assert.deepEqual(await afterCommand(box, ADDS[0]), quiet);
+  assert.deepEqual(await afterCommand(box, ADDS[0]), QUIET);
   const first = text();
   // mypy exits non-zero where it reports an error: a failed call is noted too.
-  assert.deepEqual(await afterCommand(box, ADDS[1], { failed: true }), quiet);
-  assert.deepEqual(await afterCommand(box, ADDS[2]), quiet);
+  assert.deepEqual(await afterCommand(box, ADDS[1], { failed: true }), QUIET);
+  assert.deepEqual(await afterCommand(box, ADDS[2]), QUIET);
   // Each command added one line after the ones the state held, and rewrote none.
   const noted = text();
   assert.deepEqual([noted.startsWith(first), noted.split("\n").length], [true, 5]);
   // A command that holds no run leaves the state as it is.
-  assert.deepEqual(await afterCommand(box, "cat t.py | head -5"), quiet);
+  assert.deepEqual(await afterCommand(box, "cat t.py | head -5"), QUIET);
   assert.equal(text(), noted);
   assert.deepEqual(sessionCounts(kept(box)), { mypy: { [FLAG]: "converged" } });
   assert.equal(noted.includes("t.py"), false);
@@ -1292,7 +1286,7 @@ test("a session's runs are noted after its bug report read the row, and its end 
   // Nothing of it has left the machine before the session ends.
   assert.deepEqual(server.sent("memory.set"), []);
 
-  assert.deepEqual(await endSession(box), quiet);
+  assert.deepEqual(await endSession(box), QUIET);
   await arrived(server, box, "memory.set");
   // The session's read was a miss: the server writes only where there is no row.
   assert.deepEqual(
@@ -1323,8 +1317,8 @@ test("a bug report carries the line of a row three sessions converged on, and th
   const box = sandbox(t, server);
   await begin(box);
   assert.equal(context(await ask(box)), `${BLOCK}\n${renderFlag(row[0])}`);
-  // In the launcher, as Claude Code runs the prompt hook; the session keeps the row it read.
-  assert.equal(context(await ask(box, { launcher: true })), `${BLOCK}\n${renderFlag(row[0])}`);
+  // The session keeps the row it read: its next bug report has the line and sends no read.
+  assert.equal(context(await ask(box)), `${BLOCK}\n${renderFlag(row[0])}`);
   await settled(box);
   assert.equal(server.sent("memory.get").length, 1);
   for (const command of ADDS) await afterCommand(box, command);
@@ -1344,9 +1338,22 @@ test("a session revises the row it read, under the agent that wrote it", { skip:
   await arrived(server, box, "memory.set");
   const [{ body }] = server.sent("memory.set");
   assert.deepEqual(
-    [body.memory_key, body.agent, body.if_match_sha256, body.value],
-    [KEY, "other-agent", "s2", claim(REPO, [pair(3, 0, 5)])],
+    [body.memory_key, body.agent, body.if_match_sha256, body.value, body.entities],
+    [KEY, "other-agent", "s2", claim(REPO, [pair(3, 0, 5)]), ["mypy"]],
   );
+});
+
+test("a revised row's entities are its programs, each once, and never a flag", { skip: WINDOWS }, async (t) => {
+  const row = [pair(2, 0, 4), pair(1, 0, 4, "mypy", "--pretty"), pair(7, 0, 9, "pytest", "--no-header")];
+  const server = await loom(t, { get: { ...stored(row), content_sha256: "s3" } });
+  const box = sandbox(t, server);
+  await begin(box);
+  await ask(box);
+  for (const command of ADDS) await afterCommand(box, command);
+  await endSession(box);
+  await arrived(server, box, "memory.set");
+  const [{ body }] = server.sent("memory.set");
+  assert.deepEqual(body.entities, ["mypy", "pytest"]);
 });
 
 test("a row that is not the claim's text prints nothing and is left as it is", { skip: WINDOWS }, async (t) => {
@@ -1502,7 +1509,7 @@ test("on Windows no run is noted and no row is read", { skip: !WINDOWS }, async 
   // A start writes no state.
   await begin(box);
   assert.equal(fs.existsSync(box.runs), false);
-  // The bug report's search is sent, and the row's read is not beside it.
+  // The bug report's search is sent, and no row is read.
   const asked = await ask(box);
   assert.equal(server.sent("code.search").length, 1);
   assert.equal(asked.stdout.includes("Command conventions"), false);
@@ -1549,20 +1556,100 @@ test("a session whose shell commands are not counted has no state from its start
   const server = await loom(t);
   const box = sandbox(t, server);
   // Session memory off, code mode, the test report's switch off, another client's hooks.
-  // Then the sessions none of whose prompts can read the row: memory mode, the prompt
-  // pointers off, the prompt's context off.
+  // Then the session none of whose prompts can read the row: the prompt's context off.
   for (const extra of [
     { LOOM_SESSION_MEMORY: "off" },
     { LOOM_MODE: "code" },
     { LOOM_TEST_REPORT: "off" },
     { LOOM_CLIENT: "codex" },
-    { LOOM_MODE: "memory" },
-    { LOOM_PROMPT_PACK: "off" },
     { LOOM_PROMPT_CONTEXT: "off" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_PACK: "on" },
   ]) {
     await begin(box, { extra });
     assert.equal(fs.existsSync(box.runs), false, JSON.stringify(extra));
   }
+});
+
+// The sessions whose bug report gets no pointer block: the row needs none.
+const NO_POINTERS = [
+  ["the code pointers off", () => ({ LOOM_PROMPT_PACK: "off" })],
+  ["memory mode", memoryMode],
+  ["a checkout no index holds", () => ({}), unindexed],
+];
+
+for (const [name, envOf, prepare] of NO_POINTERS) {
+  test(`a bug report carries the conventions line alone, and the session is counted and stores the row: ${name}`, {
+    skip: WINDOWS,
+  }, async (t) => {
+    // A row that hands a pair: the line comes alone, with no search of the prompt.
+    const row = [pair(3, 0, 5)];
+    const told = await loom(t, { get: stored(row) });
+    const first = sandbox(t, told);
+    const extra = envOf(told);
+    prepare?.(first, told);
+    await begin(first, { extra });
+    assert.equal(context(await ask(first, { extra })), renderFlag(row[0]));
+    assert.deepEqual(told.sent("code.search"), []);
+    assert.equal(told.sent("memory.get").length, 1);
+
+    // No row yet: the session's shell commands are noted, and its end stores the first row.
+    const server = await loom(t);
+    const box = sandbox(t, server);
+    const mode = envOf(server);
+    prepare?.(box, server);
+    await begin(box, { extra: mode });
+    assert.deepEqual(kept(box), OPEN);
+    assert.deepEqual(await ask(box, { extra: mode }), QUIET);
+    assert.equal(server.sent("memory.get").length, 1);
+    for (const command of ADDS) await afterCommand(box, command, { extra: mode });
+    assert.deepEqual(sessionCounts(kept(box)), { mypy: { [FLAG]: "converged" } });
+    await endSession(box, mode);
+    await arrived(server, box, "memory.set");
+    const [{ body }] = server.sent("memory.set");
+    assert.deepEqual(
+      [body.memory_key, body.if_match_sha256, body.value],
+      [KEY, "absent", claim(REPO, [pair(1, 0, 1)])],
+    );
+    assert.deepEqual(server.sent("code.search"), []);
+  });
+}
+
+test("the prompt's context off stops the conventions line and the count, with the code pointers on or off", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: stored([pair(3, 0, 5)]) });
+  const box = sandbox(t, server);
+  for (const extra of [
+    { LOOM_PROMPT_CONTEXT: "off" },
+    { LOOM_PROMPT_CONTEXT: "off", LOOM_PROMPT_PACK: "off" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_PACK: "on" },
+  ]) {
+    await begin(box, { extra });
+    assert.deepEqual(await ask(box, { extra }), QUIET, JSON.stringify(extra));
+    for (const command of ADDS) await afterCommand(box, command, { extra });
+    assert.equal(fs.existsSync(box.runs), false, JSON.stringify(extra));
+    assert.equal(fs.existsSync(box.row), false, JSON.stringify(extra));
+  }
+  assert.deepEqual(server.sent("memory.get"), []);
+  // A session that is counted notes no run of a command whose hook has the prompt's context off.
+  await begin(box);
+  await ask(box);
+  await afterCommand(box, ADDS[0], { extra: { LOOM_PROMPT_CONTEXT: "off" } });
+  assert.deepEqual(kept(box), OPEN);
+});
+
+test("the pointer hook alone reads no row and prints no conventions line; the row hook alone prints it", {
+  skip: WINDOWS,
+}, async (t) => {
+  const row = [pair(3, 0, 5)];
+  const server = await loom(t, { get: stored(row) });
+  const box = sandbox(t, server);
+  await begin(box);
+  assert.equal(context(await ask(box, { script: "loom-prompt-pack" })), BLOCK);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(fs.existsSync(box.row), false);
+  assert.equal(context(await ask(box, { script: "loom-prompt-rows" })), renderFlag(row[0]));
+  assert.equal(server.sent("memory.get").length, 1);
 });
 
 test("a write the server refuses is not sent again", { skip: WINDOWS }, async (t) => {
@@ -1592,7 +1679,7 @@ async function askElsewhere(box, server) {
     cachePathFor(box.cwd, box.tmp, { serverUrl: server.url, token: "t" }),
     cachePathFor(other, box.tmp, { serverUrl: server.url, token: "t" }),
   );
-  await start("loom-prompt-pack.mjs", "UserPromptSubmit", box.env(), { cwd: other, prompt: BUG });
+  await ask(box, { cwd: other });
   assert.equal(readJsonFile(box.row, null).root, fs.realpathSync(other));
   return other;
 }
@@ -1742,8 +1829,8 @@ test("the test report's switch and code mode stop the line and the note, and ses
   const box = sandbox(t, server);
   assert.equal(context(await ask(box, { extra: { LOOM_TEST_REPORT: "off" } })), BLOCK);
   assert.equal(context(await ask(box, { extra: { LOOM_MODE: "code" } })), BLOCK);
-  // The launcher that reads the shell commands is Claude Code's: another client reads no row.
-  assert.equal((await ask(box, { client: "codex" })).stdout.includes("Command conventions"), false);
+  // The launcher that reads the shell commands is Claude Code's: another client's row hook reads no row.
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", client: "codex" }), QUIET);
   assert.deepEqual(server.sent("memory.get"), []);
   // Session memory's switch stops no line: a session that stores nothing is still told.
   const told = `${BLOCK}\n${renderFlag(row[0])}`;

@@ -52,6 +52,17 @@ NO_PRIMER = {
     "over": False,
     "unavailable": "",
 }
+# Nothing is under stewardship and the namespace named no reminder inbox.
+NO_STEWARDSHIP = {
+    "by_state": {},
+    "nobody_to_act": 0,
+    "reminder_inbox": "",
+    "inbox_ok": False,
+    "last_reminder": None,
+    "unavailable": "",
+}
+# No drafted answer waits for review; 20 is the most that may wait.
+NO_DRAFTS: dict[str, Any] = {"open": 0, "cap": 20, "items": [], "unavailable": ""}
 
 
 def _ago(days: int) -> datetime:
@@ -287,6 +298,9 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
         "primer: guide 0 of 200 tokens; 0 pinned, 0 of 500 tokens",
         "pin: 0",
         "unpin: 0",
+        # Nothing is under stewardship here and no reminder inbox is named.
+        "stewardship: nothing waits",
+        "reminders: off",
         f"`loom curator status --namespace {space.ns} --json` prints each write's arguments.",
         "",
     ]
@@ -624,6 +638,8 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "unpin": NO_FINDINGS,
         # The opinions section has the shape of a list section, and is empty here.
         "opinions": NO_FINDINGS,
+        "stewardship": NO_STEWARDSHIP,
+        "drafts": NO_DRAFTS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)

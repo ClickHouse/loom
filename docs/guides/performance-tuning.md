@@ -20,9 +20,9 @@ meaning. Where a trade-off is measured, the page names the command that measures
 > retrieval. The quality gates are kept out of CI for that reason. Run them against a
 > server with the providers you will deploy, and re-baseline after any embedder change.
 
-For a single slow request, read its `Server-Timing` header (`app` vs `ch`) and its
-`system.query_log` rows before touching a setting ([debugging](debugging.md)). Per-operation
-cost across the deployment is one query over `log_comment`:
+For a single slow request, read its `Server-Timing` header (`app` against `ch` and `pg`)
+and its `system.query_log` rows before touching a setting ([debugging](debugging.md)).
+Per-operation cost across the deployment is one query over `log_comment`:
 
 ```sql
 SELECT splitByChar(' ', log_comment)[1] AS source,
@@ -80,20 +80,62 @@ migration.
 
 ## ClickHouse connections and deadlines
 
-| Lever                     | Setting                                                                                                                                                                             | Trade                                                                                                                                                                                                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pool size                 | `LOOM_CH_POOL_MAXSIZE` (default 64 per process)                                                                                                                                     | Size to expected request concurrency plus the workers, plus the connections batched inserts hold for their wait; the driver's own default exhausts under bulk writes.                                                                                          |
-| Batched inserts           | `LOOM_CH_BATCHED_INSERTS` (default on), `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS` (10), `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` (50), `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` (200) | Concurrent inserts share a part, at up to the window's latency each; a lone insert waits the minimum; each waiting insert holds a pooled connection, so the pool grows with the write rate ([batched inserts](../architecture/clickhouse.md#batched-inserts)). |
-| Pool wait                 | `LOOM_CH_POOL_WAIT_MS` (default 500)                                                                                                                                                | Past it a request fails fast with 503 `OVERLOADED` instead of queueing; 0 = no gate.                                                                                                                                                                           |
-| Keep-alive                | `LOOM_CH_KEEPALIVE_TIMEOUT` (default 5 s)                                                                                                                                           | Must stay below the load balancer's idle cutoff, so Loom closes a pooled connection first.                                                                                                                                                                     |
-| Statement deadlines       | `LOOM_CH_TIMEOUT_READ_S`, `LOOM_CH_TIMEOUT_WRITE_S`, `LOOM_CH_TIMEOUT_DDL_S`                                                                                                        | Applied as `max_execution_time` and as a client bound that frees the pool slot; 0 = unbounded for that class.                                                                                                                                                  |
-| Priority by traffic class | `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS` (JSON)                                                                                                                                          | `priority` and `max_threads` per class (`production`, `interactive`, `bench`, `background`), so benches and workers yield to production reads.                                                                                                                 |
-| Read-your-writes          | `LOOM_CH_READ_YOUR_WRITES`, `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`                                                                                                                     | Sequentially consistent reads after a write; a cost on replicated services, a no-op on a single node.                                                                                                                                                          |
-| Operation budgets         | `LOOM_LATENCY_BUDGET_MULTIPLIER`                                                                                                                                                    | Scales every op's `budget_p99_ms`; a WAN hop to ClickHouse needs about 20. Budgets only raise `budget.violated` events; they do not cut requests.                                                                                                              |
+| Lever                     | Setting                                                                                                                                                                             | Trade                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pool size                 | `LOOM_CH_POOL_MAXSIZE` (default 64 per process)                                                                                                                                     | Size to expected request concurrency plus the workers, plus the connections batched inserts hold for their wait; the driver's own default exhausts under bulk writes.                                                                                                                                                                                                                                                                      |
+| Batched inserts           | `LOOM_CH_BATCHED_INSERTS` (default on), `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS` (10), `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` (50), `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` (200) | Concurrent inserts share a part, at up to the window's latency each; a lone insert waits the minimum; each waiting insert holds a pooled connection, so the pool grows with the write rate ([batched inserts](../architecture/clickhouse.md#batched-inserts)).                                                                                                                                                                             |
+| Pool wait                 | `LOOM_CH_POOL_WAIT_MS` (default 500)                                                                                                                                                | Past it a request fails fast with 503 `OVERLOADED` instead of queueing; 0 = no gate.                                                                                                                                                                                                                                                                                                                                                       |
+| Keep-alive                | `LOOM_CH_KEEPALIVE_TIMEOUT` (default 5 s)                                                                                                                                           | Must stay below the load balancer's idle cutoff, so Loom closes a pooled connection first.                                                                                                                                                                                                                                                                                                                                                 |
+| Statement deadlines       | `LOOM_CH_TIMEOUT_READ_S`, `LOOM_CH_TIMEOUT_WRITE_S`, `LOOM_CH_TIMEOUT_DDL_S`                                                                                                        | Applied as `max_execution_time` and as a client bound that frees the pool slot; 0 = unbounded for that class.                                                                                                                                                                                                                                                                                                                              |
+| Priority by traffic class | `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS` (JSON)                                                                                                                                          | `priority` and `max_threads` per class (`production`, `interactive`, `bench`, `background`), so benches and workers yield to production reads.                                                                                                                                                                                                                                                                                             |
+| Read-your-writes          | `LOOM_CH_READ_YOUR_WRITES`, `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`                                                                                                                     | Sequentially consistent reads after a write; a cost on replicated services, a no-op on a single node.                                                                                                                                                                                                                                                                                                                                      |
+| Operation budgets         | `LOOM_LATENCY_BUDGET_MULTIPLIER`                                                                                                                                                    | Scales every op's `budget_p99_ms`; a WAN hop to ClickHouse needs about 20. Budgets raise `budget.violated` events and bound some waits inside a request, such as a mirror clone, a `code.grep` lead or a duplicate check's retries; they do not scale the tracker or enrichment cut-offs below.                                                                                                                                            |
+| Tracker reads             | `LOOM_TRACKER_LIVE_BUDGET_MS` (300), `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` (900)                                                                                                       | Cut-offs of the interactive tracker reads: the default of a read that names no budget, and the budget of the text-index and graph reads. A cut read answers `tracker_unavailable`, and a brief's history falls back to file-level touch. A raised budget is how long a stalled tracker holds each read, since a cut never opens the breaker. Read at start: restart to apply ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)). |
+| Code result enrichment    | `LOOM_CODE_ENRICH_TIMEOUT_S` (0.5 s, live)                                                                                                                                          | Bound of each read behind a code answer's enrichments, and of its lesson reads together; a cut leaves the block out. A `code.grep` that reads lessons holds it back from its `lead` budget, so keep it well under that budget (1 s, scaled by `LOOM_LATENCY_BUDGET_MULTIPLIER` and overrides) ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)).                                                                                |
 
 Web capacity is `LOOM_WEB_WORKERS` per container times containers; the rate limiter divides
 its caps by the live replicas it counts in `loom.instances`, never fewer than
 `LOOM_REPLICA_COUNT` ([replicas](../operations/replicas.md#rate-limits)).
+
+### Tracker and enrichment reads across a WAN
+
+The tracker budgets are sized for a tracker source close to Loom. A read past its budget
+shows in one of two ways:
+
+- `tracker_unavailable` from `code.symbol_history` or a `tracker.*` op, the history cause
+  `tracker_unavailable:<n>` in a review brief, or a duplicate check leg whose `cause` is
+  `timeout`: the server log names the read at INFO, as `<read> exceeded <n> ms`, or, for a
+  read stopped at its remote limit, at WARNING, as `tracker <read> failed`;
+- the cause `tracker:TrackerUnavailable` of a review brief's tracker section: no line names
+  the read; the section's reads use `LOOM_TRACKER_LIVE_BUDGET_MS` and
+  `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS`, so when the reads above log `exceeded` lines, raise
+  both.
+
+Raise the tracker budget whose value a log line shows until no such lines appear:
+`LOOM_TRACKER_LIVE_BUDGET_MS` (300), `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` (900),
+`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` (6000), `LOOM_TRACKER_LIVE_CHECKS_BUDGET_MS` (8000) or,
+for the test-daily worker's roll-up, `LOOM_TRACKER_TEST_DAILY_BUDGET_MS` (60000). A read
+that sends its own budget uses it as its remote limit; a read that names no budget sends
+none, and its limit is `LOOM_TRACKER_LIVE_TIMEOUT_S`: keep that at or above
+`LOOM_TRACKER_LIVE_BUDGET_MS`. So a WARNING line with `TIMEOUT_EXCEEDED` is fixed the same
+way: raise the read's budget, or `LOOM_TRACKER_LIVE_TIMEOUT_S` for a read that names none. A
+`tracker_unavailable` with neither line has another cause, which raising a budget does not
+fix: an open breaker, a quota refusal, an upstream error (a WARNING `tracker <read> failed`
+line with another error), or a duplicate check's retry cut by the op's own budget, which
+`LOOM_LATENCY_BUDGET_MULTIPLIER` scales. These settings are read at start, so restart to
+apply a change ([configuration reference](../reference/configuration.md)).
+
+When a code answer leaves out a block it usually carries (recent PRs, usage examples, a
+symbol's linked memories, a result's lessons) because `LOOM_CODE_ENRICH_TIMEOUT_S` cut it,
+its `degraded` names `code_index: enrichment_skipped (TimeoutError)`, or, for a result's
+lessons cut while their files are read, `code_lessons: file_lessons_dropped (TimeoutError)`.
+Another reason in the parentheses is a failed read, which a larger bound does not fix. The
+read sources of `code.edit_context`, and the lessons beside a verified caller there and in
+`code.symbol`, are left out under the same bound with no note. A lesson read cut by what is
+left of the call's own budget is not named: a `code.grep` lead gets more time from
+`LOOM_LATENCY_BUDGET_MULTIPLIER`, a call with `deadline_ms` from a larger `deadline_ms`.
+Across a WAN, raise the bound to a few seconds once the multiplier is raised: a `code.grep`
+holds the bound back from its `lead` budget (1 s, scaled by the multiplier and overrides).
 
 ## Providers
 

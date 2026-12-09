@@ -31,6 +31,7 @@ export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
   "admin:agents": () => import("./admin/Agents"),
   "admin:users": () => import("./admin/Users"),
   "admin:settings": () => import("./admin/DeploymentSettings"),
+  "admin:transfers": () => import("./admin/Transfers"),
 };
 
 /** Start loading a view's chunk; failures are the lazy boundary's to report. */

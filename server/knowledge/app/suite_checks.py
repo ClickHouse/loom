@@ -12,7 +12,7 @@ no case id and no case text. Nothing here checks a role: the caller's op does.""
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from server.core.repo_base import _CHClient
 from server.knowledge.domain import suite_state, suites
@@ -42,12 +42,14 @@ async def for_keys(
     namespace: str,
     contents: Collection[tuple[str, str]],
     *,
+    required_only: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], Checks]:
     """The checks of each `(memory_key, content_sha256)` of `contents` whose key a suite
     of the namespace covers; a key no suite covers has no entry. A key is asked once per
     content: two proposals of one key each read their own state. One statement when no
-    key is covered, else one more per slice of keys."""
+    key is covered, else one more per slice of keys. With `required_only` a key whose
+    suite is not required has no entry either, and no counts are read for it."""
     if not contents:
         return {}
     heads = await suites_repo.selections(org, namespace, ch=ch)
@@ -60,6 +62,7 @@ async def for_keys(
         key: suite
         for key in {key for key, _ in contents}
         if (suite := covered.suite_for(key)) is not None
+        and (suite in required or not required_only)
     }
     if not suite_of:
         return {}
@@ -92,3 +95,30 @@ async def for_keys(
             required=suite in required,
         )
     return out
+
+
+@dataclass(frozen=True)
+class Cover:
+    """The memory keys the required suites of one namespace cover, by the selections
+    of their current revisions. False when the namespace has no required suite."""
+
+    covered: suites.Coverage = field(default_factory=lambda: suites.coverage(()))
+    required: frozenset[str] = frozenset()
+
+    def covers(self, memory_key: str) -> bool:
+        """Whether the suite that covers `memory_key` is required."""
+        return self.covered.suite_for(memory_key) in self.required
+
+    def __bool__(self) -> bool:
+        return bool(self.required)
+
+
+async def required_cover(org: str, namespace: str, *, ch: _CHClient | None = None) -> Cover:
+    """Which memory keys of the namespace a required suite covers, from the one
+    selections statement `for_keys` reads. No counts are read: the answer says a key is
+    covered, never whether a content of it is checked."""
+    heads = await suites_repo.selections(org, namespace, ch=ch)
+    return Cover(
+        suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads),
+        frozenset(str(h["suite"]) for h in heads if h["required"]),
+    )

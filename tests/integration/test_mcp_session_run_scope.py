@@ -250,10 +250,10 @@ async def _http(c: httpx.AsyncClient, token: str, op: str, **body: Any) -> dict[
     return r.json()
 
 
-async def _op(
+async def _op_result(
     c: httpx.AsyncClient, token: str, session: str, op: str, **arguments: Any
 ) -> dict[str, Any]:
-    """One op by name in the MCP session (`loom_op`): its structured answer."""
+    """One op by name in the MCP session (`loom_op`): the tool's result, a refusal included."""
     body = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -262,8 +262,15 @@ async def _op(
     }
     r = await c.post("/mcp", json=body, headers=_headers(token, session))
     assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
-    result = r.json()["result"]
-    assert result["isError"] is False, r.text[:400]
+    return r.json()["result"]
+
+
+async def _op(
+    c: httpx.AsyncClient, token: str, session: str, op: str, **arguments: Any
+) -> dict[str, Any]:
+    """One op by name in the MCP session (`loom_op`): its structured answer."""
+    result = await _op_result(c, token, session, op, **arguments)
+    assert result["isError"] is False, result
     return result["structuredContent"]
 
 
@@ -573,3 +580,107 @@ async def test_a_run_opened_over_http_is_read_by_its_own_id(
         return _read_by_the_pages_statement(ch_client, org, ns, run_id)
 
     assert await eventually(read, description="the run's receipt lands") == [(ns, "memory", KEY)]
+
+
+async def _report(
+    c: httpx.AsyncClient, token: str, session: str, ns: str, problem: str, **more: Any
+) -> dict[str, Any]:
+    """A missing-knowledge report filed in the MCP session: the tool's result, a refusal
+    included."""
+    return await _op_result(
+        c,
+        token,
+        session,
+        "knowledge.reports.submit",
+        namespace=ns,
+        kind="missing",
+        problem=problem,
+        **more,
+    )
+
+
+def _two_namespace_token(org: str, subject: str) -> str:
+    """A writer on `home`, its default namespace, and on `team`."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=["home", "team"],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_report_in_another_namespace_is_filed_without_the_sessions_run(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The session's run is filed in the token's default namespace, and a report's run is
+    read in the report's namespace. A report in another namespace that names no run is
+    filed with none: stamped with the session's run it is refused for a run its namespace
+    does not hold. A run the caller names there is still refused, a memory written there
+    still carries the session's run, and a report in the default namespace holds it."""
+    from server.tasks.domain.session_runs import session_run_id
+
+    org, session, subject = unique_org("mcp-report"), uuid.uuid4().hex, _subject()
+    token = _two_namespace_token(org, subject)
+    label = session_run_id(org, subject, session)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        await _require_auth(c)
+        await _memory_set(c, token, session, "team", "rv/fact/team")
+        away = await _report(c, token, session, "team", "the team has no backup runbook")
+        assert away["isError"] is False, away
+        unknown = await _report(
+            c, token, session, "team", "the team has no restore runbook", run_id="run-of-nobody"
+        )
+        assert unknown["isError"] is True
+        assert "'run:run-of-nobody' was not found" in unknown["content"][0]["text"], unknown
+        home = await _report(c, token, session, "home", "nobody wrote down the backup window")
+        assert home["isError"] is False, home
+
+    runs = ch_client.query(
+        "SELECT namespace, run_id FROM loom.agent_runs FINAL WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert runs == [("home", label)]
+    reports = ch_client.query(
+        "SELECT namespace, run_id, evidence FROM loom.knowledge_reports FINAL"
+        " WHERE org = {org:String} ORDER BY namespace",
+        parameters={"org": org},
+    ).result_rows
+    assert [(ns, run, list(refs)) for ns, run, refs in reports] == [
+        ("home", label, []),
+        ("team", "", []),
+    ]
+    await _published_memories(ch_client, org, 1)
+    stamped = ch_client.query(
+        "SELECT namespace, run_id FROM loom.memory FINAL WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert stamped == [("team", label)]
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_is_a_sessions_first_call_holds_the_sessions_run(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The run's row is written beside the session's first call. A report that is that
+    call waits for the row, so its run is one its namespace holds when it is checked."""
+    from server.tasks.domain.session_runs import session_run_id
+
+    org, subject = unique_org("mcp-report-first"), _subject()
+    token = _two_namespace_token(org, subject)
+    sessions = [uuid.uuid4().hex for _ in range(4)]
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        await _require_auth(c)
+        for session in sessions:
+            first = await _report(c, token, session, "home", f"no runbook for {session}")
+            assert first["isError"] is False, first
+
+    held = ch_client.query(
+        "SELECT run_id FROM loom.knowledge_reports FINAL WHERE org = {org:String} ORDER BY run_id",
+        parameters={"org": org},
+    ).result_rows
+    assert held == sorted((session_run_id(org, subject, s),) for s in sessions)

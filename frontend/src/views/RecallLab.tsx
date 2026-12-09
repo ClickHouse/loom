@@ -7,7 +7,15 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { GuidanceLabel } from "../components/GuidanceLabel";
-import { listMemories, searchMemory, listSearchTraceLog, type SearchHit, type SearchTraceLogRow } from "../api";
+import {
+  listMemories,
+  searchMemory,
+  listSearchTraceLog,
+  type Coverage,
+  type SearchHit,
+  type SearchTraceLogRow,
+} from "../api";
+import { NOT_ANSWERED, PastTimeControl, SINCE, WITHHELD_WORDS, usePastTime } from "../components/PastTimeControl";
 import { useStore, useIdentity } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
 import { MemoryTabs } from "../components/MemoryTabs";
@@ -332,11 +340,21 @@ const ASK_HEADERS = [
   { label: <span className="sr-only">Assistant</span>, width: "96px" },
 ];
 
+// What matched a hit of a search at another time, in the badge's words and its tooltip's.
+const MATCHED_ON: Record<string, { text: string; tip: string }> = {
+  vector: { text: "by meaning", tip: "matched by the stored vector of a text unchanged since" },
+  words: { text: "by words", tip: "matched by the words of the text held then" },
+};
+
 /** One scored row: the key opens the memory (a button, so the keyboard reaches it), the
  *  score draws Click UI's table bar against the top ranked hit, and the last cell asks the
- *  assistant about the result (its click, even an unavailable one, opens nothing). */
+ *  assistant about the result (its click, even an unavailable one, opens nothing). A hit of
+ *  a search at another time also says what matched it, what happened to its key since and
+ *  when the version shown was recorded. */
 function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow) => void, query: string): TableRowType {
   const hit = row.hit;
+  const matched = hit?.matched_on ? MATCHED_ON[hit.matched_on] : undefined;
+  const since = hit?.since ? SINCE[hit.since] : undefined;
   const terms = whyTerms(hit?.score_components);
   const entity = terms.find((t) => t.label === ENTITY);
   const width = hit && top > 0 ? Math.max(0, Math.min(100, (hit.rank_score / top) * 100)) : 0;
@@ -368,6 +386,12 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
                 <Badge text="keyword match" state="neutral" size="sm" />
               </TipTarget>
             )}
+            {matched && (
+              <TipTarget tip={matched.tip}>
+                <Badge text={matched.text} state="neutral" size="sm" />
+              </TipTarget>
+            )}
+            {since && <Badge text={since.text} state={since.state} size="sm" />}
           </div>
         ),
       },
@@ -375,14 +399,22 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
         className: CARD_WIDE,
         label: (
           <>
-            <span className="line-clamp-1 break-words text-sm" title={row.text}>
+            <span
+              className={`line-clamp-1 break-words text-sm ${hit?.withheld ? "text-text-muted" : ""}`}
+              title={row.text}
+            >
               {row.text}
             </span>
+            {hit?.recorded_at && <span className="block text-xs text-text-muted">recorded {hit.recorded_at}</span>}
             {hit && <GuidanceLabel hit={hit} reasons />}
           </>
         ),
       },
-      { className: CARD, label: <span className={NUMERIC}>{hit ? hit.similarity.toFixed(3) : "—"}</span> },
+      {
+        className: CARD,
+        // A hit matched by its words has no measured similarity.
+        label: <span className={NUMERIC}>{hit && hit.matched_on !== "words" ? hit.similarity.toFixed(3) : "—"}</span>,
+      },
       {
         className: CARD,
         label: hit ? (
@@ -477,13 +509,21 @@ export function RecallLab() {
   const [rankedError, setRankedError] = useState<string | null>(null);
   // A result set the search abstained on stays collapsed until the user opts in.
   const [showWeak, setShowWeak] = useState(false);
-  // Another namespace's rows are not this one's to open: they go during render, before a
-  // click could open the old namespace's key under the new one.
-  const namespaceKey = `${identity.org}/${identity.namespace}`;
+  // The time the search is asked at, from the address; none searches today's memory.
+  const [time, setTime] = usePastTime();
+  const { knownAsOf, asOf } = time;
+  const atTime = knownAsOf !== null || asOf !== null;
+  // What the answer on screen covers, when it is a search at another time.
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
+  // Another namespace's rows are not this one's to open, and another time's rows are not
+  // this time's: they go during render, before a click could open the old namespace's key
+  // under the new one or a row of then reads as a row of today.
+  const namespaceKey = `${identity.org}/${identity.namespace}@${knownAsOf ?? ""}/${asOf ?? ""}`;
   const [rowsFor, setRowsFor] = useState(namespaceKey);
   if (rowsFor !== namespaceKey) {
     setRowsFor(namespaceKey);
     setRows(null);
+    setCoverage(null);
     setAbstain(false);
     setRankedError(null);
     setShowWeak(false);
@@ -511,6 +551,42 @@ export function RecallLab() {
       setError(null);
       setRankedError(null);
       try {
+        if (knownAsOf !== null || asOf !== null) {
+          // What the namespace held then, by meaning and by words. The keyword read lists
+          // today's text and the writer lookup reads today's rows, so neither is made.
+          const then = await searchMemory(identity, q, {
+            top_k: 50,
+            legs: ["memory"],
+            known_as_of: knownAsOf ?? undefined,
+            as_of: asOf ?? undefined,
+            signal: ac.signal,
+          });
+          if (ac.signal.aborted) return;
+          // An answer without `coverage` is today's hits from a server that did not read
+          // the time fields: an error, never shown as the hits of then.
+          if (!then.coverage) {
+            setCoverage(null);
+            setRows([]);
+            setError(NOT_ANSWERED);
+            return;
+          }
+          setRowsQuery(q);
+          setRows(
+            then.results.map((hit, i) => ({
+              id: recallRowId(identity.namespace, hit, `ranked:${i}`),
+              key: hit.memory_key,
+              text: hit.withheld ? WITHHELD_WORDS : (hit.content_excerpt ?? ""),
+              memoryType: hit.memory_type ?? "",
+              keyword: false,
+              writer: hit,
+              hit,
+            })),
+          );
+          setCoverage(then.coverage);
+          setAbstain(false);
+          setModel(then.embedding_model ?? "");
+          return;
+        }
         // The two reads the Memories list makes for a search, with the same arguments.
         const search = searchMemory(identity, q, { top_k: 50, explain: true, legs: ["memory"], signal: ac.signal });
         search.catch(() => {}); // awaited below; a rejection before then is not unhandled
@@ -628,7 +704,7 @@ export function RecallLab() {
       ac.abort();
       clearTimeout(t);
     };
-  }, [query, identity, attempt]);
+  }, [query, identity, attempt, knownAsOf, asOf]);
 
   const showResults = !abstain || showWeak;
   const scoresTable = useMemo(() => {
@@ -659,14 +735,21 @@ export function RecallLab() {
         </PageHeader>
         <MemoryTabs active="recall" />
         <h2 className="flex items-center gap-2 text-text">
-          <Icon name="flask" size="md" color="var(--color-accent)" aria-hidden="true" /> Recall
+          <Icon name="flask" size="md" aria-hidden="true" /> Recall
         </h2>
-        {tab === "score" && (
+        {tab === "score" && !atTime && (
           <p className="mt-1 text-sm text-text-muted max-w-2xl">
             Why did a memory land where it did on the Memories list? These are the rows it shows for a query with no
             filters set, in its order: memories whose text holds the query come first, newest first; then the ranked
             search, each hit with its similarity, final score and the terms that moved it (key match, entity, recency,
             …).
+          </p>
+        )}
+        {tab === "score" && atTime && (
+          <p className="mt-1 text-sm text-text-muted max-w-2xl">
+            What this namespace held at the time chosen, searched by meaning and by words. Each hit is the version
+            recorded then, with what happened to its key since. The ranking and the vectors are today's, and no keyword
+            list is shown: it reads today's text.
           </p>
         )}
       </div>
@@ -684,6 +767,14 @@ export function RecallLab() {
           <RecallHistory />
         </Tabs.Content>
         <Tabs.Content value="score">
+          <div className="mb-3">
+            <PastTimeControl
+              time={time}
+              onChange={setTime}
+              coverage={coverage}
+              scope={{ org: identity.org, namespace: identity.namespace }}
+            />
+          </div>
           <ListToolbar label="Score a query" count={count}>
             <div className="min-w-0 flex-1">
               <SearchField
@@ -709,7 +800,11 @@ export function RecallLab() {
             <EmptyState
               icon="flask"
               title="No candidates"
-              description="Nothing in this namespace scored against that query."
+              description={
+                atTime
+                  ? "Nothing this namespace held at the time asked matches that query."
+                  : "Nothing in this namespace scored against that query."
+              }
             />
           )}
 

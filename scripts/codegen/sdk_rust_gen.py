@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal  # noqa: E402
+from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
     NAMESPACE_FILTERS,
@@ -818,6 +818,15 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "(&'static str, bool, bool, &'static [&'static str], &'static [&'static str]);\n"
         + "\npub(crate) const OP_POLICIES: &[OperationPolicy] = &[\n"
         + operation_facts()
+        + "\n];\n"
+        + "\n/// Each operation whose answer carries the coverage block: the request fields\n"
+        "/// that ask it for another time, and the answer field that holds the block.\n"
+        "pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &[{', '.join(rust_string(f) for f in fields)}], "
+            f"{rust_string(block)}),"
+            for name, (fields, block) in past_time_ops().items()
+        )
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()

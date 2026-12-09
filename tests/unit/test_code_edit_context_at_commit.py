@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextInput,
     CodeEditContextTarget,
     CodeSymbolOutput,
@@ -570,3 +571,64 @@ def test_a_line_rewritten_where_it_stands_is_listed_by_its_flag(
     out, differs = asyncio.run(lines_at.names_at_head(at, ["a.cc:2", "a.cc:3"]))
     assert out == ["a.cc:2", "a.cc:3"]
     assert differs == [{"name": "a.cc:2", "at_head": "a.cc:2", "line_changed_since_at": True}]
+
+
+def test_at_most_eight_files_are_diffed_at_once(tmp_path, monkeypatch) -> None:
+    """Each named file changed since `at_commit` takes one git diff, eight at a time."""
+    wt = _repo(tmp_path, monkeypatch)
+    for n in range(12):
+        (wt / f"f{n}.cc").write_text(_lines(5, "a"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "base")
+    old = _git(wt, "rev-parse", "HEAD")
+    for n in range(12):
+        (wt / f"f{n}.cc").write_text("top\n" + _lines(5, "a"))
+    _git(wt, "commit", "-q", "-am", "later")
+    head = _git(wt, "rev-parse", "HEAD")
+    reading = peak = 0
+    headers = lines_at.gitrepo.file_hunk_headers
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reading, peak
+        reading += 1
+        peak = max(peak, reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await headers(*args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", counted)
+    at = at_commit.AtCommit(sha=old, head=head, git_dir=str(wt / ".git"))
+    names = [f"f{n}.cc:3" for n in range(12)]
+    at_head, _ = asyncio.run(lines_at.names_at_head(at, names))
+    assert at_head == [f"f{n}.cc:4" for n in range(12)] and peak == 8
+
+    # a failed diff cancels the running ones and the ones still waiting for the gate
+    from server.core.errors import BackendUnavailableError
+
+    started: list[str] = []
+
+    async def first_fails(git_dir: str, sha: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reading
+        started.append(path)
+        reading += 1
+        try:
+            if path == "f0.cc":
+                raise lines_at.gitrepo.GitError("timed out")
+            await asyncio.sleep(1)
+            return await headers(git_dir, sha, path, *args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", first_fails)
+
+    async def fails() -> int:
+        with pytest.raises(BackendUnavailableError, match="did not diff f0.cc"):
+            await lines_at.names_at_head(at, names)
+        await asyncio.sleep(0)
+        return reading  # before the loop's shutdown cancels anything left running
+
+    assert asyncio.run(fails()) == 0
+    # the slot f0 frees may start one more before the cancel lands; the rest never start
+    assert len(started) <= EDIT_CONTEXT_MAX_NAMES + 1

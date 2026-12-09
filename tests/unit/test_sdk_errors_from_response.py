@@ -124,6 +124,18 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
+    "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
+    # the 422s a knowledge.search ordered by date is refused with
+    "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
+    "ORDER_RECENT_NO_RERANK": ValidationError,
+    "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
+    # the 422s the cursor of a knowledge.search ordered by date is refused with
+    "CURSOR_INVALID": ValidationError,
+    "CURSOR_VERSION_UNKNOWN": ValidationError,
+    "CURSOR_FILTERS_CHANGED": ValidationError,
+    "CURSOR_NEEDS_ORDER_RECENT": ValidationError,
+    # the 422 a knowledge.list cursor of the other order is refused with
+    "CURSOR_ORDER_CHANGED": ValidationError,
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,
@@ -155,6 +167,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "CLAIM_LOST": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "SOURCE_ADDRESS_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "COLLECTION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "CHECKS_REQUIRED": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_CEILING": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class

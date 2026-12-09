@@ -7,6 +7,7 @@ point."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import re
@@ -499,7 +500,13 @@ class _Repo:
         # the row shape CodeRepo.symbol_stats serves (fan_in_calls /
         # fan_in_nontest); there is no `fan_in` key
         return {
-            "s-load-scip": {"symbol_id": "s-load-scip", "fan_in_calls": 40, "fan_in_nontest": 31}
+            "s-load-scip": {
+                "symbol_id": "s-load-scip",
+                "fan_in_calls": 40,
+                "fan_in_nontest": 31,
+                # the most any definition of the name has: an overload's here
+                "fan_in_name": 45,
+            }
         }
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -842,6 +849,8 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # The registration share rides only where there is one
     assert rows[0]["callers_registration"] == 2 and "callers_registration" not in rows[1]
     assert rows[0]["fan_in"] == 40 and rows[0]["fan_in_nontest"] == 31 and rows[1]["fan_in"] == 0
+    # the name's count rides only where it is larger than the row's own
+    assert rows[0]["fan_in_name"] == 45 and "fan_in_name" not in rows[1]
     assert secs["symbols"]["verdict"] == "touched" and secs["symbols"]["causes"] == [
         "treesitter_only"
     ]
@@ -941,6 +950,99 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert impact_body["diff"] == rb.reversed_diff(DIFF)
 
 
+@pytest.mark.asyncio
+async def test_a_hubs_history_is_read_after_the_others_and_its_row_ranks_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a threshold of 45, loadDataParts' name fan-in (45; its own 31) makes it a hub:
+    read after Settings::dump although it has more hop-1 callers, and, its record tracing
+    no issue and no blamed line, ranked last. Past the cap it is not read."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 45)
+    calls = _Calls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    read = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
+    assert [n.rsplit(":", 1)[-1] for n in read] == ["dump", "loadDataParts"]
+    rows = payload["sections"]["history"]["rows"]
+    assert [(r["qualified_name"], r.get("hub")) for r in rows] == [
+        ("DB::Settings::dump", None),
+        ("DB::MergeTreeData::loadDataParts", True),
+    ]
+
+    monkeypatch.setattr(review_brief_build, "MAX_HISTORY_SYMBOLS", 1)
+    calls = _Calls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    read = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
+    assert [n.rsplit(":", 1)[-1] for n in read] == ["dump"]
+    assert f"{rb.NOT_READ}:1" in payload["sections"]["history"]["causes"]
+
+
+class _UncalledFirstRepo(_Repo):
+    """Stats rows only for the parser row of loadDataParts: the compiler row read first
+    has no callers, so the table holds no row for it."""
+
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        assert "s-load" in ids
+        return {
+            "s-load": {
+                "symbol_id": "s-load",
+                "fan_in_calls": 9,
+                "fan_in_nontest": 9,
+                "fan_in_name": 9000,
+            }
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_name_count_reaches_the_row_through_another_id_of_its_key() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_Calls(),
+        repo=_UncalledFirstRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    rows = {r["qualified_name"]: r for r in payload["sections"]["symbols"]["rows"]}
+    load = rows["DB::MergeTreeData::loadDataParts"]
+    assert load["fan_in_nontest"] == 0 and load["fan_in_name"] == 9000
+    assert "fan_in_name" not in rows["DB::Settings::dump"]
+
+
+class _BlamedHistoryCalls(_Calls):
+    """`_Calls` whose loadDataParts record names the PR the blame section blames too."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.symbol_history" and out["regression_prs"]:
+            out["regression_prs"] = [
+                *out["regression_prs"],
+                {"pr_number": 118000, "kinds": ["fix"]},
+            ]
+        return out
+
+
+@pytest.mark.asyncio
+async def test_a_history_pr_the_blame_section_blames_carries_its_lines_and_leads() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_BlamedHistoryCalls(),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    row = payload["sections"]["history"]["rows"][0]
+    assert row["qualified_name"] == "DB::MergeTreeData::loadDataParts"
+    assert row["regression_prs"] == [
+        {"pr_number": 118000, "kinds": ["fix"], "lines_blamed": 2},
+        {"pr_number": 117000, "kinds": ["fix"]},
+    ]
+
+
 class _CoChangedCalls(_Calls):
     """Every coverage claim is `covered_by` on a test file that changed with the source."""
 
@@ -1004,6 +1106,64 @@ async def test_two_builds_serialise_byte_identical_and_a_row_carries_every_colum
     # (an empty `risk` — no stored fit — is built, and listed)
     assert row["sections"] == ["paths", "symbols", "tests", "settings", "history", "blame", "risk"]
     assert row["tokens"] == sum(s["tokens"] for s in a["sections"].values()) and row["tokens"] > 0
+
+
+class _BusyCalls(_Calls):
+    """`_Calls` whose every op first runs 10 statements of 50 ms at once through `client`,
+    as the code ops' own reads fan out."""
+
+    def __init__(self, client: Any) -> None:
+        super().__init__()
+        self.client = client
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        reads = (self.client.query_all(f"SELECT {i}") for i in range(10))
+        for out in await asyncio.gather(*reads, return_exceptions=True):
+            if isinstance(out, BaseException):  # raised once every read has ended
+                raise out
+        return await super().__call__(op, body)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_on_a_busy_pool_serves_every_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The brief's fan-out starts more statements at once than the pool holds: they wait for
+    the pool's share instead of being refused, so no section fails."""
+    from types import SimpleNamespace
+
+    import server.core.ch as ch_mod
+    from server.settings import settings
+
+    class _Driver:
+        async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            await asyncio.sleep(0.05)
+            return SimpleNamespace(column_names=("n",), result_rows=[(1,)])
+
+    for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 30)):
+        monkeypatch.setattr(settings, key, value)
+    client = ch_mod.CHClient()
+    client._client = _Driver()
+
+    async def _build() -> tuple[dict[str, Any], list[str]]:
+        with degradations.scoped():
+            payload = await review_brief_build.build_brief(
+                _inputs(),
+                call=_BusyCalls(client),
+                repo=_Repo(),
+                tracker_rows=_tracker_served,
+                now=_fixed_now,
+            )
+            return payload, degradations.current()
+
+    # about 2 s of statements through a share of 4; a leaked share slot fails at the bound
+    payload, notes = await asyncio.wait_for(_build(), timeout=15.0)
+    assert notes == []
+    assert not [n for n, sec in payload["sections"].items() if sec.get("failed")]
+    # the same fan-out outside the share is refused
+    monkeypatch.setattr(ch_mod, "bulk_share", contextlib.nullcontext)
+    _payload, notes = await _build()
+    assert any("(OVERLOADED:" in n for n in notes)
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
@@ -193,6 +194,8 @@ _FILL_INERT = frozenset(
         "_namespace_inventory",
         # window_days and limit are bound parameters.
         "_namespace_worklist",
+        # days sets two bound parameters, the first day and the row limit.
+        "_namespace_findings_history",
     }
 )
 
@@ -224,6 +227,7 @@ HANDLER_MODULES = (
     ("namespace_validate", "server.identity.app.namespace_validate"),
     ("_namespace_inventory", "server.identity.app.namespace_inventory"),
     ("_namespace_worklist", "server.identity.app.namespace_worklist"),
+    ("_namespace_findings_history", "server.identity.app.namespace_findings_history"),
     ("namespace_ontology", "server.identity.app.namespace_ontology"),
     ("memory_records", "server.memory.app.records"),
     ("_memory_curation", "server.memory.app.curation"),
@@ -455,6 +459,24 @@ _HANDLER_ROWS = rows_by_substring(
                 "total": 1,
             }
         ],
+        # namespace.findings_history: one stored day, so the answer builds a code and a
+        # day from the row.
+        "FROM loom.namespace_finding_counts FINAL": [
+            {
+                "day": _DT.date(),
+                "computed_at": _DT,
+                "complete": 1,
+                "counts": {"audit.hash_keys": 2},
+                "ran": ["audit.hash_keys"],
+                "severity": {"audit.hash_keys": "warning"},
+                "rule_versions": {"audit.hash_keys": 1},
+                "rules_skipped": [],
+                "rose": ["audit.hash_keys"],
+                "rule_changed": [],
+                "not_run": [],
+                "not_shown": [],
+            }
+        ],
         "count()": [{"n": 1}],
     }
 )
@@ -672,6 +694,138 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
         cursor=(_DT, NS, "doc://a") if f else None,
         ch=ch,
     )
+    # The list by the documents' dates: its first page, and a later one.
+    await D.list_with_chunk_counts(
+        ORG, [NS, "n2"], order="recent", cursor=(_DT, NS, "doc://a") if f else None, ch=ch
+    )
+    # The list without the copies of a withheld source and of an unread namespace.
+    await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
+
+
+async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement on the index table's state and every index insert made inside
+    ClickHouse."""
+    from server.knowledge.store import vector_index as V
+
+    await V.read_state(ORG, ch=ch)
+    await V.declared_width(ch=ch)
+    await V.write_reset(ORG, [NS, "n2"], detail='{"reason": "erasure"}', actor="process:x", ch=ch)
+    await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
+    await V.pending_drops(ORG, ch=ch)
+    await V.fill_wait_seconds(ORG, [NS, "n2"], ch=ch)
+    await V.fill_wait_seconds(ORG, None, ch=ch)
+    await V.copy_revision_rows(
+        ORG,
+        NS,
+        "doc://a",
+        revision=2,
+        upto_version=5,
+        to_namespace="n2",
+        to_version=7,
+        model="m",
+        dim=8,
+        ch=ch,
+    )
+    await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+    # What the op that sets a namespace's method writes, and reads before it does.
+    await V.write_method(ORG, NS, "hnsw", actor="user:x", ch=ch)
+    await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.other_graph_bytes(ORG, NS, ch=ch)
+    await V.oldest_clickhouse_version(ch=ch)
+
+
+# The index build's reads find one partition, one index row and one process below the
+# migration, so each statement after them renders; the delete's poll finds it done.
+_INDEX_BUILD_ROWS = rows_by_substring(
+    {
+        "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
+        "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
+        "FROM system.parts": [
+            {"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0, "disk_bytes": 0}
+        ],
+        "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+    }
+)
+
+
+async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of the index build: its state read and write, the walk and its
+    counts, the checks, the reads of a stored vector's candidates, the fleet read and
+    the delete of a stray `build` row."""
+    from server.core import instances
+    from server.erasure.store import steps_ledgers
+    from server.knowledge.store import vector_index as V
+
+    span: dict[str, Any] = {"model": "m", "dim": 8, "after": "doc://a", "upto": "doc://b"}
+    await V.build_states(ch=ch)
+    await V.build_state(ORG, NS, ch=ch)
+    await V.write_build(
+        ORG,
+        NS,
+        "building",
+        detail='{"phase": "fill"}',
+        keep=["fill_started_at"],
+        stamp=["dropped_at"],
+        actor="process:x",
+        ch=ch,
+    )
+    await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
+    await V.missing(ORG, NS, **span, ch=ch)
+    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
+    await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
+    await V.parts(ORG, NS, model="m", ch=ch)
+    await V.index_cache_bytes(ch=ch)
+    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
+    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
+    own = ("doc://a", 0, 1)
+    read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
+    read.update(candidate_list=256, seconds=60)
+    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
+    await V.orphans(ch=ch)
+    await instances.read_below(ch, 155)
+    await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)
+
+
+# The candidate statement finds one index row, so the keyed read renders.
+_INDEX_READ_ROWS = rows_by_substring(
+    {
+        "FROM loom.chunk_vectors": [
+            {
+                "namespace": NS,
+                "source_uri": "doc://a",
+                "chunk_idx": 0,
+                "doc_version": 1,
+                "distance": 0.1,
+                "retired": 0,
+            }
+        ]
+    }
+)
+
+
+async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A document search through a namespace's vector index: the state it reads, the
+    candidate statement and the keyed read of `loom.chunks`."""
+    from server.knowledge.app import vector_index_read
+    from server.knowledge.app.search import HybridSearchQuery
+    from server.knowledge.store import vector_index as V
+
+    await V.org_build_states(ORG, ch=ch)
+    query = HybridSearchQuery(
+        org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
+    )
+    try:
+        assert await vector_index_read.page(query, (NS,), ch) is not None
+    finally:
+        vector_index_read.reset_skips()
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -728,6 +882,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.window_stats(_DT, _DT, ch=ch)
     await C.allowlist_exists(ORG, NS, "k1", "k2", ch=ch)
     await C.allowlist_list(ORG, NS, ch=ch)
+    await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
+    await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
+    await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
@@ -804,7 +961,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.curation import fetch_timeline
     from server.memory.store import conflict_candidates as conflict_candidates
     from server.memory.store import shared as SH
-    from server.memory.store.definition_claims import definition_claims
+    from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
 
     f = c["filters"]
@@ -906,7 +1063,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF.resolve_conflict_floor(ORG, NS, "preference")
     await SH.shared_definitions(ORG, NS, 10, ch=ch)
     await SH.definition_rows(ORG, NS, 10, ch=ch)
-    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, names_max=16384, ch=ch)
+    await definition_heads(ORG, NS, scope=WHOLE_NAMESPACE, limit=11, ch=ch)
+    located = [("00000000-0000-0000-0000-000000000001", 1)]
+    await definition_claims(ORG, NS, scope=WHOLE_NAMESPACE, heads=located, names_max=16384, ch=ch)
     await definition_exceptions(ORG, NS, ["definition/arr", "definition/revenue"], ch=ch)
     await SH.fetch_shared(ORG, NS, "definition/arr", strong=True, ch=ch)
     await SH.newest_shared_vector_version(ORG, NS, "definition/arr", ch=ch)
@@ -967,6 +1126,19 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.register_category with a precondition: the read of the live category,
+    which a register without one never makes."""
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_register_category
+
+    await handle_namespace_register_category(
+        NamespaceRegisterCategoryInput(
+            org=ORG, namespace=NS, name="ticket", if_match_sha256="absent"
+        )
+    )
+
+
 async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     from server.tasks.store import budget_notifications
 
@@ -974,6 +1146,38 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1}
     await budget_notifications.insert_event(row, ch=ch)
     await budget_notifications.remove_event(row, ch=ch)
+
+
+async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The reminder worker's selection, from the start and from a stored cursor, one
+    namespace's inbox, the count of its drafts as the pass asks for it, and the removal
+    of a task it just posted."""
+    from server.memory.app import reminders as reminder_pass
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+    from server.memory.store import learnings
+    from server.memory.store import reminders as selection
+    from server.tasks.store import reminders as posted
+
+    await selection.named_inboxes(("", ""), 200, ch=ch)
+    await selection.named_inboxes((ORG, NS), 200, ch=ch)
+    await selection.reminder_inbox(ORG, NS, ch=ch)
+    await learnings.quality_by_namespace(
+        reminder_pass._DRAFTS,
+        {"org": ORG, "ns": NS, "kinds": list(PRIVATE_CANDIDATE_KINDS)},
+        None,
+    )
+    await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
+
+
+async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """run.revision_runs's two reads of one item's served receipts. Its handler stops at
+    an item with no pair, so the count of each revision is driven here."""
+    from server.memory.store import receipt_reads
+
+    item = (ORG, NS, "memory", "k1")
+    await receipt_reads.revision_pairs(ch, *item, since=_DT, until=_DT, limit=513)
+    groups = [[(1, "a" * 64), (2, "a" * 64)], [(3, "")], [(0, "")]]
+    await receipt_reads.revision_counts(ch, *item, since=_DT, until=_DT, groups=groups)
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -992,9 +1196,15 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.last_request_at(ch, ORG, "r1", _DT)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
     # run.reliance's handler stops at a missing run row, so its read is driven here: by
-    # the run's own label, and with the label of the session the run was opened in.
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], session=("mcp-" + "0" * 40, _DT, _DT))
+    # the run's own label, with the label of the session the run was opened in, and
+    # over other namespaces the call names.
+    window, session = (_DT, _DT), "mcp-" + "0" * 40
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window)
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, session=session)
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, others=["team"])
+    await runs.receipted_items(
+        ch, ORG, NS, "r1", ["k1"], window=window, session=session, others=["team"]
+    )
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
@@ -1031,6 +1241,20 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await stewardship.namespace_state(ORG, NS, 1001, ch=ch)
     await stewardship.target_events(ORG, NS, "memory", "k1", AGENT, 20, ch=ch)
+
+
+async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the schema-check table: one target's newest `define` or `remove`
+    row, the namespace's attached checks, and a target's results from the newest and
+    from a time."""
+    from server.knowledge.store import schema_checks
+
+    await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
+    await schema_checks.attached(ORG, NS, 501, ch=ch)
+    await schema_checks.results(ORG, NS, "memory", "k1", AGENT, before=None, limit=21, ch=ch)
+    await schema_checks.results(
+        ORG, NS, "memory", "k1", AGENT, before=_dt.datetime(2026, 1, 1), limit=21, ch=ch
+    )
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1139,13 +1363,21 @@ async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The grants `collection.create` reads to find another holder of the name, and the
-    member count `namespace.inventory` takes over a collection's lineage; `grants.list`
-    reads through its handler."""
+    """The grants `collection.create` reads to find another holder of the name, the
+    member count `namespace.inventory` takes over a collection's lineage, and the requests
+    `grants.pending_for_me` reads, here an org admin's second window under a claim;
+    `grants.list` reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.pending_to_decide(
+        ORG,
+        ["alice", "alice@x.io"],
+        claim=[NS],
+        after=(1_700_000_000, NS, "bob"),
+        ch=ch,
+    )
 
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1174,6 +1406,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
+    await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1291,6 +1524,17 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app.facts import _source_statuses_for
+
+    await _source_statuses_for(
+        ch,
+        FactsListInput(org=ORG, namespace=NS),
+        {("user", "uses", "clickhouse"): ["k1", "k2"]},
+    )
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
@@ -1316,6 +1560,14 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
+
+
+async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A namespace's open reports: the count by kind, then the targets they are about."""
+    from server.knowledge.store import reports as store
+
+    await store.open_counts(ORG, NS, ch=ch)
+    await store.open_on_targets(ORG, NS, 20, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1360,6 +1612,15 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
 
+async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `server.memory.store.copy_rule_runs`: one rule's last unattended run,
+    and the runs of the rule ids one list answers."""
+    from server.memory.store import copy_rule_runs as store
+
+    await store.find(ORG, NS, "runbooks", ch=ch)
+    await store.for_namespace(ORG, NS, ["runbooks", "notes"], ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
@@ -1399,6 +1660,11 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await gaps.gap_for_draft(ORG, NS, "gap")
     await gaps.draft_queries(ORG, NS, ["revenue"], 3)
+    # The drafts section of `curator.status`: the questions still kept, then the
+    # drafts that wait, all of them and those a call names.
+    await gaps.gap_heads(ORG, NS, ["gap"])
+    await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
+    await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10)
@@ -1474,6 +1740,118 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+# A source past the withhold bound in one namespace, and a namespace whose stamps could
+# not be read.
+_WITHHELD = copy_freshness.Withheld(
+    frozenset({(NS, "11111111-1111-4111-8111-111111111111")}), frozenset({"n2"})
+)
+
+
+async def _withheld_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The legs of a knowledge.search over two namespaces, without the copies of a
+    withheld source and of an unread namespace: the scan, the ranked lexical leg, the
+    exact-key leg and the leg ordered by date."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+        recent_page,
+    )
+
+    async def withheld(*_a: object, **_k: object) -> copy_freshness.Withheld:
+        return _WITHHELD
+
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS, "n2"),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+    before = copy_freshness.withheld
+    copy_freshness.withheld = withheld  # type: ignore[assignment]
+    try:
+        await hybrid_search(query, ch=ch)
+        await lexical_search(query, ch=ch)
+        await keys_search(query, ch=ch)
+        await recent_page(query, ch=ch)
+    finally:
+        copy_freshness.withheld = before
+
+
+async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The order statement of a knowledge.search ordered by date, bare and narrowed by
+    every tag, by the time Loom wrote the chunk and by the document's date; on a later
+    page, after its cursor's position, with the read of the documents answered before."""
+    from server.knowledge.app.search import HybridSearchQuery, answered_before, recent_page
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=15,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        tokens=["refund"],
+        recent=True,
+        after=(at, NS, "policies/refunds.md", 2) if c["paged"] else None,
+    )
+    await recent_page(query, ch=ch)
+    if c["paged"]:
+        await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
+
+
+def _ranked_lexical_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The ranking's answer: a full window of one score, so the leg also orders the
+    tie group and reads the page's rows."""
+    key = {"namespace": NS, "source_uri": "policies/refunds.md", "doc_version": 2}
+    if "lexical_bits" in sql:
+        return [
+            {**key, "chunk_idx": i, "lexical": 1.0, "lexical_bits": 7}
+            for i in range(params["window"])
+        ]
+    if "{bits:UInt64}" in sql:
+        return [{**key, "chunk_idx": 0, "distance": 0.5}]
+    return []
+
+
+async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The three statements of knowledge.search's ranked lexical leg (the ranking, the
+    one that orders a tie group at the page's cut and the row read at the page's keys),
+    bare and narrowed by every tag, by the time Loom wrote the chunk and by the
+    document's date."""
+    from server.knowledge.app import lexical_leg
+    from server.knowledge.app.search import HybridSearchQuery
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+    )
+    await lexical_leg.rank(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1539,6 +1917,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "handlers.category_guard",
+            "server.identity.app.namespace_catalog",
+            _category_guard,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "memory_proposals",
             "server.memory.store.proposals",
             _proposals,
@@ -1568,7 +1955,40 @@ def cases() -> list[Case]:
     out.append(
         Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
     )
+    out.append(
+        Case(
+            "knowledge_search.withheld_legs",
+            "server.knowledge.app.search",
+            _withheld_search_legs,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.recent_leg",
+            "server.knowledge.store.source_candidates",
+            _recent_search_leg,
+            {"filtered": (False, True), "paged": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.ranked_lexical_leg",
+            "server.knowledge.store.lexical",
+            _ranked_lexical_leg,
+            {"filtered": (False, True)},
+            rows=_ranked_lexical_rows,
+        )
+    )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "read_receipts.revision_reads",
+            "server.memory.store.receipt_reads",
+            _revision_reads,
+            {},
+        )
+    )
     out.append(
         Case(
             "runs.without_passes",
@@ -1584,6 +2004,14 @@ def cases() -> list[Case]:
             "budget_warnings.events",
             "server.tasks.store.budget_notifications",
             _budget_warning_events,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "namespace_reminder.statements",
+            "server.memory.store.reminders",
+            _reminder_statements,
             {},
         )
     )
@@ -1612,7 +2040,19 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
+    out.append(
+        Case(
+            "report_counts",
+            "server.knowledge.store.reports",
+            _report_reads,
+            {},
+            # The count is an aggregate that unpacks exactly one row.
+            rows=lambda sql, params: [{}],
+        )
+    )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
+    out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(
             "namespace_tune",
@@ -1728,6 +2168,21 @@ def cases() -> list[Case]:
                 }
             ),
         ),
+        Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
+        Case(
+            "vector_index_build",
+            "server.knowledge.store.vector_index",
+            _vector_index_build,
+            {},
+            _INDEX_BUILD_ROWS,
+        ),
+        Case(
+            "vector_index_read",
+            "server.knowledge.app.vector_index_read",
+            _vector_index_read,
+            {},
+            _INDEX_READ_ROWS,
+        ),
         Case(
             "knowledge_revision_heads",
             "server.knowledge.store.documents",
@@ -1747,6 +2202,12 @@ def cases() -> list[Case]:
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
+        Case(
+            "schema_check_reads",
+            "server.knowledge.store.schema_checks",
+            _schema_check_reads,
+            {},
+        ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),

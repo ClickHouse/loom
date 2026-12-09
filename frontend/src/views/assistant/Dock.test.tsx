@@ -274,15 +274,48 @@ describe("reasons, worded per reader", () => {
     expect(useChat.getState().hint).toBeNull();
   });
 
-  it("auth off, decided without a request, and nothing stored", async () => {
+  /** Auth off: the page is the server's single user, with no token. */
+  function asSingleUser() {
     mode.authOff = true;
-    signIn("platform");
+    useStore.setState({
+      whoami: { authenticated: false, subject: "you", org: "acme", namespaces: ["team"], roles: ["PLATFORM_ADMIN"] },
+      identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+      sessionExpired: false,
+    });
+    adoptEpoch(null);
+  }
+
+  it("auth off asks as the single user, and keeps the chat in this browser for that user", async () => {
+    asSingleUser();
     show();
-    expect(await unavailable()).toHaveTextContent(
-      "Ask AI answers as the signed-in person, so it needs auth on. An operator turns auth on for this deployment.",
-    );
-    expect(paths).toEqual([]);
-    expect(localStorage.getItem(INDEX_KEY)).toBeNull();
+    chat.push(() => answer("Ada owns billing."));
+    await askIt("Who owns billing?");
+    await screen.findByText("Ada owns billing.");
+    expect(paths).toContain("/v1/health/ready");
+    await waitFor(() => expect(localStorage.getItem(INDEX_KEY)).not.toBeNull());
+    const index = JSON.parse(localStorage.getItem(INDEX_KEY) ?? "{}");
+    expect(index.entries.map((e: { owner: unknown }) => e.owner)).toEqual([
+      { subject: "you", org: "acme", scope: "-", user: "-" },
+    ]);
+  });
+
+  it("auth off reads readiness on open, says a failing configuration, and reads again until repaired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    check = { ok: false, reason: "failing", required: false };
+    asSingleUser();
+    show();
+    const body = await unavailable();
+    expect(body).toHaveAttribute("data-reason", "failing");
+    expect(within(body).getByRole("heading", { level: 3 })).toHaveTextContent("Chat configuration needs attention");
+    expect(screen.queryByLabelText("Question")).toBeNull();
+    const reads = paths.filter((p) => p === "/v1/health/ready").length;
+    check = { ok: true, required: false };
+    await act(async () => {
+      vi.advanceTimersByTime(READINESS_POLL_MS + 10);
+    });
+    await waitFor(() => expect(paths.filter((p) => p === "/v1/health/ready").length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Question")).toBeInTheDocument();
   });
 
   it("an org-wide token, from its claims", async () => {
@@ -1067,13 +1100,6 @@ describe("History", () => {
 
 describe("with no owner to save chats for", () => {
   it.each([
-    [
-      "auth off",
-      () => {
-        mode.authOff = true;
-        signIn("viewer");
-      },
-    ],
     [
       "a whoami with no subject",
       () => {

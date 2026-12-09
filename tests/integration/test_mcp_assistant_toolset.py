@@ -5,7 +5,8 @@ and writes nothing, `loom_memory_search` answers the full hit (session included)
 records no recall usage even when the call asks for it, while the same search over HTTP
 does; namespace.audit counts the assistant's calls as inspector calls, not as the
 namespace's own reads; and the assistant's MCP session opens no run. With a viewer's
-token and ten conflicts waiting, `loom_namespace_worklist` lists five with the total.
+token and ten conflicts waiting, `loom_namespace_worklist` answers the totals alone when it
+names no kind and lists five conflicts with the total when it names that kind.
 """
 
 from __future__ import annotations
@@ -258,19 +259,45 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
     )
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         listed = {t["name"]: t for t in (await _rpc(c, token, "tools/list", {}))["tools"]}
-        assert "limit" not in listed["loom_namespace_worklist"]["inputSchema"]["properties"]
+        props = listed["loom_namespace_worklist"]["inputSchema"]["properties"]
+        assert "limit" not in props and props["kinds"]["maxItems"] == 1
 
-        # The call asks for every row; the connection's limit replaces it.
-        res = await _rpc(
-            c,
-            token,
-            "tools/call",
-            {"name": "loom_namespace_worklist", "arguments": {"namespace": ns, "limit": 100}},
-        )
+        async def worklist(**arguments: Any) -> dict[str, Any]:
+            return await _rpc(
+                c,
+                token,
+                "tools/call",
+                {"name": "loom_namespace_worklist", "arguments": {"namespace": ns, **arguments}},
+            )
+
+        # A call that names no kind answers every kind's total and no row.
+        res = await worklist()
+        assert not res.get("isError"), res
+        totals = res["structuredContent"]
+        assert (totals["items"], totals["entries"]) == ([], [])
+        assert {k["kind"]: k["total"] for k in totals["kinds"]} == {
+            "conflict": 10,
+            "definition_dispute": 0,
+            "stale_verification": 0,
+            "review": 0,
+            "proposal": 0,
+        }
+        # A viewer is told which kind its role does not list, with no count of it.
+        assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [("skill_draft", "role")]
+
+        # Two kinds in one call are refused before the handler.
+        res = await worklist(kinds=["conflict", "proposal"])
+        assert res["isError"] and res["structuredContent"]["code"] == "VALIDATION_FAILED", res
+
+        # The call names one kind and asks for every row; the connection's limit replaces it.
+        res = await worklist(kinds=["conflict"], limit=100)
         assert not res.get("isError"), res
         out = res["structuredContent"]
         kinds = {k["kind"]: k for k in out["kinds"]}
         assert [i["kind"] for i in out["items"]] == ["conflict"] * 5
+        # The kinds that are not memory rows are counted and, unnamed, list no entry.
+        assert out["entries"] == []
+        assert kinds["definition_dispute"]["total"] == 0 and "skill_draft" not in kinds
         assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (10, True)
         assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (0, False)
         # No read was served: the order is the oldest write first.

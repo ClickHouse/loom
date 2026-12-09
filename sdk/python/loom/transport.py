@@ -38,6 +38,7 @@ from loom.errors import (
     NETWORK_ERROR_CODE,
     BackendUnavailable,
     LoomError,
+    PastTimeNotAnswered,
     RateLimited,
     _set_sdk_class,
     from_response,
@@ -225,6 +226,9 @@ def _request_id_to_send(op_path: str, request_id: str | None) -> str:
 # four-positional).
 _CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar("loom_call", default=None)
 
+# A Transport's timeout while its caller set none.
+_DEFAULT_TIMEOUT_S = 60.0
+
 # The server never saw these: safe to retry under `retry_connection_errors`.
 _CONNECTION_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 # The server answered but the response broke off: it may have acted.
@@ -306,7 +310,7 @@ class Transport:
         self,
         base_url: str,
         api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         *,
         pacing: bool = True,
         ratelimit_max_wait_s: float | None = None,
@@ -345,16 +349,19 @@ class Transport:
             "X-Loom-SDK": SDK_IDENT,
             "X-Loom-Runtime": runtime_ident(),
         }
+        # None: 60 s, and an op that declares a longer timeout waits that long for its
+        # answer.
+        self._timeout_set = timeout_s is not None
+        self._timeout_s = _DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
-            timeout=timeout_s,
+            timeout=self._timeout_s,
             http2=True,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
             headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
             auth=auth,
             event_hooks={"request": [self._before_dispatch], "response": [self._before_response]},
         )
-        self._timeout_s = float(timeout_s)
         self._pacing = pacing
         self._ratelimit_max_wait_s = float(
             self.DEFAULT_RATELIMIT_MAX_WAIT_S
@@ -666,8 +673,10 @@ class Transport:
             idempotency_key: Sent as the Idempotency-Key header; when omitted,
                 a UUID is generated for an op the server replays (any but a
                 read-only one).
-            timeout_s: Per-call override of the Transport's default timeout,
-                for ops that legitimately run longer than the default.
+            timeout_s: Per-call override of the Transport's timeout. With
+                neither set, an op that declares a longer timeout
+                (`OpSpec.client_timeout_s`) waits that long for its answer;
+                its connect keeps the default.
             request_id: Sent as `X-Request-Id` when it is 1 to 64 letters,
                 digits, `.`, `_` or `-`, the form the server keeps; a UUID
                 is sent instead when it is omitted or of another form. The
@@ -757,6 +766,17 @@ class Transport:
             finally:
                 _CALL.reset(token)
 
+    def _timeout_kwargs(self, op_path: str, timeout_s: float | None) -> dict[str, Any]:
+        """The attempt's `timeout` request argument: the caller's, for every phase; else,
+        while the constructor set none, the op's declared one for the read alone (the
+        handler may take that long; a connect still fails at the default); else none,
+        for the client's own."""
+        if timeout_s is not None:
+            return {"timeout": httpx.Timeout(timeout_s)}
+        if not self._timeout_set and (declared := _declared_timeout_s(op_path)):
+            return {"timeout": httpx.Timeout(self._timeout_s, read=declared)}
+        return {}
+
     async def _post_once(
         self,
         op_path: str,
@@ -769,9 +789,7 @@ class Transport:
         `RateLimited` for the pacing loop in `post_with_meta`."""
         call = _CALL.get() or _Call(self.retry)
         policy = call.policy
-        request_kwargs: dict[str, Any] = {}
-        if timeout_s is not None:
-            request_kwargs["timeout"] = httpx.Timeout(timeout_s)
+        request_kwargs = self._timeout_kwargs(op_path, timeout_s)
         request_id = headers.get("X-Request-Id", "")
         idempotent = _op_is_idempotent(op_path)
         deduplicated = idempotent and _replayed(op_path)
@@ -786,7 +804,7 @@ class Transport:
                 op_path,
                 attempt,
                 policy.max_attempts,
-                timeout_s if timeout_s is not None else self._timeout_s,
+                request_kwargs["timeout"].read if request_kwargs else self._timeout_s,
                 redact_headers({**dict(self._client.headers), **sent}),
             )
             t0 = time.monotonic()
@@ -866,7 +884,9 @@ class Transport:
                 why = f"{resp.status_code} {err.code}"
                 slept_s += await self._backoff(op_path, policy, attempt, delay, why, echoed)
                 continue
-            return self._result(op_path, resp, echoed, call.sent, elapsed_ms)
+            result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
+            _require_coverage(op_path, payload, result.data, echoed)
+            return result
 
     def _result(
         self, op_path: str, resp: httpx.Response, echoed: str, attempt: int, elapsed_ms: float
@@ -1008,6 +1028,28 @@ def _json_object(op_path: str, resp: httpx.Response, request_id: str) -> dict[st
     raise err
 
 
+def _require_coverage(
+    op_path: str, payload: Mapping[str, Any], body: Mapping[str, Any], request_id: str
+) -> None:
+    """Raise `PastTimeNotAnswered` when the request asked the op for another time and
+    the answer has no coverage block: a server that did not read the time field served
+    today's state. An op whose answer never carries the block is not checked."""
+    from loom.ops import PAST_TIME_OPS  # generated; imported lazily to keep import time low
+
+    fields, block = PAST_TIME_OPS.get(op_path.rsplit("/", 1)[-1], ((), ""))
+    sent = tuple(f for f in fields if payload.get(f) is not None)
+    if not sent or body.get(block) is not None:
+        return
+    err = PastTimeNotAnswered(
+        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block}: the "
+        "server that answered did not read the time field and served today's state. "
+        "Send the request again; during a rolling upgrade an older build answers this way.",
+        sent,
+    )
+    err.request_id = request_id
+    raise err
+
+
 def _replayed(op_path: str) -> bool:
     """Whether the server keeps a replay of the op behind `/v1/<op>`: any but
     a read-only one (an op this SDK does not know included)."""
@@ -1015,6 +1057,14 @@ def _replayed(op_path: str) -> bool:
 
     s = spec(op_path.rsplit("/", 1)[-1])
     return s is None or not s.read_only
+
+
+def _declared_timeout_s(op_path: str) -> float:
+    """The attempt timeout the op behind `/v1/<op>` declares, 0 for none."""
+    from loom.ops import spec  # generated; imported lazily to keep import time low
+
+    s = spec(op_path.rsplit("/", 1)[-1])
+    return float(s.client_timeout_s) if s is not None else 0.0
 
 
 def _op_is_idempotent(op_path: str) -> bool:

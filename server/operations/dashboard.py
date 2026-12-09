@@ -108,6 +108,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.record",
             "help.get",
             "help.search",
+            "knowledge.corrections.checkpoint",
+            "knowledge.corrections.close",
+            "knowledge.corrections.open",
             "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -214,9 +217,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
-        "memory.apply": (
-            "the Memories page's bulk actions call the per-row ops (memory.pin, memory.delete)"
-        ),
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
@@ -256,21 +256,22 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.reports.evidence": (
-            "the reporter, an agent or client, adds evidence to its own report when a "
-            "maintainer asks for it"
+        "run.revision_runs": (
+            "read through the API, the command line and the SDKs; no dashboard page calls "
+            "it until the Served revisions section"
         ),
-        "knowledge.reports.get": (
-            "maintainers read a report through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
+        "knowledge.schema_checks.get": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
         ),
-        "knowledge.reports.list": (
-            "maintainers read the queue through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
+        "knowledge.schema_checks.list": (
+            "Experimental schema checks; the dashboard has no schema check list yet"
         ),
-        "knowledge.reports.update": (
-            "maintainers act on a report through the API and SDKs; no dashboard page calls it "
-            "until the report queue page"
+        "knowledge.schema_checks.run": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
+        ),
+        "knowledge.schema_checks.set": (
+            "an admin attaches a check through the API or the CLI; the dashboard has no "
+            "attach dialog yet"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

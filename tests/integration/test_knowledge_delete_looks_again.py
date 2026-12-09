@@ -23,7 +23,7 @@ from server.knowledge.api.models_knowledge import (  # noqa: E402
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import writes as kh  # noqa: E402
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL  # noqa: E402
+from server.knowledge.domain.live_chunks import live_chunk_sql  # noqa: E402
 from server.knowledge.store import chunks as knowledge_repo  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -35,7 +35,7 @@ SECOND = "Amber herons nest beside the tidal marsh."
 def _live_chunks(ch_client: Any, ns: str, uri: str) -> int:
     rows = ch_client.query(
         "SELECT count() FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri = {uri:String} AND " + LIVE_CHUNK_SQL,
+        " AND source_uri = {uri:String} AND " + live_chunk_sql(namespace="ns"),
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     return int(rows[0][0])

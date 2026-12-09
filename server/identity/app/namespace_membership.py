@@ -7,12 +7,12 @@ import logging
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.sharing import collection_kind, is_collection
-from server.core.ch import get_client
+from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.api.models import (
     NamespaceCancelRequestInput,
@@ -28,7 +28,10 @@ from server.identity.api.models import (
     _MineEntry,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app.invites import tell_admins
+from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
+from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.operations.base import grant_rank
 
@@ -36,24 +39,113 @@ from server.operations.base import grant_rank
 async def handle_namespace_join(
     input: NamespaceJoinInput,
 ) -> NamespaceJoinOutput:
-    """Self-grant a role on a namespace.
+    """Self-grant a role on a namespace, or ask its admins for it.
 
-    `viewer` on a public namespace is auto-active. `writer`/`admin`, any
-    role on a `requires_approval` namespace, and any join of a private
-    namespace land `pending` — zero access until an admin approves.
-    Idempotent: re-joining at or below the current role is a no-op.
+    Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
+    namespace that is not restricted (by its directory row or its repository config) is
+    active at once and a join for more than the caller holds waits for an admin: a caller
+    with no live grant has no access meanwhile, and a member keeps the role they hold. A
+    request for more stays on file when `viewer` is granted at once beside it. A closed
+    namespace refuses the join, and to a caller with no grant or request there it answers
+    as an absent name does. A restricted one also answers a caller with no grant or
+    request there as an absent name does, unless it is a repository (a `code` directory
+    row) whose rule resolves to `approval`. A collection and a repository `writer` join are
+    refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
+    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
+    on a restricted namespace with no admin, which no org authority reaches, is refused. The
+    join decides over every live row of the caller's, stored under any of their spellings
+    (`_caller_rows`), and writes over one of them rather than file a second one under the
+    spelling they signed in by: a row that already holds a request, which a new request
+    replaces, then the highest active grant, then the row spelled as the caller.
+
+    Idempotent where the namespace takes the join: asking for a role at or below one held,
+    or again for the role a request waits on while that join still waits, changes nothing.
+    An inheriting service account with no grant of its own holds its creator's role there,
+    off a restricted namespace, so asking for it or less writes no grant that would
+    replace it.
     """
     from server.core.errors import ValidationError
 
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
     caller = _registry.resolve_subject(input.subject)
-    async with grant_change(input.org, input.namespace, caller):
-        return await _join(input, caller)
+    held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
+    subject = held[0][0] if held else caller
+    async with grant_change(input.org, input.namespace, subject):
+        out, filed_kind = await _join(input, subject, [row for _, row in held[1:]])
+    if filed_kind is not None:
+        # After the claim, which a slow mail server must not hold.
+        await tell_admins(
+            input.org,
+            input.namespace,
+            kind=filed_kind,
+            requester=subject,
+            role=input.role,
+            admins=out.pending_admins,
+        )
+    return out
 
 
-async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
-    """The join, under the grant's claim."""
+async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str, GrantState]]:
+    """The caller's live rows on `namespace`, each with the subject it is stored under,
+    those spelled as `subject` first: under each of their spellings, the login handle and
+    verified emails the directory ties (`verified_spellings`), matched in any case as the
+    gate matches them (`grants_repo.stored_spellings`). Read past a write another replica
+    just made, as the reads under a grant's claim are; raises when the directory cannot
+    be read."""
+    from server.auth.aliases import verified_spellings
+    from server.identity.store import grants as grants_repo
+
+    with own_write_reads():
+        spellings = await verified_spellings(org, subject)
+        stored = await grants_repo.stored_spellings(org, namespace, spellings)
+        rows = [
+            (s, await grants_repo.find_any_grant(org, namespace, s))
+            for s in sorted(stored, key=lambda s: s.lower() != subject.lower())
+        ]
+    return [(s, row) for s, row in rows if row is not None]
+
+
+async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
+    """Whether `subject` holds a grant or a pending request on `namespace` under any of
+    their spellings, the rows the join counts as the caller's (`_caller_rows`). Raises
+    when the directory or the grants cannot be read."""
+    from server.auth.aliases import verified_spellings
+    from server.identity.store import grants as grants_repo
+
+    spellings = await verified_spellings(org, subject)
+    return bool(await grants_repo.stored_spellings(org, namespace, spellings))
+
+
+def _asked(row: GrantState) -> GrantRole | None:
+    """The role `row`'s request asks for: a pending row's own role, since it holds none,
+    or an active grant's `pending_role`; None when it asks for nothing."""
+    return row.role if row.status == "pending" else row.pending_role
+
+
+def _top_grant(rows: Sequence[GrantState]) -> GrantState | None:
+    """The highest active grant among `rows`, the role the person holds; None when every
+    one is a pending row, which holds no role."""
+    return max(
+        (r for r in rows if r.status != "pending"), key=lambda r: grant_rank(r.role), default=None
+    )
+
+
+def _write_order(held: tuple[str, GrantState]) -> tuple[bool, int]:
+    """The order the join picks the row it writes by: request first, then highest active
+    grant, then own spelling (stable, over `_caller_rows`'s order)."""
+    _, row = held
+    return _asked(row) is None, -(0 if row.status == "pending" else grant_rank(row.role))
+
+
+async def _join(
+    input: NamespaceJoinInput, subject: str, others: Sequence[GrantState]
+) -> tuple[NamespaceJoinOutput, str | None]:
+    """The join of the caller's row stored under `subject`, under its claim, beside their
+    `others` live rows under their other spellings, and the namespace's kind when it filed
+    a new request, whose admins are emailed; else None. It answers with the highest role
+    the person holds across all of them (`_top_grant`), or, holding none, the one an
+    inheriting service account reads through its creator (`_inherited_role`)."""
 
     ch = get_client()
     row = await ch.query_one(
@@ -73,27 +165,34 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
         raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
 
     # The directory row says how it is joined. `inherit` resolves to the default rule (public
-    # + viewer + not requires_approval → active; else pending). Code namespaces cap members
-    # at viewer; a writer/admin self-join on one is refused, not pended.
+    # + viewer + not requires_approval → active; else pending). Code namespaces have readers
+    # and maintainers; a writer self-join on one is refused, not pended.
     from server.core.errors import AuthInsufficientError, ValidationError
     from server.identity.store import grants as grants_repo
 
-    existing = await grants_repo.find_any_grant(input.org, input.namespace, caller)
+    existing = await grants_repo.find_any_grant(input.org, input.namespace, subject)
+    mine = [r for r in (existing, *others) if r is not None]
+    top = _top_grant(mine)
     policy = _jp.effective_join_policy(row)
     decision = _jp.join_gate(policy=policy, role=input.role)
+    kind = str(row.get("kind") or "memory")
     # A restricted row is kept out of the directory (its existence is part of what is kept),
-    # except a restricted repository whose rule is approval, which a person may find and
-    # ask for; to a caller holding no grant, any other one answers as an absent name does.
-    hidden = str(row.get("classification") or "") == "restricted" and not (
-        str(row.get("kind") or "memory") == "code" and policy == "approval"
+    # except a restricted repository whose rule resolves to approval, which a person may find
+    # and ask for; to a caller with no grant or request there, any other one answers as an
+    # absent name does.
+    # The gate's two inputs: the repository config, and the directory row read just now.
+    restricted = (
+        str(row.get("classification") or "") == RESTRICTED
+        or config_classification(input.org, input.namespace) == RESTRICTED
     )
-    if (decision == "closed" or hidden) and existing is None:
-        # A closed namespace is joined by an admin's grant only; to a caller holding none, a
-        # distinct refusal would confirm the name, so it answers as an absent one does.
+    hidden = restricted and not _jp.listed_when_restricted(kind, policy)
+    if (decision == "closed" or hidden) and not mine:
+        # A closed namespace is joined by an admin's grant only; to a caller with no grant or
+        # request there, a distinct refusal would confirm the name, so it answers as an
+        # absent one does.
         from server.core.errors import NotFoundError
 
         raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
-    kind = str(row.get("kind") or "memory")
     ceiling = _jp.code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
@@ -102,44 +201,34 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
             f"namespace {input.namespace!r} is closed to self-join; ask an admin for a grant",
             join_policy=policy,
         )
-    gated = decision == "pending"
+    # A restricted namespace grants nothing by itself, whatever its rule says.
+    gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    if existing is not None:
-        current_role = existing.role
-        existing_pending = existing.pending_role
-        # Active equal-or-higher → no-op.
-        if grant_rank(current_role) >= grant_rank(input.role):
-            return NamespaceJoinOutput(
-                joined=False,
-                namespace=input.namespace,
-                role=current_role,
-                status=existing.status or "active",
-                requested_role=existing_pending or None,
-                pending_admins=(
-                    await _list_namespace_admins(ch, input.org, input.namespace)
-                    if existing_pending
-                    else []
-                ),
-                joined_at=now,
-            )
-        # Same pending request already on file → no-op, return pending state.
-        if gated and existing_pending == input.role:
-            return NamespaceJoinOutput(
-                joined=False,
-                namespace=input.namespace,
-                role=current_role,
-                status="pending",
-                requested_role=input.role,
-                pending_admins=await _list_namespace_admins(
-                    ch,
-                    input.org,
-                    input.namespace,
-                ),
-                joined_at=now,
-            )
+    # An inheriting service account with no grant of its own holds its creator's role here,
+    # but never on a restricted namespace (`authz._check_restricted`). A grant written now
+    # would replace that role, so a join at or below it changes nothing.
+    held_role = top.role if top is not None else None
+    if held_role is None and not restricted:
+        held_role = await _inherited_role(input, subject)
+    standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
+    if standing is not None:
+        return standing, None
 
     if gated:
+        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
+        if restricted and not pending_admins:
+            # A request no namespace admin can decide waits on the org's admins, but no org
+            # authority reaches a restricted namespace: refused, not filed to wait unseen.
+            # The caller knows the name (a grant or request of theirs, or a listed
+            # repository), and that repository's listing already says it has no maintainer.
+            from server.core.errors import PreconditionFailedError
+
+            raise PreconditionFailedError(
+                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
+                "restricted no one else can approve a request; ask again once it has one",
+                reason="no_admin",
+            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and
@@ -149,67 +238,72 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
                 {
                     "org": input.org,
                     "namespace": input.namespace,
-                    "subject": caller,
+                    "subject": subject,
                     "role": input.role,
                     "status": "pending",
                     "pending_role": None,
                     "pending_since": now,
                     "granted_at": now,
-                    "granted_by": caller,
+                    "granted_by": subject,
                     "revoked_at": None,
                     "version": time.time_ns(),
                 }
             )
-            pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
+            # A person who holds a role under another spelling, or an inheriting account
+            # through its creator, keeps it while the request waits, as on the elevation
+            # path below.
             return NamespaceJoinOutput(
-                joined=False,
+                joined=held_role is not None,
                 namespace=input.namespace,
-                role=input.role,
+                role=held_role or input.role,
                 status="pending",
                 requested_role=input.role,
                 pending_admins=pending_admins,
                 joined_at=now,
-            )
+            ), kind
 
-        base_role = existing.role
+        assert top is not None  # `existing` is an active grant among `mine`
         await grants_repo.insert_row(
             {
                 "org": input.org,
                 "namespace": input.namespace,
-                "subject": caller,
-                "role": base_role,
+                "subject": subject,
+                "role": existing.role,
                 "status": "active",
                 "pending_role": input.role,
                 "pending_since": now,
                 "granted_at": now,
-                "granted_by": caller,
+                "granted_by": subject,
                 "revoked_at": None,
                 "version": time.time_ns(),
             }
         )
-        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
         return NamespaceJoinOutput(
             joined=True,
             namespace=input.namespace,
-            role=base_role,
+            role=top.role,
             status="pending",
             requested_role=input.role,
             pending_admins=pending_admins,
             joined_at=now,
-        )
+        ), kind
 
-    # Ungated path — single row, exact role requested.
+    # Ungated path — single row, exact role requested. Of existing rows only a pending one
+    # gets here (any held role is at least viewer); its request for more stays on file, and
+    # the answer names it, else one still waiting under another spelling.
+    waiting = existing if existing is not None and existing.role != input.role else None
+    asked = waiting.role if waiting else next((a for a in map(_asked, others) if a), None)
     await grants_repo.insert_row(
         {
             "org": input.org,
             "namespace": input.namespace,
-            "subject": caller,
+            "subject": subject,
             "role": input.role,
             "status": "active",
-            "pending_role": None,
-            "pending_since": None,
+            "pending_role": waiting.role if waiting else None,
+            "pending_since": waiting.pending_since if waiting else None,
             "granted_at": now,
-            "granted_by": caller,
+            "granted_by": subject,
             "revoked_at": None,
             "version": time.time_ns(),
         }
@@ -219,8 +313,75 @@ async def _join(input: NamespaceJoinInput, caller: str) -> NamespaceJoinOutput:
         namespace=input.namespace,
         role=input.role,
         status="active",
+        requested_role=asked,
+        pending_admins=(
+            await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
+        ),
         joined_at=now,
-    )
+    ), None
+
+
+async def _standing(
+    input: NamespaceJoinInput,
+    ch: Any,
+    mine: Sequence[GrantState],
+    held_role: GrantRole | None,
+    *,
+    gated: bool,
+    now: datetime,
+) -> NamespaceJoinOutput | None:
+    """The join's no-op answer, decided over every row of the person's (`mine`, under
+    each of their spellings) and the role they hold (`held_role`): they hold the role asked
+    for or more, or a gated join's request for it already waits on one of them; else
+    None."""
+    asks = [_asked(r) for r in mine]
+    asked = next((a for a in asks if a), None)
+    if held_role is not None and grant_rank(held_role) >= grant_rank(input.role):
+        return NamespaceJoinOutput(
+            joined=False,
+            namespace=input.namespace,
+            role=held_role,
+            status="active",
+            requested_role=asked,
+            pending_admins=(
+                await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
+            ),
+            joined_at=now,
+        )
+    if gated and input.role in asks:
+        return NamespaceJoinOutput(
+            joined=False,
+            namespace=input.namespace,
+            role=held_role or input.role,
+            status="pending",
+            requested_role=input.role,
+            pending_admins=await _list_namespace_admins(ch, input.org, input.namespace),
+            joined_at=now,
+        )
+    return None
+
+
+async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole | None:
+    """The role `subject` holds on the namespace through its creator's live grant, where
+    it is a service account that inherits (`authz._lookup_grant`); None for anyone else.
+    A failed read raises, as the join's other reads do: taken for no role, it would write
+    the account a grant of its own, which replaces its creator's."""
+    from server.auth.aliases import verified_spellings
+    from server.auth.authz import read_grant_role
+    from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
+    from server.core.errors import BackendUnavailableError
+
+    try:
+        creator = await read_inheriting_creator(input.org, subject)
+    except RegistryUnreadable as e:
+        raise BackendUnavailableError(
+            "the service-account registry could not be read", operation="namespace.join"
+        ) from e
+    if creator is None:
+        return None
+    spellings = await verified_spellings(input.org, creator)
+    role = await read_grant_role(input.org, input.namespace, spellings)
+    return cast(GrantRole, role.name.lower()) if role is not None else None
 
 
 async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
@@ -241,81 +402,174 @@ async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]
 async def handle_namespace_leave(
     input: NamespaceLeaveInput,
 ) -> NamespaceLeaveOutput:
-    """Drop caller's own grant on a namespace.
+    """Drop the caller's grants on a namespace: the active row under each of their
+    spellings (`_caller_rows`), each under its own claim, since the gate admits them by
+    any of them, as `grants.revoke` takes every live row of a person's. A request with no
+    grant beside it is the cancel's to clear and stays. A row under another spelling, or
+    one of several, is audited as its write lands (`_drop`).
 
-    Refuses if the caller is the only active admin — forces an explicit
-    ownership transfer first (via `grants.create` to promote another
-    member, then re-leave).
+    Refused before any row is dropped when the rows are every active admin grant there,
+    as `grants.revoke` refuses: an ownership transfer comes first (`grants.create`
+    promotes another member, then re-leave). The rows and the admin count are read past a
+    write another replica just made. Each admin row is counted again under the admins'
+    claim, so when a concurrent change stops a later row, the namespace keeps an admin and
+    a row dropped before it stays dropped.
     """
     caller = _registry.resolve_subject(input.subject)
+    with own_write_reads():
+        held = [
+            (subject, row)
+            for subject, row in await _caller_rows(input.org, input.namespace, caller)
+            if row.status != "pending"
+        ]
+        admins = sum(row.role == "admin" for _, row in held)
+        if admins:
+            await _refuse_last_admin(input, named=caller, also_going=admins - 1)
+    out = NamespaceLeaveOutput(left=False, namespace=input.namespace)
+    for subject, before in held:
+        audit_as = caller if subject != caller or len(held) > 1 else None
+        left = await _leave_row(input, subject, before, audit_as, caller=caller)
+        if left.left and not out.left:
+            out = left
+    return out
+
+
+async def _refuse_last_admin(
+    input: NamespaceLeaveInput, *, named: str, also_going: int = 0
+) -> None:
+    """Refuse a leave that would take the namespace's last active admin grant, with
+    `also_going` more of its admin rows taken by the same leave, naming the leaver as
+    they signed in (`named`), whichever spelling the grant is stored under."""
     from server.identity.store import grants as grants_repo
 
-    before = await grants_repo.find_active_grant(input.org, input.namespace, caller)
-    if before is None or before.role != "admin":
-        async with grant_change(input.org, input.namespace, caller):
-            now = await grants_repo.find_active_grant(input.org, input.namespace, caller)
+    admins = await grants_repo.count_active_admins(input.org, input.namespace, ch=get_client())
+    if admins <= 1 + also_going:
+        from server.core.errors import PreconditionFailedError
+
+        raise PreconditionFailedError(
+            f"{named!r} is the only admin of {input.namespace!r}; promote "
+            f"another member to admin (grants.create) before leaving"
+        )
+
+
+async def _leave_row(
+    input: NamespaceLeaveInput,
+    subject: str,
+    before: GrantState,
+    audit_as: str | None,
+    *,
+    caller: str,
+) -> NamespaceLeaveOutput:
+    """The leave of the row stored under `subject`, read as `before` outside any claim:
+    under its claim, and under the admins' claim when it is an admin grant."""
+    from server.identity.store import grants as grants_repo
+
+    if before.role != "admin":
+        async with grant_change(input.org, input.namespace, subject):
+            now = await grants_repo.find_active_grant(input.org, input.namespace, subject)
             if now is None or now.role != "admin":
-                return await _leave(input, caller)
+                return await _leave(input, subject, audit_as, caller=caller)
     # Only an admin's leave takes admin away, so only it is counted against the admins.
     async with (
         admins_change(input.org, input.namespace),
-        grant_change(input.org, input.namespace, caller),
+        grant_change(input.org, input.namespace, subject),
     ):
-        return await _leave(input, caller)
+        return await _leave(input, subject, audit_as, caller=caller)
 
 
-async def _leave(input: NamespaceLeaveInput, caller: str) -> NamespaceLeaveOutput:
+async def _leave(
+    input: NamespaceLeaveInput, subject: str, audit_as: str | None, *, caller: str
+) -> NamespaceLeaveOutput:
     """The leave, under the grant's claim."""
-
-    ch = get_client()
     from server.identity.store import grants as grants_repo
 
-    existing = await grants_repo.find_active_grant(input.org, input.namespace, caller)
+    existing = await grants_repo.find_active_grant(input.org, input.namespace, subject)
     if existing is None:
         return NamespaceLeaveOutput(left=False, namespace=input.namespace)
-
     if existing.role == "admin":
-        if await grants_repo.count_active_admins(input.org, input.namespace, ch=ch) <= 1:
-            from server.core.errors import PreconditionFailedError
-
-            raise PreconditionFailedError(
-                f"{caller!r} is the only admin of {input.namespace!r}; promote "
-                f"another member to admin (grants.create) before leaving"
-            )
+        await _refuse_last_admin(input, named=caller)
 
     now = datetime.now(UTC).replace(tzinfo=None)
-    await grants_repo.insert_row(
+    await _drop(
+        "namespace.leave",
+        input,
         {
             "org": input.org,
             "namespace": input.namespace,
-            "subject": caller,
+            "subject": subject,
             "role": existing.role,
             "granted_at": now,
             "granted_by": existing.granted_by,
             "revoked_at": now,
             "version": time.time_ns(),
-        }
+        },
+        audit_as,
     )
     return NamespaceLeaveOutput(left=True, namespace=input.namespace, left_at=now)
+
+
+async def _drop(
+    op: str,
+    input: NamespaceLeaveInput | NamespaceCancelRequestInput,
+    row: dict[str, Any],
+    audit_as: str | None,
+) -> None:
+    """Write a leave's or a cancel's `row`. With `audit_as`, the caller's spelling, the row
+    (under another spelling, or one of several) gets its own audit row as its write
+    lands, even when the insert raises (marked unconfirmed), as each row `grants.revoke`
+    takes does: a later row that fails fails the call, and the op's own audit row is
+    written only for a call that succeeds."""
+    from server.identity.app.grants import audit_stored_row
+    from server.identity.store import grants as grants_repo
+
+    landed = False
+    try:
+        await grants_repo.insert_row(row)
+        landed = True
+    finally:
+        if audit_as is not None:
+            await audit_stored_row(
+                op,
+                input.org,
+                input.namespace,
+                row["subject"],
+                named=audit_as,
+                unconfirmed=not landed,
+            )
 
 
 async def handle_namespace_cancel_request(
     input: NamespaceCancelRequestInput,
 ) -> NamespaceCancelRequestOutput:
-    """Clear the caller's pending_role; preserve their base grant."""
+    """Clear the caller's requests and keep their base grants: on each row of theirs that
+    holds a request, under any of their spellings (`_caller_rows`), each under its own
+    claim, since the admins' bell lists a request on any of them. A row under another
+    spelling, or one of several, is audited as its write lands (`_drop`). Answers with the
+    first request cleared."""
     caller = _registry.resolve_subject(input.subject)
-    async with grant_change(input.org, input.namespace, caller):
-        return await _cancel_request(input, caller)
+    out = NamespaceCancelRequestOutput(cancelled=False, namespace=input.namespace)
+    asking = [
+        subject
+        for subject, row in await _caller_rows(input.org, input.namespace, caller)
+        if _asked(row)
+    ]
+    for subject in asking:
+        audit_as = caller if subject != caller or len(asking) > 1 else None
+        async with grant_change(input.org, input.namespace, subject):
+            done = await _cancel_request(input, subject, audit_as)
+        if done.cancelled and not out.cancelled:
+            out = done
+    return out
 
 
 async def _cancel_request(
-    input: NamespaceCancelRequestInput, caller: str
+    input: NamespaceCancelRequestInput, subject: str, audit_as: str | None
 ) -> NamespaceCancelRequestOutput:
     """The cancel, under the grant's claim."""
 
     from server.identity.store import grants as grants_repo
 
-    existing = await grants_repo.find_any_grant(input.org, input.namespace, caller)
+    existing = await grants_repo.find_any_grant(input.org, input.namespace, subject)
     if existing is None:
         return NamespaceCancelRequestOutput(
             cancelled=False,
@@ -336,20 +590,23 @@ async def _cancel_request(
     now = datetime.now(UTC).replace(tzinfo=None)
     if no_base_access and not pending_role:
         # No underlying base row — cancelling means revoking entirely.
-        await grants_repo.insert_row(
+        await _drop(
+            "namespace.cancel_request",
+            input,
             {
                 "org": input.org,
                 "namespace": input.namespace,
-                "subject": caller,
+                "subject": subject,
                 "role": existing.role,
                 "status": "pending",
                 "pending_role": None,
                 "pending_since": None,
                 "granted_at": now,
-                "granted_by": existing.granted_by or caller,
+                "granted_by": existing.granted_by or subject,
                 "revoked_at": now,
                 "version": time.time_ns(),
-            }
+            },
+            audit_as,
         )
         return NamespaceCancelRequestOutput(
             cancelled=True,
@@ -359,20 +616,23 @@ async def _cancel_request(
         )
 
     # New-shape: clear pending_role, leave base role active.
-    await grants_repo.insert_row(
+    await _drop(
+        "namespace.cancel_request",
+        input,
         {
             "org": input.org,
             "namespace": input.namespace,
-            "subject": caller,
+            "subject": subject,
             "role": existing.role,
             "status": "active",
             "pending_role": None,
             "pending_since": None,
             "granted_at": now,
-            "granted_by": existing.granted_by or caller,
+            "granted_by": existing.granted_by or subject,
             "revoked_at": None,
             "version": time.time_ns(),
-        }
+        },
+        audit_as,
     )
     return NamespaceCancelRequestOutput(
         cancelled=True,
@@ -474,11 +734,7 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
         return []
     try:
         from server.auth.aliases import subject_aliases
-        from server.identity.app.namespace_classification import (
-            RESTRICTED,
-            config_classification,
-            restricted_set,
-        )
+        from server.identity.app.namespace_classification import restricted_set
 
         subjects = await subject_aliases(org, creator, ch=ch)
         rows = await _membership_rows(ch, org, subjects)
@@ -639,11 +895,7 @@ async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None
     from server.auth.context import current_auth
     from server.auth.default_namespace import auth_off_subject
     from server.auth.service_accounts import inheriting_creator
-    from server.identity.app.namespace_classification import (
-        RESTRICTED,
-        config_classification,
-        restricted_set,
-    )
+    from server.identity.app.namespace_classification import restricted_set
 
     auth = current_auth()
     taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}

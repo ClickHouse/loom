@@ -33,6 +33,7 @@ import {
 } from "../api/structure";
 import { useIdentity, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
+import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -671,19 +672,27 @@ function Categories({ addReason }: { addReason: Reason }) {
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   // A category's id comes from its name and a registration replaces the whole row, so a
-  // listed name is not registered again.
+  // listed name is not registered again, and the add is refused when the name was
+  // registered after this list was read.
   const listed = data?.some((c) => c.name === name.trim()) ?? false;
   const add = async () => {
     setBusy(true);
     try {
-      const r = await registerCategory(identity, name.trim(), description.trim());
-      if (r.embedded) toast(`Added ${name.trim()}`, "ok");
+      const r = await registerCategory(identity, name.trim(), description.trim(), "absent");
+      if (r.written === false) toast(`Already registered with this description: ${name.trim()}`, "info");
+      else if (r.ignored_args?.includes("if_match_sha256"))
+        toast("Saved. The server that answered is older and did not check for an existing category.", "info");
+      else if (r.embedded) toast(`Added ${name.trim()}`, "ok");
       else toast(`Added ${name.trim()}, but category search cannot find it: it could not be indexed`, "info");
       setName("");
       setDescription("");
       refresh();
     } catch (e) {
-      toastError("Failed", e);
+      if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
+        // What was typed stays: the list read again shows the category that took the name.
+        toast("A category of this name was registered since this list was read.", "info");
+        refresh();
+      } else toastError("Failed", e);
     } finally {
       setBusy(false);
     }

@@ -27,7 +27,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # encode: everything else is a read.
 _NOT_READS = {
     "pg_memory": {
-        "encode_row", "decode_row", "encode_audit", "decode_audit", "protection",
+        "encode_row", "sparse_row", "decode_row", "encode_audit", "decode_audit", "protection",
         "heads_unchanged", "unchanged", "policy_scopes", "policy_part", "deleted_decision",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
@@ -115,6 +115,8 @@ _CALLERS = {
     "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/past_time.py": "the heads decide whether a read at another time "
+    "serves a key's history; sends nothing",
     "server/memory/store/pg_batch.py": "a newer head copy is read again durably",
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
@@ -131,6 +133,9 @@ _CALLERS = {
     "server/memory/store/shared.py": "qualifies a durable source before its fenced promotion",
     "server/memory/store/summary_sources.py": "reads durable source proofs before publication, "
     "then rechecks them under the same transaction's admission locks",
+    "server/memory/store/sweeps.py": "withholds the orphan scan's stub from a key whose "
+    "search document a delivery owes; a revision a failover loses is queued by a later "
+    "pass; sends nothing",
     "server/memory/workers/pg_payload_clear.py": "clears through its own commit, and only "
     "revisions delivered a horizon ago that ClickHouse holds",
 }

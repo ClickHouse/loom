@@ -234,6 +234,10 @@ LOOM_CODE_SANDBOX_REQUIRED: {{ .Values.sandbox.required | quote }}
 # The C++ index and delta (GBs for a large tree) on the cache volume, not /tmp.
 LOOM_CODE_SCIP_WORK_DIR: /app/var/scip-work
 {{- end }}
+{{- if not (hasKey .Values.env "LOOM_INSTANCE_TRANSFER_WORK_DIR") }}
+# An instance transfer's bundle, twice (its files and their tar), on the cache volume.
+LOOM_INSTANCE_TRANSFER_WORK_DIR: /app/var/transfer-work
+{{- end }}
 {{- with .Values.webWorkers }}
 LOOM_WEB_WORKERS: {{ . | quote }}
 {{- end }}

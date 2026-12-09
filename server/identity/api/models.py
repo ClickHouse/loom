@@ -9,6 +9,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from server.core.past_time import Coverage
+from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
@@ -149,6 +151,15 @@ class NamespaceRegisterInput(BaseModel):
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
+    reminder_inbox: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "Task inbox owned by this namespace that receives its weekly reminder, where "
+            "every reader of the inbox sees how much waits and which accounts should act; "
+            "empty turns the reminder off and None, the default, keeps the stored inbox."
+        ),
+    )
     # Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD.
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
@@ -161,7 +172,8 @@ class NamespaceRegisterInput(BaseModel):
     # `private` = members-only; `public` = read-by-anyone-in-org + appears in
     # namespace.browse. Write access still requires membership.
     visibility: VisibilityStr | None = None  # fresh: private
-    # When true, writer/admin self-joins go pending; viewer stays auto-approved.
+    # Read only under `inherit`: when true, every self-join, viewer included, waits for an
+    # admin.
     requires_approval: bool | None = None
     # How the namespace is joined. None keeps the stored value
     # (a settings write never resets it); `inherit` derives the rule from
@@ -255,6 +267,8 @@ class _NamespaceEntry(BaseModel):
     daily_cost_cap_usd: float = 0.0
     daily_user_cost_cap_usd: float = 0.0
     budget_alert_inbox: str = ""
+    # Task inbox that receives the namespace's weekly reminder; empty for none.
+    reminder_inbox: str = ""
     conflict_threshold: float | None = None
     retention_days: int = 0
     warm_days: int = 0
@@ -304,6 +318,8 @@ class NamespaceGetOutput(BaseModel):
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None
+    # Task inbox owned by this namespace that receives its weekly reminder; empty for none.
+    reminder_inbox: str | None = None
     # Cosine at which a write is flagged `conflicted`; None inherits the server threshold.
     conflict_threshold: float | None = None
     # Rows older than this many days are deleted, except memory, document and chunk rows
@@ -313,7 +329,8 @@ class NamespaceGetOutput(BaseModel):
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).
     visibility: VisibilityStr | None = None
-    # True when writer/admin self-joins wait for an admin's approval.
+    # Read only under `inherit`: true makes every self-join, viewer included, wait for an
+    # admin.
     requires_approval: bool | None = None
     # The stored word and the resolved one (inherit folded).
     join_policy: str | None = None
@@ -377,12 +394,13 @@ class NamespaceBrowseInput(BaseModel):
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
     query: str = ""
-    # At most this many rows, most members first; `closed` rows are dropped after the limit.
+    # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
-    # `closed` rows (bench/scratch) are omitted unless asked for;
-    # `kinds` narrows the directory (e.g. ["code"] for the Code view).
+    # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
+    # where the caller holds a grant or request, or to a flat admin.
     include_closed: bool = False
-    # Only these kinds (`memory`, `code`, `bench`); empty lists every kind.
+    # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
+    # lists every kind.
     kinds: list[str] = Field(default_factory=list)
 
 
@@ -419,29 +437,35 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant. viewer auto-activates; writer/admin ALWAYS land
-    # pending (regardless of requires_approval) — an existing admin approves
-    # via grants.approve. The creator is auto-granted admin at register time.
+    # Role to self-grant or ask for, writer by default. Viewer on an open namespace that is
+    # not restricted (by its directory row or its repository config) is active at once, and
+    # a join for more than the caller holds waits for an admin's grants.approve. A closed
+    # namespace takes none, nor does a restricted one from a caller with no grant or request
+    # there, unless it is a repository (a code directory row) whose rule resolves to
+    # approval. The creator is auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
 
 
 class NamespaceJoinOutput(BaseModel):
-    # True when this call granted access or recorded an elevation on an existing grant;
-    # false for a no-op or a request that left the caller with no access yet.
+    # True when this call granted access or filed a request beside a role the caller
+    # holds; false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The role that actually took effect now. A gated writer/admin request
-    # auto-grants viewer so the user is functional while waiting.
+    # The caller's role after the call, an inheriting service account's creator's where it
+    # holds none of its own; while the request of a caller holding no role waits, the role
+    # it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
-    # `active` when the role took effect, `pending` while a request waits for an admin.
+    # `active` when the role this call asked for is in effect, `pending` while it waits for
+    # an admin.
     status: str = "active"
-    # The role queued for, when a writer/admin request was gated.
+    # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending.
+    # Active admins who can approve the pending request; empty when nothing is pending, or
+    # when the namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
-    # When the grant row was written; for a no-op, the existing grant's time.
+    # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
 
 
@@ -499,7 +523,8 @@ class _MineEntry(BaseModel):
     # Role queued for on a gated namespace; None when no request is outstanding.
     pending_role: str | None = None
     pending_since: datetime | None = None
-    # Admins who could approve; populated only when pending_role is set.
+    # Admins who could approve; populated only when pending_role is set, and empty when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     visibility: VisibilityStr = "private"
     # `memory`, `code`, `tracker`, `qa`, `bench`, `collection` or `personal` (a `col-` name).
@@ -789,6 +814,47 @@ class NamespaceRollbackOutput(BaseModel):
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # When the rollback was written; None on a dry run or when no key differed.
     applied_at: datetime | None = None
+    # Up to 50 reinstated keys a required regression suite holds, in plan order, each as
+    # the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`.
+    # An apply with any is refused whole: record passing results for each hash, lift the
+    # requirement, or narrow the rollback with `memory_keys`.
+    held: list[ChecksHeld] = Field(default_factory=list)
+    # How many reinstated keys are held, listed or not.
+    held_total: int = 0
+
+
+# ------------------------------------------------------------------
+# namespace.history_coverage — what a read of the past can answer for.
+# ------------------------------------------------------------------
+
+
+class NamespaceHistoryCoverageInput(BaseModel):
+    """State what a read of a namespace at another time can answer for, without reading
+    any content: from when memory history is retained, the retention window in force,
+    whether the time is settled, and the level each kind of content is answered at.
+    Send one instant (`known_as_of`, `as_of`, both, or neither for now) or one period
+    (`since`, with `until`)."""
+
+    org: str
+    namespace: str
+    # Record time of the instant, now when unset: what the namespace held by then.
+    known_as_of: datetime | None = None
+    # World time of the instant: what held at that time, as recorded by `known_as_of`.
+    as_of: datetime | None = None
+    # Record time a period starts at, exclusive; not with `known_as_of` or `as_of`.
+    since: datetime | None = None
+    # Record time the period ends at, inclusive, now when unset; needs `since`.
+    until: datetime | None = None
+
+
+class NamespaceHistoryCoverageOutput(BaseModel):
+    # What a read at the instant, or at the end of the period, covers.
+    coverage: Coverage
+    # What a read at the start of the period covers; null for an instant.
+    coverage_start: Coverage | None = None
+    # For a period, how many keys changed in it by kind (`added`, `revised`, `retired`,
+    # `deleted`, `restored`), as `counts` of memory.changes; null for an instant.
+    changes: dict[str, int] | None = None
 
 
 # ------------------------------------------------------------------

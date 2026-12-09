@@ -148,12 +148,22 @@ async def _page(request: Request) -> Response:
 
     # Single-user identity with auth_required left true is still auth-off.
     auth_disabled = not settings.auth_actually_required()
-    # Auth off: the default namespace needs its loom.namespaces row (cached).
+    # Auth off: the default namespace needs its loom.namespaces row (cached), and the page
+    # acts as the single user every no-token call acts as: its subject and the org
+    # `with_single_user_identity` fills in. A signed-in page carries neither.
     default_ns = settings.default_namespace
+    auth_off_identity = ""
     if auth_disabled:
-        from server.auth.default_namespace import ensure_default_namespace_cached
+        from server.auth.default_namespace import (
+            auth_off_subject,
+            ensure_default_namespace_cached,
+        )
 
         await ensure_default_namespace_cached()
+        auth_off_identity = (
+            f"window.__LOOM_AUTH_OFF_SUBJECT = {_js_string(auth_off_subject())};"
+            f"window.__LOOM_AUTH_OFF_ORG = {_js_string(settings.self_signup_org)};"
+        )
     # Self-signup availability rides the boot snippet rather than being probed: probing by
     # POSTing a real signup would be a read that writes (claiming a namespace on a fresh
     # instance, then a 409 on every later load). The server already knows the answer.
@@ -172,6 +182,7 @@ async def _page(request: Request) -> Response:
         f"window.__LOOM_ASSISTANT = {'true' if assistant_on else 'false'};"
         f"window.__LOOM_SSO = {'true' if sso else 'false'};"
         f"window.__LOOM_DEFAULT_NAMESPACE = {_js_string(default_ns)};"
+        f"{auth_off_identity}"
         f"window.__LOOM_OWN_ORIGIN = {'true' if _from_own_origin(request) else 'false'};"
         f"</script>"
     )

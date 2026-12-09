@@ -6,6 +6,7 @@ each."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -23,6 +24,7 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_chunk_vectors as chunk_vector_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
@@ -30,7 +32,14 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
+from server.knowledge.app import vector_index_state
 from server.knowledge.app.sources import retire_sources_of
+from server.knowledge.domain.vector_index import (
+    DROP_DONE,
+    DROP_PENDING,
+    RESET_ERASURE,
+    SEARCH_HOLD_SECONDS,
+)
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -142,6 +151,11 @@ async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
+    """The corrections that rest on the user, and the user's name on those they decided."""
+    return await ledger_steps.delete_corrections_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     """The receipts of the user's reads: as the end user, or as the token's subject under
     any spelling the directory ties to the user."""
@@ -200,6 +214,20 @@ async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
     """The user as a steward and as the principal that assigned or reviewed, under every
     spelling the directory ties to them. The items stay, unassigned."""
     return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
+    """The reminder tasks whose brief names the user, under every spelling the directory
+    ties to them."""
+    return await ledger_steps.delete_reminder_tasks_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
+    """The user as the principal that wrote a schema-check row, under every spelling the
+    directory ties to them. The rows stay."""
+    return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
@@ -314,8 +342,118 @@ async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
     return n
 
 
+_INDEX_RESET_ACTOR = "process:erasure"
+_Sleep = Callable[[float], Awaitable[None]]
+
+
+async def _wait_out_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
+    """Wait until no fill statement of these namespaces' index builds can still commit,
+    or of every namespace of the org for None: one that read a chunk before
+    `chunks.supersede` ended would write its vector back after the drop. Nothing,
+    unless a build filled inside the statement's time limit."""
+    wait_s = await vector_index_state.fill_wait_seconds(org, namespaces)
+    if wait_s > 0:
+        await sleep(wait_s)
+
+
+async def _step_drop_chunk_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The whole index of every namespace that holds a vector of the user, asked to be
+    built again before the drop and after it. The first request stops the build's
+    fill and marks the drop as to come; the second makes a build that overlapped the
+    drop one no search may use. A saga that stopped between the two finds its
+    namespaces by the first request when it resumes. Before it reads which namespaces
+    hold the user's vectors it waits out every fill statement of the org: one that
+    read the user's chunks before `chunks.supersede` ended has then committed, so the
+    namespace it filled is among them, and one that started later copies no chunk of
+    the user. That is the step's one wait for a fill, a fill time limit at most: a
+    statement that commits after the drop holds no vector of the user, and the build
+    the second request starts drops what it wrote. Between the first request and the
+    drop the step waits `SEARCH_HOLD_SECONDS`: a search that read the state before
+    that request may still read the index, and a dropped partition would answer it
+    with none of the other users' chunks. The user's own chunks are superseded by
+    then, so no search returns one meanwhile."""
+    await _wait_out_fill(org, None, sleep)
+    namespaces = sorted(
+        {
+            *await chunk_vector_steps.namespaces_of_user(org, user_id),
+            *await vector_index_state.pending_drops(org),
+        }
+    )
+    if not namespaces:
+        return 0
+    await vector_index_state.request_reset(
+        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
+    )
+    await sleep(SEARCH_HOLD_SECONDS)
+    dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
+    await vector_index_state.request_reset(
+        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
+    )
+    return dropped
+
+
+async def _step_drop_chunk_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's whole index, after the same wait, then its index state: no
+    method row is left to say the erased namespace has an index."""
+    await _wait_out_fill(org, namespaces_of(namespace), sleep)
+    dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+    await ledger_steps.delete_chunk_vector_state_by_namespace(org, namespace)
+    return dropped
+
+
+async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
+    """The index rows of a namespace that has no index: what a write left that put its
+    rows in after the step above, or under a method that was turned off and whose
+    index the build has dropped since. No search reads them and no build fills them,
+    so there is no wait, and no reset unless the caller finds the method turned on
+    once the drop is done. The caller leaves an index the build has still to drop to
+    the build (`vector_index.drop_to_come`): a search may still read that one."""
+    return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+
+
+async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in the index table, for the index build: before
+    it copies the namespace's chunks again, once the method is turned off, and for a
+    namespace that holds index rows and no method row. The build waits out its own
+    fill statements before it calls this; the rows are copies of chunks `loom.chunks`
+    still holds."""
+    return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+
+
+async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The `build` row of a namespace that holds no `method` row: what an index build
+    left that wrote it after an erasure deleted the namespace's state."""
+    await ledger_steps.delete_chunk_vector_build_row(org, namespace)
+
+
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
 NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
+
+
+async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's rows out of a `loom authority migrate` pre-copy, if one exists."""
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.marker()) is None:
+        return 0
+    return await authority_copy.forget(
+        copy, org, [namespace] if isinstance(namespace, str) else namespace
+    )
+
+
+async def _step_forget_copy_by_user(org: str, user_id: str) -> int:
+    """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists;
+    counts the user's own rows."""
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.marker()) is None:
+        return 0
+    return await authority_copy.forget_user(copy, org, user_id)
+
 
 # The steps that run after the memory steps; each deletes or tombstones its own tables.
 _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
@@ -330,6 +468,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
+    ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
@@ -337,6 +476,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_namespace),
     ("namespace_guides.delete", ledger_steps.delete_namespace_guides_by_namespace),
     ("stewardship.delete", ledger_steps.delete_stewardship_by_namespace),
+    ("schema_checks.delete", ledger_steps.delete_schema_checks_by_namespace),
     ("skills.delete", ledger_steps.delete_skills_by_namespace),
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
@@ -345,6 +485,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_namespace),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_namespace),
     ("idempotency.delete", ledger_steps.delete_idempotency_by_namespace),
+    ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
     ("code_index.purge", _step_purge_code_index_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
@@ -357,6 +498,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
+    ("corrections.delete", _step_delete_corrections_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
@@ -368,6 +510,8 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     # while acting for the user carries the user's text under the account's
     # subject. A cache, so deleting more costs only misses.
     ("idempotency.delete", ledger_steps.delete_idempotency_by_user),
+    # Org-wide: a stored bundle holds the user's rows among the org's others.
+    ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
 )
 
 
@@ -429,6 +573,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.
     ("chunks.supersede", memory_steps.supersede_chunks_by_user),
+    # The index table's partitions of every namespace that holds a row of the user,
+    # after the chunks they are copies of.
+    ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
     ("documents.tombstone", _step_tombstone_documents_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
@@ -436,6 +583,13 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # A definition written after the step can name the user again: the census counts
+    # that row, and a resumed saga runs the step again.
+    ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
+    # The reminder tasks whose brief names the user. A transition a person makes after
+    # the step can write a row version that still holds the brief: the census counts it,
+    # and a resumed saga runs the step again.
+    ("tasks.reminder_delete", _step_delete_reminder_tasks_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),
@@ -445,6 +599,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # After every step that removes memory content: the pre-copy's next pass copies the
+    # user's namespaces again from what they left.
+    ("authority_copy.forget", _step_forget_copy_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
@@ -487,8 +644,12 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The chunk supersede hides the RAG-projected text; documents.tombstone then
     # deletes the original blob bytes and tombstones the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
+    ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("documents.tombstone", _step_tombstone_documents_by_ns),
     *_LATE_STEPS_NS,
+    # After every step that removes memory content: the pre-copy's next pass copies the
+    # namespace again from what they left.
+    ("authority_copy.forget", _step_forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),

@@ -55,7 +55,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes
 from server.knowledge.app.assigned_sources import handle_knowledge_source_worker_assign
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL, has_live_chunks_sql
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL, has_live_chunks_sql
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, turn_lease_name
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
@@ -63,7 +63,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
-from tests.integration._eventually import overrides_adopted
+from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration._resources import unique_org
 
 SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "80"))
@@ -444,7 +444,7 @@ async def _import(call: _Call, sources: list[_Source], documents: int, **how: An
 
 def _copies(ch_client: Any, org: str) -> tuple[int, int]:
     """The live copies the sync wrote in `org`, and how many of them can be searched."""
-    searchable = has_live_chunks_sql("org = {org:String}")
+    searchable = has_live_chunks_sql("org = {org:String}", LIVE_CHUNK_SQL_ALL)
     (row,) = ch_client.query(
         f"SELECT count(), countIf({searchable}) FROM loom.documents FINAL "
         "WHERE org = {org:String} AND actor = {actor:String} AND superseded_at IS NULL",
@@ -459,7 +459,7 @@ def _live(ch_client: Any, org: str) -> tuple[set[tuple[str, str]], set[tuple[str
     held = []
     for table, live in (
         ("loom.documents FINAL", "superseded_at IS NULL"),
-        ("loom.chunks", LIVE_CHUNK_SQL),
+        ("loom.chunks", LIVE_CHUNK_SQL_ALL),
     ):
         rows = ch_client.query(
             f"SELECT DISTINCT namespace, source_uri FROM {table} "
@@ -645,8 +645,10 @@ async def test_every_source_imports_expires_and_imports_again(
     """Fails when a source's first turn does not import its documents, a second claim of
     a source in its turn is answered one, a poll is refused, a copy or a chunk of one
     survives its source's expiry, a member's own document inside or outside a source's
-    key range does not, a drain of the queue needs more passes than it is given or a
-    pass outruns its bound, or an expired source's next turn is not a full import."""
+    key range does not, a member's document inside an expired source's key range is
+    found before that source's next turn ends without an error or is not found after
+    it, a drain of the queue needs more passes than it is given or a pass outruns its
+    bound, or an expired source's next turn is not a full import."""
     if "LOOM_LOAD_SOURCES" not in os.environ:
         # At one page of the queue or less no drain reads a second page across passes.
         assert SOURCES > queue.PAGE_SIZE
@@ -683,10 +685,14 @@ async def test_every_source_imports_expires_and_imports_again(
         assert _copies(ch_client, org) == (0, 0), retired
         assert _live(ch_client, org) == (own, own)
         assert _entries(ch_client, org) == SOURCES
+        # A member's document inside an expired source's key range is stored (`_live`
+        # above) and not found until the source's next turn ends without an error.
         for source in sample:
-            assert _found(control_plane_url, mint_test_token, source) == {
-                uri for home, uri in own if home == source.namespace
-            }
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    _found(control_plane_url, mint_test_token, source) == {"ledgers/signal.md"}
+                )
+            )
         waits = await _turn(call, sources[0], DOCUMENTS)
         assert waits.outcome == "none"  # no turn while an upload may still be in flight
 
@@ -705,7 +711,12 @@ async def test_every_source_imports_expires_and_imports_again(
         }
         assert _copies(ch_client, org) == (total, total)
         for source in sample:  # its copies beside the member's two documents
-            assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS + 2, 50)
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    len(_found(control_plane_url, mint_test_token, source))
+                    == min(DOCUMENTS + 2, 50)
+                )
+            )
         assert not call.refused, call.refused
     _say(
         "import-expire-import",

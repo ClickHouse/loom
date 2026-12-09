@@ -24,7 +24,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { relativeTime, parseChTime } from "../lib/format";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { Alert, ListTime, LoadingSkeleton, Tip, TipTarget } from "../components/ui";
+import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
@@ -824,6 +824,7 @@ function TokenForm({
                 {eligibleCollections.map((n) => {
                   const title = offeredTitle(n.namespace);
                   const place = collectionPlace(n.namespace, collections);
+                  const tipTitle = collectionTitleOf(n.namespace, collections, mine);
                   return (
                     <div key={n.namespace} className="flex items-center gap-2 px-3 py-1.5 text-sm">
                       <Checkbox
@@ -838,10 +839,19 @@ function TokenForm({
                           drawn whole; its tip has it whole, with its place and address. */}
                       <div className="flex-1 min-w-0 flex flex-col">
                         <TipTarget
-                          // An untitled one's title is its address: shown once.
-                          tip={[...new Set([collectionTitleOf(n.namespace, collections, mine), place, n.namespace])]
-                            .filter(Boolean)
-                            .join(" · ")}
+                          tip={
+                            <>
+                              {tipTitle}
+                              {place.length > 0 && (
+                                <>
+                                  {" · "}
+                                  <PathSteps steps={place} />
+                                </>
+                              )}
+                              {/* An untitled one's title is its address: its tip shows it once. */}
+                              {tipTitle !== n.namespace && ` · ${n.namespace}`}
+                            </>
+                          }
                           className="max-w-full self-start truncate rounded"
                         >
                           {title}
@@ -851,7 +861,7 @@ function TokenForm({
                           className="truncate text-xs text-text-muted"
                           data-collection-place
                         >
-                          {place}
+                          <PathSteps steps={place} />
                         </span>
                       </div>
                       <span className="text-xs text-text-muted shrink-0">

@@ -14,11 +14,11 @@
 // the same time are all noted, in the order their lines were written, but for
 // a run its own call closed where another's line starts the program first
 // (`noteRuns`).
-// hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a bug
-// report's search and prints a line for at most two of its pairs, under the
-// pointers or alone (`flagsLine`). At the session's end hooks/loom-session-memory.mjs
-// hands the row with the session's counts to the flusher (`flagsPost`) and
-// removes the session's state (`endFlags`).
+// hooks/loom-prompt-rows.mjs reads that one memory row by its key at a bug
+// report and prints a line for at most two of its pairs, under the test cost
+// line or first where there is none (`flagsLine`). At the session's end
+// hooks/loom-session-memory.mjs hands the row with the session's counts to
+// the flusher (`flagsPost`) and removes the session's state (`endFlags`).
 //
 // The reader refuses a shape it does not know: a missed convention costs
 // nothing, and a wrong line is read by every later session.
@@ -800,8 +800,11 @@ export function flagsPost(sessionId) {
     const held = readSessionState(ROW, sessionId);
     if (!state.programs || !held.read || (held.row && !held.row.pairs)) return null;
     const next = revised(sessionCounts(state), held.row?.pairs || []);
-    const value = next ? claim(held.repo, next) : "";
-    return value && redactSecrets(value) === value ? rowPost(held, value, "command-flags") : null;
+    if (!next) return null;
+    const value = claim(held.repo, next);
+    // The programs only: a flag the row names by its hash stays out of the row's names too.
+    const programs = [...new Set(next.map((pair) => pair.program))];
+    return redactSecrets(value) === value ? rowPost(held, value, "command-flags", programs) : null;
   } catch {
     return null;
   }

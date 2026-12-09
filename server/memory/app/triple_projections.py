@@ -3,9 +3,10 @@ follow changes what a row holds."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -167,12 +168,33 @@ async def reconcile_row_facts(
         )
 
 
+# The triples the rows {ids} link that are stored only as facet edges. A revision or a
+# retirement closes no facet edge, so the reads that decide a close leave them out.
+# This build writes no such link (`write_entity_triples`): the build before it would
+# close the edge by one, so the readers ship first (rolling-upgrade rule 116).
+FACET_LINKS_SQL = """
+    SELECT subject, relation, object
+    FROM loom.entity_triples
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (subject, relation, object) IN (
+          SELECT subject, relation, object
+          FROM loom.entity_triple_rows
+          WHERE org = {org:String} AND namespace = {ns:String}
+            AND memory_id IN {ids:Array(UUID)})
+    GROUP BY subject, relation, object
+    HAVING countIf(provenance != 'facet') = 0
+"""
+
+
 async def linked_triples(input: Any, ids: list[str], *, ch: Any) -> list[tfr.Triple]:
+    """The triples the rows `ids` link at any of their values, facet edges aside."""
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT subject, relation, object
         FROM loom.entity_triple_rows
-        WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_id IN {{ids:Array(UUID)}}
+          AND (subject, relation, object) NOT IN ({FACET_LINKS_SQL})
         SETTINGS select_sequential_consistency = 1
         """,
         params={"org": input.org, "ns": input.namespace, "ids": ids},
@@ -180,14 +202,50 @@ async def linked_triples(input: Any, ids: list[str], *, ch: Any) -> list[tfr.Tri
     return sorted((str(r["subject"]), str(r["relation"]), str(r["object"])) for r in rows)
 
 
+def _link_row(input: Any, link: tfr.RowLink) -> dict[str, Any]:
+    return triple_row_link(
+        input.org,
+        input.namespace,
+        link.memory_id,
+        link.content_sha256,
+        link.triple,
+        user_id=link.user_id,
+        inferred=link.inferred,
+    )
+
+
+async def link_rows(input: Any, links: Sequence[tfr.RowLink], *, ch: Any) -> None:
+    """Write `links`: each says its row holds its triple at the value it names. As a
+    write's own links, synchronous, and a repeat is the same row."""
+    if links:
+        await ch.insert("loom.entity_triple_rows", [_link_row(input, link) for link in links])
+
+
+async def link_carried_facts(input: Any, ids: list[str], *, ch: Any) -> int:
+    """Link the facts the rows `ids` carry from a value they were revised from to the
+    value each holds now, for a write that gives a row a new value and reconciles
+    nothing. It closes nothing. Returns the number of links written."""
+    linked = await linked_triples(input, ids, ch=ch)
+    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch, rows=ids)
+    await link_rows(input, found.owed, ch=ch)
+    return len(found.owed)
+
+
 async def close_dropped_facts(input: Any, ids: list[str], *, ch: Any) -> None:
     """Close the facts linked to the rows `ids` that no row holds any longer: a
     revision that no longer states them (`tfr.carried`), or that made its row one
-    that holds none. One still valid later ends now."""
+    that holds none. One still valid later ends now. A fact one of the rows `ids`
+    carries from a value it was revised from is linked to the value the row holds
+    now, before any close; another row's carry is left to its own revision."""
     linked = await linked_triples(input, ids, ch=ch)
-    held = await graph_holders.stated_by_live_rows(input.org, input.namespace, linked, ch=ch)
+    found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch)
+    held = frozenset(found.holders)
     gone = [t for t in linked if t not in held]
-    opened = await open_triples_among(ch, org=input.org, namespace=input.namespace, triples=gone)
+    # The links go in beside the read of what is open, and both land before a close.
+    _, opened = await asyncio.gather(
+        link_rows(input, [link for link in found.owed if link.memory_id in ids], ch=ch),
+        open_triples_among(ch, org=input.org, namespace=input.namespace, triples=gone),
+    )
     if opened:
         await write_follow_plan(input, tfr.FollowPlan(closes=sorted(opened), inserts=[]), ch=ch)
     await end_triples_now(ch, org=input.org, namespace=input.namespace, triples=gone)
@@ -295,12 +353,13 @@ async def _keep_one_current(input: Any, rows: list[Mapping[str, Any]], *, ch: An
     ]
     if not closed:
         return
-    held = await graph_holders.live_holders(
+    found = await graph_holders.live_holders(
         input.org,
         input.namespace,
         sorted({(r["subject"], r["relation"], r["object"]) for r in closed}),
         ch=ch,
     )
+    held = found.holders
     # Oldest first, so each relation ends up with its newest held row.
     newest: dict[tuple[str, str], Mapping[str, Any]] = {}
     for r in sorted(
@@ -445,9 +504,10 @@ async def write_derived_facts(
 
 
 async def write_follow_plan(input: Any, plan: tfr.FollowPlan, *, ch: Any) -> tuple[int, int]:
-    """Write the plan's successors, then close its triples: a close that lands after
-    a failed insert would leave a replay nothing open to follow. Returns (closed,
-    inserted), not counting a triple opened again after its close."""
+    """Write the plan's successors and the links of what its winners keep, then close
+    its triples: a close that lands after a failed insert would leave a replay nothing
+    open to follow. Returns (closed, inserted), not counting a triple opened again
+    after its close."""
     arrived = naive_utc_now()
     # Whole seconds, as `invalid_at` stores it: a reopen finds this close by it.
     now = arrived.replace(microsecond=0)
@@ -456,7 +516,9 @@ async def write_follow_plan(input: Any, plan: tfr.FollowPlan, *, ch: Any) -> tup
     already = await open_triples_among(
         ch, org=input.org, namespace=input.namespace, triples=[s.triple for s in plan.inserts]
     )
-    inserted = await _insert_successors(input, plan.inserts, already, at=arrived, ch=ch)
+    inserted = await _insert_successors(
+        input, plan.inserts, already, at=arrived, ch=ch, kept=plan.links
+    )
     closed = await _close_planned(input, plan, now, ch=ch) if plan.closes else 0
     # After the closes, which date a closed value by its own row's replacement.
     await _repair_successors(input, plan.inserts, at=arrived, ch=ch)
@@ -576,12 +638,14 @@ async def _insert_successors(
     *,
     at: datetime,
     ch: Any,
+    kept: Sequence[tfr.RowLink] = (),
 ) -> int:
     """Insert the successor triples not `already` open, after every successor's key
     and row links: a triple that landed without them would never get them, as a
     replay sees it open and skips it. Each triple is written once, though several
     winners may be linked to it; a repeated link is the same row. `at` is the follow's
-    arrival, in microseconds. Returns how many triples were written."""
+    arrival, in microseconds. `kept`: the links of the triples the winners keep, which
+    go in with the successors'. Returns how many triples were written."""
     now = at.replace(microsecond=0)
     new: dict[tfr.Triple, tfr.Successor] = {}
     for ins in successors:
@@ -632,6 +696,7 @@ async def _insert_successors(
         for ins in successors
         if ins.memory_id
     ]
+    links += [_link_row(input, link) for link in kept]
     settings = async_insert_settings()
     if provenance:
         await ch.insert("loom.entity_triple_memories", provenance, settings=settings)

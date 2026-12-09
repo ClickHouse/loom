@@ -290,9 +290,9 @@ export async function runSession({
       }
     });
     return {
-      // A bug report's read of the command conventions row is left out: it is
-      // sent only where the search has not answered first, and never on
-      // Windows (command-flags.test.mjs holds it).
+      // A bug report's read of the command conventions row is left out of
+      // `ops`: it is not sent on Windows (plugin-modes.test.mjs counts it from
+      // `requests`, and command-flags.test.mjs holds it).
       ops: [...new Set(server.requests.filter((r) => !/\/command-flags\//.test(r.raw)).map((r) => r.op))]
         .filter((op) => op !== "health")
         .sort(),

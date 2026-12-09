@@ -13,12 +13,12 @@ path."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from server.code.app import at_commit
 from server.code.app.index import gitrepo
 from server.code.app.spans import code_span
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
@@ -76,16 +76,14 @@ async def names_at_head(
                 if line and path in since and since[path][0] not in _GONE
             )
         )
+
+        async def diff_file(path: str) -> list[Hunk]:
+            return await _hunks(at, path, since[path][1])
+
         # a refused or failed file cancels the other files' diffs, which kill their git;
         # a refusal already raised is answered before a retry raised beside it
-        try:
-            async with asyncio.TaskGroup() as group:
-                reads = [group.create_task(_hunks(at, path, since[path][1])) for path in lined]
-        except ExceptionGroup as e:
-            refused = [x for x in e.exceptions if isinstance(x, ValidationError)]
-            first = (refused or e.exceptions)[0]
-            raise first from first.__cause__  # its own cause (git's error), not the group
-    hunks_by_path = {path: read.result() for path, read in zip(lined, reads, strict=True)}
+        diffs = await gather_edit_reads(lined, diff_file, first_raised=ValidationError)
+    hunks_by_path = dict(zip(lined, diffs, strict=True))
     out: list[str] = []
     differs: list[dict[str, Any]] = []
     for name in names:

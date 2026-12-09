@@ -58,7 +58,7 @@ def _purpose(op: Any) -> str:
 def _required(op: Any) -> list[str]:
     from server.transport.arg_feedback import required_args
 
-    return required_args(op.input_model)
+    return required_args(op)
 
 
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
@@ -69,7 +69,7 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    optional = [shaped(model, n) for n in optional_args(model)]
+    optional = [shaped(model, n) for n in optional_args(op)]
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
@@ -198,7 +198,7 @@ def loom_op_description(listed: Set[str], *, writes: bool) -> str:
         '{"op": "help", "query": "<words>"} finds ops and arguments; then '
         '{"op": "memory.related", "arguments": {"memory_key": "deploy_day"}}.\n'
         f'"(via loom_op)" routes here.{such_as} '
-        "Prefer a fitting listed tool; identity and namespace default as usual."
+        "Prefer a fitting listed tool; identity and a memory namespace default as usual."
     )
 
 

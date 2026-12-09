@@ -61,9 +61,12 @@ type clientTransport struct {
 	retry         RetryPolicy
 	retryErr      error
 	disablePacing bool
-	rateMu        sync.Mutex
-	rates         map[string]rateObservation
-	now           func() time.Time
+	// A pointer, so a client bound to a run shares its parent's pacing state.
+	rateMu *sync.Mutex
+	rates  map[string]rateObservation
+	now    func() time.Time
+	// runID is sent as X-Loom-Run-Id on every attempt; empty sends no header.
+	runID string
 }
 
 type identity struct {
@@ -116,12 +119,41 @@ func New(cfg Config) *Client {
 			retry:         retry,
 			retryErr:      retry.validate(),
 			disablePacing: cfg.DisablePacing,
+			rateMu:        &sync.Mutex{},
 			rates:         make(map[string]rateObservation),
 			now:           time.Now,
 		},
 	}
 	c.initServices()
 	return c
+}
+
+// WithRun returns a client that labels every call it makes with a run: each request,
+// every attempt of a retried call included, carries X-Loom-Run-Id, and the server
+// lists the call under that run. The label adds nothing to a request body, so a read
+// is not filtered by it. The returned client shares c's HTTP client, settings and
+// pacing state; c stays unlabelled.
+//
+// runID is trimmed with strings.TrimSpace. An id that is then empty, or that holds a
+// character outside printable ASCII, cannot be a header value: the returned client
+// sends no header and its calls are made unlabelled.
+func (c *Client) WithRun(runID string) *Client {
+	transport := *c.clientTransport
+	transport.runID = runLabel(runID)
+	bound := &Client{clientTransport: &transport}
+	bound.initServices()
+	return bound
+}
+
+// runLabel is runID as an X-Loom-Run-Id value, or "" when it cannot be one.
+func runLabel(runID string) string {
+	label := strings.TrimSpace(runID)
+	for i := 0; i < len(label); i++ {
+		if label[i] < 0x20 || label[i] > 0x7e {
+			return ""
+		}
+	}
+	return label
 }
 
 func firstNonBlank(values ...string) string {
@@ -157,7 +189,63 @@ func (c *clientTransport) call(ctx context.Context, op string, in, out any) erro
 	if err := c.pace(ctx, op); err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
-	return c.callWithRetry(ctx, op, body, out, policy, retry, requestID, key)
+	if err := c.callWithRetry(ctx, op, body, out, policy, retry, requestID, key); err != nil {
+		return err
+	}
+	return requireCoverage(op, body, out, requestID)
+}
+
+// pastTimeOperation names the request fields that ask an operation for another time
+// and the answer field that holds its coverage block.
+type pastTimeOperation struct {
+	fields []string
+	block  string
+}
+
+// CodePastTimeNotAnswered is the Code of the Error a call returns when its request
+// asked for another time and the answer carries no coverage block.
+const CodePastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED"
+
+// requireCoverage returns an Error when the request asked op for another time and the
+// answer has no coverage block: a server that did not read the time field served
+// today's state. An operation whose answer never carries the block is not checked.
+func requireCoverage(op string, body []byte, out any, requestID string) error {
+	asked, ok := pastTimeOperations[op]
+	if !ok {
+		return nil
+	}
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil
+	}
+	var sent []string
+	for _, field := range asked.fields {
+		if present(request[field]) {
+			sent = append(sent, field)
+		}
+	}
+	if len(sent) == 0 {
+		return nil
+	}
+	var answer map[string]json.RawMessage
+	if raw, err := json.Marshal(out); err == nil {
+		_ = json.Unmarshal(raw, &answer)
+	}
+	if present(answer[asked.block]) {
+		return nil
+	}
+	return &Error{
+		Op: op, Status: http.StatusOK, Code: CodePastTimeNotAnswered,
+		Message: fmt.Sprintf("was sent %s and its answer carries no %s: the server that answered did not read "+
+			"the time field and served today's state. Send the request again; during a rolling upgrade "+
+			"an older build answers this way.", strings.Join(sent, ", "), asked.block),
+		Category: CategoryDependency, Retryable: true, RequestID: requestID,
+	}
+}
+
+// present reports whether a JSON member was sent with a value other than null.
+func present(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(bytes.TrimSpace(raw)) != "null"
 }
 
 func newRequestID() (string, error) {
@@ -253,30 +341,13 @@ func (c *clientTransport) postOnce(
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", sdkIdent)
-	req.Header.Set("X-Loom-SDK", sdkIdent)
-	req.Header.Set("X-Request-Id", requestID)
-	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
+	c.setRequestHeaders(req, requestID, key, sent, "application/json", "application/json")
 
-	resp, err := c.http.Do(req)
+	resp, err := c.sendRequest(req, op, &requestID, redirects)
 	if err != nil {
-		if redirects.followed || redirects.rejected {
-			err = &redirectError{cause: err, rejected: redirects.rejected}
-		}
-		return networkError(op, requestID, err)
+		return err
 	}
 	defer resp.Body.Close()
-	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
-		requestID = echoed
-	}
 	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -299,14 +370,58 @@ func (c *clientTransport) postOnce(
 		// Most often a proxy's page. The call may have run, so it is not retryable.
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
-	responseCapture(ctx).store(&ResponseMetadata{
+	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, sent))
+	return nil
+}
+
+func (c *clientTransport) setRequestHeaders(
+	req *http.Request, requestID, key string, sent int, contentType, accept string,
+) {
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	req.Header.Set("User-Agent", sdkIdent)
+	req.Header.Set("X-Loom-SDK", sdkIdent)
+	req.Header.Set("X-Request-Id", requestID)
+	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	if c.runID != "" {
+		req.Header.Set("X-Loom-Run-Id", c.runID)
+	}
+}
+
+func (c *clientTransport) sendRequest(
+	req *http.Request, op string, requestID *string, redirects *redirectState,
+) (*http.Response, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if redirects.followed || redirects.rejected {
+			err = &redirectError{cause: err, rejected: redirects.rejected}
+		}
+		return nil, networkError(op, *requestID, err)
+	}
+	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
+		*requestID = echoed
+	}
+	return resp, nil
+}
+
+func responseMetadata(resp *http.Response, requestID string, rate *RateLimit, sent int) *ResponseMetadata {
+	return &ResponseMetadata{
 		Status: resp.StatusCode, RequestID: requestID,
 		SchemaVersion:  resp.Header.Get("X-Schema-Version"),
 		ServerTimingMS: appDurationMS(resp.Header.Get("Server-Timing")),
 		RateLimit:      rate, Attempts: sent + 1,
 		Hint: resp.Header.Get("X-Loom-Hint"), HintCode: resp.Header.Get("X-Loom-Hint-Code"),
-	})
-	return nil
+	}
 }
 
 func invalidResponse(op string, status int, raw []byte, requestID string) *Error {

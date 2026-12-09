@@ -3,6 +3,7 @@ package wire_test
 import (
 	"encoding/json"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/ClickHouse/loom/sdk/go/wire"
@@ -124,6 +125,27 @@ func TestDecodeProjectedMemoryGetDistinguishesNullAndOmitted(t *testing.T) {
 	fields := jsonFields(t, out)
 	if string(fields["expires_at"]) != "null" || fields["valid_to"] != nil {
 		t.Fatalf("projection changed on encode: %v", fields)
+	}
+}
+
+func TestDecodeCategoryRegisterWithoutWrittenIsNotACheckedWrite(t *testing.T) {
+	// A server that does not check if_match_sha256 answers without written.
+	var unchecked wire.NamespaceRegisterCategoryOutput
+	if err := json.Unmarshal([]byte(`{"category_id":"c","embedded":true}`), &unchecked); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unchecked.Written.Get(); ok || unchecked.Written.IsNull() {
+		t.Fatal("an answer without written reads as one that carries it")
+	}
+	for _, wrote := range []bool{true, false} {
+		var checked wire.NamespaceRegisterCategoryOutput
+		body := `{"category_id":"c","embedded":true,"written":` + strconv.FormatBool(wrote) + `}`
+		if err := json.Unmarshal([]byte(body), &checked); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := checked.Written.Get(); !ok || got != wrote {
+			t.Fatalf("written %v decoded as %v, present %v", wrote, got, ok)
+		}
 	}
 }
 

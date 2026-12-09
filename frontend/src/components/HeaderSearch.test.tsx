@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
@@ -51,6 +51,8 @@ vi.mock("../lib/sharedReads", async (importOriginal) => {
   return { ...actual, sharedMine: vi.fn(async () => []) };
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 beforeEach(() => {
   inspect.mockReset();
   inspectProfile.mockReset();
@@ -64,6 +66,9 @@ beforeEach(() => {
     view: "memories",
     inspect,
     inspectProfile,
+    whoami: null,
+    myNamespaces: null,
+    reachedNamespaces: [],
   });
 });
 
@@ -147,6 +152,85 @@ describe("HeaderSearch", () => {
     const option = within(jump).getByText("coffee-team").closest("button, a");
     expect(option?.tagName).toBe("BUTTON");
     expect(option).not.toHaveAttribute("href");
+  });
+
+  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row, while whoami holds the role", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      reachedNamespaces: [
+        {
+          namespace: "coffee-ops",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    const jump = await screen.findByRole("group", { name: "Jump to" });
+    expect(within(jump).getByText("coffee-ops")).toBeInTheDocument();
+    act(() => useStore.getState().setWhoami({ authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] }));
+    expect(screen.queryByText("coffee-ops")).not.toBeInTheDocument();
+  });
+
+  it("saves a jump to a namespace only platform reach opened in this browser, never as the server default", async () => {
+    const listed = [
+      { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
+    ] as never[];
+    const posted: string[] = [];
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) reads++;
+        if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
+        // A fresh list_mine decides whether a platform admin's pick is the server default.
+        return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    vi.mocked(sharedMine).mockResolvedValueOnce(listed);
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      reachedNamespaces: [
+        {
+          namespace: "coffee-ops",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const jumpTo = async (ns: string) => {
+      const input = screen.getByRole("combobox", { name: "Search Loom" });
+      await user.click(input);
+      await user.type(input, "coffee");
+      const jump = await screen.findByRole("group", { name: "Jump to" });
+      const option = within(jump).getByText(ns).closest("button");
+      if (option) await user.click(option);
+    };
+    await jumpTo("coffee-ops");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-ops");
+    // Once its list_mine has answered, nothing was posted for it.
+    await waitFor(() => expect(reads).toBe(1));
+    await act(async () => {});
+    expect(posted).toEqual([]);
+    // A namespace list_mine names is the server default too.
+    await jumpTo("coffee-team");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-team");
+    await waitFor(() => expect(posted).toEqual(["coffee-team"]));
   });
 
   it("offers no collection as a namespace to jump to", async () => {

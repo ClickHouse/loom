@@ -40,13 +40,29 @@ or credential syntax stops the worker; invalid proxy TLS files stop nginx.
   token, mode `0440`, group `10001`. Set it together with `"enrollment": true`
   in `config.json`; the worker refuses to start with enrollment on and no key.
   It must not be the proxy TLS Secret.
+- `inputs.stateKeySecret` (optional): `state-key`, the key a worker needs when a
+  profile has an
+  [authorization block](../README.md#a-persons-own-authorization). Worker only,
+  read-only at `/run/loom-source-worker/credentials/state-key`, mode `0440`,
+  group `10001`. It needs `inputs.enrollmentKeySecret` and must not be the proxy
+  TLS Secret.
+- `inputs.clientSecrets` (optional): at most 64 entries
+  `{secret: <Secret name>, key: <file name>}`, one for each client secret a
+  block names with `client_secret_file`. The key is the file name, matching
+  `^client-[a-z0-9][a-z0-9-]{0,54}$`, and is mounted at
+  `/run/loom-source-worker/credentials/<key>` with the same mode and group. It
+  needs `inputs.stateKeySecret`; no two entries share a key, and none names the
+  proxy TLS Secret.
 
 Use the [worker config and grant contract](../README.md). Set `transport:
 tls_proxy_unix` in the worker config. Mount the Vault CA bundle and set
 `vault.custom_ca` when the worker must trust that bundle instead of the bundled
 public CA set (certifi). The chart requires the `vault-ca.pem` key even when the
 worker uses the bundled set. Give the Vault token only read authority on the
-worker's dedicated KV v2 connection prefix. The worker reads the token from the
+worker's dedicated KV v2 connection prefix, or for a worker with an
+authorization block the
+[capabilities its README lists](../README.md#a-persons-own-authorization). The
+worker reads the token from the
 mounted file, not an environment variable. Neither Loom nor nginx gets this
 token or the upstream credentials.
 
@@ -83,7 +99,9 @@ upstream service. A client still needs mTLS and a signed grant for each read.
   one TCP port per peer. Use `network.httpsPods` for in-cluster peers such as
   Vault, with the target port the CNI sees. The worker refuses an MCP endpoint
   unless every address it resolves to is globally routable, so allow MCP
-  endpoints through `network.httpsCidrs`. Use the smallest CIDRs and keep them
+  endpoints through `network.httpsCidrs`. List there the address range of each
+  authorization block's token endpoint too: it is the one address of a block the
+  worker calls. Use the smallest CIDRs and keep them
   in sync with endpoint DNS. These rules match IPs and ports, not TLS names or
   HTTP paths. The worker's approved profile and certificate checks are separate.
 

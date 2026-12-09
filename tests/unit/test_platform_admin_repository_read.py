@@ -383,7 +383,11 @@ async def test_admin_listing_returns_actual_heads_and_counts(
     monkeypatch.setattr(
         listing,
         "_repo_directory_state",
-        AsyncMock(return_value=({(ORG, NS): join_policy}, {}, {}, set())),
+        AsyncMock(
+            return_value=listing._DirectoryState(
+                {(ORG, NS): join_policy}, {(ORG, NS): "code"}, {}, {}, set()
+            )
+        ),
     )
     monkeypatch.setattr(listing, "_bound_trackers", AsyncMock(return_value=lambda *a: []))
     status = SimpleNamespace(
@@ -690,6 +694,67 @@ async def test_repository_read_authority_does_not_widen_member_writes(
     else:
         with pytest.raises(PermissionError):
             await authorize_op(auth, OPERATIONS_BY_NAME[op_name], org=ORG, namespace=NS)
+        assert not admitted_as_code_member()
+
+
+@pytest.mark.parametrize("names_it", [False, True])
+async def test_a_members_scoped_token_writes_only_where_it_names_the_repository(
+    repository, monkeypatch, names_it
+):
+    """Through the real gate: a viewer member reads an org-readable repository with any
+    token of the org, and writes its own team rows there only with one naming it."""
+    from server.code.app.member_writes import admitted_as_code_member, authorize_op
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    repository[(ORG, NS)] = replace(
+        repository[(ORG, NS)], classification="standard", org_readable=True
+    )
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.VIEWER))
+    monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=Role.VIEWER))
+    ranks = grant_cache.GrantMap({NS: grant_rank("viewer")})
+    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=ranks))
+    ns, role = (NS, "viewer") if names_it else (STANDARD, "writer")
+    auth = principal(org=ORG, namespaces=(ns,), service_account=False, ns_roles=((ns, role),))
+    op = OPERATIONS_BY_NAME["memory.set"]
+    if names_it:
+        await authorize_op(auth, op, org=ORG, namespace=NS)
+        assert admitted_as_code_member()
+    else:
+        with pytest.raises(PermissionError, match="acts for a member of this repository"):
+            await authorize_op(auth, op, org=ORG, namespace=NS)
+        assert not admitted_as_code_member()
+
+
+@pytest.mark.parametrize("names_it", [False, True])
+async def test_a_members_delegated_token_writes_only_where_it_names_the_repository(
+    repository, monkeypatch, names_it
+):
+    """Through the real gate: a delegated token reads a repository that is not
+    org-readable on its creator's grant alone, whatever its namespaces, and writes the
+    member's own team rows there only when its namespaces name it."""
+    from server.code.app.member_writes import admitted_as_code_member, authorize_op
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    repository[(ORG, NS)] = replace(repository[(ORG, NS)], classification="standard")
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.VIEWER))
+    monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=Role.VIEWER))
+    monkeypatch.setattr(authz, "_check_creator", AsyncMock())
+    auth = principal(
+        Role.WRITER,
+        org=ORG,
+        namespaces=(NS if names_it else STANDARD,),
+        subject="owner@example.com",
+        service_account=False,
+        creator="owner@example.com",
+        parents=("parent-token",),
+    )
+    op = OPERATIONS_BY_NAME["memory.set"]
+    if names_it:
+        await authorize_op(auth, op, org=ORG, namespace=NS)
+        assert admitted_as_code_member()
+    else:
+        with pytest.raises(PermissionError, match="acts for a member of this repository"):
+            await authorize_op(auth, op, org=ORG, namespace=NS)
         assert not admitted_as_code_member()
 
 

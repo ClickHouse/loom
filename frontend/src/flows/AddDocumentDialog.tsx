@@ -532,7 +532,6 @@ export function AddDocumentDialog({
                   data-testid="add-doc-drop"
                   busy={busy !== null || reading !== null}
                   onDrop={(e) => onDropped(captureFileDrop(e.dataTransfer))}
-                  className="space-y-2 p-3"
                 >
                   {file && verdict && <PickedFile file={file} verdict={verdict} />}
                   <div className="flex flex-wrap items-center justify-center gap-2">

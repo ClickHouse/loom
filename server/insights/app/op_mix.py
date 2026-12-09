@@ -55,6 +55,8 @@ _READ = {
     "memory.timeline",
     "memory.related",
     "memory.history",
+    "memory.changes",
+    "namespace.history_coverage",
     "memory.lineage",
     "memory.provenance",
     "memory.stack",

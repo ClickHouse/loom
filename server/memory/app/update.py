@@ -7,7 +7,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +18,7 @@ from server.code.app.member_writes import assert_own_row
 from server.core import pg, pg_lease
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import PreconditionFailedError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
@@ -175,7 +176,20 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     )
     if existing is None:
         return MemoryUpdateByIdOutput(updated=False)
-    return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    with _value_carried(input.value is not None):
+        return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+
+
+@contextmanager
+def _value_carried(carried: bool) -> Iterator[None]:
+    """A required suite's refusal of a revision whose request carried the new value
+    names the hash of a `high` row too: the caller sent that text."""
+    try:
+        yield
+    except ChecksRequiredError as e:
+        if carried:
+            e.mark_value_carried()
+        raise
 
 
 async def revise_as_pipeline(
@@ -279,7 +293,8 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     if existing is None:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
-    out = await _update_live_row(input, existing, ch, op="memory.update")
+    with _value_carried(input.value is not None):
+        out = await _update_live_row(input, existing, ch, op="memory.update")
     return MemoryUpdateOutput(
         updated=out.updated,
         memory_id=memory_id,
@@ -648,8 +663,9 @@ def _authorship(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
 
 def _revised_trace(existing: MemoryRow, new_value: Any) -> dict[str, str]:
     """The `source_trace` of a revision that holds another text than `existing`: the
-    row's, less a copy rule's marker, which says the rule's run wrote the text. A
-    revision that keeps the text carries the row's trace, as the builder does."""
+    row's, less the marker of a copy rule's run or of an accepted plan, which says who
+    wrote the text. A revision that keeps the text carries the row's trace, as the
+    builder does."""
     if new_value == existing.value:
         return {}
     return {"source_trace": copied_trace(existing.source_trace)}

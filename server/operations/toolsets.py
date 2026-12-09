@@ -9,7 +9,7 @@ roster names op names only; the transport owns how a listing is rendered.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -34,6 +34,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # The repository card's "opened by agents" counts — a dashboard view
         # over the event ledger, nothing an agent asks.
         "knowledge.reads",
+        # A person accepts a correction plan over HTTP or an SDK: a session that read a
+        # plan must not publish it.
+        "knowledge.corrections.apply",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -75,6 +78,15 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # Refuse verb — a mid-conversation consent request must be honorable
         # without sending the user to the dashboard).
         "blacklist.list",
+        # A platform admin's instance transfers: whole orgs moved between deployments,
+        # from the dashboard, the CLI or the SDK, never by an agent.
+        "instance.export",
+        "instance.import",
+        "instance.transfer.get",
+        "instance.transfer.list",
+        "instance.transfer.delete",
+        "instance.bundle.put_part",
+        "instance.bundle.get_part",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",
@@ -414,11 +426,46 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
-    # Five rows of each kind with the kind's `total` stay under the built-in chat's default
-    # bound on one tool result (`assistant_max_tool_result_chars`, 20,000) and still say
-    # how many wait.
+    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total` stay under
+    # the built-in chat's default bound on one tool result
+    # (`assistant_max_tool_result_chars`, 20,000) and still say how many wait.
     "namespace.worklist": {"limit": 5},
 }
+
+# Per op, the list arguments an assistant call bounds, with the most values each takes:
+# a worklist call lists one kind, so its answer stays under the tool result bound however
+# many kinds the table holds.
+ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds": 1}}
+
+
+def cap_assistant_lists(op_name: str, arguments: dict[str, object]) -> str | None:
+    """Set each capped list an assistant call does not carry to an empty list, in place,
+    and return the name of a list that holds more values than its cap, None when none
+    does. A null is a list the call does not carry: the op would read it as every value.
+    Any other value that is not a list is left for the op's validation."""
+    over: str | None = None
+    for name, cap in ASSISTANT_LIST_CAPS.get(op_name, {}).items():
+        if arguments.get(name) is None:
+            arguments[name] = []
+        value = arguments[name]
+        if isinstance(value, list) and len(value) > cap:
+            over = over or name
+    return over
+
+
+def capped_list_properties(op_name: str, properties: dict[str, Any]) -> dict[str, Any]:
+    """The `properties` of an assistant tool's input schema with each capped list shown
+    as an array of at most its cap and no null alternative: the connection sets a list
+    the call does not carry to an empty one."""
+    out = dict(properties)
+    for name, cap in ASSISTANT_LIST_CAPS.get(op_name, {}).items():
+        shown = out.get(name)
+        if not isinstance(shown, dict):
+            continue
+        arrays = [c for c in shown.get("anyOf", [shown]) if c.get("type") == "array"]
+        if arrays:
+            out[name] = {**arrays[0], "maxItems": cap}
+    return out
 
 
 # Arguments no assistant call keeps: a call's own `run_id` would file its ledger and
@@ -496,8 +543,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.list_categories": ("categories",),
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
-    # The kinds are listed with a total of 0 when nothing waits; the rows are the find.
-    "namespace.worklist": ("items",),
+    # A call that names no kind answers the totals alone: a kind is a find when
+    # something of it waits (`event_args._found_rows`).
+    "namespace.worklist": ("kinds",),
 }
 
 

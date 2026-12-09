@@ -189,8 +189,10 @@ def test_the_codes_the_transports_record_through_a_name_are_the_caller_s() -> No
         "IDEMPOTENT_IN_PROGRESS",
         "IDEMPOTENT_CONFLICT",
         nr.unknown_result("nope", [])["structuredContent"]["code"],
-        _not_accessible_result("loom_memory_get", None, "n")["structuredContent"]["code"],
-        _not_accessible_result("loom_code_search", None, "code-x")["structuredContent"]["code"],
+        _not_accessible_result("loom_memory_get", None, "n", org="o")["structuredContent"]["code"],
+        _not_accessible_result("loom_code_search", None, "code-x", org="o")["structuredContent"][
+            "code"
+        ],
     }
     assert {c: sli.status_class(False, c, None) for c in codes} == dict.fromkeys(codes, "client")
 
@@ -1278,6 +1280,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
         # An id's holder or an in-use name: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
+        ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
@@ -1289,11 +1292,22 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
+        # A copy rule run's audit row is served either way; this picks whether the
+        # counts of its source namespace are shown.
+        ("server/memory/app/copy_rule_audit.py", "readable_sources", never),
+        # A copy rule is listed either way; this picks whether the reason of its last
+        # run is shown.
+        ("server/memory/app/copy_rules.py", "_reason_readers", never),
+        # A requested run of a copy rule is made and answered either way; this picks
+        # whether the counts of its source namespace are shown.
+        ("server/memory/app/copy_rules.py", "_run_on_request", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
+        # (the report queue's role, which decides whose reports are listed)
+        ("server/knowledge/app/reports.py", "_administers", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),

@@ -9,18 +9,21 @@ dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
 memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
 registry rows a test wrote for a source worker, which the restore drills cannot run
-beside, and `worker_history_orgs` names the orgs that hold one.
+beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+sends a call again after the namespace's rate limit refuses it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import secrets
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+import httpx
 import pytest
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
@@ -30,6 +33,19 @@ _minted: set[str] = set()
 # every 5 s); a row flushed after the purge is retried once past this window.
 _LATE_FLUSH_S = 6.0
 _MUTATION_WAIT_S = 120.0
+
+
+async def past_rate_limit(send: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
+    """The answer to `send()`. A call the namespace's rate limit refuses (429) waits the
+    time the refusal names and is sent again, twenty sends in all: for a test about
+    something other than the pace of its calls. Any other answer, a twentieth 429
+    included, is returned as it came."""
+    for _ in range(19):
+        r = await send()
+        if r.status_code != 429:
+            return r
+        await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return await send()
 
 
 def unique_org(label: str) -> str:

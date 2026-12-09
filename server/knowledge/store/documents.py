@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
@@ -21,8 +21,10 @@ from server.core.hashing import hash_text, sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
+from server.knowledge.domain import list_order
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.list_order import Position
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
 
 
@@ -598,6 +600,8 @@ class DocumentListRow(TypedDict):
     description: str
     tags: list[str]
     ingested_at: datetime
+    # The document's date: its source's date, or its write time when it has none.
+    dated_at: datetime
     superseded_at: datetime | None
     blob_path: str
     blob_size: int
@@ -619,18 +623,26 @@ async def list_with_chunk_counts(
     tag_filter: TagFilter | None = None,
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
-    cursor: tuple[datetime, str, str] | None = None,
+    order: str = "ingested",
+    cursor: Position | None = None,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
     with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
+    `exclude` sets its values in the statement's parameters and returns a term over
+    `namespace` and `source_uri` that the documents read must also hold; '' adds none.
 
-    Keyset cursor on (ingested_at DESC, namespace DESC, source_uri DESC) — pass the
-    last row's (ingested_at, namespace, source_uri) to skip past it.
+    `order` names the time that is newest first: the write time (`ingested`) or
+    `dated_at` (`recent`). The sort and the keyset are the order's three keys
+    (`list_order.keys`), each descending: pass the last row's `list_order.position` as
+    `cursor` to skip past it. `FINAL` keeps one row per `(namespace, source_uri)`, so
+    the three name one row and no two rows share a position.
     """
     ch = ch or _default_client()
+    sort_keys = list_order.keys(order)
     extra_where = ""
     params: dict[str, Any] = {
         "org": org,
@@ -661,18 +673,21 @@ async def list_with_chunk_counts(
         if cur_ts.tzinfo is not None:
             cur_ts = cur_ts.astimezone(UTC).replace(tzinfo=None)
         extra_where += (
-            " AND (ingested_at, namespace, source_uri) < "
+            f" AND ({', '.join(sort_keys)}) < "
             "(toDateTime({cur_ts:String}, 'UTC'), {cur_ns:String}, {cur_uri:String})"
         )
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
+    excluded = exclude(params) if exclude is not None else ""
+    if excluded:
+        extra_where += f" AND {excluded}"
     # The preview is the stored `content_preview`, never a substring of `content`:
     # ClickHouse reads a column to take a substring of it, so one page would read every
     # document's text (12 MB for 37 kB).
     page = await ch.query_all(
         f"""
-        SELECT namespace, source_uri, title, description, tags, ingested_at,
+        SELECT namespace, source_uri, title, description, tags, ingested_at, dated_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_preview, source_link,
@@ -680,7 +695,7 @@ async def list_with_chunk_counts(
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
               {extra_where}
-        ORDER BY ingested_at DESC, namespace DESC, source_uri DESC
+        ORDER BY {" DESC, ".join(sort_keys)} DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -704,11 +719,16 @@ async def _live_chunk_counts(
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
-          AND {LIVE_CHUNK_SQL}
+          AND {live_chunk_sql(namespaces="nss")}
         GROUP BY namespace, source_uri
         LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "keys": keys, "n": len(keys)},
+        params={
+            "org": org,
+            "keys": keys,
+            "nss": sorted({namespace for namespace, _ in keys}),
+            "n": len(keys),
+        },
     )
     return {(r["namespace"], r["source_uri"]): int(r["chunk_count"]) for r in rows}
 

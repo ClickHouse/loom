@@ -164,7 +164,6 @@ async def handle_code_symbol_history(input: Any) -> Any:
         tracker_facts=tracker_facts,
         tracker_edges=tracker_edges,
         frames=frames,
-        qa_ok=qa_ok,
     )
     summary = sh.summarize(rows, window_prs=sh.PR_WINDOW, open_issues=len(open_issues), qa_ok=qa_ok)
     verdict, causes = sh.verdict_of(rows, resolved=True)

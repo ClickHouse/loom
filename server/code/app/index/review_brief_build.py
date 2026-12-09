@@ -11,13 +11,15 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import HEAD_MOVED, note_may_change
+from server.code.app.index.pr_overlay import HEAD_MOVED, NO_GIT_MIRROR, note_may_change
 from server.code.app.index.review_brief import (
     DRIFT_PLACED,
     DRIFTED,
     EMPTY,
     FAILED,
     GATE_ROWS,
+    HISTORY_NAMED,
+    HISTORY_RANKED,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -77,6 +79,7 @@ from server.code.domain.index.epistemic import (
     CAUSE_UNMAPPED,
 )
 from server.code.domain.index.test_gate import is_test_path, run_first
+from server.core import ch
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -108,7 +111,24 @@ async def build_brief(
     """Assemble the brief: one code.impact read seeds `paths` and `symbols`
     and names the functions every other section fans out over (bounded);
     the fan-outs run concurrently, each op failing open to a `failed`
-    section. Returns the payload dict (canonicalise with `canonical`)."""
+    section. Returns the payload dict (canonicalise with `canonical`).
+
+    The fan-outs start more statements at once than a process's pool holds, so they run in
+    the pool's share (`ch.bulk_share()`): a statement past it waits for a share slot up to
+    its class deadline instead of the pool's `ch_pool_wait_ms`, and the rest of the pool
+    stays free for other requests."""
+    with ch.bulk_share():
+        return await _assemble(inp, call=call, repo=repo, tracker_rows=tracker_rows, now=now)
+
+
+async def _assemble(
+    inp: BriefInputs,
+    *,
+    call: CallOp,
+    repo: Any,
+    tracker_rows: Callable[..., Awaitable[tuple[str, list[dict[str, Any]]]]] | None,
+    now: Callable[[], datetime] | None,
+) -> dict[str, Any]:
     started = time.monotonic()
     sections: dict[str, dict[str, Any]] = {}
     facts = parse_diff(inp.diff)
@@ -191,7 +211,10 @@ async def build_brief(
         moved=moved,
     )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
+    hubs = _hubs(ranked)
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
+    # A hub's fixes are mostly its callers': read it last (past the cap it is in not_read).
+    defs.sort(key=lambda d: d in hubs)
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, touched, tracker_rows)
@@ -199,6 +222,7 @@ async def build_brief(
     legs: list[Awaitable[dict[str, Any]]] = [tests_t, settings_t, history_t, blame_t, qa_t, risk_t]
     names_built = ["tests", "settings", "history", "blame", "tracker", "risk"]
     sections.update(zip(names_built, await asyncio.gather(*legs), strict=True))
+    _rank_history(sections["history"], sections["blame"], hubs)
     # What the fan-out caps left unchecked, so the verdict cannot settle without it
     claimed = min(len(names), MAX_COVERAGE_SYMBOLS) + min(
         len(facts.settings), MAX_COVERAGE_SETTINGS
@@ -743,28 +767,33 @@ async def _decorate_callers(
     """The tier ids per (path, qualified_name) of the definitions the index holds in the
     touched paths (the compiler tier's first; its row carries the parser's id too when the
     two differ, and parser-tier edges point at that one), then one grouped edge read for
-    the touched rows' hop-1 call sites in both tiers and the weekly fan-in stats when they
-    are on. Returns that id map, for every definition read: a touched row's counts were
+    the touched rows' hop-1 call sites in both tiers, and the weekly fan-in stats, when they
+    are on, for every id of the key, so a name's count reaches the row through any of its
+    overloads. Returns that id map, for every definition read: a touched row's counts were
     read for its key's ids."""
     from server.code.app import fan_in as code_fan_in
 
     ids: dict[tuple[str, str], list[str]] = {}
+    # every definition's ids under the key: an overload set in one file shares it
+    key_ids: dict[tuple[str, str], list[str]] = {}
     for f in sorted(fn_rows, key=lambda f: 0 if str(f.get("tier")) == "scip" else 1):
         tids = [str(t) for t in f.get("tier_ids") or [f["symbol_id"]]]
         ids.setdefault((str(f["path"]), str(f["qualified_name"])), tids)
+        key_ids.setdefault((str(f["path"]), str(f["qualified_name"])), []).extend(tids)
     keys = [(r["path"], r["qualified_name"]) for r in rows]
     of = {tid: ids[k][0] for k in keys if k in ids for tid in ids[k]}
-    wanted = list(dict.fromkeys(of.values()))
+    wanted = list(dict.fromkeys(t for k in keys for t in key_ids.get(k, [])))
     counts = await repo.caller_counts(inp.org, inp.ns, of) if of else {}
     stats: dict[str, dict[str, Any]] = {}
     if wanted:
         try:
             stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
-        except Exception as e:  # noqa: BLE001 — fan-in is decoration on decoration
+        except Exception as e:  # noqa: BLE001 — no row is a hub; the note keeps it unstored
             degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
     for r in rows:
-        sid = (ids.get((r["path"], r["qualified_name"])) or [""])[0]
+        key = (r["path"], r["qualified_name"])
+        sid = (ids.get(key) or [""])[0]
         c = counts.get(sid) or {}
         r["callers_hop1"] = int(c.get("call_sites") or 0)
         # How many of those sites are registration functions; the key rides only when
@@ -776,6 +805,14 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
+        # The name's busiest definition, read off any id of the key (an uncalled overload
+        # has no stats row), only when larger than the row's own count.
+        by_name = max(
+            (int((stats.get(t) or {}).get("fan_in_name") or 0) for t in key_ids.get(key, [])),
+            default=0,
+        )
+        if by_name > r["fan_in_nontest"]:
+            r["fan_in_name"] = by_name
     return ids
 
 
@@ -1143,6 +1180,54 @@ async def _history_section(
     return out
 
 
+def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The touched definitions whose name is called from at least
+    `code_symbol_uses_hub_fan_in` sites outside tests (`fan_in_name` when the row has it),
+    as (qualified name, path). Unlike `symbol_uses.hub_fan_in`, a row without a name count
+    falls back to its own non-test count, not to one with tests: a function its tests call
+    from hundreds of sites is not a hub here."""
+    from server.settings import settings
+
+    threshold = settings.code_symbol_uses_hub_fan_in
+    return {
+        (str(r["qualified_name"]), str(r["path"]))
+        for r in rows
+        if threshold and int(r.get("fan_in_name") or r.get("fan_in_nontest") or 0) >= threshold
+    }
+
+
+def _rank_history(
+    history: dict[str, Any], blame: dict[str, Any], hubs: set[tuple[str, str]]
+) -> None:
+    """Order the history section by what the PR changed. A regression PR that last touched
+    lines this PR deletes or replaces in the row's file carries `lines_blamed` (the lines
+    the blame section blames on it in that file, summed over its ranges) and comes first in
+    its row, and a row with one comes first in the section. A hub (`_hubs`) is marked `hub`;
+    one whose record traces no issue and shares no blamed line comes last, as its fixes are
+    mostly its callers'."""
+    blamed: dict[tuple[str, int], int] = {}
+    for b in blame.get("rows") or []:
+        for c in b.get("candidates") or []:
+            key = (str(b["path"]), int(c["pr_number"]))
+            blamed[key] = blamed.get(key, 0) + int(c.get("lines_blamed") or 0)
+    rows = history.get("rows") or []
+    for row in rows:
+        prs = row.get("regression_prs") or []
+        for pr in prs:
+            if lines := blamed.get((row["path"], int(pr["pr_number"]))):
+                pr["lines_blamed"] = lines
+        prs.sort(key=lambda pr: -int(pr.get("lines_blamed") or 0))
+        if (row["qualified_name"], row["path"]) in hubs:
+            row["hub"] = True
+
+    def order(row: dict[str, Any]) -> tuple[bool, bool]:
+        overlap = any(pr.get("lines_blamed") for pr in row.get("regression_prs") or [])
+        quiet_hub = bool(row.get("hub")) and not row["caused_issues"] and not overlap
+        return not overlap, quiet_hub
+
+    rows.sort(key=order)
+
+
 async def _blame_section(
     call: CallOp,
     inp: BriefInputs,
@@ -1366,6 +1451,7 @@ async def build_for_merge(
     provenance: dict[str, Any] | None = None,
     author: str = "",
     rows_at: str = "",
+    gap: str = "",
 ) -> dict[str, Any]:
     """Build the brief of one merged PR from the mirror's diff and store it. Used by the
     ingest step after the pack and by the op on a miss. `provenance` rides the payload
@@ -1374,7 +1460,9 @@ async def build_for_merge(
     caller or the ledger's row, when the PR backfill has written it (one point read);
     blank otherwise. `rows_at` is the commit the index rows of the PR's files are at: the
     ingest step passes the merge it just wrote, before it moves `git_head`; else
-    `git_head`."""
+    `git_head`. An empty `git_dir` is a host without the mirror, and `gap` says why
+    (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
+    is built from the caller's file list, names the gap and is not stored."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
@@ -1383,7 +1471,9 @@ async def build_for_merge(
             author = await _ledger_author(repo, org, ns, pr_number)
 
         parent = parent_sha
-        if not parent:
+        if not git_dir and changed_paths:
+            _no_mirror("git_diff", "diff_unread", gap)
+        if not parent and git_dir:
             try:
                 parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
             except Exception as e:  # noqa: BLE001 — blame section degrades without it
@@ -1392,7 +1482,7 @@ async def build_for_merge(
                     degradations.partial("git_mirror", "diff_unread", e)
                 parent = ""
         diff = ""
-        if parent:
+        if parent and git_dir:
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
@@ -1406,6 +1496,7 @@ async def build_for_merge(
             rows_at or head,
             [*(changed_paths or []), *parse_diff(diff).paths],
             path_prefixes,
+            gap,
         )
         # an unread diff has no line to place
         since, since_failed = (
@@ -1430,6 +1521,8 @@ async def build_for_merge(
         )
         payload = await build_brief(inp, call=call, repo=repo)
         payload[DRIFT_PLACED] = True
+        payload[HISTORY_NAMED] = True
+        payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
         # A PR that changed files but whose diff could not be read (no mirror here
@@ -1482,14 +1575,29 @@ def _drift_paths(paths: list[str], prefixes: tuple[str, ...]) -> set[str]:
     }
 
 
+def _no_mirror(op: str, effect: str, gap: str) -> str:
+    """A mirror read not made on a host without the mirror: noted with why (`gap`, what
+    `mirrors.history_dir` answered), and the cause a section names for it, `<op>:` and
+    the gap's kind (`git_diff:no_git_mirror`). The note keeps the brief unstored."""
+    gap = gap or NO_GIT_MIRROR
+    degradations.partial("git_mirror", effect, gap)
+    return f"{op}:{gap.split(':', 1)[0]}"
+
+
 async def _drift(
-    git_dir: str, side: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
+    git_dir: str,
+    side: str,
+    rows_at: str,
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    gap: str = "",
 ) -> tuple[tuple[str, ...], str]:
     """(the PR's changed paths inside the indexed `prefixes`, tests aside, that differ
     between `side`, the commit its diff's old side is, and `rows_at`, the one the index rows
-    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`). A
-    line of such a file lands on a row of other code, so the symbols section reads a source
-    file among them as unread, unless a merged PR's lines are placed there
+    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`, or
+    on a host without the mirror (`git_dir` empty, `gap` why) that it was not made,
+    `_no_mirror`). A line of such a file lands on a row of other code, so the symbols section
+    reads a source file among them as unread, unless a merged PR's lines are placed there
     (`_hunks_since`)."""
     from server.code.app.index import gitrepo
 
@@ -1498,6 +1606,8 @@ async def _drift(
         return (), ""
     if not rows_at:
         return (), "git_head:unread"  # the commit the rows are at is not known
+    if not git_dir:
+        return (), _no_mirror("git_diff", "drift_unread", gap)
     try:
         names = await gitrepo.run(
             git_dir,
@@ -1568,7 +1678,12 @@ async def _hunks_since(
 
 
 async def _drift_of_sent(
-    git_dir: str, diff: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
+    git_dir: str,
+    diff: str,
+    rows_at: str,
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    gap: str = "",
 ) -> tuple[tuple[str, ...], str]:
     """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
     holds: a changed source file is drifted when the blob its `index` line names is not
@@ -1578,7 +1693,8 @@ async def _drift_of_sent(
     holds its lines. A file git names with no `index` line and no hunk (a rename, a copy
     or a mode change that changes no line) has no line to place and is not drifted, nor
     is any file of a post-image sent with no diff. A file with hunks and no `index`
-    line, as in a diff not made by git, cannot be placed and is drifted."""
+    line, as in a diff not made by git, cannot be placed and is drifted. On a host
+    without the mirror (`git_dir` empty, `gap` why) the read is not made (`_no_mirror`)."""
     from server.code.app.index import gitrepo
 
     src = _drift_paths(paths, prefixes)
@@ -1586,6 +1702,8 @@ async def _drift_of_sent(
         return (), ""
     if not rows_at:
         return (), "git_head:unread"
+    if not git_dir:
+        return (), _no_mirror("git_ls_tree", "drift_unread", gap)
     blobs = old_blobs(diff)
     try:
         listed = await gitrepo.run(
@@ -1654,6 +1772,7 @@ async def build_for_open(
     store: bool = True,
     author: str = "",
     diff: str | None = None,
+    gap: str = "",
 ) -> dict[str, Any]:
     """The brief of an OPEN PR: its head on the mirror (`refs/pull/N/head`) diffed
     against its merge-base with the indexed branch, through the same builder with the
@@ -1661,12 +1780,18 @@ async def build_for_open(
     pushed head is a miss and a rebuild; the payload says `overlay: true`, `head_sha`,
     `base_sha`, and its `merge_sha` is ''. A `diff` the caller sent replaces the
     mirror's: git reads no diff, and its drift is read off the blobs it names, since the
-    base the caller names may be no commit the mirror holds."""
+    base the caller names may be no commit the mirror holds. An empty `git_dir` is a
+    host without the mirror, and `gap` says why (`mirrors.history_dir`): no git is
+    started, and a read the brief needed names the gap and keeps it unstored."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
 
         sent = diff is not None
+        if not sent and not git_dir:
+            diff = ""  # no mirror here to read it from
+            if changed_paths:
+                _no_mirror("git_diff", "diff_unread", gap)
         if diff is None:
             diff = ""
             try:
@@ -1678,9 +1803,9 @@ async def build_for_open(
         head = await _indexed_head(repo, org, ns)
         paths = [*(changed_paths or []), *parse_diff(diff).paths]
         drifted, drift_failed = await (
-            _drift_of_sent(git_dir, diff, head, paths, path_prefixes)
+            _drift_of_sent(git_dir, diff, head, paths, path_prefixes, gap)
             if sent
-            else _drift(git_dir, base_sha, head, paths, path_prefixes)
+            else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
         inp = BriefInputs(
             org=org,
