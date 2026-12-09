@@ -157,10 +157,99 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
     org_budget.assert_not_awaited()
 
 
+def test_a_model_on_the_operators_own_server_is_ready_at_no_cost(configured, monkeypatch):
+    # Whatever the model's name, with auth off too: the local provider bills nothing.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
+    assert service.configuration_error() == ""
+    price = service.current_definition().price_model
+    assert cost_accumulator.turn_cost_usd(price, input_tokens=1000, output_tokens=1000) == 0
+
+
+@pytest.mark.parametrize("route", ("workload_bearer", "gateway_host"))
+def test_a_local_model_behind_a_gateway_needs_its_price_reference(configured, monkeypatch, route):
+    # A Chat-Completions-only gateway bills per token: no ceiling holds at $0.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
+    if route == "workload_bearer":
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+        monkeypatch.setattr(service.gateway, "keyless", service.gateway.bearing)
+    else:
+        monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+        monkeypatch.setattr(settings, "local_llm_base_url", "https://gateway.example/v1")
+    assert service.current_definition().price_model == "routed-model-alias"
+    assert service.configuration_error() == "model_price_unknown"
+    monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    assert service.configuration_error() == ""
+
+
+def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(configured, monkeypatch):
+    # Only the `local` entry itself is exempt; a zero reference the operator names is not.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    monkeypatch.setattr(settings, "assistant_price_model", "fake-echo-1")
+    assert service.configuration_error() == "model_price_unknown"
+
+
+def _span_attributes(monkeypatch) -> dict:
+    """Record what the answer's generation span is given."""
+    import contextlib
+
+    from server.observability import genai
+
+    attrs: dict = {}
+
+    class Span:
+        def set_attribute(self, key, value):
+            attrs[key] = value
+
+    @contextlib.contextmanager
+    def span(**kw):
+        yield genai._Generation(Span(), kw["model"])
+
+    monkeypatch.setattr(genai, "generation_span", span)
+    return attrs
+
+
+@pytest.mark.parametrize("served", ("qwen3:8b", "gpt-4o-mini"))
+def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, monkeypatch, served):
+    # The ledger books a known $0 under `local`; the span says the same, whether the
+    # price table holds the served name or not.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", served)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    attrs = _span_attributes(monkeypatch)
+
+    class Replay:
+        async def stream(self, messages, descriptors, maximum, turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage = models.Usage(1000, 10)
+            turn.stop, turn.text = "stop", "Hello!"
+            yield turn.text
+
+    monkeypatch.setattr(models, "model_for", lambda provider, model: Replay())
+
+    async def scenario():
+        acc = cost_accumulator.begin_op()
+        state, turn = agent.State(), models.Turn()
+        async for _ in agent._model(state, [{"role": "user", "content": "Hello!"}], [], turn):
+            pass
+        assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
+        assert acc.cost_usd == 0 and state.spent == 0
+
+    asyncio.run(scenario())
+    assert attrs["gen_ai.usage.cost"] == 0.0
+    assert "loom.llm.cost_unknown" not in attrs
+
+
 def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, monkeypatch):
     monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     assert service.configuration_error() == ""
+    attrs = _span_attributes(monkeypatch)
     requested = []
 
     class Replay:
@@ -196,3 +285,8 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         assert not acc.cost_estimated
 
     asyncio.run(scenario())
+    expected = cost_accumulator.turn_cost_usd(
+        "claude-haiku-4-5", input_tokens=100, output_tokens=10
+    )
+    assert attrs["gen_ai.usage.cost"] == pytest.approx(expected)
+    assert "loom.llm.cost_unknown" not in attrs

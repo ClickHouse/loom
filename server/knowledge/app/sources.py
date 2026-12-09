@@ -38,9 +38,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import authz, machines
-from server.auth.context import current_auth, current_caller
+from server.auth.context import current_auth
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
+from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
@@ -862,7 +863,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         # id-list form holds; a dry run stores nothing.
         await _require_fleet_for(kind, items)
     probe, items = await _probe_items(kind, items, config, input.credential)
-    subject, _org = current_caller()
+    subject = acting_subject()
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,

@@ -1,7 +1,7 @@
-"""`loom history get`, `list`, `search`, `changes`, `versions` and `coverage`: read what
-one memory key, or a whole namespace, held at another time, search it as it was, what
-changed between two times, the revisions of one key, and what a read at another time
-can answer for.
+"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage` and `amend`:
+read what one memory key, or a whole namespace, held at another time, search it as it
+was, what changed between two times, the revisions of one key, and what a read at
+another time can answer for; and correct what a key says about a past period.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -20,6 +20,8 @@ can answer for.
       1893542400000000000
   loom history coverage --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history coverage --namespace team --since 2029-12-01 --fail-incomplete
+  loom history amend oncall_owner --namespace team --from 2030-01-05 --to 2030-01-15 \
+      --value "the on-call owner was B" --reason "roster fix"
 
 `--known-as-of` is a record time: the answer is what a read at that instant would have
 returned. `--as-of` is a world time: the answer is what memory says held on that date.
@@ -98,6 +100,16 @@ instant is now. `--since`, with `--until` (now when it is not given), names a pe
 what is left out is listed for each end, then the counts of the keys that changed in
 it by kind, then the sentence of the start and the sentence of the end.
 
+`loom history amend` corrects what a key says about a past period, with
+`memory.amend`: `--value`, or the text of `--value-file`, is recorded as what the key
+held from `--from` up to, not including, `--to`. The key's current text is kept, and its
+stated start moves to `--to` when the period overlaps it. It prints the versions of the
+correction and of the current text's new copy and, when the start moved, the new start.
+The key is resolved across the namespace unless `--agent`, `--user-id` or
+`--session-id` narrows it. `--if-match` amends only while the current text carries that
+content hash. It is a write: it prints no coverage sentence. Exit 1 when no live row
+carries the key.
+
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in
 `ignored_args`: it did not answer for the time asked. Exit 2 when no time is named:
@@ -118,6 +130,7 @@ import difflib
 import json
 import sys
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
@@ -132,6 +145,7 @@ ASK_OP = "memory.ask"
 CHANGES_OP = "memory.changes"
 VERSIONS_OP = "memory.history"
 COVERAGE_OP = "namespace.history_coverage"
+AMEND_OP = "memory.amend"
 SKILL_OP = "skill.get"
 DOCUMENT_OP = "knowledge.get"
 DOCUMENT_SEARCH_OP = "knowledge.search"
@@ -242,6 +256,7 @@ def add_parser(sub: Any) -> None:
     _add_versions(actions)
     _add_coverage(actions)
     _add_document(actions)
+    _add_amend(actions)
 
 
 def _add_search(actions: Any) -> None:
@@ -356,6 +371,38 @@ def _add_coverage(actions: Any) -> None:
         help="exit 3 when the block, or either block of a period, is not complete",
     )
     _session_options(coverage)
+
+
+def _add_amend(actions: Any) -> None:
+    """The `amend` command: the corrected text of one key for a past period."""
+    amend = actions.add_parser(
+        "amend",
+        help="correct what one key says about a past period, keeping its current text",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    amend.add_argument("key", metavar="MEMORY_KEY", help="the key to correct")
+    amend.add_argument("--namespace", required=True, help="the key's namespace")
+    amend.add_argument(
+        "--from", dest="valid_from", required=True, metavar="TIME", help="start of the period"
+    )
+    amend.add_argument(
+        "--to", dest="valid_to", required=True, metavar="TIME", help="end of the period, exclusive"
+    )
+    text = amend.add_mutually_exclusive_group(required=True)
+    text.add_argument("--value", help="the corrected text")
+    text.add_argument("--value-file", metavar="PATH", help="a file holding the corrected text")
+    amend.add_argument(
+        "--agent", default="*", help="narrow the key to this agent's rows (default: any)"
+    )
+    amend.add_argument("--user-id", help="narrow the key to this user's rows")
+    amend.add_argument("--session-id", help="narrow the key to this session's rows")
+    amend.add_argument("--reason", help="why the period is corrected, for the audit row")
+    amend.add_argument(
+        "--if-match", metavar="SHA256", help="amend only while the current text has this hash"
+    )
+    amend.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(amend)
 
 
 def _shared_options(p: argparse.ArgumentParser) -> None:
@@ -1019,6 +1066,72 @@ def run_coverage(args: argparse.Namespace, base_url: str | None) -> int:
     return 3 if args.fail_incomplete and incomplete else 0
 
 
+def amend_request(args: argparse.Namespace) -> dict[str, Any]:
+    """The arguments of `loom history amend`."""
+    value = args.value
+    if value is None:
+        with open(args.value_file, encoding="utf-8") as f:
+            value = f.read()
+    body: dict[str, Any] = {
+        "memory_key": args.key,
+        "value": value,
+        "valid_from": args.valid_from,
+        "valid_to": args.valid_to,
+    }
+    for name in ("agent", "user_id", "session_id", "reason"):
+        if getattr(args, name):
+            body[name] = getattr(args, name)
+    if args.if_match:
+        body["if_match_sha256"] = args.if_match
+    return body
+
+
+def _instant(text: Any) -> datetime | None:
+    """`text` as an aware UTC instant to the second; None when it is not a time."""
+    try:
+        at = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC).replace(microsecond=0)
+
+
+def render_amend(answer: Mapping[str, Any], valid_to: str) -> str:
+    """The two versions an amend wrote and, when the current text's start moved to the
+    end of the period, the new start."""
+    lines = [
+        f"amended {_line(str(answer.get('memory_key') or ''))}",
+        f"  correction: version {answer.get('correction_version')}",
+        f"  current text: version {answer.get('head_version')}",
+    ]
+    start = _instant(answer.get("head_valid_from"))
+    if start is not None and start == _instant(valid_to):
+        lines.append(f"  current text now holds from: {answer['head_valid_from']}")
+    return "\n".join(lines)
+
+
+async def _amend(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    async with _session(args, base_url) as agent:
+        sent = amend_request(args)
+        answer: dict[str, Any] = await agent.call(AMEND_OP, sent)
+        return answer
+
+
+def run_amend(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history amend`."""
+    answer = asyncio.run(_amend(args, base_url))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    elif answer.get("amended"):
+        print(render_amend(answer, args.valid_to))
+    if not answer.get("amended"):
+        print(
+            f"loom history amend: no live row carries {args.key!r} in {args.namespace!r}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _marks(answer: Mapping[str, Any], written: str) -> list[str]:
     """The times of a revision read at a record time, one a line."""
     times = ((written, "recorded"), ("superseded_at", "superseded"))
@@ -1123,6 +1236,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return run_versions(args, base_url)
     if args.action == "document":
         return run_document(args, base_url)
+    if args.action == "amend":
+        return run_amend(args, base_url)
     if args.skill or args.guide:
         return run_kind(args, base_url)
     if not args.key:

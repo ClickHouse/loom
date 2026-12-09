@@ -216,11 +216,18 @@ erasure removed the memory from, so a snapshot from before an erasure restored
 elsewhere brings the erased memories back: re-run the same erasure (its scope) after
 such a restore.
 
-`namespace.rollback` and `memory.history` read `loom.memory_versions`, the append-only
-mirror of every insert into `loom.memory` (merges drop superseded versions from
-`loom.memory` itself). Rollback:
+`namespace.rollback` and `memory.history` read `loom.memory_versions`, the mirror of
+every insert into `loom.memory` (merges drop superseded versions from `loom.memory`
+itself). The mirror keeps every version unless a
+[memory retention window](../features/memory/retention-and-erasure.md#configured-retention)
+is in force, which removes a key's versions one window after the key's first write.
+Rollback:
 
-- refuses an `as_of` older than the namespace's history or in the future;
+- refuses an `as_of` older than the namespace's retained history or in the future;
+- refuses an `as_of` before the start of the retention window in force, and names the
+  earliest instant it accepts;
+- leaves a key the retention window has passed
+  ([the plan under a window](../features/memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback));
 - skips hard-deleted keys (`skipped_no_head`);
 - leaves the embedding worker to re-embed the reinstated heads.
 

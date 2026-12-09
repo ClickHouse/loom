@@ -53,6 +53,10 @@ Then it writes from each build and reads from the other, and checks:
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
+- N answers `knowledge.get` and `knowledge.search` of a copy of an assigned
+  source two days unverified as for a missing document; N-1 answers both
+  without an error, which prints whether it served the copy, and stays ready
+  after N set an override of the withhold setting;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -77,7 +81,9 @@ it skips with exit 0, or fails with `--require` (CI).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -103,6 +109,7 @@ if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an i
 
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
+from server.knowledge.domain import assigned_source  # noqa: E402
 from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
 
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
@@ -124,6 +131,10 @@ LOGGED_MAX = 20000
 _LOG_LINE = re.compile(r"^(?:\[req=|\d{4}-\d\d-\d\d |INFO:)", re.MULTILINE)
 # How long a row link written or deleted beside a response may take to show.
 LINK_WAIT_S = 30.0
+# How long a process may take to adopt an override of a setting: the default of
+# `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
+# refresh's own time.
+OVERRIDE_WAIT_S = 15.0
 
 
 _PORTS: list[int] = []
@@ -403,7 +414,19 @@ class Server:
         return bool(lease.get("held")) and reason.startswith("holds "), reason
 
 
-def mint(org: str, ns: str) -> str:
+class StoreRows:
+    """The gate's ClickHouse as a store's row writer reaches it: the rows are inserted
+    as the writer built them."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        lines = "\n".join(json.dumps(row, default=str) for row in rows)
+        sql(self.port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
+
+
+def mint(org: str, ns: str, role: str = "admin") -> str:
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -413,7 +436,7 @@ def mint(org: str, ns: str) -> str:
         subject="sa:mixed-version",
         org=org,
         namespaces=[ns],
-        roles=["admin"],
+        roles=[role],
         ttl_seconds=3600,
         secret=JWT_SECRET,
     )
@@ -466,6 +489,7 @@ class Scenario:
         self.past_time_documents_across()
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
+        self.memory_amend_across()
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -476,6 +500,7 @@ class Scenario:
         self.search_by_date_across()
         self.search_cursor_across()
         self.stored_length_across()
+        self.withheld_copy_across()
         self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -757,6 +782,44 @@ class Scenario:
             "N-1 lists the key's history, and names since and until when it does not read them",
         )
 
+    def memory_amend_across(self) -> None:
+        """A correction of a past period on each build. N writes the correction and the
+        head's copy above it. A base build with no `memory.amend` answers 404, which a
+        caller reads as nothing written, and serves the head N amended with its text
+        unchanged: both rows are ordinary versions to it."""
+        now = datetime.now(UTC)
+        key = {**self.ident, "memory_key": "facts/amended"}
+        held = "the owner is A"
+        start = (now - timedelta(days=30)).isoformat()
+        self.call("N", "memory.set", {**key, "value": held, "valid_at": start})
+        span = {
+            "valid_from": (now - timedelta(days=20)).isoformat(),
+            "valid_to": (now - timedelta(days=10)).isoformat(),
+        }
+        body = {**key, "value": "the owner was B", **span}
+        new = self.call("N", "memory.amend", body)
+        self.check(
+            bool(new.get("amended")) and new.get("head_version") == new["correction_version"] + 2,
+            "N amends a past period with a correction and the head's copy two stamps above",
+        )
+        self.check(
+            self.get("N-1", "facts/amended").get("value") == held,
+            "N-1 serves the head N amended, with its text unchanged",
+        )
+        try:
+            old = self.call("N-1", "memory.amend", body)
+        except AssertionError as refusal:
+            self.check(
+                _no_such_op(refusal, "memory.amend"),
+                "N-1 answers an amend it does not have as 404",
+            )
+        else:
+            self.check(bool(old.get("amended")), "N-1 amends a past period as N does")
+        self.check(
+            self.get("N", "facts/amended").get("value") == held,
+            "N serves the amended key's current text after N-1 was asked to amend it",
+        )
+
     def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
         """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
         r = httpx.post(
@@ -1003,6 +1066,114 @@ class Scenario:
             out = {}
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def withheld_copy_across(self) -> None:
+        """A copy of an assigned source nobody verified for two days, in a namespace of
+        its own. N answers `knowledge.get` of it as it answers an address that holds
+        nothing, and `knowledge.search` without it. N-1 answers both without an error:
+        a base build without the bound on a read of one document serves the copy, one
+        with it does not, and which it did is printed, not checked. N-1 stays ready and
+        answers after N set an override of the withhold setting, which a base build
+        that does not know the setting ignores."""
+        from server.knowledge.store import sources as sources_store
+
+        scope = {"org": self.org, "namespace": "mixed-copies"}
+        token = mint(self.org, scope["namespace"])
+        operator = mint(self.org, "*", role="platform_admin")
+        rows = StoreRows(self.ch_port)
+        source = assigned_source.encode_assigned_source(
+            **scope,
+            name="gate-notes",
+            source_id=str(uuid.uuid4()),
+            worker_subject="sa:mixed-version-worker",
+            registrant="sa:mixed-version",
+            config=assigned_source.AssignedSourceConfig(
+                version=1,
+                reader="pages",
+                ref="gate-1",
+                generation=1,
+                profile_digest="0" * 64,
+                selection="selected",
+                changed_since=False,
+                max_documents=assigned_source.DEFAULT_MAX_DOCUMENTS,
+                paused=False,
+            ),
+            items=(assigned_source.AssignedItem(id="page-1"),),
+        )
+        verified = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0).isoformat()
+        state = {"status": "ok", "verified_at": verified, "turn_ended_at": verified}
+        uri = assigned_source.assigned_uri(source.source_id, "page-1")
+        absent = assigned_source.assigned_uri(str(uuid.uuid4()), "page-1")
+        text = "The lamp room log lists every lens the keeper polished."
+        search = {**scope, "query": "lamp room lens", "namespace_scope": "this"}
+        setting = "knowledge_source_worker_copy_withhold_seconds"
+
+        def read(label: str) -> tuple[dict[str, Any], list[str]]:
+            """The build's `knowledge.get` of the copy and the addresses its search hit."""
+            got = self.call(label, "knowledge.get", {**scope, "source_uri": uri}, token)
+            found = self.call(label, "knowledge.search", search, token)
+            return got, [str(hit.get("source_uri")) for hit in found.get("results") or []]
+
+        try:
+            # The rows first: a process that read the namespace before them would keep,
+            # for the life of its stamp cache, that it holds no assigned source.
+            asyncio.run(
+                sources_store.write_state(
+                    **scope, name=source.name, state_value="", detail=state, ch=rows
+                )
+            )
+            asyncio.run(sources_store.insert_assigned_source(source, ch=rows))
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            stored = sql(
+                self.ch_port,
+                "SELECT count() FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri = {uri:String} "
+                "AND superseded_at IS NULL",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            self.check(stored == "1", "the copy N added is stored, so a read could serve it")
+            got, hits = read("N")
+            nothing = self.call("N", "knowledge.get", {**scope, "source_uri": absent}, token)
+            as_absent = json.loads(json.dumps(got).replace(uri, absent))
+            self.check(
+                got.get("found") is False and as_absent == nothing,
+                "N answers knowledge.get of a withheld copy as for a missing document",
+            )
+            self.check(uri not in hits, "N leaves a withheld copy out of knowledge.search")
+            got, hits = read("N-1")
+            served = [
+                op
+                for op, shown in (
+                    ("knowledge.get", got.get("found")),
+                    ("knowledge.search", uri in hits),
+                )
+                if shown
+            ]
+            print(f"  note  N-1 serves the withheld copy on: {', '.join(served) or 'no read'}")
+            self.check(
+                isinstance(got.get("found"), bool),
+                "N-1 answers knowledge.get and knowledge.search of a withheld copy",
+            )
+            try:
+                # The smallest bound a build accepts: the copy stays withheld on N.
+                self.call("N", "admin/settings.set", {"name": setting, "value": 3600}, operator)
+                time.sleep(OVERRIDE_WAIT_S)
+                ok, failing = self.builds["N-1"].ready()
+                read("N-1")
+                self.check(
+                    ok,
+                    "N-1 stays ready and answers under an override of the withhold bound"
+                    + (f" ({failing})" if failing else ""),
+                )
+            finally:
+                self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers the reads of a withheld copy")
+        finally:
+            # The later checks run with no assigned source in the store.
+            retired = dataclasses.replace(source, active=False)
+            asyncio.run(sources_store.insert_source(retired, ch=rows))
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of

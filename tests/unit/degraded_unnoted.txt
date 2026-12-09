@@ -211,6 +211,7 @@ server/llm/fallback.py::FallbackLLMClient.complete::2                           
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_report::1                                                       telemetry  # cost and content capture of the call
 server/llm/openai.py::learn_from_refusal::1                                            noted_by_caller  # False sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
+server/memory/app/amend.py::_mirror_start::1                                           write
 server/memory/app/apply.py::_mirror::1                                                 write
 server/memory/app/apply.py::apply_one::1                                               write
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback

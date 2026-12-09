@@ -24,6 +24,7 @@ from typing import Literal, Protocol
 
 from server.core.datetimes import as_aware_utc
 from server.core.past_time import record_bound_ns
+from server.memory.domain.delete_marks import is_amend
 
 Verdict = Literal[
     "value",
@@ -36,7 +37,6 @@ Verdict = Literal[
 ]
 StartBasis = Literal["stated", "anchor", "first_write"]
 
-_CORRECTION = "amend:"
 _SECOND_NS = 1_000_000_000
 
 
@@ -111,7 +111,7 @@ def world_start(row: HeldVersion) -> tuple[datetime, StartBasis]:
 
 def is_correction(source_trace: str) -> bool:
     """Whether a version is a bounded correction: its `source_trace` starts `amend:`."""
-    return source_trace.startswith(_CORRECTION)
+    return is_amend(source_trace)
 
 
 def retirement_time(version: int, invalid_at: datetime | None) -> datetime | None:

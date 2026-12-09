@@ -332,11 +332,13 @@ class AnthropicLLMClient:
             try:
                 from server.observability.cost_accumulator import (
                     is_priced,
+                    named_price,
                     report_llm,
                 )
 
+                price = named_price(self.provider, self.model)
                 report_llm(
-                    self.model,
+                    price,
                     uncached_in,
                     tokens_out,
                     cache_read=cache_read,
@@ -346,7 +348,7 @@ class AnthropicLLMClient:
                 _gen.record_usage(
                     tokens_in,
                     tokens_out,
-                    priced=is_priced(self.model),
+                    priced=is_priced(price),
                     cached_input_tokens=min(cache_read, tokens_in),
                     cache_write_5m_tokens=cache_write_5m,
                     cache_write_1h_tokens=cache_write_1h,

@@ -67,9 +67,9 @@ from server.settings import settings
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
-    ANONYMOUS_ACTOR,
     bind_request,
     ledger_identity,
+    op_audit_actor,
     request_id_from,
     request_identity,
     sli_columns,
@@ -775,7 +775,7 @@ async def _finish_success(
         org=identity["org"],
         namespace=identity["namespace"],
         agent=identity["agent"],
-        actor=auth.subject if auth is not None else ANONYMOUS_ACTOR,
+        actor=op_audit_actor(auth),
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,
@@ -836,8 +836,12 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # Bound before the body is read, as MCP binds it before validation:
         # a refusal's ledger row reads the token's org and pins from it.
         from server.auth.context import set_current_auth
+        from server.auth.single_user import bind_http_peer
 
         set_current_auth(auth)
+        # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
+        # (`single_user.reachable_only_locally`): whether the single user decides here.
+        bind_http_peer(request.client.host if request.client else "")
         otel.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
         await gates.session_content(op, auth)

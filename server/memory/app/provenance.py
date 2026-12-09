@@ -25,6 +25,38 @@ def writer_actor(fallback: str = "") -> str:
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
 
 
+def acting_actor() -> str:
+    """`writer_actor()`, else who acts for the single user of a server only this machine
+    reaches (`server.auth.single_user`): the person, `human:you`, on the user's own call
+    over HTTP from this machine (`deciding_actor`); the user's agent, `process:you`, on
+    any other call, as a token that stands for no person writes as `process:<subject>`.
+    The name a correction, a copy and a copy rule's proposals are recorded under.
+    Ordinary row stamps keep `writer_actor`."""
+    from server.auth.single_user import single_user_subject
+
+    actor = deciding_actor()
+    if actor:
+        return actor
+    you = single_user_subject()
+    return trust.actor_for(you, is_service_account=True) if you else ""
+
+
+def deciding_actor() -> str:
+    """`writer_actor()`, else the single user deciding from the HTTP op transport of a
+    server only this machine reaches (`human:you`,
+    `server.auth.single_user.single_user_person`): the name a decision on content (a
+    skill's publish, reject or archive, a proposal's or a candidate's decision) is
+    recorded under. A call without a token over MCP or from another host is no person,
+    and its decision names no one, as before."""
+    from server.auth.single_user import single_user_person
+
+    actor = writer_actor()
+    if actor:
+        return actor
+    you = single_user_person()
+    return trust.actor_for(you, is_service_account=False) if you else ""
+
+
 def label_actor() -> str:
     """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
     with: the token's actor, '-' with no auth. Never '', which marks the server's own

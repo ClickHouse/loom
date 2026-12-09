@@ -13,7 +13,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from server.auth import login, machines, source_registration
-from server.auth.context import current_auth, current_caller
+from server.auth.context import current_auth
+from server.auth.single_user import acting_subject
 from server.clients import gdrive
 from server.clients._vendor import RateLimited, Unreachable, VendorError
 from server.core import request_work
@@ -238,7 +239,7 @@ async def add(
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
-            created_by=current_caller()[0],
+            created_by=acting_subject(),
         )
         source = _renew(source, input.credential)
         source, draft = await _approve(source, input.credential, expected=None)

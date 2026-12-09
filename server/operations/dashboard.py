@@ -101,6 +101,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "context.pack",
             "conversation.append",
             "conversation.compact",
+            "conversation.import",
             "decision.chain",
             "decision.outcome",
             "decision.precedents",
