@@ -183,24 +183,39 @@ async def test_duplicate_is_replaced_by_its_canonical_in_its_slot(truth: SimpleN
 
 
 @pytest.mark.asyncio
-async def test_a_seated_canonical_carries_its_own_content_hash(truth: SimpleNamespace) -> None:
-    """The served-window check keeps a hit only when the head holds the body it served:
-    a canonical seated with the duplicate's hash read as a replaced body and was dropped,
-    so a moved key whose destination text differs answered with nothing."""
+async def test_a_seated_canonical_carries_its_own_content_hash(
+    truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A seated canonical carries its own content hash, so the served-window check, which
+    keeps a hit only when the head holds the body it served, keeps it."""
     from server.memory.app.search import guidance
 
     dup_sha, canon_sha = "a" * 64, "b" * 64
     truth.status = {"dup_a": _dup("c-1")}
     truth.canon = {"c-1": dict(_canon("canon_a"), content_sha256=canon_sha)}
+    head = {
+        "version": 7,
+        "status": "active",
+        "source_class": "asserted",
+        "verified_by": "human:reviewer",
+        "verified_sha256": canon_sha,
+        "content_sha256": canon_sha,
+        "tags": [],
+        "files": [],
+    }
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        assert keys == [("o", "ns", "a", "-", "s1", "canon_a")]
+        return {keys[0]: head}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
     dup = _hit("dup_a", rank=0.9)
     dup._row_content_sha256 = dup_sha
     ctx = _ctx([dup])
     await sd.hide_pool_duplicates(ctx)
-    [seated] = ctx.all_hits
-    assert seated._row_content_sha256 == canon_sha
-    head = {"version": 7, "content_sha256": canon_sha}
-    assert guidance._head_holds_hit(7, seated.version, canon_sha, seated._row_content_sha256)
-    assert guidance._served_the_head(seated, head)
+    kept = await guidance.attach_search_guidance(ctx.input, ctx.all_hits)
+    assert [h.memory_key for h in kept] == ["canon_a"]
+    assert kept[0].use_guidance is not None and kept[0].use_guidance.review == "human"
 
 
 @pytest.mark.asyncio

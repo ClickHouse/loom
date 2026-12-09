@@ -48,7 +48,11 @@ from typing import Any
 import httpx
 
 from bench._http import apost_json
-from bench.bench_namespaces import erase_bench_namespaces, register_bench_namespace
+from bench.bench_namespaces import (
+    AsyncPost,
+    erase_bench_namespaces,
+    register_bench_namespace,
+)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "served_status"
 CORPUS = FIXTURE / "corpus.json"
@@ -63,8 +67,6 @@ SEARCH_PARAMS = {"reinforcement_weight": 0, "auto_touch": False}
 TOP_K = 10
 # The Postgres authority projects its rows into ClickHouse after the commit.
 WAIT_S = 30.0
-
-Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
 _MIRROR_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(status) AS status
@@ -111,6 +113,11 @@ def _session(step: dict[str, Any]) -> str:
     return str(step.get("session_id") or ANON)
 
 
+def is_orphan(step: dict[str, Any]) -> bool:
+    """A moved key whose destination the corpus then deletes."""
+    return step["op"] == "move" and step.get("expect_to_status") == "deleted"
+
+
 def stale_targets(steps: list[dict[str, Any]]) -> tuple[list[list[str]], list[list[str]]]:
     """The stale-mirror rows as [key, session_id]: (those with a live canonical, orphans)."""
     live: list[list[str]] = []
@@ -119,7 +126,7 @@ def stale_targets(steps: list[dict[str, Any]]) -> tuple[list[list[str]], list[li
         if not s.get("stale_mirror"):
             continue
         row = [s["key"], _session(s)]
-        if s["op"] == "move" and s.get("expect_to_status") == "deleted":
+        if is_orphan(s):
             orphans.append(row)
         else:
             live.append(row)
@@ -127,14 +134,14 @@ def stale_targets(steps: list[dict[str, Any]]) -> tuple[list[list[str]], list[li
 
 
 def orphan_count(steps: list[dict[str, Any]]) -> int:
-    return sum(1 for s in steps if s["op"] == "move" and s.get("expect_to_status") == "deleted")
+    return sum(map(is_orphan, steps))
 
 
 # ---------------------------------------------------------------- writes
 
 
 async def write_steps(
-    post: Post, org: str, namespace: str, steps: list[dict[str, Any]]
+    post: AsyncPost, org: str, namespace: str, steps: list[dict[str, Any]]
 ) -> list[dict[str, str]]:
     """Run the steps in file order; each written row with its expected final status."""
     rows: dict[tuple[str, str], dict[str, str]] = {}
@@ -166,7 +173,7 @@ def _row(key: str, session: str, memory_id: str, expect: str) -> dict[str, str]:
 
 
 async def check_statuses(
-    post: Post,
+    post: AsyncPost,
     org: str,
     namespace: str,
     rows: list[dict[str, str]],
@@ -196,7 +203,9 @@ async def check_statuses(
         await sleep(1.0)
 
 
-async def check_dedup(post: Post, org: str, namespace: str, *, stale: int, orphans: int) -> None:
+async def check_dedup(
+    post: AsyncPost, org: str, namespace: str, *, stale: int, orphans: int
+) -> None:
     out = await post(
         "/v1/memory.dedup_collapse", {"org": org, "namespace": namespace, "dry_run": True}
     )
@@ -276,7 +285,7 @@ async def restamp_mirrors(
 
 
 async def search(
-    post: Post, org: str, namespace: str, query: str, **extra: Any
+    post: AsyncPost, org: str, namespace: str, query: str, **extra: Any
 ) -> list[dict[str, Any]]:
     body = {
         "org": org,
@@ -292,7 +301,7 @@ async def search(
 
 
 async def check_searches(
-    post: Post,
+    post: AsyncPost,
     org: str,
     namespace: str,
     questions: list[dict[str, Any]],
@@ -326,7 +335,7 @@ async def check_searches(
 
 
 async def seed_copy(
-    post: Post,
+    post: AsyncPost,
     ch: Any,
     *,
     org: str,
@@ -356,7 +365,7 @@ async def seed_copy(
 
 
 async def seed(
-    post: Post,
+    post: AsyncPost,
     ch: Any,
     state_path: Path,
     *,
@@ -403,7 +412,7 @@ async def seed(
     return 0
 
 
-async def verify(post: Post, state: dict[str, Any]) -> int:
+async def verify(post: AsyncPost, state: dict[str, Any]) -> int:
     org, namespace = state["org"], state["namespace"]
     try:
         await check_statuses(post, org, namespace, state["rows"], wait_s=0)
@@ -417,7 +426,7 @@ async def verify(post: Post, state: dict[str, Any]) -> int:
     return 0
 
 
-async def erase(post: Post, state: dict[str, Any]) -> int:
+async def erase(post: AsyncPost, state: dict[str, Any]) -> int:
     n = await erase_bench_namespaces(post, org=state["org"], namespaces=[state["namespace"]])
     return 0 if n == 1 else 1
 
@@ -493,7 +502,7 @@ def clickhouse_from_env() -> Any:
     )
 
 
-def poster(client: httpx.AsyncClient, base_url: str, token: str) -> Post:
+def poster(client: httpx.AsyncClient, base_url: str, token: str) -> AsyncPost:
     async def post(path: str, body: dict[str, Any]) -> Any:
         url = base_url.rstrip("/") + path
         return await apost_json(client, url, body, token=token, timeout_s=120.0, attempts=6)
@@ -501,7 +510,7 @@ def poster(client: httpx.AsyncClient, base_url: str, token: str) -> Post:
     return post
 
 
-async def _served(args: argparse.Namespace) -> int:
+async def _dispatch(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | None) -> int:
     if args.cmd == "compare":
         return compare(args.a, args.b, write_stable=args.write_stable, only_stable=args.only_stable)
     if args.cmd == "recall":
@@ -510,7 +519,7 @@ async def _served(args: argparse.Namespace) -> int:
     if args.cmd != "seed":
         state = json.loads(args.state.read_text())
     base_url = args.base_url or state.get("base_url") or "http://localhost:7777"
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(transport=transport) as client:
         post = poster(client, base_url, args.token)
         if args.cmd == "seed":
             return await seed(
@@ -521,7 +530,7 @@ async def _served(args: argparse.Namespace) -> int:
         return await erase(post, state)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, transport: httpx.AsyncBaseTransport | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("seed", "verify", "erase"):
@@ -539,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("recall")
     r.add_argument("base", type=Path)
     r.add_argument("head", type=Path)
-    return asyncio.run(_served(p.parse_args(argv)))
+    return asyncio.run(_dispatch(p.parse_args(argv), transport))
 
 
 if __name__ == "__main__":

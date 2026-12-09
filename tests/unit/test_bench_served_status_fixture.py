@@ -34,7 +34,6 @@ QUERIES = json.loads((ssf.FIXTURE / "queries.json").read_text())["questions"]
 REPLAY = json.loads((ssf.FIXTURE / "replay_only.json").read_text())["questions"]
 CONFLICT_THRESHOLD = ssf.REGISTER_EXTRA["conflict_threshold"]
 MARGIN = 0.03
-_ASYNC_CLIENT = httpx.AsyncClient
 
 
 def _final_rows(steps: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
@@ -63,8 +62,8 @@ def _duplicate_classes() -> dict[str, list[dict[str, Any]]]:
     under a run_id, moved keys and orphans are move steps."""
     return {
         "restatement": [s for s in STEPS if s["op"] == "set" and s.get("run_id")],
-        "moved": [s for s in _moves() if s.get("expect_to_status", "active") != "deleted"],
-        "orphan": [s for s in _moves() if s.get("expect_to_status") == "deleted"],
+        "moved": [s for s in _moves() if not ssf.is_orphan(s)],
+        "orphan": [s for s in _moves() if ssf.is_orphan(s)],
     }
 
 
@@ -80,7 +79,7 @@ def test_every_status_a_read_judges_has_five_rows() -> None:
     assert set(counts) <= allowed
     deleted = {(s["key"], ssf._session(s)) for s in STEPS if s["op"] == "delete"}
     for s in _moves():
-        if s.get("expect_to_status") == "deleted":
+        if ssf.is_orphan(s):
             assert (s["to_key"], ssf._session(s)) in deleted
     assert {r for r, status in FINAL.items() if status == "deleted"} == deleted
 
@@ -160,7 +159,7 @@ async def test_pairs_clear_the_conflict_threshold_and_the_rest_stay_below() -> N
             rows.append((s["to_key"] if s["op"] == "move" else s["key"], s["value"]))
     with customer.system():
         vecs = [
-            await document_vector(embedder, embedding_texts("semantic", v, v, k)[1])
+            await document_vector(embedder, embedding_texts("semantic", v, json.dumps(v), k)[1])
             for k, v in rows
         ]
     pairs = set()
@@ -468,14 +467,9 @@ async def test_a_refused_registration_writes_nothing(
 # ---------------------------------------------------------------- verify, erase
 
 
-def _main(argv: list[str], loom: FakeLoom, monkeypatch: pytest.MonkeyPatch) -> int:
+def _main(argv: list[str], loom: FakeLoom) -> int:
     """Run the CLI against the fake Loom, as a new process would, from its arguments."""
-
-    def client(*a: Any, **kw: Any) -> httpx.AsyncClient:
-        return _ASYNC_CLIENT(*a, transport=httpx.MockTransport(loom.handler), **kw)
-
-    monkeypatch.setattr(ssf.httpx, "AsyncClient", client)
-    return ssf.main(argv)
+    return ssf.main(argv, transport=httpx.MockTransport(loom.handler))
 
 
 async def _seeded(loom: FakeLoom, ch: FakeClickHouse, tmp_path: Path) -> Path:
@@ -485,33 +479,33 @@ async def _seeded(loom: FakeLoom, ch: FakeClickHouse, tmp_path: Path) -> Path:
 
 
 def test_verify_reads_the_state_file_and_fails_on_a_moved_status(
-    loom: FakeLoom, ch: FakeClickHouse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    loom: FakeLoom, ch: FakeClickHouse, tmp_path: Path
 ) -> None:
     import asyncio
 
     state_path = asyncio.run(_seeded(loom, ch, tmp_path))
     fresh = FakeLoom(STEPS, QUERIES + REPLAY)
     fresh.ids = dict(loom.ids)
-    assert _main(["verify", "--state", str(state_path)], fresh, monkeypatch) == 0
+    assert _main(["verify", "--state", str(state_path)], fresh) == 0
     fresh.status[("ssf-pro-001", "-")] = "active"
-    assert _main(["verify", "--state", str(state_path)], fresh, monkeypatch) == 1
+    assert _main(["verify", "--state", str(state_path)], fresh) == 1
     fresh.status[("ssf-pro-001", "-")] = "proposed"
     for field in ("mirror_stale", "orphans"):
         fresh.dedup[field] -= 1
-        assert _main(["verify", "--state", str(state_path)], fresh, monkeypatch) == 1
+        assert _main(["verify", "--state", str(state_path)], fresh) == 1
         fresh.dedup[field] += 1
     namespace = json.loads(state_path.read_text())["namespace"]
     assert {b["namespace"] for _, b in fresh.calls} == {namespace}
 
 
 def test_erase_sends_one_erasure_for_the_recorded_namespace(
-    loom: FakeLoom, ch: FakeClickHouse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    loom: FakeLoom, ch: FakeClickHouse, tmp_path: Path
 ) -> None:
     import asyncio
 
     state_path = asyncio.run(_seeded(loom, ch, tmp_path))
     fresh = FakeLoom(STEPS, QUERIES + REPLAY)
-    assert _main(["erase", "--state", str(state_path)], fresh, monkeypatch) == 0
+    assert _main(["erase", "--state", str(state_path)], fresh) == 0
     [(op, body)] = fresh.calls
     assert op == "erasure.request"
     namespace = json.loads(state_path.read_text())["namespace"]

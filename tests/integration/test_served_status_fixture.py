@@ -29,10 +29,6 @@ ROOT = Path(__file__).resolve().parents[2]
 HIDDEN = {"duplicate", "superseded", "proposed", "deleted"}
 
 
-def _session(s: Any) -> str:
-    return str(s or "") or "-"
-
-
 def _recall(base_url: str, token: str, state: dict[str, Any], dataset: Path, out: Path) -> None:
     cmd = [sys.executable, str(ROOT / "bench" / "retrieval_recall.py")]
     cmd += ["--dataset", str(dataset), "--base-url", base_url, "--token", token]
@@ -69,7 +65,7 @@ async def test_two_seeded_copies_hide_every_hidden_row_and_replay_alike(
                 assert hidden
                 for q in questions:
                     hits = await ssf.search(post, org, state["namespace"], q["query"])
-                    served = {(h["memory_key"], _session(h.get("session_id"))) for h in hits}
+                    served = {(h["memory_key"], h.get("session_id") or ssf.ANON) for h in hits}
                     assert not served & hidden, (q["query"], served & hidden)
                 assert await ssf.verify(post, state) == 0
 

@@ -325,9 +325,9 @@ $SSF verify --state m1.json
    `--param include_superseded=true --param include_proposed=true`. Every run passes
    `--param reinforcement_weight=0 --param auto_touch=false`, so no search moves a later
    one. Then `verify` each copy: a status or dedup count that moved voids the run.
-3. For each file and parameter set, `$SSF compare m1-X.csv m2-X.csv --write-stable
-stable-X.json` keeps the queries whose returned keys agree. Ties sort arbitrarily, so
-   only those are held.
+3. For each file and parameter set,
+   `$SSF compare m1-X.csv m2-X.csv --write-stable stable-X.json` keeps the queries whose
+   returned keys agree. Ties sort arbitrarily, so only those are held.
 4. On the change's build, seed copy `p`, make the same runs and `verify` it.
 5. The replay gate: `$SSF compare m1-X.csv p-X.csv --only-stable stable-X.json` exits 0
    for every file and parameter set.
