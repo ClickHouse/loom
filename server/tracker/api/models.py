@@ -577,8 +577,8 @@ class TrackerSourceListInput(BaseModel):
     """The tracker sources of an org: every configured source with
     its contract verdict, breaker and freshness, and the tracker namespaces reading
     it — each with the directory row's effective join rule and the caller's
-    own standing there (`member_role`, `pending_role`) and, for a caller that reads
-    through a creator, the creator's role there (`inherited_role`), so a card can
+    own grant and request there (`member_role`, `pending_role`) and the role it reads
+    the namespace with (`held_role`), so a card can
     offer Join / Request / Open without another call. Org-level: any signed-in
     principal of the org may read it; no user or password is ever returned."""
 
@@ -596,11 +596,12 @@ class TrackerSourceListOutput(BaseModel):
     #              the source could not be read in time or has none),
     #   namespaces: [{namespace, kind: "qa", visibility, repos[], classification,
     #                 join_policy (effective: open|approval|closed), registered,
-    #                 member_role, pending_role,
-    #                 inherited_role (the creator's role an inheriting service account
-    #                 or a delegated token reads with, a delegated token's capped at its
-    #                 claim, where it holds no grant of its own, off a restricted
-    #                 namespace; "" otherwise)}]}]
+    #                 member_role, pending_role (the caller's own grant and request,
+    #                 which Leave and Withdraw end),
+    #                 held_role (the role the caller reads it with, as the gate admits
+    #                 it: its own grant's, else an inheriting service account's
+    #                 creator's off a restricted namespace; a delegated token's, its
+    #                 creator's within the token's claim; "" for none)}]}]
     sources: list[dict[str, Any]] = Field(default_factory=list)
     # Whether tracker.source.add/rotate/remove answer on this
     # deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the

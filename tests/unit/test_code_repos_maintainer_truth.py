@@ -569,6 +569,84 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
 
 
 @pytest.mark.asyncio
+async def test_a_delegated_token_lists_its_own_standing_and_the_role_its_gate_admits(
+    monkeypatch,
+) -> None:
+    """A delegated token's gate reads its creator's live grant within the token's own claim
+    (`authz._check_delegated`), and a leave or a withdraw acts on the token's own rows. So
+    `my_status` is the token's own standing and `my_role` the creator's role within the
+    claim, while the creator's rows are what the gate is handed and what lists an entry to
+    the token. Its own grant counts only on a restricted entry its claim names."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from server.auth import aliases as _al
+
+    monkeypatch.setattr(
+        repos, "configured_repos", lambda: [_cfg(ns) for ns in (MASTER, BRANCH, LOWER, PRIVATE)]
+    )
+    monkeypatch.setattr(nc, "is_restricted_cached", lambda _org, _ns: False)
+    held = {
+        "ann": [
+            (MASTER, "active", "admin"),
+            (BRANCH, "pending", "writer"),
+            (PRIVATE, "active", "admin"),
+        ],
+        "sa:child": [(LOWER, "active", "viewer"), (PRIVATE, "active", "viewer")],
+    }
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "lower(subject)) IN" in sql:
+                subs = {s for _org, s in params["subs"]}
+                return [
+                    {"org": ORG, "namespace": ns, "status": st, "role": role, "spelling": who}
+                    for who, rows in held.items()
+                    if who in subs
+                    for ns, st, role in rows
+                ]
+            if "FROM loom.namespaces FINAL" in sql:
+                return [
+                    {
+                        "org": ORG,
+                        "namespace": PRIVATE,
+                        "visibility": "private",
+                        "requires_approval": 1,
+                        "kind": "code",
+                        "join_policy": "approval",
+                        "classification": "restricted",
+                    }
+                ]
+            return []
+
+    _al._CACHE.clear()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    token = _sa_token(
+        subject="sa:child", creator="ann", namespaces=("*", PRIVATE), roles=(Role.WRITER,)
+    )
+    state = await repos_mod._repo_directory_state(token)
+    assert state.roles == {(ORG, MASTER): "admin", (ORG, PRIVATE): "admin"}
+    assert state.standing == {
+        (ORG, MASTER): "member",
+        (ORG, BRANCH): "pending",
+        (ORG, PRIVATE): "member",
+    }
+
+    def listed(key: str, restricted: bool = False, auth: AuthInfo = token) -> tuple[str, str]:
+        k = (ORG, key)
+        return repos_mod._my_status(auth, state, k), repos_mod._my_role(auth, state, k, restricted)
+
+    # The creator's admin, within a writer claim; no grant of the token's own to leave.
+    assert listed(MASTER) == ("none", "writer")
+    assert listed(BRANCH) == ("none", "")
+    # The token's own grant, which a leave ends, admits nothing where the creator holds none.
+    assert listed(LOWER) == ("member", "")
+    # A restricted entry the claim names: the creator's grant and its own, the lower.
+    assert listed(PRIVATE, True) == ("member", "viewer")
+    unnamed = replace(token, namespaces=("*",))
+    assert listed(PRIVATE, True, unnamed) == ("member", "")
+
+
+@pytest.mark.asyncio
 async def test_a_failed_creator_grant_map_read_leaves_each_gate_its_own_read(
     monkeypatch,
 ) -> None:

@@ -692,7 +692,7 @@ describe("RepositoryCard: the tracker line", () => {
 
   it("a scope read through an inheriting account's creator opens, offers no join, and has no grant to leave", async () => {
     const user = userEvent.setup();
-    const { record, card } = mount([branch()], [source({ namespaces: [ns({ inherited_role: "admin" }), PRIVATE] })]);
+    const { record, card } = mount([branch()], [source({ namespaces: [ns({ held_role: "admin" }), PRIVATE] })]);
     const facet = must(card.record, "record");
     expect(facet).toMatchObject({ maintained: true });
     expect(facet.joined.map((n) => n.ns.namespace)).toEqual([facet.namespaces[0].ns.namespace]);
@@ -706,7 +706,7 @@ describe("RepositoryCard: the tracker line", () => {
     const user = userEvent.setup();
     const { record, card } = mount(
       [branch()],
-      [source({ namespaces: [ns({ inherited_role: "viewer", pending_role: "admin" }), PRIVATE] })],
+      [source({ namespaces: [ns({ held_role: "viewer", pending_role: "admin" }), PRIVATE] })],
     );
     const scope = must(card.record, "record").namespaces[0];
     const rec = screen.getByRole("group", { name: "Tracker" });

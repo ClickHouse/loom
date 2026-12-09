@@ -29,13 +29,14 @@ export interface TrackerSourceNamespace {
   /** False until the leader wrote the directory row; `join_policy` is then
    *  the rule the map will give it, and nothing can be joined yet. */
   registered: boolean;
+  /** The caller's own grant and request, which Leave and Withdraw end. */
   member_role: TrackerMemberRole;
   pending_role: TrackerPendingRole;
-  /** The creator's role the caller reads the namespace with, where it holds no grant of
-   *  its own: an inheriting service account's creator's, or a delegated token's creator's
-   *  capped at its claim; "" otherwise, and on a restricted namespace. A leave cannot end
-   *  it. Absent from a server that predates it. */
-  inherited_role?: TrackerMemberRole;
+  /** The role the caller reads the namespace with, as its gate admits it: its own
+   *  grant's, else an inheriting service account's creator's off a restricted namespace;
+   *  a delegated token's, its creator's within the token's claim, whatever its own grant.
+   *  Absent from a server that predates it, which reads as `member_role`. */
+  held_role?: TrackerMemberRole;
 }
 
 export interface TrackerContract {
@@ -89,10 +90,9 @@ export function freshnessOf(s: Pick<TrackerSource, "freshness">): TrackerFreshne
   return typeof issues === "number" && typeof prs === "number" ? { issues, prs, last_refresh_at } : null;
 }
 
-/** The role the caller reads a namespace with: its own grant's, else its creator's
- *  (`inherited_role`). */
-export function heldRole(ns: Pick<TrackerSourceNamespace, "member_role" | "inherited_role">): TrackerMemberRole {
-  return ns.member_role || ns.inherited_role || "";
+/** The role the caller reads a namespace with (`held_role`). */
+export function heldRole(ns: Pick<TrackerSourceNamespace, "member_role" | "held_role">): TrackerMemberRole {
+  return ns.held_role ?? ns.member_role;
 }
 
 /** A namespace the leader has not registered yet cannot be joined; every
@@ -102,7 +102,7 @@ export type TrackerNamespaceState = JoinState | "registering";
 
 export function namespaceState(
   ns: Pick<TrackerSourceNamespace, "member_role" | "pending_role" | "join_policy"> &
-    Partial<Pick<TrackerSourceNamespace, "registered" | "inherited_role">>,
+    Partial<Pick<TrackerSourceNamespace, "registered" | "held_role">>,
 ): TrackerNamespaceState {
   if (ns.registered === false) return "registering";
   return joinState({ member: heldRole(ns) !== "", pending: ns.pending_role !== "", join_policy: ns.join_policy });
