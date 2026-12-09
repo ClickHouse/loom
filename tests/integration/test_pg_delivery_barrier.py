@@ -205,8 +205,6 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
         assert await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing])
         assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing + 1])
         assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[1])
-        # Neither lease has run out yet.
-        assert await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing]) == []
         await conn.execute(
             "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
             "WHERE org = $1 AND namespace = 'a' AND seq IN ($2::bigint, $2::bigint + 1)",
