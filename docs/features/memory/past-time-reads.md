@@ -657,6 +657,59 @@ A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
 the coverage sentence last.
 
+## Typed records and definitions
+
+`memory.record.query` takes both time fields and reads the records' version history, not
+the current records. With `known_as_of` it returns the records the query with no time
+field returned at that record time. With `as_of` it returns, for each logical key, the
+record that applied at that world time: among the records that had started by then
+(`valid_at`, or the time the record was first written when it states none), the one
+first written last decides the key. It is served while it holds: its status is `active`
+or `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
+`valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
+serves nothing, and no older record of the key comes back. A record written with no key
+is its own logical key. Filters and predicates select as they do with no time field.
+
+Each row is the version row chosen and carries `version`, `recorded_at`, `since`
+(`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
+`valid_basis` (`stated` or `first_write`). The coverage block names the memory kind at
+`exact` with where the record history starts, lists `before_retained_history` for a
+record time before it and `pending` inside the settle window, and under `as_of` counts
+the rows that state no date under `date_not_stated`. A record an erasure removed is not
+returned at any time: the erasure deletes its version history, a read that runs during
+the erasure drops the records it may reach, and a record whose current row is gone or
+was tombstoned in place is dropped. A redaction of a decision deletes its record, and no
+other record stands in for it.
+
+`memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
+shared at that record time, from the history of shared copies, and grades each against
+its source as the memory history held it then, with the rules that grade today's list.
+The coverage block names shared copies and memory at `exact`; a time before the first
+shared version lists nothing and names `before_retained_history`. A copy an erasure
+removed or a redaction scrubbed is not listed or counted, nothing is listed while an
+erasure that may reach the namespace is unfinished, and a copy whose text its writer
+deleted since is listed by its key with no term and no verdict.
+
+## Reads that filter today's state by a date
+
+Four graph reads and one tracker read take `as_of` and keep no history. Each answers
+from today's state and says so in the block it returns when the field is sent.
+
+- `facts.list`, `facts.related`, `facts.traverse` and `facts.path` filter today's graph
+  to the edges valid at `as_of`. The block names the graph at `today_only`, lists the gap
+  `todays`, and is never complete.
+- `tracker.duplicate_check` takes only items created before `as_of` as candidates, each
+  with its open or closed state then. The block names the tracker at `identified` and
+  lists `ranking`, `vectors`, `access` and `title` as today's. An empty `as_of` is now
+  and returns no block.
+
+None of the five has `known_as_of`: sending it is refused with `PAST_TIME_UNSUPPORTED`.
+
+Every operation whose request has a time field returns the coverage block when the field
+is sent, with two exceptions. `namespace.rollback` is a write whose `as_of` is the time
+it restores to, and `memory.search_trace` refuses every time field. Every other operation
+refuses the three field names.
+
 ## What can be answered
 
 `namespace.history_coverage` (viewer) says what a read of a namespace at another time

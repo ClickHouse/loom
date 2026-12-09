@@ -769,12 +769,14 @@ The namespace's shared definitions and whether each is governed.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+| `known_as_of` | `datetime \| None` | `None` | A record time: the definitions the namespace shared then, each graded against its source as it stood then. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `count` | `int` | How many live shared definitions the namespace holds, capped ones included. |
 | `ceiling` | `int` | `memory_shared_definitions_max`. |
 | `definitions` | `list[DefinitionEntry]` | At most twice the ceiling, the most recently promoted first. |
+| `coverage` | `Coverage \| None` | Set when `known_as_of` was sent: what the answer covers. |
 
 ## `memory.delete`
 
@@ -1925,13 +1927,15 @@ Typed records of one schema by field filters and predicates, as of a time.
 | `schema_name` | `str` | required | The schema whose active records are read. |
 | `filters` | `dict[str, str]` | *(computed)* | Field name → exact string value (state `value`); all must match. |
 | `predicates` | `list[RecordPredicate]` | *(computed)* | Typed comparisons or state checks, AND-composed with `filters`. |
-| `as_of` | `datetime \| None` | `None` | Only records whose `valid_at`..`valid_to` interval covers this instant; None = no bound. |
+| `as_of` | `datetime \| None` | `None` | A world time: for each logical key, the record that applied then, read from the records' version history; a record whose `valid_to` equals it is outside. |
+| `known_as_of` | `datetime \| None` | `None` | A record time: the records as the query returned them then, read from the records' version history. |
 | `limit` | `int` | `100` | At most this many records (1–1000), most recently updated first. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryRecordRow]` | Matching active records, most recently updated first. |
 | `truncated` | `bool` | True when more records matched than `limit`. |
+| `coverage` | `Coverage \| None` | Set when `known_as_of` or `as_of` was sent: what the answer covers. |
 
 ## `memory.record.write`
 

@@ -2369,6 +2369,10 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
 /// Each operation whose answer carries the coverage block: the request fields
 /// that ask it for another time, and the answer field that holds the block.
 pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
+    ("facts.list", &["as_of"], "coverage"),
+    ("facts.path", &["as_of"], "coverage"),
+    ("facts.related", &["as_of"], "coverage"),
+    ("facts.traverse", &["as_of"], "coverage"),
     (
         "knowledge.get",
         &["known_as_of", "revision"],
@@ -2377,6 +2381,7 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ("knowledge.search", &["known_as_of"], "coverage"),
     ("memory.ask", &["known_as_of", "as_of"], "coverage"),
     ("memory.bulk_get", &["known_as_of", "as_of"], "coverage"),
+    ("memory.definitions.list", &["known_as_of"], "coverage"),
     (
         "memory.get",
         &["known_as_of", "as_of", "version"],
@@ -2384,6 +2389,7 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ),
     ("memory.get_by_id", &["known_as_of", "as_of"], "coverage"),
     ("memory.list", &["known_as_of", "as_of"], "coverage"),
+    ("memory.record.query", &["known_as_of", "as_of"], "coverage"),
     ("memory.search", &["known_as_of", "as_of"], "coverage"),
     ("namespace.guide_get", &["known_as_of"], "coverage"),
     (
@@ -24092,6 +24098,8 @@ pub struct FactsListOutput {
     pub rows: Vec<FactRow>,
     #[serde(default = "default_facts_list_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_facts_list_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24330,6 +24338,8 @@ pub struct FactsPathOutput {
     pub edges: Vec<PathEdge>,
     pub hops: Integer,
     pub truncated: bool,
+    #[serde(default = "default_facts_path_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24470,6 +24480,8 @@ pub struct RelatedEntity {
 pub struct FactsRelatedOutput {
     pub entity: String,
     pub related: Vec<RelatedEntity>,
+    #[serde(default = "default_facts_related_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24578,6 +24590,8 @@ pub struct FactsTraverseOutput {
     pub truncated: bool,
     #[serde(default = "default_facts_traverse_output_hubs")]
     pub hubs: Vec<String>,
+    #[serde(default = "default_facts_traverse_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44255,6 +44269,8 @@ pub struct MemoryDefinitionsListOutput {
     pub count: Integer,
     pub ceiling: Integer,
     pub definitions: Vec<DefinitionEntry>,
+    #[serde(default = "default_memory_definitions_list_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44272,6 +44288,12 @@ pub struct MemoryDefinitionsListInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
 }
 impl Default for MemoryDefinitionsListInput {
     fn default() -> Self {
@@ -44283,6 +44305,7 @@ impl MemoryDefinitionsListInput {
         Self {
             org: None,
             namespace: None,
+            known_as_of: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44291,6 +44314,14 @@ impl MemoryDefinitionsListInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
         self
     }
     pub async fn send(
@@ -50980,6 +51011,26 @@ pub enum MemoryRecordRowStatus {
     Tombstoned,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRecordRowValidBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "first_write")]
+    FirstWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRecordRowSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryRecordRow {
@@ -50998,6 +51049,16 @@ pub struct MemoryRecordRow {
     pub valid_at: Option<String>,
     #[serde(default = "default_memory_record_row_valid_to")]
     pub valid_to: Option<String>,
+    #[serde(default = "default_memory_record_row_version")]
+    pub version: Option<String>,
+    #[serde(default = "default_memory_record_row_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_memory_record_row_valid_basis")]
+    pub valid_basis: Option<MemoryRecordRowValidBasis>,
+    #[serde(default = "default_memory_record_row_since")]
+    pub since: Option<MemoryRecordRowSince>,
+    #[serde(default = "default_memory_record_row_superseded_at")]
+    pub superseded_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51065,6 +51126,8 @@ pub struct MemoryRecordQueryOutput {
     pub rows: Vec<MemoryRecordRow>,
     #[serde(default = "default_memory_record_query_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_memory_record_query_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51218,6 +51281,12 @@ pub struct MemoryRecordQueryInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
@@ -51231,6 +51300,7 @@ impl MemoryRecordQueryInput {
             filters: None,
             predicates: None,
             as_of: None,
+            known_as_of: None,
             limit: None,
         }
     }
@@ -51256,6 +51326,14 @@ impl MemoryRecordQueryInput {
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -72768,6 +72846,8 @@ pub struct TrackerDuplicateCheckOutput {
     pub answer: String,
     #[serde(default = "default_tracker_duplicate_check_output_related_prs")]
     pub related_prs: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_tracker_duplicate_check_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78862,6 +78942,9 @@ fn default_fact_row_stale() -> bool {
 fn default_facts_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_facts_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_path_edge_relation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78872,6 +78955,12 @@ fn default_path_edge_valid_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_path_edge_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_facts_path_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_facts_related_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_traverse_output_seed_community_id() -> Option<Integer> {
@@ -78909,6 +78998,9 @@ fn default_facts_traverse_output_truncated() -> bool {
 }
 fn default_facts_traverse_output_hubs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_facts_traverse_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")
@@ -81469,6 +81561,9 @@ fn default_definition_entry_lapse_reason() -> Option<DefinitionEntryLapseReason>
 fn default_definition_entry_lost() -> Vec<LostName> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_definitions_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_delete_version_output_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -82617,8 +82712,26 @@ fn default_memory_record_row_valid_at() -> Option<String> {
 fn default_memory_record_row_valid_to() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_record_row_version() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_row_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_row_valid_basis() -> Option<MemoryRecordRowValidBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_row_since() -> Option<MemoryRecordRowSince> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_row_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_record_query_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_record_query_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_record_write_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -85131,6 +85244,9 @@ fn default_tracker_duplicate_check_output_answer() -> String {
 fn default_tracker_duplicate_check_output_related_prs(
 ) -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_duplicate_check_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_flaky_output_known_flaky() -> bool {
     serde_json::from_str("false").expect("schema default")

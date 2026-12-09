@@ -1217,3 +1217,57 @@ async def shared_rows(
             _SHARED_ROWS_SQL, params | {"pairs": part, "limit": limit - len(rows)}
         )
     return {(str(r["memory_key"]), int(r["version"])): dict(r) for r in rows}
+
+
+# The shared definitions among `pairs`, as `store.shared.definition_rows` lists the
+# current ones: the most recently promoted first, the count of them all, at most twice
+# `ceiling`, the value '' past the first `ceiling`. A pair the history no longer holds,
+# and one whose value a redaction scrubbed, is not listed and not counted.
+_DEFINITIONS_AT_SQL = f"""
+        SELECT memory_key, version, if(rn <= {{ceiling:UInt32}}, value, '') AS value,
+               promoted_from, promoted_at, promotion_event, total
+        FROM (
+            SELECT {_SHARED_COLUMNS},
+                   row_number() OVER (
+                       ORDER BY promoted_at DESC, toString(promotion_event) DESC
+                   ) AS rn,
+                   count() OVER () AS total
+            FROM loom.shared_versions FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+              AND memory_type = {{type:String}} AND value != {{redacted:String}}
+        )
+        ORDER BY rn
+        LIMIT {{lim:UInt32}}
+        """
+
+
+async def definition_rows_at(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    ceiling: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The shared definitions among `pairs`, each a shared key and the version of it a
+    read at a record bound serves, read from the history of shared copies in the order
+    and with the count `store.shared.definition_rows` gives the current ones. The pairs
+    are bound whole: the order and the count are of them all, so a list too long for
+    one parameter is refused by ClickHouse and nothing is listed."""
+    if not pairs:
+        return []
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _DEFINITIONS_AT_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": [(key, int(version)) for key, version in pairs],
+            "type": "definition",
+            "redacted": REDACTED_VALUE,
+            "ceiling": ceiling,
+            "lim": 2 * ceiling,
+        },
+    )
+    return [dict(r) for r in rows]
