@@ -31,6 +31,9 @@ _ID = "00000000-0000-0000-0000-0000000000a1"
 # poll finds its mutation done; a saga's pending-mutation lookup finds none.
 _ROWS = rows_by_substring(
     {
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so
+        # the residue census carries on to the reads after it.
+        "FROM loom.authority_copy": [{"m": []}],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],

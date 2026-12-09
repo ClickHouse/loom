@@ -52,9 +52,11 @@ FINGERPRINTED: Mapping[str, str] = {
     "memory_versions": f"{_IDENTITY}, version",
 }
 
-PAGE_ROWS = 1000  # rows per ClickHouse page and Postgres batch: bounds the mover's memory
+# not a setting: rows per ClickHouse page and Postgres batch, which bounds the mover's memory
+PAGE_ROWS = 1000
 VERIFY_TRIES = 3  # a scope failing verification this many times in a row stops the run
-TORN_WAIT_S = 30.0  # between tries of a torn read: a replica's fetch of the revision's part
+# not a setting: between tries of a torn read, a replica's fetch of the revision's part
+TORN_WAIT_S = 30.0
 HEADROOM = 1.3  # the sizing estimate's margin over the bytes ClickHouse reports
 
 # A migrated revision's commit record: it was not committed through Postgres.
@@ -737,7 +739,8 @@ _INSERT_HEADS = (
 )
 
 
-MUTATION_WAIT_S = 600.0  # how long a copy waits for a mutation to finish on its server
+# not a setting: how long one run's copy waits for a mutation to finish on its server
+MUTATION_WAIT_S = 600.0
 # The usage fold's ALTER UPDATE where lightweight updates are off, as
 # `system.mutations.command` spells it: it sets only the recall counters, which no
 # fingerprint covers and no erasure removes content through, so it holds no pass back.
@@ -755,7 +758,7 @@ COUNTERS_ONLY = (
     rf"last_recalled_at = multiIf\({_WHEN} = toDateTime\(0\), last_recalled_at, "
     rf"last_recalled_at IS NULL, {_WHEN}, greatest\(last_recalled_at, {_WHEN}\)\) WHERE "
 )
-_MUTATION_POLL_S = 2.0
+_MUTATION_POLL_S = 2.0  # not a setting: between two reads of that mutation's state
 
 
 async def pending_mutations(ch: Any, pin: ServerPin) -> dict[str, Any]:
@@ -1022,7 +1025,7 @@ class Report:
 
 # The default deadline of a pass's fingerprint reads (`--fingerprint-timeout`). One read
 # covers a whole partition: 20 million rows take about 6 s at 4 threads.
-FINGERPRINT_TIMEOUT_S = 3600.0
+FINGERPRINT_TIMEOUT_S = 3600.0  # not a setting: a flag's default
 
 
 async def fingerprints(
