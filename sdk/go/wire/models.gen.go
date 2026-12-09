@@ -1350,6 +1350,7 @@ type CodeEditContextInput struct {
 	IncludeRelatedSource *bool     `json:"include_related_source,omitempty"`
 	AtCommit             *string   `json:"at_commit,omitempty"`
 	Diff                 *string   `json:"diff,omitempty"`
+	TokenBudget          *int64    `json:"token_budget,omitempty"`
 }
 
 // CodeEditContextOutput is the response from code.edit_context.
