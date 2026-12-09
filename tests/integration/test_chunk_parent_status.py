@@ -90,16 +90,23 @@ def _chunk(ch, ns, key, index, *, user="reader", session="session", content=None
 
 def _read(ch, ns, **options):
     q = _q(org=ORG, namespace=ns, agent="*", **options)
-    params = {"org": ORG, "ns": ns}
-    pred = _chunk_parent_pred(q, params)
-    return {
-        r[0]
-        for r in ch.query(
-            "SELECT c.content FROM loom.memory_chunks AS c FINAL "
-            "WHERE c.org = {org:String} AND c.namespace = {ns:String} " + pred,
-            parameters=params,
-        ).result_rows
-    }
+
+    def contents(chunks: str = "") -> set[str]:
+        params = {"org": ORG, "ns": ns}
+        pred = _chunk_parent_pred(q, params, chunks)
+        return {
+            r[0]
+            for r in ch.query(
+                "SELECT c.content FROM loom.memory_chunks AS c FINAL "
+                "WHERE c.org = {org:String} AND c.namespace = {ns:String} " + pred,
+                parameters=params,
+            ).result_rows
+        }
+
+    whole = contents()
+    # A statement that names its chunks reads their parents by key and excludes the same text.
+    assert contents("chunk_index < 100") == whole
+    return whole
 
 
 @pytest.fixture
