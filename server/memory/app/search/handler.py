@@ -7,10 +7,13 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.auth.context import current_auth
 from server.core import tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
+from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.app import scan_ceiling
 from server.memory.app.search import past_time, pg_validation, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
@@ -28,7 +31,11 @@ from server.memory.app.search.graph import (
     _count_graph_evidence,
     _run_graph_stages,
 )
-from server.memory.app.search.key_match import _run_key_match_pool, key_match_enabled
+from server.memory.app.search.key_match import (
+    _run_key_match_pool,
+    key_match_enabled,
+    launch_key_match,
+)
 from server.memory.app.search.output import (
     _build_search_output,
     _finish_search_output,
@@ -72,6 +79,7 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
+from server.memory.domain.search_sql import reads_whole_namespace
 from server.observability import degradations
 
 
@@ -81,6 +89,7 @@ async def _run_retrieval_stages(
     _summary_task: asyncio.Task[Any],
     _observation_task: asyncio.Task[Any] | None,
     _entity_summary_task: asyncio.Task[Any] | None,
+    _key_match_task: asyncio.Task[Any] | None,
 ) -> None:
     """Phase 16: the retrieval pipeline over ctx, in order — vector legs, sub-queries, set
     expansion, anchor and key-match pools, the shared-definition check, global fusion,
@@ -124,7 +133,7 @@ async def _run_retrieval_stages(
     await _staged(
         ctx,
         "key_match",
-        _run_key_match_pool(ctx),
+        _run_key_match_pool(ctx, _key_match_task),
         active=bool(key_match_enabled(input) and _not_fast),
     )
     _clock.mark("key_match")
@@ -171,6 +180,19 @@ async def _run_retrieval_stages(
     _clock.mark("assemble")
     await _maybe_iterative_retry(ctx)
     _clock.mark("iterative_retry")
+
+
+async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutput:
+    """The memory.search op: a search that reads the whole namespace past
+    `search_scope_ceiling_rows` is refused before any slot or model call. Only the op is
+    bounded; the ops that search inside call `handle_memory_search`. A parked page serves
+    kept hits and reads no vectors. The filters are judged as the read settles them: a
+    `-` or empty user or session names none."""
+    if not input.page:
+        settled, _ = pin_read_filters(input, current_auth())
+        if reads_whole_namespace(settled):
+            scan_ceiling.refuse_search(input.org, input.namespace)
+    return await handle_memory_search(input)
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
@@ -322,7 +344,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         run.side_tasks = [_entity_boost_task, _summary_task]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)
-        run.side_tasks += [_entity_summary_task, _observation_task]
+        # The key-match read, when the pool cannot change it: joined at its stage.
+        _key_match_task = launch_key_match(ctx)
+        run.side_tasks += [_entity_summary_task, _observation_task, _key_match_task]
 
         await _run_retrieval_stages(
             ctx,
@@ -330,6 +354,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             _summary_task,
             _observation_task,
             _entity_summary_task,
+            _key_match_task,
         )
 
         _count_graph_evidence(ctx, run)

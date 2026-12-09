@@ -468,6 +468,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "run_id", "session_id", "user_id"],
     ),
     (
+        "memory.consolidate_apply",
+        true,
+        false,
+        &["namespace", "org"],
+        &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
         "consolidations.list",
         true,
         true,
@@ -33931,6 +33938,25 @@ pub struct KnowledgeSourceWorker {
     pub connection_id: Option<String>,
     #[serde(default = "default_knowledge_source_worker_connection_generation")]
     pub connection_generation: String,
+    #[serde(default = "default_knowledge_source_worker_status")]
+    pub status: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_last_synced_at")]
+    pub last_synced_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_requested_at")]
+    pub requested_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_resources")]
+    pub resources: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAssignment {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub generation: Integer,
+    pub profile_digest: String,
+    pub selection: String,
+    pub changed_since: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33942,6 +33968,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub credential_mode: String,
     #[serde(default = "default_knowledge_source_inspect_output_owned_by_caller")]
     pub owned_by_caller: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_paused")]
+    pub paused: bool,
     #[serde(default = "default_knowledge_source_inspect_output_access")]
     pub access: String,
     #[serde(default = "default_knowledge_source_inspect_output_crawl_options")]
@@ -33980,6 +34008,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
+    #[serde(default = "default_knowledge_source_inspect_output_assignment")]
+    pub assignment: Option<KnowledgeSourceAssignment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34035,6 +34065,8 @@ pub struct KnowledgeSourceEntry {
     pub credential_mode: String,
     #[serde(default = "default_knowledge_source_entry_owned_by_caller")]
     pub owned_by_caller: bool,
+    #[serde(default = "default_knowledge_source_entry_paused")]
+    pub paused: bool,
     #[serde(default = "default_knowledge_source_entry_access")]
     pub access: String,
     #[serde(default = "default_knowledge_source_entry_crawl_options")]
@@ -34586,6 +34618,8 @@ pub struct KnowledgeSourceRemoveOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_pending")]
     pub documents_pending: Integer,
+    #[serde(default = "default_knowledge_source_remove_output_copies")]
+    pub copies: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34707,6 +34741,8 @@ pub struct KnowledgeSourceSyncNowOutput {
     pub enabled: bool,
     #[serde(default = "default_knowledge_source_sync_now_output_starts_after")]
     pub starts_after: String,
+    #[serde(default = "default_knowledge_source_sync_now_output_copies")]
+    pub copies: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34782,6 +34818,12 @@ pub struct KnowledgeSourceUpdateOutput {
     pub removed: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_probe")]
     pub probe: KnowledgeSourceProbe,
+    #[serde(default = "default_knowledge_source_update_output_copies")]
+    pub copies: String,
+    #[serde(default = "default_knowledge_source_update_output_copies_withheld_at")]
+    pub copies_withheld_at: String,
+    #[serde(default = "default_knowledge_source_update_output_copies_delete_at")]
+    pub copies_delete_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34842,6 +34884,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub paused: Option<Option<bool>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -34856,6 +34904,7 @@ impl KnowledgeSourceUpdateInput {
             crawl_options: None,
             include: None,
             mine_decisions: None,
+            paused: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -34910,6 +34959,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn mine_decisions_null(mut self) -> Self {
         self.mine_decisions = Some(None);
+        self
+    }
+    pub fn paused(mut self, paused: bool) -> Self {
+        self.paused = Some(Some(paused));
+        self
+    }
+    pub fn paused_null(mut self) -> Self {
+        self.paused = Some(None);
         self
     }
     pub async fn send(
@@ -42818,11 +42875,26 @@ impl MemoryClearInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ConsolidateMember {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub content_sha256: String,
+    pub value: String,
+    #[serde(default = "default_consolidate_member_value_truncated")]
+    pub value_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryConsolidateResult {
     pub canonical_key: String,
     pub canonical_value: String,
     pub merged_keys: Vec<String>,
     pub cluster_size: Integer,
+    #[serde(default = "default_memory_consolidate_result_cluster_hash")]
+    pub cluster_hash: String,
+    #[serde(default = "default_memory_consolidate_result_members")]
+    pub members: Vec<ConsolidateMember>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42978,6 +43050,159 @@ impl MemoryConsolidateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryConsolidateOutput>, crate::CallFailure> {
         client.call("memory.consolidate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsolidateApplyResult {
+    pub cluster_hash: String,
+    pub status: String,
+    #[serde(default = "default_consolidate_apply_result_reason")]
+    pub reason: String,
+    #[serde(default = "default_consolidate_apply_result_canonical_key")]
+    pub canonical_key: String,
+    #[serde(default = "default_consolidate_apply_result_retired_keys")]
+    pub retired_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryConsolidateApplyOutput {
+    #[serde(default = "default_memory_consolidate_apply_output_clusters")]
+    pub clusters: Vec<ConsolidateApplyResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsolidateApplyMember {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub content_sha256: String,
+}
+impl ConsolidateApplyMember {
+    pub fn new(
+        memory_key: impl Into<String>,
+        memory_id: impl Into<String>,
+        content_sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            memory_key: memory_key.into(),
+            memory_id: memory_id.into(),
+            content_sha256: content_sha256.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsolidateApplyCluster {
+    pub cluster_hash: String,
+    pub canonical_key: String,
+    pub canonical_value: String,
+    pub members: Vec<ConsolidateApplyMember>,
+}
+impl ConsolidateApplyCluster {
+    pub fn new(
+        cluster_hash: impl Into<String>,
+        canonical_key: impl Into<String>,
+        canonical_value: impl Into<String>,
+        members: Vec<ConsolidateApplyMember>,
+    ) -> Self {
+        Self {
+            cluster_hash: cluster_hash.into(),
+            canonical_key: canonical_key.into(),
+            canonical_value: canonical_value.into(),
+            members,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryConsolidateApplyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    pub clusters: Vec<ConsolidateApplyCluster>,
+}
+impl MemoryConsolidateApplyInput {
+    pub fn new(clusters: Vec<ConsolidateApplyCluster>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            clusters,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryConsolidateApplyOutput>, crate::CallFailure> {
+        client
+            .call("memory.consolidate_apply", &self, options)
+            .await
     }
 }
 
@@ -80067,6 +80292,9 @@ fn default_knowledge_source_inspect_output_credential_mode() -> String {
 fn default_knowledge_source_inspect_output_owned_by_caller() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_paused() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_access() -> String {
     serde_json::from_str("\"namespace\"").expect("schema default")
 }
@@ -80223,13 +80451,31 @@ fn default_knowledge_source_worker_connection_id() -> Option<String> {
 fn default_knowledge_source_worker_connection_generation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_worker_status() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_last_synced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_requested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_resources() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_worker() -> Option<KnowledgeSourceWorker> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_assignment() -> Option<KnowledgeSourceAssignment> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
 fn default_knowledge_source_entry_owned_by_caller() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_paused() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_access() -> String {
@@ -80359,6 +80605,9 @@ fn default_push_status_output_last_delivery_at() -> String {
 fn default_knowledge_source_remove_output_documents_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_remove_output_copies() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -80375,6 +80624,9 @@ fn default_knowledge_source_sync_now_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_sync_now_output_starts_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_now_output_copies() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_update_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
@@ -80401,6 +80653,15 @@ fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
         "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}",
     )
     .expect("schema default")
+}
+fn default_knowledge_source_update_output_copies() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_copies_withheld_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_copies_delete_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -81307,6 +81568,15 @@ fn default_memory_changes_output_next_cursor() -> Option<String> {
 fn default_memory_clear_output_locked_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_consolidate_result_cluster_hash() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_consolidate_member_value_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_consolidate_result_members() -> Vec<ConsolidateMember> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_consolidate_output_consolidated() -> Vec<MemoryConsolidateResult> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -81333,6 +81603,18 @@ fn default_memory_consolidate_output_tokens_in() -> Integer {
 }
 fn default_memory_consolidate_output_tokens_out() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_apply_result_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_consolidate_apply_result_canonical_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_consolidate_apply_result_retired_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_consolidate_apply_output_clusters() -> Vec<ConsolidateApplyResult> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")

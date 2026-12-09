@@ -2990,7 +2990,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
      new rollup, and the mixed-version gate does not check this rule.
 
-161. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
+161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
+     `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
+     dry run; no migration): N-1 does not have the op and answers it as an unknown
+     operation, and its dry run carries no `cluster_hash`, so a client offers no apply
+     from a preview N-1 served. A preview N served is applied only by a replica on N:
+     while both builds serve, a client sends the apply again until a replica on N
+     answers, and a refused call writes nothing. The chosen clusters are a new op and not
+     a field of `memory.consolidate` because N-1 would ignore the field and merge every
+     cluster. The hash is keyed with the deployment's root secret, which both builds hold,
+     and nothing is stored for a preview: no gate holds the rollout and a rollback leaves
+     nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
+     merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
+162. **A whole-namespace search past the scope ceiling** (`SCOPE_TOO_LARGE`, no
+     migration): N refuses a `memory.search` or `memory.search_trace` that reads a
+     whole namespace whose kept count passes `LOOM_SEARCH_SCOPE_CEILING_ROWS`
+     ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)). N-1
+     serves it, so while both serve the same request is served or refused by the
+     replica it reaches. The refusal is a cost bound, not an access rule, so nothing
+     depends on every replica refusing. N-1 has no such setting and the default needs
+     nothing configured; no gate holds the rollout, and a rollback needs no step.
+     `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
+     gate does not check this rule.
+
+163. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
      for a proposal's content now at the guide's revision now, lists every other pending
      proposal that has a stored opinion under `opinions.withheld` with `proposal_changed`
      or `evidence_changed`, counts them in `proposals.opinion_withheld`, and answers no

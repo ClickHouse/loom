@@ -53,6 +53,16 @@ class VectorInputTooLargeError(ValidationError):
     status_code = 422
 
 
+class ScopeTooLargeError(ValidationError):
+    """422 — a memory.search or memory.search_trace reads the whole namespace and the
+    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
+    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
+    or session_ids, or an agent under scope private."""
+
+    code = "SCOPE_TOO_LARGE"
+    status_code = 422
+
+
 class BadConfigError(ValidationError):
     """422 — a document source's config or items it cannot use, or a change it cannot
     make; the message, Loom's own, names what to fix."""
@@ -511,6 +521,14 @@ class SourceRetiringError(LoomServerError):
     cleared; retry then, or use another name."""
 
     code = "SOURCE_RETIRING"
+    status_code = 409
+
+
+class SourcePausedError(LoomServerError):
+    """409 — the worker source is paused, so it takes no refresh request. Resume it with
+    `knowledge.source.update` (`paused: false`), then ask again."""
+
+    code = "SOURCE_PAUSED"
     status_code = 409
 
 

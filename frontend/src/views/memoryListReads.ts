@@ -45,7 +45,7 @@ const MEMORIES_LIST_FIELDS = [
   "version_text",
 ];
 
-/** A tag and agent filter: what a search's keyword half reads with. */
+/** A tag and agent filter: what a search's keyword half reads with; its ranked half reads the agent. */
 export interface TagAgentFilter {
   tags: string[];
   agent: string;
@@ -169,6 +169,8 @@ export function useMemorySearch(
   // fetched on-demand so they still render (keyed by the row's identity).
   const [searchExtra, setSearchExtra] = useState<Map<string, MemoryListEntry>>(new Map());
   const [searchAbstain, setSearchAbstain] = useState<string | null>(null);
+  // Why the ranked search failed (a refusal's own words), until the next ranking starts.
+  const [rankedError, setRankedError] = useState<string | null>(null);
   // The rows whose value or key holds the typed text (newest first, ahead of the ranked
   // hits) and how many the namespace holds in all — a ranked search returns its top k, so
   // a word that 150 memories name would otherwise hide the newest of them.
@@ -179,9 +181,9 @@ export function useMemorySearch(
   const [searching, setSearching] = useState(false);
   // The keyword rows are on screen and the ranked search is still answering.
   const [ranking, setRanking] = useState(false);
-  // The ranked search for the query being shown. A filter change runs the keyword read
-  // again but awaits this same search: the filter is not one of its inputs, and each new
-  // one costs an embedding.
+  // The ranked search for the query being shown. A tag change runs the keyword read again
+  // but awaits this same search: the tags are not one of its inputs, and each new one costs
+  // an embedding. The agent is: it narrows what the search reads.
   const rankedRef = useRef<{ key: string; promise: ReturnType<typeof searchMemory>; ac: AbortController } | null>(null);
   useEffect(() => () => rankedRef.current?.ac.abort(), []);
   // The ranked keys on screen, for the namespace and query they ranked: a search run again
@@ -202,6 +204,7 @@ export function useMemorySearch(
     setRanking(false);
     setSearching(false);
     setSearchAbstain(null);
+    setRankedError(null);
   }
   // Latest preloaded entries, read inside the search effect without making
   // it a dependency (that would re-run search on every 8s poll).
@@ -221,6 +224,7 @@ export function useMemorySearch(
       setKeywordFor("");
       setKeywordTotal(0);
       setRanking(false);
+      setRankedError(null);
       // A search cut short (the box cleared while it read) is not still searching.
       setSearching(false);
       rankedRef.current?.ac.abort();
@@ -244,12 +248,15 @@ export function useMemorySearch(
         // search answers (it embeds the query first); a failed keyword read leaves the
         // ranked hits standing.
         // A local write (memoriesVersion) searches and ranks again, so a hit deleted or pinned
-        // here shows as it now is; a filter change alone reuses the ranking.
-        const rankedKey = `${identity.org}/${identity.namespace}\n${memoriesVersion}\n${rawQuery}`;
+        // here shows as it now is; so does an agent change, as the search reads that agent's
+        // rows alone. A tag change alone reuses the ranking.
+        const rankedKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${memoriesVersion}\n${rawQuery}`;
         if (rankedRef.current?.key !== rankedKey) {
           rankedRef.current?.ac.abort();
+          setRankedError(null);
           const rac = new AbortController();
           const promise = searchMemory(identity, rawQuery, {
+            agent: filter.agent || undefined,
             top_k: 50,
             explain: true,
             legs: ["memory"],
@@ -288,7 +295,7 @@ export function useMemorySearch(
         // The ranked keys shown for this same query, kept until the new ranking answers, so
         // the list does not shrink to the keyword rows and grow back after a write. Only
         // those the page or the keyword read holds: a copy read before a write is not today's.
-        const shownKey = `${identity.org}/${identity.namespace}\n${rawQuery}`;
+        const shownKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${rawQuery}`;
         const kept = (rankedShownRef.current?.key === shownKey ? rankedShownRef.current.keys : []).filter((k) =>
           held.has(k),
         );
@@ -302,15 +309,24 @@ export function useMemorySearch(
           setRanking(true);
         }
         // A failed ranked search keeps the keyword rows on screen; with none, the list
-        // empties as before.
-        const r = await (kwKeys.size > 0 ? ranked.catch(() => null) : ranked);
+        // empties. Either way the failure is said.
+        const [r, failure] = await ranked.then(
+          (res) => [res, null] as const,
+          (e) => [null, humanizeError(e, { bare: true, read: true })] as const,
+        );
         if (cancelled) return;
         if (r === null) {
           setRanking(false);
+          setRankedError(failure);
           // The new ranking failed: the hits kept from the last one are not today's, so the
           // list goes back to the keyword rows and the next run keeps none of them.
           rankedShownRef.current = null;
-          if (kept.length > 0) {
+          if (kwKeys.size === 0) {
+            setSearchHits([]);
+            setSearchExtra(new Map());
+            setSearchWhy(new Map());
+            setSearchAbstain(null);
+          } else if (kept.length > 0) {
             setSearchHits(kwOwn);
             setSearchExtra(new Map(kwExtra));
             setSearchWhy(new Map());
@@ -368,9 +384,10 @@ export function useMemorySearch(
           ),
           fetched,
         );
-      } catch {
+      } catch (e) {
         if (!cancelled) {
           rankedShownRef.current = null;
+          setRankedError(humanizeError(e, { bare: true, read: true }));
           setSearchHits([]);
           setSearchAbstain(null);
           setSearchExtra(new Map());
@@ -402,6 +419,7 @@ export function useMemorySearch(
     searchWhy,
     searchExtra,
     searchAbstain,
+    rankedError,
     keywordTotal,
     keywordKeys,
     keywordFor,
