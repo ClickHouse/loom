@@ -6493,7 +6493,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's generation, which an erasure of the scope holds while it runs) before answering a retryable 503, so a long erasure does not hold every pooled connection it blocks; also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+          "description": "Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before answering a retryable 503, so a long erasure or forget does not hold every pooled connection it blocks. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_delivery_batch_rows": {
           "default": 500,
