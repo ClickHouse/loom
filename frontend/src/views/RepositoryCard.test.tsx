@@ -690,6 +690,18 @@ describe("RepositoryCard: the tracker line", () => {
     expect(record.onLeave).toHaveBeenCalledWith(tracker);
   });
 
+  it("a scope read through an inheriting account's creator opens, offers no join, and has no grant to leave", async () => {
+    const user = userEvent.setup();
+    const { record, card } = mount([branch()], [source({ namespaces: [ns({ inherited_role: "admin" }), PRIVATE] })]);
+    const facet = must(card.record, "record");
+    expect(facet).toMatchObject({ maintained: true });
+    expect(facet.joined.map((n) => n.ns.namespace)).toEqual([facet.namespaces[0].ns.namespace]);
+    const rec = screen.getByRole("group", { name: "Tracker" });
+    await user.click(within(rec).getByRole("button", { name: "Public: reading" }));
+    expect(record.onOpen).toHaveBeenCalledWith(facet.namespaces[0]);
+    expect(within(rec).queryByRole("button", { name: /^Leave/ })).toBeNull();
+  });
+
   it("says Not linked when no tracker covers the repository, and says when trackers are not available here", () => {
     mount([branch()], []);
     expect(within(screen.getByRole("group", { name: "Tracker" })).getByText("Not linked")).toBeInTheDocument();

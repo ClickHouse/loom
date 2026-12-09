@@ -139,6 +139,7 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
     assert ns[PUB]["join_policy"] == "open" and ns[PUB]["kind"] == "tracker"
     assert ns[PUB]["visibility"] == "private" and ns[PUB]["classification"] == "standard"
     assert ns[PUB]["member_role"] == "viewer" and ns[PUB]["pending_role"] == ""
+    assert ns[PUB]["inherited_role"] == ""  # a person reads through no creator
     assert ns[PUB]["repos"] == [REPO] and ns[PUB]["registered"] is True
     # inherit + private resolves to approval; the caller's request is pending
     assert ns[PRIV]["join_policy"] == "approval" and ns[PRIV]["classification"] == "restricted"
@@ -163,6 +164,68 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
     # read itself carries the caller under every spelling
     grant_calls = [c for c in ch.calls if "namespace_grants" in c[0]]
     assert len(grant_calls) == 1 and grant_calls[0][1]["subs"] == ["alice"]
+
+
+async def _listed_as_inheriting_account(
+    monkeypatch, own: list[dict[str, Any]], creator_map: Any
+) -> dict[str, dict[str, Any]]:
+    """Each namespace's view as `sa:bot` sees it: an account that inherits `ann`'s grants,
+    holding `own` rows itself; `creator_map` is ann's grant map, or an exception it raises."""
+    from server.auth import service_accounts
+    from server.core import grant_cache
+
+    async def _creator(org: str, subject: str, **_k: Any) -> str | None:
+        return "ann" if subject == "sa:bot" else None
+
+    async def _grants(org: str, subject: str) -> Any:
+        assert subject == "ann"
+        if isinstance(creator_map, Exception):
+            raise creator_map
+        return creator_map
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Ch(ROWS, own))
+    monkeypatch.setattr(qi, "query_rows", _upstream)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _creator)
+    monkeypatch.setattr(grant_cache, "grant_map", _grants)
+    token = current_auth_var.set(_auth("sa:bot"))
+    try:
+        out = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    finally:
+        current_auth_var.reset(token)
+    return {v["namespace"]: v for s in out.sources for v in s["namespaces"]}
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_reads_each_namespace_with_its_creators_role(
+    monkeypatch,
+) -> None:
+    """As the gate admits it (`authz._lookup_grant`): the creator's live role where the
+    account holds no grant of its own, and none on a restricted namespace, whose gate
+    reads no inheritance. `member_role` stays the account's own, which a leave ends."""
+    from server.core.grant_cache import GrantMap
+
+    creator = GrantMap(ranks={PUB: 3, PRIV: 3, "tracker-clickstack": 1})
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator)
+    assert ns[PUB]["inherited_role"] == "admin" and ns[PUB]["member_role"] == ""
+    assert ns[PRIV]["inherited_role"] == ""
+    assert ns["tracker-clickstack"]["inherited_role"] == "viewer"
+
+    own = [{"namespace": PUB, "role": "viewer", "status": "active", "pending_role": ""}]
+    ns = await _listed_as_inheriting_account(monkeypatch, own, creator)
+    assert ns[PUB]["member_role"] == "viewer" and ns[PUB]["inherited_role"] == ""
+
+
+@pytest.mark.asyncio
+async def test_an_unread_creator_grant_map_lists_no_inherited_role(monkeypatch) -> None:
+    """A failed read of the creator's grants reads as no inheritance, as the gate's own
+    does: the listing answers and notes it."""
+    from server.observability import degradations
+
+    noted: list[str] = []
+    monkeypatch.setattr(degradations, "partial", lambda _p, effect, _r="": noted.append(effect))
+    ns = await _listed_as_inheriting_account(monkeypatch, [], ConnectionError("down"))
+    assert {v["inherited_role"] for v in ns.values()} == {""}
+    assert "inherited_roles_unread" in noted
 
 
 @pytest.mark.asyncio
