@@ -1421,11 +1421,13 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
     assert not evidence.verify(text, [])[0].verified
 
 
-def test_a_head_the_authority_does_not_serve_is_never_a_verified_citation():
-    """Receipts as the citable reads answer under the Postgres authority after it lost
-    commits ClickHouse holds: `kept` at the version the authority serves, and no row of
-    `gone`. A citation of the lost version of `kept`, or of `gone`, is unverified with
-    its reason, and the answer is not `supported`."""
+def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():
+    """Receipts that hold `kept` at one version and no row of `gone`, as `memory.get`
+    answers once the authority lost a rewrite of `kept` and the commit of `gone`. A
+    citation of another version of `kept`, or of `gone`, is unverified with its reason,
+    and the answer is not `supported`. A read that returned the lost version would
+    verify it: `memory.search` and `memory.history` can, for a key the authority still
+    holds (docs/architecture/storage-authority.md)."""
     served, lost, born = 1796831003868681647, 1796831004201869016, 1796831004827207655
     head = {"version": served, "version_text": str(served), "value": "as first written"}
     receipts = [

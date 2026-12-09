@@ -24,7 +24,13 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._authority_reports import REPORTS, answered, differing, timeless
+from tests.integration._authority_reports import (
+    REPORTS,
+    answered,
+    differing,
+    sets_ledgered,
+    timeless,
+)
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org, worker_history_orgs
 
@@ -375,21 +381,18 @@ async def _revisions_to_lose(url: str, mint: Any, ch_sync: Any) -> _Loss:
         },
     )
     await _settled(o.org)
-
-    async def ledgered() -> bool:
-        sets = ch_sync.query(
-            "SELECT count() FROM loom.agent_events WHERE org = {o:String} "
-            "AND operation = 'memory.set'",
-            settings=_SEQUENTIAL,
-            parameters={"o": o.org},
-        ).result_rows[0][0]
-        return int(sets) == 3
-
-    await eventually(ledgered, description="the event ledger holds the drill's three writes")
+    await sets_ledgered(ch_sync, o.org, 3)
     return _Loss(
-        o, tag, point, nonce, kept, gone, int(first["version"]), int(lost["version"]),
-        int(born["version"]),
-    )  # fmt: skip
+        o=o,
+        tag=tag,
+        point=point,
+        nonce=nonce,
+        kept=kept,
+        gone=gone,
+        first=int(first["version"]),
+        lost=int(lost["version"]),
+        born=int(born["version"]),
+    )
 
 
 # The key of an audit finding's sample, as `_Loss.named_in` writes its path.

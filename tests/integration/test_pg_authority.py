@@ -22,9 +22,18 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import httpx
 import pytest
 
+from tests.integration._authority_reports import (
+    ANSWER_WITHIN_S,
+    REPORTS,
+    answered,
+    differing,
+    refusal,
+    sets_ledgered,
+    timeless,
+)
 from tests.integration._eventually import eventually
 from tests.integration._publisher_wait import publisher_wait_s
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 if TYPE_CHECKING:
     from server.memory.store.pg_memory import Admission, Committed
@@ -7116,7 +7125,7 @@ def _unread(op: str, answer: dict[str, Any]) -> set[str]:
 
 @pytest.mark.recovery
 async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_and_recover(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
     answers 200 or a 503 that names the authority (never a 500, never another code). A
@@ -7125,15 +7134,6 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     one does not report complete coverage. Once the cut ends, every report answers as
     before."""
     from server.core import pg
-    from tests.integration._authority_reports import (
-        ANSWER_WITHIN_S,
-        REPORTS,
-        answered,
-        differing,
-        refusal,
-        timeless,
-    )
-    from tests.integration._resources import past_rate_limit
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     blob = json.dumps({"service": "billing", "owner": "payments-team"})
@@ -7141,6 +7141,8 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     proposed = await call("memory.set", _set(ns, "billing/rota", "a proposed fact", proposed=True))
     assert cited.status_code == 200 and proposed.status_code == 200, (cited.text, proposed.text)
     await _published(pg_conn, org)
+    # The audit's summary counts the two writes: no later answer counts one more.
+    await sets_ledgered(ch_client, org, 2)
     # This process holds no pooled session for the cut to end under a later test.
     await pg.close_pool()
 

@@ -951,11 +951,10 @@ the highest flush position, which a strict HA manager does
 ([Postgres operations](../operations/postgres.md#self-hosted-postgres)). A manager that
 is not strict empties `synchronous_standby_names` when its standby drops; commits are
 then the primary's alone, as under `LOOM_PG_DURABILITY=local` with no standby named: a
-failover may lose acknowledged writes and ClickHouse keeps their rows: the reconcile
+failover may lose acknowledged writes and ClickHouse keeps their rows. The reconcile
 after a restore removes none of them
-([backup and recovery](../operations/backup-and-recovery.md)), and a read judged by
-its key's head in the authority does not serve them (the paragraph on the reports
-under [Erasure](#erasure) says what each read serves).
+([backup and recovery](../operations/backup-and-recovery.md)); the paragraph on the
+reports under [Erasure](#erasure) says which reads still show them.
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its

@@ -1,9 +1,10 @@
 """The six reports of a namespace, as the Postgres authority's failover tests read them.
 
 `REPORTS` names each report with the arguments it is called with, `CLOCK_FIELDS` the
-fields of its answer that hold a clock reading, `OWN_CALLS` the one that counts the
-test's own calls, and `answered` reads a report until it answers 200, waiting out the
-two refusals an authority that is behind or away answers.
+fields of its answer that hold a clock reading, `UNSTABLE` the counters that move with
+no write to the namespace, and `answered` reads a report until it answers 200, waiting
+out the two refusals an authority that is behind or away answers. `sets_ledgered` waits
+for the event ledger to hold the writes the audit's summary counts.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 
 REPORTS: dict[str, dict[str, Any]] = {
@@ -34,9 +36,12 @@ CLOCK_FIELDS: dict[str, tuple[str, ...]] = {
     "namespace.tune": ("computed_at",),
     "curator.status": (),
 }
-# The one field that counts the calls the event ledger holds for the namespace, among
-# them the `curator.status` calls a test of the six reports makes itself.
-OWN_CALLS: dict[str, tuple[str, str]] = {"namespace.audit": ("summary", "ledger_calls")}
+# The audit's summary fields that move with no write to the namespace: the ledger's
+# calls, among them the `curator.status` calls a test of the six reports makes itself,
+# and the rows written over a minute ago, which a row joins as it ages.
+UNSTABLE: dict[str, tuple[str, tuple[str, ...]]] = {
+    "namespace.audit": ("summary", ("ledger_calls", "written_in_window"))
+}
 # The refusals of an authority that is behind or does not answer: sent again.
 RETRYABLE = frozenset({"POSTGRES_UNAVAILABLE", "PROJECTION_BEHIND"})
 # How long a report may keep refusing before the test fails.
@@ -46,15 +51,16 @@ Call = Callable[[str, dict[str, Any]], Awaitable[httpx.Response]]
 
 
 def timeless(op: str, answer: dict[str, Any]) -> dict[str, Any]:
-    """`answer` without the clock fields of `op` and its count of the ledger's calls,
-    each of which it must hold."""
+    """`answer` without the clock fields of `op` and its counters that move with no
+    write, each of which it must hold."""
     missing = [f for f in CLOCK_FIELDS[op] if f not in answer]
     assert not missing, (op, missing)
     out = {k: v for k, v in answer.items() if k not in CLOCK_FIELDS[op]}
-    if op in OWN_CALLS:
-        section, counter = OWN_CALLS[op]
-        assert counter in out[section], (op, section, counter)
-        out[section] = {k: v for k, v in out[section].items() if k != counter}
+    if op in UNSTABLE:
+        section, counters = UNSTABLE[op]
+        missing = [c for c in counters if c not in out[section]]
+        assert not missing, (op, section, missing)
+        out[section] = {k: v for k, v in out[section].items() if k not in counters}
     return out
 
 
@@ -85,3 +91,19 @@ async def answered(call: Call, op: str, namespace: str) -> dict[str, Any]:
         code = refusal(r)
         assert loop.time() < end, f"{op} still answers {code} after {ANSWER_WITHIN_S:.0f} s"
         await asyncio.sleep(0.2)
+
+
+async def sets_ledgered(ch_sync: Any, org: str, sets: int) -> None:
+    """Wait until the event ledger holds the org's `sets` `memory.set` calls, which
+    the audit's summary counts."""
+
+    async def landed() -> bool:
+        n = ch_sync.query(
+            "SELECT count() FROM loom.agent_events WHERE org = {o:String} "
+            "AND operation = 'memory.set'",
+            settings={"select_sequential_consistency": 1},
+            parameters={"o": org},
+        ).result_rows[0][0]
+        return int(n) == sets
+
+    await eventually(landed, description=f"the event ledger holds the org's {sets} writes")
