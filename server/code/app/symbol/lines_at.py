@@ -98,7 +98,7 @@ async def names_at_head(
         status, head_path = since[path]
         if status in _GONE:
             out.append("")
-            differs.append({"name": name, "at_head": "", "line_changed_since_at": bool(line)})
+            differs.append(at_head_row(name, "", bool(line)))
             continue
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
@@ -108,8 +108,13 @@ async def names_at_head(
         # a symbol anchored: the head path is the file's own, not a suffix to place
         out.append(f"./{at_head}" if local else at_head)
         if at_head != spelled_at or changed:
-            differs.append({"name": name, "at_head": at_head, "line_changed_since_at": changed})
+            differs.append(at_head_row(name, at_head, changed))
     return out, differs
+
+
+def at_head_row(name: str, at_head: str, line_changed: bool = False) -> dict[str, Any]:
+    """The `at_commit.names` row of a name read at the head as `at_head`."""
+    return {"name": name, "at_head": at_head, "line_changed_since_at": line_changed}
 
 
 async def _hunks(at: at_commit.AtCommit, path: str, head_path: str) -> list[Hunk]:

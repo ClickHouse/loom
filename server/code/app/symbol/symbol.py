@@ -862,6 +862,8 @@ async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeS
     at the head, gets a target, and an unread head name is listed by its first run. The
     definitions carry head spans, so the `at_commit` row of a first run that stands for
     later runs gives the last of them as `last`."""
+    from server.code.app.symbol.lines_at import at_head_row
+
     at, at_head, differs = await _names_at_head(input)
     heads = list(dict.fromkeys(head for head in at_head if head))
     out = CodeSymbolOutput(definitions=[])
@@ -885,12 +887,12 @@ async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeS
     differ = {row["name"]: row for row in differs}
     rows = []
     for name, head in zip(input.names, at_head, strict=True):
+        if name not in last_run:
+            continue  # a later run, shown by its first
         row = differ.get(name)
-        last = last_run.get(name, name)
-        if last != name:
+        if last_run[name] != name:
             # a first run names its last run even where the head did not move it
-            row = row or {"name": name, "at_head": head, "line_changed_since_at": False}
-            row = {**row, "last": last}
+            row = {**(row or at_head_row(name, head)), "last": last_run[name]}
         if row:
             rows.append(row)
     if at.past and rows:
@@ -1355,13 +1357,13 @@ def _cut_to_reads(
     rest are unread. A run in no definition takes no read, and sent back it would answer
     as here: the first `limit` of them are answered and the rest are only counted."""
     reads: set[str] = set()
-    outside_answered = 0
+    outside_seen = 0
     read: list[str] = []
     unread: list[str] = []
     for name in names:
         if name in outside:
-            outside_answered += 1
-            if outside_answered <= limit:
+            outside_seen += 1
+            if outside_seen <= limit:
                 read.append(name)
         elif keys[name] not in reads:
             reads.add(keys[name])
@@ -1369,7 +1371,7 @@ def _cut_to_reads(
                 read.append(name)
             else:
                 unread.append(name)
-    return read, unread, max(outside_answered - limit, 0)
+    return read, unread, max(outside_seen - limit, 0)
 
 
 async def _read_edit_targets(

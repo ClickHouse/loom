@@ -410,8 +410,10 @@ class CodeSymbolOutput(BaseModel):
     # code.edit_context with a `diff`: up to 256 names it did not answer, to send as
     # `names`, eight per call, with the same `at_commit`: one per unread definition and
     # each run of a file past the ones it took. They keep the diff's order, and an unread
-    # definition is named by its first changed line (docs/features/code-index/operations.md).
-    # Off the wire otherwise.
+    # definition is named by its first changed line. The runs of the files past the ones
+    # taken cost fewer calls sent as another `diff` of only those files' hunks, which reads
+    # each of their definitions once (docs/features/code-index/operations.md). Off the
+    # wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names it neither answered nor lists, the
     # runs in no definition past the bound among them; send a smaller diff for them. Off the

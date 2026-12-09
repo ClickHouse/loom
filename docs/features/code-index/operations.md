@@ -306,7 +306,9 @@ the 256 names a response lists.
   file past the ones taken, at most 256 names. Send them as `names`, eight per call,
   with the same `at_commit`. `names_not_listed` counts the names past them and the runs
   taken in no definition past the bound, which a `names` item would only answer with
-  candidates.
+  candidates. A file past the ones taken is listed run by run, since the call reads none
+  of its definitions to group them; its runs cost fewer calls sent as another `diff` of
+  those files' hunks, which takes up to the bound of files and reads each definition once.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's

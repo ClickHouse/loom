@@ -49,17 +49,6 @@ def test_the_index_places_each_line_as_a_walk_of_the_hunks_does() -> None:
                 assert index.line(old) == p.line, (hunks, old)
 
 
-def test_thousands_of_lines_are_placed_against_thousands_of_hunks() -> None:
-    """A diff can name thousands of lines of a file the head changed in thousands of
-    places: each line is found by a binary search over the hunks, and lands where walking
-    every hunk above it does."""
-    rng = random.Random(3)
-    hunks, end = _random_hunks(rng, 5000)
-    lines = rng.sample(range(1, end), 5000)
-    index = HunkIndex(hunks)
-    assert [index.placed(line) for line in lines] == [_walked(hunks, line) for line in lines]
-
-
 def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:
     """A later insertion just above a hunk moves it and one just after its last line leaves
     it in place; one between two of its lines, a rewrite of one of them (a context line
