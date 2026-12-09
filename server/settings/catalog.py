@@ -5999,7 +5999,8 @@ class StorageSettings(BaseModel):
     retention_audit_log_days: int = 0
     # Days `loom.agent_events` rows are kept; 0 = forever.
     retention_agent_events_days: int = 0
-    # Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it.
+    # Days a memory key and its version history are kept, from the key's first write;
+    # 0 = forever. The Postgres authority refuses it.
     retention_memory_days: int = 0
     # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority
     # refuses it.

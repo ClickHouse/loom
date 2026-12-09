@@ -1986,7 +1986,7 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | --- | --- | --- | --- | --- |
 | `LOOM_RETENTION_AUDIT_LOG_DAYS` | `int` | `0` |  | Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace retention. A person's Undo of a retirement holds by its record there: one aged out stops holding, and the conflict resolver may judge and retire that pair again. |
 | `LOOM_RETENTION_AGENT_EVENTS_DAYS` | `int` | `0` |  | Days `loom.agent_events` rows are kept; 0 = forever. |
-| `LOOM_RETENTION_MEMORY_DAYS` | `int` | `0` |  | Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it. |
+| `LOOM_RETENTION_MEMORY_DAYS` | `int` | `0` |  | Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it. |
 | `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` | `int` | `0` |  | Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority refuses it. |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS` | `int` | `0` |  | Days `loom.conversations` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_CHUNKS_DAYS` | `int` | `0` |  | Days `loom.chunks` rows are kept; 0 = forever. |

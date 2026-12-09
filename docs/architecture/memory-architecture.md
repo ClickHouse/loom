@@ -1572,6 +1572,22 @@ projection.
 Table-level retention and tiering are operator TTLs, off by default
 ([ClickHouse](clickhouse.md#partitioning-and-ttl)).
 
+The memory window is the one TTL that removes durable memory. It is the operator's
+request to remove memory older than N days, and it removes a key from `loom.memory` and
+the key's versions from `loom.memory_versions`. Without the second, a window would leave
+every value it removed in the history, where `memory.history` and a read at another time
+reach it. The history's TTL is `created_at + N days`, not the head's
+`coalesce(expires_at, created_at + N days)`. A version's `expires_at` is its own, so the
+head's expression would delete a short-lived version alone and split a key; `created_at`
+is the key's first write on every version of one life (`preserved_created_at` in
+`server/memory/app/write.py`), so the versions share one expiry and one partition. The
+reads of history apply the same expression (`aged_out` in
+`server/memory/domain/past_time.py`): a version stops being served when the window
+passes, and its row leaves at a later merge. Setting the TTL is a metadata change, and no
+statement is added to a write. The history has no warm tier: a move would fail the
+`ALTER` where the warm volume is absent. Under the Postgres authority no window applies
+to memory, so the history gets no TTL there.
+
 ## History, snapshot, restore and rollback
 
 | Operation              | Reads                                                                                                                                                                                 | Writes                                                                                                                                                                                                                                                                                                                                      |

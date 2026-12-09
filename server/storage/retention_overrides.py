@@ -14,6 +14,11 @@ means no TTL: a table that still carries one from an earlier pass gets
 
 Namespace retention never expires audit rows; their retention comes only from
 the audit setting. Namespace tiering may still move them to warm storage.
+
+The memory window reaches `loom.memory_versions`: a key's versions leave
+`created_at + N days` after the key's first write, the instant a read at another
+time stops serving them (`server/memory/domain/past_time.py::aged_out`). The
+history has no warm tier.
 """
 
 from __future__ import annotations
@@ -73,6 +78,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_memory_days,
         lambda s: s.tiering_memory_warm_days,
     ),
+    # Every version of one life of a key carries the `created_at` of the key's first
+    # write, so they share one expiry and leave together. A version's `expires_at` is
+    # its own: the head's `coalesce` here would split a key.
+    RetentionTarget(
+        "loom.memory_versions",
+        "created_at",
+        lambda s: s.retention_memory_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.memory_embeddings",
         "created_at",
@@ -102,7 +116,7 @@ TARGETS: tuple[RetentionTarget, ...] = (
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
 # ClickHouse's copy of rows Postgres still serves, or the vectors of live memories.
-_PG_HELD = ("loom.memory", "loom.memory_embeddings", "loom.documents")
+_PG_HELD = ("loom.memory", "loom.memory_versions", "loom.memory_embeddings", "loom.documents")
 
 
 def _warm_volume_name(settings_obj: Any) -> str:
@@ -256,13 +270,17 @@ def compute_alters(
         if target.table == "loom.audit_log":
             # Memory retention must not erase the evidence of its own deletion.
             overrides = [{**o, "retention_days": 0} for o in ovr_all]
+        if target.table == "loom.memory_versions":
+            # A namespace's warm_days moves no history: the ALTER would fail where the
+            # warm volume is absent.
+            overrides = [{**o, "warm_days": 0} for o in ovr_all]
         if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
             # ClickHouse's copy (or only its vectors, leaving live memories search no
             # longer finds), and the text would stay in Postgres. A namespace's
             # retention_days leaves a document's chunks with it; LOOM_RETENTION_CHUNKS_DAYS,
             # set alone, expires chunks alone under either authority.
-            overrides = [{**o, "retention_days": 0} for o in ovr_all]
+            overrides = [{**o, "retention_days": 0} for o in overrides]
             if target.table in _PG_HELD:
                 r_days = 0
 
