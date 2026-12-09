@@ -1283,6 +1283,10 @@
               "body",
               "options"
             ],
+            "amend": [
+              "body",
+              "options"
+            ],
             "append_batch": [
               "body",
               "options"
@@ -3213,6 +3217,19 @@
           "session_id",
           "run_id",
           "agent_id"
+        ],
+        "amend": [
+          "memory_key",
+          "value",
+          "valid_from",
+          "valid_to",
+          "reason",
+          "source_trace",
+          "if_match_sha256",
+          "agent",
+          "user_id",
+          "session_id",
+          "namespace"
         ],
         "apply": [
           "action",

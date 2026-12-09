@@ -12,8 +12,9 @@ whose caller serves no hit turns the read off (`SearchRequest.document_fields`).
 from __future__ import annotations
 
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import synced_from
+from server.knowledge.app import copy_freshness, synced_from
 from server.knowledge.domain import source_fields
+from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.store import documents
 
 
@@ -27,9 +28,15 @@ async def fill(org: str, hits: list[_SearchHit]) -> None:
     """Set `title`, `source_link` and `source_modified_at` on each of `hits` from its
     live document, then `synced_from` from the same rows. The stored link and date are
     served through `source_fields.served`: a link that is not https, or a text that is
-    no time, is None."""
+    no time, is None. A hit of a copy whose source passed the withhold bound is removed
+    from `hits` and its document is not read."""
     if not hits:
         return
+    # The legs left out the sources past the bound; a hit whose source passed it since
+    # they ranked the page is taken off it.
+    copies = sorted({ns for ns, uri in map(_stored_at, hits) if is_copy_address(uri)})
+    held = await copy_freshness.withheld(org, copies)
+    hits[:] = [h for h in hits if not held.hides(*_stored_at(h))]
     rows = await documents.page_documents(org, [_stored_at(h) for h in hits])
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
     for hit in hits:
