@@ -35,9 +35,11 @@ export const hasDecision = (detail: SkillDetail) => detail.revision_state === "d
 const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
 
 /** Why the caller is no person who can publish, or null: a publish is recorded under a
- *  signed-in person's own name. */
+ *  signed-in person's own name, or as the single user of a server only this machine
+ *  reaches, whose whoami carries no subject. */
 function personReason(whoami: WhoAmI | null): string | null {
   if (!whoami) return ACCESS_LOADING;
+  if (singleUser(whoami)) return null;
   if (signInOff(whoami)) return STAYS_DRAFT;
   if (!whoami.subject) return "Publishing needs an administrator signed in as a person.";
   if (whoami.is_service_account !== false)

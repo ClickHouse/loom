@@ -227,15 +227,8 @@ describe("The decision bar", () => {
   // Publish on a draft it saved itself, which the server takes from it with sign-in off.
   it("offers the single user of a local server its own draft", async () => {
     vi.mocked(isSingleUser).mockReturnValue(true);
-    useStore.setState({
-      whoami: {
-        authenticated: false,
-        subject: "you",
-        org: "dev",
-        roles: ["PLATFORM_ADMIN"],
-        is_service_account: false,
-      },
-    });
+    // What `/auth/whoami` answers a call without a token.
+    useStore.setState({ whoami: { authenticated: false } });
     reads(() => ({ ...DRAFT, author: "human:you", contributors: ["you"] }));
     const user = userEvent.setup();
     render(<Skills />);

@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.auth import machines
+from server.auth.single_user import single_user_subject
 from server.core import ch
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -815,7 +816,8 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         if not (reads and admin):
             raise
         person = None
-    return Caller(acting_actor(), person, admin)
+    # With no token the single user is the person the row rests on, so its erasure finds it.
+    return Caller(acting_actor(), person or single_user_subject() or person, admin)
 
 
 async def handle_knowledge_corrections_open(

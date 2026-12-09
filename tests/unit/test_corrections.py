@@ -1472,6 +1472,8 @@ def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.M
         "human:you",
         "asserted",
     )
+    # The user's erasure finds the correction through `people`.
+    assert "you" in row["people"]
 
 
 @pytest.mark.parametrize("peer", NOT_THE_USER.values())
@@ -1489,6 +1491,7 @@ def test_a_correction_the_single_user_s_agent_opens_names_no_person(
         opened = _open().correction
     row = store.rows[opened.correction_id]
     assert (row["opened_by"], row["actor"]) == ("process:you", "process:you")
+    assert "you" in row["people"]
     with from_peer(peer):
         assert corrections_app._opened(row, corrections_app.Caller("process:you", None, False))
 
