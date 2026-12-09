@@ -26,6 +26,7 @@ from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
+from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -1513,16 +1514,17 @@ async def test_a_batch_whose_scope_moves_more_often_than_the_rounds_still_commit
 
     _bulk_postgres(monkeypatch)
     passes: list[int] = []
+    committed = MemoryBulkSetOutput(written=[])
 
     async def _once(input: object, embedder: object, retry: Any, **_: object) -> object:
         passes.append(1)
         retry.start()
         if len(passes) <= 5:
             raise pg_memory.AdmissionMoved({("o", "n"): len(passes)})
-        return "committed"
+        return committed
 
     monkeypatch.setattr(bulk_set, "_bulk_set_once", _once)
-    assert await bulk_set.handle_memory_bulk_set(_bulk_input()) == "committed"
+    assert await bulk_set.handle_memory_bulk_set(_bulk_input()) is committed
     assert len(passes) == 6
 
 

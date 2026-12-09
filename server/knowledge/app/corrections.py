@@ -83,9 +83,11 @@ class Caller(NamedTuple):
     of a single-user server only this machine reaches `human:you` from its own HTTP call
     and `process:you`, its agent, from any other; '' when none names a caller. `person`
     is the person the token stands for, folded onto one spelling, or `you` for a call
-    without a token on a single-user server: '' when none stands behind it, None when the
-    directory could not name one; neither matches a report's filer. `admin` is whether the
-    caller administers the namespace."""
+    without a token on a single-user server; the token's own subject when no person
+    stands behind it (an agent's own account), '' for a call without a token on any other
+    server, None when the directory could not name one or a listing reads none; neither
+    '' nor None matches a report's filer. `admin` is whether the caller administers the
+    namespace."""
 
     opener: str
     person: str | None

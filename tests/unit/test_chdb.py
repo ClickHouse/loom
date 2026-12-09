@@ -139,15 +139,25 @@ async def test_a_guarded_insert_carries_its_callers_query_id(
 class _Recording:
     """A chDB connection that records each statement's text and settings."""
 
-    def __init__(self, on_insert: Any = None, on_create: Any = None) -> None:
+    def __init__(
+        self, on_insert: Any = None, on_create: Any = None, fail: dict[str, Exception] | None = None
+    ) -> None:
         self.sent: list[tuple[str, dict[str, Any] | None]] = []
         self._on_insert = on_insert
         self._on_create = on_create
+        # The first word of each statement that raises, and what it raises.
+        self._fail = fail or {}
+        self.closed = False
 
     def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
         self.sent.append((sql, settings))
         if sql.startswith("CREATE") and self._on_create:
             self._on_create()
+        if (error := self._fail.get(sql.split(" ", 1)[0])) is not None:
+            raise error
+
+    def close(self) -> None:
+        self.closed = True
 
     def insert(
         self, table: str, data: Any, settings: dict[str, Any] | None = None, **_: Any
@@ -193,6 +203,56 @@ def test_a_guarded_insert_cancelled_while_its_table_is_made_stages_nothing() -> 
         "CREATE TEMPORARY TABLE _loom_fenced_rows",
         "DROP TEMPORARY TABLE IF EXISTS _loom_fenced_rows",
     ]
+
+
+def test_a_guarded_insert_whose_create_fails_drops_the_table_and_reuses_the_connection() -> None:
+    # A CREATE killed once it ran may have made the table: the DROP still runs, and the
+    # caller sees the CREATE's own error.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    created = DatabaseError("CREATE failed")
+    conn = _Recording(fail={"CREATE": created})
+    client._client = lambda: conn  # type: ignore[method-assign]
+    with pytest.raises(DatabaseError) as raised:
+        client._fenced_insert(
+            chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
+        )
+    assert raised.value is created
+    assert conn.sent[-1][0] == "DROP TEMPORARY TABLE IF EXISTS _loom_fenced_rows"
+    assert list(client._idle) == [conn]
+    assert not conn.closed
+
+
+def test_a_connection_whose_drop_fails_is_closed_and_never_reused() -> None:
+    # It may still hold the staged table, which the next caller's CREATE would meet.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    conn = _Recording(fail={"DROP": DatabaseError("DROP failed")})
+    client._open.append(conn)
+    client._client = lambda: conn  # type: ignore[method-assign]
+    client._fenced_insert(
+        chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
+    )
+    assert conn.closed
+    assert conn not in client._idle
+    assert conn not in client._open
+
+
+def test_a_failed_drop_after_the_client_closed_raises_the_statements_own_error() -> None:
+    # A close empties the open connections while a statement still runs on a worker:
+    # its failure must reach the caller, not a ValueError for a connection already gone.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    inserted = DatabaseError("INSERT failed")
+    conn = _Recording(fail={"INSERT": inserted, "DROP": DatabaseError("DROP failed")})
+    client._client = lambda: conn  # type: ignore[method-assign]
+    assert client._open == []
+    with pytest.raises(DatabaseError) as raised:
+        client._fenced_insert(
+            chdb._Statement(query_id), "loom.t", [[1]], ["k"], ["UInt8"], "1", settings
+        )
+    assert raised.value is inserted
+    assert conn.closed
 
 
 def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
