@@ -65,6 +65,7 @@ from server.core.past_time import (
     bound_time,
     build_coverage,
     kind_coverage,
+    not_read,
     resolve_instants,
 )
 from server.identity.app.request_scope import request_scope
@@ -567,7 +568,7 @@ def _coverage(
     for, which reads no content) names each kind after memory at the level
     `KIND_LEVELS` gives it, and counts no basis: there is no answer to count.
     `searched` (a search) names the kinds the search with no time field returns and
-    this one does not, each at its level and never as a gap, and says the order, the
+    this one does not, each at level `none` and never as a gap, and says the order, the
     vectors and the grants are today's; `cut` says candidates of the memory may be
     missing. `shared` (a search, which returns shared copies) names shared copies after
     memory with where their history starts, and lists their gaps: `shared_cut` says
@@ -615,7 +616,7 @@ def _coverage(
         kinds += [kind_coverage(other) for other in KIND_LEVELS if other != kind]
     elif searched is None:
         kinds.append(KindCoverage(kind="shared", level="none", reason=_NO_SHARED_COPY))
-    kinds += [kind_coverage(other) for other in searched or ()]
+    kinds += [not_read(other) for other in searched or ()]
     return build_coverage(
         instants,
         namespace=namespace,
@@ -1916,7 +1917,7 @@ def shared_coverage(
     return build_coverage(
         instants,
         namespace=namespace,
-        kinds=[shared.kind(), *(kind_coverage(other) for other in searched)],
+        kinds=[shared.kind(), *(not_read(other) for other in searched)],
         gaps=gaps,
         todays=["ranking", "vectors", "access"],
         retention_days=None,

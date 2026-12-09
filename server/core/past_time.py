@@ -199,6 +199,12 @@ def kind_coverage(kind: Kind, *, retained_from: datetime | None = None) -> KindC
     return KindCoverage(kind=kind, level=level, retained_from=retained_from, reason=reason)
 
 
+def not_read(kind: Kind) -> KindCoverage:
+    """`kind` as an answer that reads none of it names it, whatever level a read of the
+    kind answers at."""
+    return KindCoverage(kind=kind, level="none", reason=_NOT_READ)
+
+
 class Gap(BaseModel):
     """One reason the answer may leave something out."""
 

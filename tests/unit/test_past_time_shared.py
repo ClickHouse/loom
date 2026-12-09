@@ -167,6 +167,37 @@ def test_the_sentence_says_what_the_answer_holds_of_shared_copies() -> None:
     assert "Shared copies: complete." in _sentence(SharedSet())
 
 
+def test_a_search_names_a_kind_it_leaves_out_at_none() -> None:
+    """A search names each kind it returns with no time field and not with one at level
+    `none`, with both scopes. Fails when a kind that its own read answers at a past
+    time (`documents`: `identified`) is named at that level by a search that reads none
+    of it."""
+    at = Instants("record", record_bound_ns(datetime(2026, 3, 4, 10, tzinfo=UTC)), settled=True)
+    left_out = ("documents", "conversations", "tracker")
+    not_read = ("none", "this kind is not read at a past time")
+    shared = reads.shared_coverage(at, "team-a", SharedSet(), searched=left_out, cut=False)
+    assert [(k.kind, k.level, k.reason) for k in shared.kinds] == [
+        ("shared", "exact", None),
+        *((kind, *not_read) for kind in left_out),
+    ]
+    both = reads._coverage(
+        at,
+        "team-a",
+        [],
+        history=reads.HistoryStart(),
+        window=None,
+        searched=left_out,
+        shared=SharedSet(),
+    )
+    assert [(k.kind, k.level, k.reason) for k in both.kinds] == [
+        ("memory", "exact", None),
+        ("shared", "exact", None),
+        *((kind, *not_read) for kind in left_out),
+    ]
+    for block in (shared, both):
+        assert "Documents" not in block.summary and block.complete is True
+
+
 async def test_a_ledger_that_cannot_be_read_fails_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fence refuses when the ledger read fails: no shared copy is served on an
     unread ledger. Fails when the fence answers `False` for a failed read."""
