@@ -528,8 +528,11 @@ for the workers pods. */}}
 {{- if gt $replicas 1 }}
 {{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s Deployment can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}
 {{- end }}
-{{- if and $isWorkers (eq $chart.Values.cache.volume "existingClaim") (eq $chart.Values.cache.existingClaim $cache.existingClaim) }}
-{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.cache.volume and workers.cache.existingClaim to a second claim, or workers.cache.volume to emptyDir" $cache.existingClaim) }}
+{{- /* As strings: a numeric claim name is valid, and Helm's eq refuses to compare an int
+       against a string, so `--set cache.existingClaim=123` beside a string workers claim
+       would fail the render instead of naming the two claims. */}}
+{{- if and $isWorkers (eq $chart.Values.cache.volume "existingClaim") (eq (toString $chart.Values.cache.existingClaim) (toString $cache.existingClaim)) }}
+{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.cache.volume and workers.cache.existingClaim to a second claim, or workers.cache.volume to emptyDir" (toString $cache.existingClaim)) }}
 {{- end }}
 - name: cache
   persistentVolumeClaim:

@@ -635,6 +635,9 @@ jobs:
           refused "a ReadWriteOnce claim is held by one pod" --set workers.enabled=true --set workers.replicaCount=2 --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci
           refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true
           refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true --set workers.cache.existingClaim=ci
+          # The same name arriving as an int on one side and a string on the other is still one
+          # claim, and the refusal must name it rather than fail on the comparison.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=123 --set replicaCount=1 --set workers.enabled=true --set workers.cache.volume=existingClaim --set-string workers.cache.existingClaim=123
           # What an existing claim renders, read off the output: the named claim and the
           # Recreate strategy on the Deployment that mounts it, and nothing on one that does not.
           render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
@@ -656,6 +659,14 @@ jobs:
           server=$(render "${ws[@]}" --show-only templates/deployment.yaml)
           workers=$(render "${ws[@]}" --show-only templates/workers.yaml)
           [ "$(count 'kind: HorizontalPodAutoscaler' "$out")" = 1 ] && [ "$(count 'claimName:' "$server")" = 0 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] && [ "$(count 'type: Recreate' "$workers")" = 1 ] || { echo "a workers claim does not render with the server autoscaled"; exit 1; }
+          # A numeric server claim and a string workers claim are two different names, not a
+          # type error: both are valid claim names on their own.
+          mixed=(--set replicaCount=1 --set cache.volume=existingClaim --set cache.existingClaim=123 --set workers.enabled=true --set workers.cache.volume=existingClaim --set-string workers.cache.existingClaim=worker-cache)
+          out=$(render "${mixed[@]}")
+          [ "$(count 'claimName: "123"' "$out")" = 1 ] && [ "$(count 'claimName: "worker-cache"' "$out")" = 1 ] || { echo "a numeric claim and a string claim do not render together"; exit 1; }
+          # The other way round: a string server claim beside a numeric workers claim.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set-string cache.existingClaim=srv --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=456)
+          [ "$(count 'claimName: "srv"' "$out")" = 1 ] && [ "$(count 'claimName: "456"' "$out")" = 1 ] || { echo "a string claim and a numeric claim do not render together"; exit 1; }
           out=$(render --set workers.enabled=true)
           [ "$(count 'persistentVolumeClaim' "$out")" = 0 ] && [ "$(count 'type: Recreate' "$out")" = 0 ] || { echo "a default render mounts a claim"; exit 1; }
           # A numeric claim name must render as a quoted string: unquoted `claimName: 123`
