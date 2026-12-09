@@ -1233,7 +1233,10 @@ and shared duplicate selection by phrase completion.
    the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
-   (`anchor_pool.py`) and the key-match arm (`key_match.py`). The assembler folds in the
+   (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts
+   beside the vector legs when its gate does not need the pool (an RRF pool, a reranker,
+   or the arm switched on outright) and is joined at its stage; otherwise it reads after
+   the legs. The assembler folds in the
    side legs and digest descent (`digest_descent.py`), which adds the best facts of the
    top digests' sessions.
 

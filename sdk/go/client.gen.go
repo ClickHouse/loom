@@ -1814,6 +1814,9 @@ type KnowledgeSourceAddOutput = wire.KnowledgeSourceAddOutput
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
 type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 
+// KnowledgeSourceAssignment is a model used by Loom operations.
+type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 

@@ -6118,15 +6118,28 @@ export interface KnowledgeSourceWorker {
   profile_digest?: string;
   connection_id?: string | null;
   connection_generation?: string;
+  status?: string | null;
+  last_synced_at?: string | null;
+  requested_at?: string | null;
+  resources?: string[] | null;
 }
 
 export type WorkerMode = "live" | "snapshot" | "selected_refresh";
+
+export interface KnowledgeSourceAssignment {
+  ref: string;
+  generation: number;
+  profile_digest: string;
+  selection: string;
+  changed_since: boolean;
+}
 
 export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
   credential_mode?: string;
   owned_by_caller?: boolean;
+  paused?: boolean;
   access?: string;
   crawl_options?: Record<string, unknown>;
   owner_subject?: string;
@@ -6146,6 +6159,7 @@ export interface KnowledgeSourceInspectOutput {
   uri_prefix?: string;
   mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
+  assignment?: KnowledgeSourceAssignment | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -6160,6 +6174,7 @@ export interface KnowledgeSourceEntry {
   kind: string;
   credential_mode?: string;
   owned_by_caller?: boolean;
+  paused?: boolean;
   access?: string;
   crawl_options?: Record<string, unknown>;
   owner_subject?: string;
@@ -6328,6 +6343,8 @@ export interface KnowledgeSourceRemoveInput {
 export interface KnowledgeSourceRemoveOutput {
   name: string;
   documents_pending?: number;
+  /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
+  copies?: string;
 }
 
 export interface KnowledgeSourceRotateInput {
@@ -6364,6 +6381,8 @@ export interface KnowledgeSourceSyncNowOutput {
   enabled?: boolean;
   /** The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shar */
   starts_after?: string;
+  /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
+  copies?: string;
 }
 
 export interface KnowledgeSourceUpdateInput {
@@ -6387,6 +6406,8 @@ export interface KnowledgeSourceUpdateInput {
   include?: string[] | null;
   /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
   mine_decisions?: boolean | null;
+  /** Worker source only: true pauses it and false resumes it; default unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source. */
+  paused?: boolean | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -6398,6 +6419,12 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   probe?: KnowledgeSourceProbe;
+  /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
+  copies?: string;
+  /** With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. */
+  copies_withheld_at?: string;
+  /** With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. */
+  copies_delete_at?: string;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
