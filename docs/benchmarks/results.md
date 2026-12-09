@@ -1408,14 +1408,16 @@ delivery worker (the server logs hold no `pg_batch` line naming the delivery wor
 views); in the 1-process window the delivery worker also published, in 109 inserts, the
 writes earlier, discarded runs had left it (921 writes of their orgs, none of this run's, by
 the code-link queue's rows queued in the window), which is why that window's 4.84 new parts
-a second pass its flushes' 3.9. `audit_log` takes a flush's audit rows as well as
-`memory.set`'s request-path ones, so more parts than publication alone; the `parts` runs
-below do not write it. The other tables that take many parts are not publication's: the
-graph projection's (`entity_edge_rows` and `entity_canonical_map` about a part a write,
-`entity_edges`, `entity_edge_memories` and `entity_degree` 5.85 to 7.45 new parts a second)
-and `agent_events`, which its own flush sends. The most active parts in a partition counts
-the sample just before the run, the run and its settle, so it holds what a partition carried
-in from earlier runs too. After the settle these runs report active parts per table, which
+a second pass its flushes' 3.9 (over the part-log window's 120.4 s, the 477 flushes and 109
+delivery inserts are 4.87 a second; at 16 processes the 954 flushes match its 7.90 new parts
+a second over 120.7 s). `audit_log` takes a flush's audit rows as well as `memory.set`'s
+request-path ones, so more parts than publication alone; the `parts` runs below do not write
+it. The other tables that take many parts are not publication's: the graph projection's
+(`entity_edge_rows` and `entity_canonical_map` about a part a write, `entity_edges`,
+`entity_edge_memories` and `entity_degree` 5.85 to 7.45 new parts a second) and
+`agent_events`, which its own flush sends. The most active parts in a partition counts the
+sample just before the run, the run and its settle, so it holds what a partition carried in
+from earlier runs too. After the settle these runs report active parts per table, which
 bound the per-partition ones: no table held more than 11, except `entity_canonical_map`,
 which is partitioned by org: its 15 to 22 active parts are spread over every org written on
 these stores, and no partition of it passed 7 in any of a run's samples. The decision is in
@@ -1440,7 +1442,8 @@ keys reach older months' partitions too, which these runs do not measure; the ru
 logs' times, crossed neither a midnight nor, counting those minutes, a month's end). New
 parts a second in each table, and the most active parts in one partition of any of them from
 the sample just before the run through the run and its settle (what a partition carried in
-included), then 30 seconds after the inserts (1-minute load 33, 58 and 62 at the ends):
+included), then 30 seconds after the inserts, sampled as the fleet runs are (so a peak is a
+lower bound) (1-minute load 33, 58 and 62 at the ends):
 
 | Publishers | Batches a second offered | Batches a second sent | New parts a second, each table | Most active parts in a partition | After the settle |
 | ---------- | ------------------------ | --------------------- | ------------------------------ | -------------------------------- | ---------------- |
