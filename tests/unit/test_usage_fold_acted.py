@@ -398,6 +398,7 @@ def test_a_pair_another_leader_marks_during_the_lookups_is_not_credited_twice(ev
     ch.query_all_returns.append(_id_rows("k1", "k2"))
     assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)).acted_emitted == 1
     assert [e["memory_id"] for e in events] == ["id-k2"]
+    assert len(ch.credit_reads) == 1  # the marks are read once, after the lookups
     assert [c["pair_sha256"] for c in ch.credits] == [
         usage_fold._pair_sha256(("o", "n", "r1", k)) for k in ("k1", "k2")
     ]

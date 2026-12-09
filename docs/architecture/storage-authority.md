@@ -756,8 +756,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   contradicted and acted credits are picked namespace-wide. A namespace-wide pick reads one
   index entry and one head per asked key, however many copies the key has. A scoped pick
   also checks the reader's user and session, which the index does not hold, so it may read
-  more of a key's copies. A failed pick raises as any Postgres read does, and the request's
-  credit is not written. The acted pass looks up each org's keys once, and a failed lookup
+  more of a key's copies. The index costs every commit: its keys hold `seq` and fields of
+  `row`, which each revision changes, so a revision of an existing head is never a heap-only
+  update and writes an entry in each of `memory_current`'s indexes. On a large table, where
+  most index pages a commit touches are written whole after a checkpoint, that is about
+  22 kB more WAL per revision of a small head and 12 kB of a 4 kB one. Without the index a
+  pick reads every copy of the key while it holds a pool connection, a cost that grows with
+  the key's copies and that commits queue behind; the index makes it a fixed cost per
+  write. A failed pick raises as any Postgres read does, and the request's credit is not
+  written. The acted pass looks up each org's keys once, and a failed lookup
   once more after the others, within a quarter of the pass's time budget. It leaves unmarked
   the pairs of an org whose lookup failed twice or was not reached in time. The next pass
   re-reads only the last two minutes of writes (`ACTED_WRITE_LAG_SECONDS`): it credits the

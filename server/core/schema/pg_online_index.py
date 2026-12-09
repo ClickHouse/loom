@@ -44,7 +44,7 @@ class OnlineIndex:
         return f'"{self.schema}"."{self.name}"'
 
     @property
-    def printed(self) -> bool:
+    def needs_print_check(self) -> bool:
         """Whether a key or the predicate is checked as the server prints it."""
         return self.predicate is not None or any(c.startswith("(") for c in self.columns)
 
@@ -108,7 +108,7 @@ WHERE n.nspname = $1 AND c.relname = $2
 """
 
 
-async def _printed(conn: Any, index: OnlineIndex) -> tuple[list[str], str | None]:
+async def _server_print(conn: Any, index: OnlineIndex) -> tuple[list[str], str | None]:
     """The declared keys and predicate as this server prints them, from an index on an empty
     copy of the table in a transaction rolled back, so the comparison holds across Postgres
     versions.
@@ -166,14 +166,14 @@ async def ready(conn: Any, index: OnlineIndex) -> bool | None:
         "default_opclasses": [True] * len(index.columns),
         "dependent": False,
     }
-    if not index.printed:
+    if not index.needs_print_check:
         expected["predicate"] = None
     differences = {key: row[key] for key, value in expected.items() if row[key] != value}
     # The print costs a DDL transaction: asked only when all else matches.
-    if not differences and index.printed:
-        columns, predicate = await _printed(conn, index)
-        printed = {"printed_columns": columns, "predicate": predicate}
-        differences = {key: row[key] for key, value in printed.items() if row[key] != value}
+    if not differences and index.needs_print_check:
+        columns, predicate = await _server_print(conn, index)
+        expected_print = {"printed_columns": columns, "predicate": predicate}
+        differences = {key: row[key] for key, value in expected_print.items() if row[key] != value}
     if differences:
         raise ValueError(
             f"online-index {index.qualified} has a different definition or dependency: "

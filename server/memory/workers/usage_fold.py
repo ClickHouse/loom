@@ -874,7 +874,8 @@ async def _lookup_org_ids(
                 failed.append(org)
         return failed
 
-    failed_twice = await look_up(await look_up(keys_by_org))
+    failed = await look_up(keys_by_org)
+    failed_twice = await look_up(failed)
     for org in failed_twice:
         pass_context.note_failure(errors[org], "acted lookup")
     skipped = len(keys_by_org) - len(ids) - len(failed_twice)
@@ -949,19 +950,17 @@ async def acted_pass(
         },
     )
     result.acted_candidates += len(rows)
-    credited = await _credited_pairs(ch, since) if rows else set()
     seen_now: set[_Pair] = set()
-    # Per (org, agent): its new pairs, each with its credit mark.
+    # Per (org, agent): its pairs not credited by this process, each with its credit mark.
     pending: dict[tuple[str, str], list[tuple[_Pair, dict[str, Any]]]] = {}
     for r in rows:
         pair = (str(r["org"]), str(r["namespace"]), str(r["run_id"]), str(r["acted_key"]))
+        repeated = pair in _acted_recent or pair in seen_now
         seen_now.add(pair)
-        digest = _pair_sha256(pair)
-        if pair in _acted_recent or digest in credited:
+        if repeated:
             continue
-        credited.add(digest)
         mark = {
-            "pair_sha256": digest,
+            "pair_sha256": _pair_sha256(pair),
             "first_write": _utc(r.get("first_write")).replace(tzinfo=None),
         }
         org_agent = (pair[0], str(r.get("agent") or ""))
@@ -971,8 +970,8 @@ async def acted_pass(
     # An org's pairs without ids stay unmarked for the next pass, which re-reads only
     # ACTED_WRITE_LAG_SECONDS back: its pairs older than that are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
-    # A leader overlapping this one may have marked some of these pairs while the lookups
-    # ran: those credits are its own.
+    # The marks are read after the lookups, so they also hold what a leader overlapping
+    # this one marked meanwhile: those credits are its own.
     taken = await _credited_pairs(ch, since) if ids_by_org else set()
     marks: list[dict[str, Any]] = []
     emits: list[tuple[str, str, list[dict[str, Any]]]] = []

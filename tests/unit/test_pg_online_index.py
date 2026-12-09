@@ -61,9 +61,9 @@ def _field_key(key: str, statement_key: str | None = None) -> str:
 def test_a_key_may_be_one_text_field_of_a_jsonb_column() -> None:
     parsed = pg_online_index.parse(_field_key("(row->>'updated_at')"))
     assert parsed is not None and parsed.columns == ("org", "(row->>'updated_at')")
-    assert parsed.predicate == "(row->>'gone') IS NULL" and parsed.printed
+    assert parsed.predicate == "(row->>'gone') IS NULL" and parsed.needs_print_check
     plain = pg_online_index.parse(SQL)
-    assert plain is not None and not plain.printed
+    assert plain is not None and not plain.needs_print_check
 
 
 @pytest.mark.parametrize(
