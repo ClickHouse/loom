@@ -3,9 +3,11 @@ enabled, revised and deleted over HTTP and through `loom call` with every stored
 read back, and two people saving one new id at once leave one owner. A rule's owner
 consents to a schedule for the revision the rule is at: the consent is stored, kept by
 a pause, and ended by a change of the conditions, a delete, and a row written without
-the schedule columns. The list answers each rule's stored last unattended run and when
-the rule is next due, and the run's reason only to the rule's owner and to a reader of
-its source.
+the schedule columns. A consent is stored only for an owner who reaches both namespaces
+through grants, on a server that requires sign-in: those tests skip elsewhere, where a
+consent is refused with no retry time. The list answers each rule's stored last
+unattended run and when the rule is next due, and the run's reason only to the rule's
+owner and to a reader of its source.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -59,6 +62,30 @@ def ok(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
     r = post(base, token, op, body)
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
     return dict(r.json())
+
+
+def needs_sign_in(base: str) -> None:
+    """Skip on a server that does not require sign-in. Nothing there vouches for the
+    person a schedule would run for, so it stores no consent."""
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        if c.post("/v1/memory.copy_rule.list", json={}).status_code != 401:
+            pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+
+
+def grant_owner(base: str, org: str, subject: str, source: str, destination: str) -> None:
+    """What a consent to a schedule needs of the rule's owner beside the token: a viewer
+    grant on the source and a writer grant on the destination, made by an administrator
+    of the org on a server that requires sign-in."""
+    needs_sign_in(base)
+    admin = person(org, ["*"], "boss", "org_admin")
+    for namespace, role in ((source, "viewer"), (destination, "writer")):
+        scope = {"org": org, "namespace": namespace}
+        ok(base, admin, "namespace.register", {**scope, "owner_email": "boss"})
+        ok(base, admin, "grants.create", {**scope, "subject": subject, "role": role})
+
+
+def _insert(ch_client: Any, table: str, row: dict[str, Any]) -> None:
+    ch_client.insert(table, [list(row.values())], column_names=list(row))
 
 
 def _stored(ch_client: Any, org: str, namespace: str, rule_id: str) -> dict[str, Any]:
@@ -313,14 +340,45 @@ _NONE = (0, 0, None)
 
 
 class _Rule:
-    """A fresh org with a destination and a source, `alice` who writes both, and her
-    rule `runbooks`, saved enabled at revision 1 with no schedule."""
+    """A fresh org with a destination and a source, `alice` whose token writes both, and
+    her rule `runbooks`, saved enabled at revision 1 with no schedule.
 
-    def __init__(self, base: str, ch: Any) -> None:
+    With `granted` she also holds the grants a consent needs (`grant_owner`). With
+    `handle` she signs in by an email the directory ties to that login handle, and the
+    grants are stored under the handle. `restricted` names the namespace ("source" or
+    "team") that is restricted, with her direct grant on it."""
+
+    def __init__(
+        self, base: str, ch: Any, *, granted: bool = False, handle: str = "", restricted: str = ""
+    ) -> None:
         self.base, self.ch, tag = base, ch, uuid.uuid4().hex[:6]
         self.org = unique_org("copy-schedule")
         self.team, self.source = f"team-{tag}", f"notes-{tag}"
-        self.alice = person(self.org, [self.team, self.source], "alice")
+        self.owner = f"{handle}@copy-rules.example" if handle else "alice"
+        self.alice = person(self.org, [self.team, self.source], self.owner)
+        # The rows below are stored before the org's first call: a server keeps an org's
+        # restricted set and a subject's spellings for a while.
+        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+        directory = {"active": True, "kind": "memory", "created_at": now, "updated_at": now}
+        if handle:
+            needs_sign_in(base)
+            # An account with no password: its email is verified.
+            account = {"owner_email": handle, "contact_email": self.owner, **directory}
+            _insert(ch, "loom.namespaces", {"org": self.org, "namespace": handle, **account})
+        if restricted:
+            needs_sign_in(base)
+            name = {"source": self.source, "team": self.team}[restricted]
+            scope = {"org": self.org, "namespace": name}
+            row = {**scope, "owner_email": "boss", "classification": "restricted", **directory}
+            _insert(ch, "loom.namespaces", row)
+            grant = {"subject": self.owner, "role": "writer", "granted_at": now}
+            _insert(
+                ch,
+                "loom.namespace_grants",
+                {**scope, **grant, "granted_by": "boss", "version": time.time_ns()},
+            )
+        if granted:
+            grant_owner(base, self.org, handle or self.owner, self.source, self.team)
         self.scope = {"org": self.org, "namespace": self.team}
         self.body = {
             **self.scope,
@@ -372,7 +430,7 @@ class _Rule:
 def test_a_consent_on_an_unchanged_rule_is_stored_and_listed_live(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     before = rule.stored()
     saved = rule.saved(schedule_hours=24, schedule_revision=1)
     # The conditions did not change, so no revision was stored: the consent was.
@@ -412,7 +470,7 @@ def test_a_consent_on_an_unchanged_rule_is_stored_and_listed_live(
 def test_the_same_consent_sent_twice_writes_one_row_and_keeps_consented_at(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     first = rule.saved(schedule_hours=24, schedule_revision=1)
     stored = rule.stored()
     again = rule.saved(schedule_hours=24, schedule_revision=1)
@@ -463,7 +521,7 @@ def test_a_save_that_changes_the_conditions_cannot_carry_a_consent(
 def test_changing_the_conditions_turns_the_schedule_off(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     assert rule.consented()["live"] is True
     assert rule.listed()["schedule"]["live"] is True and rule.schedule()[:2] == (24, 1)
     changed = rule.saved(conditions={"pinned": True})
@@ -476,7 +534,7 @@ def test_changing_the_conditions_turns_the_schedule_off(
 
 
 def test_a_pause_and_resume_keep_the_schedule(control_plane_url: str, ch_client: Any) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     schedule = rule.consented()
     consented_at = rule.stored()["schedule_consented_at"]
     # Both saves leave the schedule out, as a client that knows no schedule does.
@@ -490,7 +548,7 @@ def test_a_pause_and_resume_keep_the_schedule(control_plane_url: str, ch_client:
 
 
 def test_schedule_hours_zero_turns_it_off(control_plane_url: str, ch_client: Any) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     rule.consented()
     off = rule.saved(schedule_hours=0)
     assert (off["revised"], off["rule"]["revision"], off["rule"]["schedule"]) == (False, 1, None)
@@ -504,7 +562,7 @@ def test_schedule_hours_zero_turns_it_off(control_plane_url: str, ch_client: Any
 def test_a_delete_clears_the_schedule_and_a_rule_saved_again_has_none(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     rule.consented()
     by_id = {**rule.scope, "rule_id": "runbooks"}
     assert ok(control_plane_url, rule.alice, "memory.copy_rule.delete", by_id)["deleted"]
@@ -521,7 +579,7 @@ def test_a_row_written_without_the_columns_reads_as_no_schedule(
 ) -> None:
     """A build one release behind writes a rule's whole row with its own column list.
     Its pause over a scheduled rule stores the columns' defaults: no schedule."""
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     rule.consented()
     row = rule.stored()
     earlier = [name for name in row if name not in _SCHEDULE]
@@ -568,7 +626,7 @@ async def test_a_conditions_change_and_a_consent_sent_at_once_never_leave_a_live
     the other consents to the revision the rule was at, with the conditions it had. The
     saves are ordered by the namespace's claim. Whichever lands first, the rule ends at
     the new revision with no schedule: the consent named the revision before it."""
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     headers = {"Authorization": f"Bearer {rule.alice}"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
 
@@ -597,6 +655,154 @@ async def test_a_conditions_change_and_a_consent_sent_at_once_never_leave_a_live
             assert rule.schedule() == _NONE, f"round {n}: a schedule at an unseen revision"
             assert rule.listed()["schedule"] is None
             was = change
+
+
+# The owner's standing: a consent is stored only while the rule's owner reaches both
+# namespaces through grants, with no token.
+
+
+def test_a_consent_by_an_owner_with_grants_is_stored(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A viewer grant on the source and a writer grant on the destination are enough."""
+    rule = _Rule(control_plane_url, ch_client, granted=True)
+    before = rule.stored()
+    schedule = rule.consented()
+    assert schedule["live"] is True and rule.schedule()[:2] == (24, 1)
+    assert rule.stored()["schedule_consented_at"] > before["updated_at"]
+
+
+def test_a_consent_by_an_owner_whose_grant_is_under_another_spelling_is_stored(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The owner signs in by her verified email and her grants are stored under her
+    login handle. A grant read by the token's spelling alone would find none."""
+    handle = f"alice-{uuid.uuid4().hex[:6]}"
+    rule = _Rule(control_plane_url, ch_client, granted=True, handle=handle)
+    # Of her two spellings only the handle holds a grant row.
+    subjects = ch_client.query(
+        "SELECT DISTINCT subject FROM loom.namespace_grants FINAL "
+        "WHERE org = {org:String} AND subject IN {hers:Array(String)}",
+        parameters={"org": rule.org, "hers": [handle, rule.owner]},
+    ).result_rows
+    assert subjects == [(handle,)]
+    assert rule.consented()["live"] is True
+    assert rule.stored()["owner"] == rule.owner != handle and rule.schedule()[:2] == (24, 1)
+
+
+def test_a_consent_by_an_owner_whose_access_is_a_token_claim_is_refused_with_the_reason(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    needs_sign_in(control_plane_url)
+    rule = _Rule(control_plane_url, ch_client)
+    stored = rule.stored()
+    r = rule.save(schedule_hours=24, schedule_revision=1)
+    message = rule.refused(r, 403, "AUTH_INSUFFICIENT")
+    assert r.json()["detail"]["reason"] == "owner_lost_access"
+    assert message == (
+        "a scheduled run reads with its owner's grants: alice needs a viewer grant on "
+        f"{rule.org}/{rule.source} and a writer grant on {rule.org}/{rule.team}; access "
+        "from a token's claims or a role is not enough"
+    )
+    assert rule.stored() == stored and rule.listed()["schedule"] is None
+
+
+def test_a_consent_where_sign_in_is_off_is_refused_with_no_retry_time(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Nothing vouches for the owner there, whatever her token says, and no retry
+    changes it: the refusal is the caller's and carries no retry time."""
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.post("/v1/memory.copy_rule.list", json={}).status_code == 401:
+            pytest.skip("needs a server with sign-in off (LOOM_AUTH_REQUIRED=false)")
+    rule = _Rule(control_plane_url, ch_client)
+    stored = rule.stored()
+    r = rule.save(schedule_hours=24, schedule_revision=1)
+    message = rule.refused(r, 409, "PRECONDITION_FAILED")
+    assert message == (
+        "a schedule needs a deployment that requires sign-in: nothing vouches for its owner here"
+    )
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["retryable"]) == ("unverified", False)
+    assert "retry_after_s" not in detail and "retry-after" not in r.headers
+    assert rule.stored() == stored and rule.listed()["schedule"] is None
+    # A save that stores no consent still lands there.
+    assert rule.saved(enabled=False)["rule"]["enabled"] is False
+
+
+def _restricted_is_refused(base: str, ch_client: Any, restricted: str) -> None:
+    rule = _Rule(base, ch_client, restricted=restricted)
+    stored = rule.stored()
+    r = rule.save(schedule_hours=24, schedule_revision=1)
+    message = rule.refused(r, 422, "VALIDATION_FAILED")
+    assert message == "a scheduled run never reads a restricted namespace"
+    assert r.json()["detail"]["reason"] == "restricted"
+    assert rule.stored() == stored and rule.listed()["schedule"] is None
+
+
+def test_a_consent_for_a_restricted_source_is_refused(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    _restricted_is_refused(control_plane_url, ch_client, "source")
+
+
+def test_a_consent_for_a_restricted_destination_is_refused(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    _restricted_is_refused(control_plane_url, ch_client, "team")
+
+
+def test_a_consent_by_a_revoked_owner_is_refused(control_plane_url: str, ch_client: Any) -> None:
+    """The owner's login handle is revoked while the token of her verified email still
+    verifies: a revocation under either spelling ends her standing."""
+    handle = f"alice-{uuid.uuid4().hex[:6]}"
+    rule = _Rule(control_plane_url, ch_client, granted=True, handle=handle)
+    stored = rule.stored()
+    # The handle is this test's own, and the row lapses by itself.
+    lapses = datetime.now(UTC) + timedelta(minutes=10)
+    _insert(
+        ch_client, "loom.revoked_tokens", {"jti": handle, "expires_at": lapses, "revoked_by": "it"}
+    )
+    r = rule.save(schedule_hours=24, schedule_revision=1)
+    message = rule.refused(r, 403, "AUTH_INSUFFICIENT")
+    assert message == (
+        "the owner's sign-in is revoked or deactivated: a schedule cannot be consented to"
+    )
+    assert r.json()["detail"]["reason"] == "owner_revoked"
+    assert rule.stored() == stored and rule.listed()["schedule"] is None
+
+
+def test_a_pause_by_an_owner_without_grants_still_works(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A save that names no schedule stores no consent and makes no check: an owner
+    whose access is a token's claim pauses, resumes, turns off and deletes her rule."""
+    needs_sign_in(control_plane_url)
+    rule = _Rule(control_plane_url, ch_client)
+    # The rule holds a schedule, stored as a consent would store it.
+    row = rule.stored()
+    consented = {
+        "schedule_hours": 24,
+        "schedule_revision": 1,
+        "schedule_consented_at": row["updated_at"],
+    }
+    _insert(
+        ch_client, "loom.memory_copy_rules", {**row, **consented, "version": row["version"] + 1}
+    )
+    schedule = rule.listed()["schedule"]
+    assert (schedule["every_hours"], schedule["live"]) == (24, True)
+    # The sentinel: the check, when a save makes it, refuses this owner.
+    r = rule.save(schedule_hours=48, schedule_revision=1)
+    rule.refused(r, 403, "AUTH_INSUFFICIENT")
+    assert r.json()["detail"]["reason"] == "owner_lost_access"
+    paused = rule.saved(enabled=False)
+    assert paused["rule"]["schedule"] == {**schedule, "live": False}
+    assert rule.saved()["rule"]["schedule"] == schedule
+    # The same consent sent again stores none either.
+    assert rule.saved(schedule_hours=24, schedule_revision=1)["rule"]["schedule"] == schedule
+    assert rule.saved(schedule_hours=0)["rule"]["schedule"] is None
+    by_id = {**rule.scope, "rule_id": "runbooks"}
+    assert ok(control_plane_url, rule.alice, "memory.copy_rule.delete", by_id)["deleted"]
 
 
 # A rule's last unattended run: one row a rule id in `loom.memory_copy_rule_runs`. No
@@ -665,7 +871,7 @@ def _last_run(answer: dict[str, Any]) -> dict[str, Any]:
 def test_the_list_shows_a_stored_run_and_the_next_due(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     never = rule.listed()
     assert (never["last_run"], never["next_due"]) == (None, None)
     schedule = rule.consented(hours=24)
@@ -755,7 +961,7 @@ def test_the_owner_and_a_reader_of_the_source_read_the_reason(
 def test_a_rule_deleted_and_saved_again_lists_no_last_run(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    rule = _Rule(control_plane_url, ch_client)
+    rule = _Rule(control_plane_url, ch_client, granted=True)
     rule.consented()
     _ran(rule)
     assert rule.listed()["last_run"]["outcome"] == "refused"

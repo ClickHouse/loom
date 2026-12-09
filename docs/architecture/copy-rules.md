@@ -49,7 +49,7 @@ All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_ru
 `memory.copy_rule.set` checks, in this order:
 
 1. The body: `rule_id` is 1 to 64 characters of lowercase letters, digits, `_` and `-`, starting with a letter or a digit; the conditions and the two namespace names pass the rules above. Otherwise 422 `VALIDATION_FAILED`.
-2. The caller is a signed-in person: a token with a subject that is not a service account. Otherwise 403 `AUTH_INSUFFICIENT`. A deployment with sign-in off has no person, so it stores no rule.
+2. The caller is a signed-in person: a token with a subject that is not a service account. Otherwise 403 `AUTH_INSUFFICIENT`. On a deployment with sign-in off, a call that sends no token has no person, so it stores no rule.
 3. Every live replica runs a build that knows the table (see [rolling upgrades](#rolling-upgrades)). Otherwise 503 `OVERLOADED` with a 30-second retry.
 4. The caller can read the source namespace. Otherwise 403 `AUTH_INSUFFICIENT`, with the same answer whether the source exists or not.
 
@@ -61,6 +61,8 @@ The rest runs under one deployment-wide claim for the destination namespace, whi
 | Live, owned by someone else | 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                                                                      |
 | Live, owned by the caller   | The revision rises by one when the conditions differ, which ends the schedule, and stays when only `enabled` or the schedule changes. A body that leaves the conditions, `enabled` and the schedule as stored writes nothing. Another source is refused, 409. |
 | Deleted                     | Stored anew above the deleted rule's revision, with no schedule, owned by the caller.                                                                                                                                                                         |
+
+A save that stores a consent to a [schedule](#schedule) makes one more check under the claim, before the row is written: [the owner's standing](#the-owners-standing). The check of step 4 reads the caller's token; this one reads the owner's grants alone.
 
 A revision number names one set of conditions for the life of the id. The answer is the stored rule and `revised`, which is true when the call stored a new revision.
 
@@ -107,6 +109,33 @@ A delete clears the schedule, and a rule saved again over the deleted id starts 
 A rule lists its schedule as `schedule`: `every_hours`, `revision`, `consented_at` and `live`, or `null` when it has none. A schedule is live while the rule is enabled, not deleted and at the revision the schedule names, and the row holds the consent's time. A paused rule keeps its schedule and lists it with `live: false`; the schedule is live again once the rule is enabled. A consent may be stored on a paused rule.
 
 `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h|<n>d --revision <n>` stores a consent from a terminal, and `--off` in place of `--every` and `--revision` turns the schedule off. The command reads the rule and saves it back as stored with the schedule. The save replaces the rule: a pause or a resume made between the read and the save is overwritten, and `--off` also overwrites a change of the conditions or a delete made in that window, while a consent sent after either is refused. `loom copy-rule list --namespace <ns>` prints each rule with its schedule, its last unattended run and when it is next due.
+
+### The owner's standing
+
+A consent outlives the request that gave it, and a run with nobody present has no token. What a schedule relies on is what is left of its owner's authority: the owner's grants, the revocation list and the directory. `standing` (`server/memory/app/copy_rule_standing.py`) decides from those alone whether the rule may run with nobody present. It reads no token and no request state, and its answer is not stored: it is read each time it is asked.
+
+It answers the first of these that holds:
+
+| Order | What is read                                                                                                                                                                                                            | Answer              |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| 1     | Whether the deployment requires sign-in. Where it does not, nothing vouches for a person.                                                                                                                               | `unverified`        |
+| 2     | The directory's classification of the source, then of the destination. A restricted namespace opens only to a token that names it, and a run with nobody present has none, so this is decided before any grant is read. | `restricted`        |
+| 3     | The revocation list, for every verified spelling of the owner: an outright revocation, or a cutoff after the consent. Then the owner's provisioning state: a deactivated owner.                                         | `owner_revoked`     |
+| 4     | The owner's grants, read past every cache: viewer on the source and writer on the destination.                                                                                                                          | `owner_lost_access` |
+| 5     | Nothing more.                                                                                                                                                                                                           | `ok`                |
+
+Step 4 is the check every request goes through, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
+
+A save asks for the owner's standing when it stores a new consent time, whatever `enabled` says: a `schedule_hours` of 1 to 720 whose interval or revision differs from the stored schedule. The consent time is the time of the save, to the second, so a revocation cutoff before it does not refuse an owner who signed in again since. Any answer but `ok` stores nothing, the rest of the body included, and the refusal carries the answer as `reason` in its detail:
+
+| `reason`            | Refusal                                                                                                                                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace.                                                                                                                                     |
+| `owner_lost_access` | 403 `AUTH_INSUFFICIENT`, naming the viewer grant on the source and the writer grant on the destination that the owner needs.                                                                                     |
+| `owner_revoked`     | 403 `AUTH_INSUFFICIENT`: the owner's sign-in is revoked or deactivated.                                                                                                                                          |
+| `unverified`        | 503 `BACKEND_UNAVAILABLE` with a retry time: the owner's access could not be checked. On a deployment with sign-in off, 409 `PRECONDITION_FAILED` with the same `reason` and no retry time: no retry changes it. |
+
+An owner whose access to either namespace comes from a token's claims or from a role is told so at the consent: `owner_lost_access`. A save that stores no new consent makes no check: a pause, a resume, `schedule_hours: 0` and the same consent sent again. So an owner whose access comes from a token can still pause, turn off and delete the rule.
 
 ## Evaluation
 
@@ -383,6 +412,7 @@ A rollback leaves the stored rules and the proposals in place, and the schedule 
 
 - `server/memory/api/ops_copy_rules.py`, `server/memory/api/models_copy_rules.py`: the operations and their wire models.
 - `server/memory/app/copy_rules.py`: the handlers, the fleet gates, the run's checks and the bound, and who is served the reason of a last run.
+- `server/memory/app/copy_rule_standing.py`, `server/auth/authz.py` (`claims_reach`): the owner's standing.
 - `server/memory/app/copy_ops.py`: `copy_one`, the write of one proposal.
 - `server/memory/domain/copy_rules.py`: the conditions, the stored form, the bounds, when a schedule is live, the outcomes and reason codes of an unattended run, when a rule is next due, and the fields of a run's audit subject that every reader of the destination reads.
 - `server/memory/app/copy_rule_audit.py`, `server/erasure/domain/failure_reason.py`: which sources the reader of a run's audit rows reads, and the subject as that reader gets it.

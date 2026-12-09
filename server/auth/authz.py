@@ -1585,12 +1585,32 @@ async def row_reach(org: str, namespace: str, required_role: Role = Role.VIEWER)
     return True
 
 
+_check_claims = marks_unverified(_check_authorized_claims)
+
+
+async def claims_reach(
+    claims: AuthorizationClaims, org: str, namespace: str, required_role: Role = Role.VIEWER
+) -> bool | None:
+    """`row_reach`'s answer for `claims` no request carries: an authority Loom kept
+    and decides again by the law a request takes. Any other error is raised."""
+    from server.core.errors import IdentityIncompleteError
+
+    try:
+        await _check_claims(claims, required_role, org, namespace)
+    except PermissionError as e:
+        return None if getattr(e, "unverified", False) else False
+    except IdentityIncompleteError:
+        return False
+    return True
+
+
 __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
     "check_authorized",
     "claim_cap",
+    "claims_reach",
     "grant_rank",
     "grant_role",
     "grant_role_for",
