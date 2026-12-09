@@ -281,12 +281,6 @@ def note_ch_refused() -> None:
         bag.ch_refused += 1
 
 
-def ch_refused() -> int:
-    """The request's statements refused OVERLOADED so far; 0 when no bag is bound."""
-    bag = current()
-    return bag.ch_refused if bag is not None else 0
-
-
 def note_share_wait(ms: float) -> None:
     """Keep the longest wait of one of the request's statements for a share slot."""
     bag = current()
@@ -357,7 +351,6 @@ __all__ = [
     "RequestWork",
     "admitted_scope",
     "begin",
-    "ch_refused",
     "current",
     "mark_stage",
     "next_query_seq",

@@ -4,10 +4,13 @@ with the live one, a detach ends the check, both erasure scopes cover the table,
 sets of one target at once leave one definition in force, twenty sets of new
 targets at 490 checks attach exactly ten, a reader of the namespace gets and lists its
 checks with their states while no other tenant reads one, and the list answers inside
-its budget at the size it is designed for."""
+its budget at the size it is designed for. The weekly reminder's pass, run in this
+process, counts 50 drifted checks of 500 with one statement on the table, and eight
+passes at once, one of which cannot read the checks, leave one task for the week."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -19,9 +22,17 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.ch import query_tag
+from server.core.datetimes import naive_utc_now
+from server.core.hashing import served_content_sha256
+from server.knowledge.app import schema_checks as checks_app
 from server.knowledge.domain.schema_checks import MAX_CHECKS
+from server.memory.app import reminders as reminder_pass
+from server.memory.domain import reminders as reminder_rules
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.domain.reminders import REMINDER_KIND
 from tests.integration._resources import unique_org
+from tests.integration.test_namespace_reminder import passes_of, server_ch  # noqa: F401 — fixture
 
 AGENT = "docs"
 ZERO_UUID = str(uuid.UUID(int=0))
@@ -741,3 +752,155 @@ def test_a_list_at_the_designed_size_answers_inside_its_budget(
     assert "source_name" in read and not read & {"objects", "evidence"}, sorted(read)
     budget = OP_BUDGETS_P99_MS["knowledge.schema_checks.list"]
     assert sorted(timings)[int(len(timings) * 0.99)] <= budget, (sorted(timings)[-5:], budget)
+
+
+# ---------------------------------------------------------------- the weekly reminder
+
+
+def reminded(team: _Team) -> str:
+    """An inbox the namespace owns, named for its weekly reminder."""
+    inbox = f"{team.ns}-reviews"
+    team.call("inbox.register", inbox=inbox, owner_agent="reviewer")
+    team.call("namespace.register", owner_email="lead", reminder_inbox=inbox)
+    return inbox
+
+
+def reminders_of(team: _Team, inbox: str, token: str | None = None) -> list[dict[str, Any]]:
+    """The namespace's reminder tasks, as `task.list` serves them to `token`."""
+    listed = team.call("task.list", token, inbox=inbox, kinds=[REMINDER_KIND])
+    return list(listed["tasks"])
+
+
+# One pass over a namespace of 500 checks ends inside this many seconds.
+_PASS_BUDGET_S = 30
+
+
+@pytest.mark.slow
+async def test_a_namespace_with_500_checks_stays_inside_the_pass_budget(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    server_ch: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """500 shared memories, each with a check attached to its live content, 50 of them
+    with a `drift` result, and one open report. Fails when a pass counts another
+    number than the list's 50, takes longer than its budget, sends more than one
+    statement on the check table or reads `objects` or `evidence` with it. Then eight
+    passes at once in the next week, the first read of the checks failing: fails when
+    the pass that could not read them posts from its other counts, or the week ends
+    with another number of tasks than one."""
+    team = await asyncio.to_thread(
+        _Team, control_plane_url, mint_test_token, ch_client, "checks-reminder"
+    )
+    inbox = await asyncio.to_thread(reminded, team)
+    keys = [f"checks/term-{n:03d}" for n in range(MAX_CHECKS)]
+    # A note of letters alone: a run of digits in a random hex note now and then reads as
+    # a card number, and a memory graded sensitive has no hash for a check to bind.
+    letters = str.maketrans("0123456789", "ghijklmnop")
+    values = {
+        key: f"{key} reads sales.orders; note {uuid.uuid4().hex.translate(letters)}."
+        for key in keys
+    }
+    for at in range(0, len(keys), 100):
+        entries = [{"memory_key": key, "value": values[key]} for key in keys[at : at + 100]]
+        await asyncio.to_thread(team.call, "memory.bulk_set", agent=AGENT, entries=entries)
+    drifted = keys[::10]
+    start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=2)
+    objects = json.dumps([STORED_ORDERS[0]], separators=(",", ":"))
+    definitions = {key: str(uuid.uuid4()) for key in keys}
+
+    def row(key: str, event: str, outcome: str = "") -> list[Any]:
+        defines = event == "define"
+        return [
+            team.org,
+            team.ns,
+            AGENT,
+            "memory",
+            key,
+            start if defines else start + timedelta(days=1),
+            event,
+            definitions[key] if defines else str(uuid.uuid4()),
+            definitions[key],
+            served_content_sha256(values[key]),
+            "warehouse",
+            objects if defines else "[]",
+            "process:lead",
+            "asserted" if defines else "derived",
+            outcome,
+        ]
+
+    ch_client.insert(
+        "loom.knowledge_schema_checks",
+        [row(key, "define") for key in keys] + [row(key, "result", "drift") for key in drifted],
+        column_names=[*_SEED_COLUMNS, "outcome"],
+    )
+    problem = f"The refund recipe is missing, note {uuid.uuid4().hex}."
+    await asyncio.to_thread(team.call, "knowledge.reports.submit", kind="missing", problem=problem)
+    listed = await asyncio.to_thread(team.call, "knowledge.schema_checks.list")
+    assert listed["counts"] == {"total": 500, "by_state": {"drift": 50, "never_run": 450}}
+
+    passes = await passes_of(team.org, monkeypatch)
+    now = naive_utc_now()
+    week, next_week = (reminder_rules.week_key(at) for at in (now, now + timedelta(days=7)))
+    tag = f"worker.{reminder_pass.WORKER} {team.org}"
+    (since,) = ch_client.query("SELECT now()").result_rows[0]
+    started = time.monotonic()
+    with query_tag(tag):
+        done = await passes(now)
+    took = time.monotonic() - started
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 1, 0), done
+    (task,) = await asyncio.to_thread(reminders_of, team, inbox)
+    expected = {"reports_open": 1, "schema_checks_failing": 50}
+    assert {k: n for k, n in task["brief"]["waiting"].items() if n} == expected
+    assert task["brief"]["week"] == week
+
+    # What the pass read is checked before how long it took, so a slow run still says
+    # whether the statement is the one designed.
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    statements = ch_client.query(
+        "SELECT columns FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND is_initial_query "
+        "AND has(tables, 'loom.knowledge_schema_checks') "
+        "AND event_time >= {since:DateTime} AND startsWith(log_comment, {tag:String})",
+        parameters={"since": since.replace(tzinfo=None, microsecond=0), "tag": tag},
+    ).result_rows
+    assert len(statements) == 1, "one statement on the check table for the pass"
+    read = {column.rsplit(".", 1)[1] for (columns,) in statements for column in columns}
+    assert "outcome" in read and not read & {"objects", "evidence"}, sorted(read)
+    assert took < _PASS_BUDGET_S, took
+    print("\nschema-check-reminder-load " + json.dumps({"pass_s": round(took, 2)}))
+
+    # Eight passes at once in the next week. The first read of the checks fails: that
+    # pass ends its turn there, and the open report alone must not post for it.
+    attached, failed = checks_app.store.attached, []
+
+    async def fail_once(org: str, namespace: str, cap: int) -> list[dict[str, Any]]:
+        if not failed:
+            failed.append(namespace)
+            raise ConnectionError("the checks could not be read")
+        return await attached(org, namespace, cap)
+
+    monkeypatch.setattr(checks_app.store, "attached", fail_once)
+    later = now + timedelta(days=7)
+    ended = await asyncio.gather(*(passes(later) for _ in range(8)))
+    assert failed == [team.ns]
+    (broken,) = [e for e in ended if e["failed"]]
+    assert (broken["failed"], broken["posted"], broken["cancelled"]) == (1, 0, 0), ended
+    # Whatever the eight left undone, one more pass finishes.
+    last = await passes(later)
+    assert (last["failed"], last["busy"]) == (0, 0), last
+    assert sum(e["posted"] for e in ended) + last["posted"] == 1, (ended, last)
+    tasks = await asyncio.to_thread(reminders_of, team, inbox)
+    (of_the_week,) = [t for t in tasks if t["brief"]["week"] == next_week]
+    assert {k: n for k, n in of_the_week["brief"]["waiting"].items() if n} == expected
+    assert of_the_week["status"] == "blocked"
+    by_week = ch_client.query(
+        "SELECT idempotency_key, uniqExact(task_id) FROM loom.tasks "
+        "WHERE org = {org:String} AND kind = {kind:String} GROUP BY idempotency_key",
+        parameters={"org": team.org, "kind": REMINDER_KIND},
+    ).result_rows
+    assert dict(by_week) == {
+        reminder_rules.idempotency_key(team.ns, week): 1,
+        reminder_rules.idempotency_key(team.ns, next_week): 1,
+    }

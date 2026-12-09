@@ -670,7 +670,14 @@ async def test_without_a_tracker_record_only_a_review_comment_names_the_function
         return {"verdict": "history", "symbol": {"path": path}, "summary": counts}
 
     inputs = BriefInputs(
-        org=ORG, ns=NS, pr_number=1, merge_sha="m", title="t", changed_paths=[], diff=""
+        org=ORG,
+        ns=NS,
+        pr_number=1,
+        merge_sha="m",
+        title="t",
+        changed_paths=[],
+        diff="",
+        diff_unread=False,
     )
     defs = [("DB::Exception::Exception", path)]
     hist = await review_brief_build._history_section(call, inputs, defs)

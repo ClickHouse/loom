@@ -106,6 +106,17 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
     return repos[0]
 
 
+def _local_entry(cfg: Any) -> Any:
+    """`cfg`, for a command that reads or writes the entry's mirror on this host. An
+    entry another Loom instance indexes has no mirror here: the command exits and says
+    where to run it."""
+    from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
+
+    if externally_indexed(cfg):
+        raise SystemExit(f"{cfg.label} {INDEXED_ELSEWHERE}: run this command on that instance")
+    return cfg
+
+
 async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:
     """Await one subcommand, then disconnect the shared client it connected."""
     from server import boot

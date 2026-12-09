@@ -1743,6 +1743,7 @@ type CodeIndexStatusOutput struct {
 	Namespace          string                        `json:"namespace"`
 	Provider           *string                       `json:"provider,omitempty"`
 	Profile            *string                       `json:"profile,omitempty"`
+	Indexer            *string                       `json:"indexer,omitempty"`
 	CompilerCandidates *[]string                     `json:"compiler_candidates,omitempty"`
 	QualityWarnings    *[]string                     `json:"quality_warnings,omitempty"`
 	GitHead            *string                       `json:"git_head,omitempty"`
@@ -2281,6 +2282,7 @@ type CodeRepoSummary struct {
 	Source            *string            `json:"source,omitempty"`
 	Stage             *string            `json:"stage,omitempty"`
 	StageDetail       *string            `json:"stage_detail,omitempty"`
+	Indexer           *string            `json:"indexer,omitempty"`
 	ChunksTotal       *int64             `json:"chunks_total,omitempty"`
 	ChunksEmbedded    *int64             `json:"chunks_embedded,omitempty"`
 	EmbeddingCoverage *float64           `json:"embedding_coverage,omitempty"`
