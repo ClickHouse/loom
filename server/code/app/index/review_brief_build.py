@@ -361,7 +361,7 @@ def _denylist(inp: BriefInputs) -> Any:
 
 def impact_failure(cause: str) -> str:
     """The symbols section's `failed` entry for a `code.impact` cause a later build may not
-    meet (`review_brief._rebuild` reads `placement_pending`'s)."""
+    meet (`review_brief._rebuild_under_hold` reads `placement_pending`'s)."""
     return f"code.impact:{cause}"
 
 
