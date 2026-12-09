@@ -241,6 +241,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_BOOT_MIGRATE_LEASE_TTL_S` | `int` | `300` |  | Seconds after which the boot migration lease's holder, once it stops renewing, is replaced. |
 | `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` | `float` | `900.0` |  | Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process waits for the provider configuration lock (a sibling's rebuild step may hold it). |
 | `LOOM_MIGRATE_MUTATION_WAIT_S` | `int` | `600` |  | Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded. |
+| `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S` | `int` | `900` |  | Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry. |
 
 ### Vector search
 

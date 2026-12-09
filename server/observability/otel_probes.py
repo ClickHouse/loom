@@ -15,6 +15,7 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
+from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.usage_counters import LAST_RECALLED_AT, RECALL_COUNT, usage_join
 from server.observability.otel_probe_client import _probe_client
@@ -654,6 +655,46 @@ _SLI_MISSED_SQL = f"""
 """
 
 
+# Ledger rows the cost rollup will never count: rows of the last two days
+# (UTC) that ClickHouse took before their month's mark but the rollup did not
+# fold (an insert whose part committed after the mark had passed its rows), plus
+# rows taken in the last day whose `ts` falls before the two months the rollup
+# folds. The marks are read before `rolled`, so a refresh that commits between
+# the two only adds to `rolled`: never a false miss. Rows at or before T, the
+# pre-cutover query's mark, are left out of `ledger`: that query folded them.
+_COST_SENTINEL = "org = '' AND namespace = '' AND agent = '' AND operation = ''"
+_COST_MISSED_SQL = f"""
+        WITH toStartOfMonth(now('UTC')) AS this_month,
+             this_month - toIntervalMonth(1) AS last_month,
+             (SELECT max(ingested_hwm) FROM loom.agent_cost_rollup_daily
+              WHERE {_COST_SENTINEL} AND day = last_month) AS last_mark,
+             (SELECT max(ingested_hwm) FROM loom.agent_cost_rollup_daily
+              WHERE {_COST_SENTINEL} AND day = this_month) AS this_mark,
+             (SELECT max(ts_hwm) FROM loom.agent_cost_rollup_daily
+              WHERE {_COST_SENTINEL} AND day >= last_month) AS since,
+             toDate(now('UTC')) - 1 AS from_day
+        SELECT
+            (SELECT sum(greatest(toInt64(ledger.n) - toInt64(rolled.n), 0))
+             FROM (
+                 SELECT toDate(ts, 'UTC') AS day, count() AS n
+                 FROM {ALL_EVENTS}
+                 WHERE org != '' AND ts > since AND ts >= toDateTime64(from_day, 3, 'UTC')
+                   AND ingested_at <= if(ts >= toDateTime64(this_month, 3, 'UTC'),
+                                         this_mark, last_mark)
+                 GROUP BY day
+             ) AS ledger
+             LEFT JOIN (
+                 SELECT day, countMerge(ops_state) + countMerge(marked_ops_state) AS n
+                 FROM loom.agent_cost_rollup_daily
+                 WHERE org != '' AND day >= from_day
+                 GROUP BY day
+             ) AS rolled USING (day))
+          + (SELECT count() FROM {ALL_EVENTS}
+             WHERE org != '' AND ts < toDateTime64(last_month, 3, 'UTC')
+               AND ingested_at > now64(3) - toIntervalDay(1))
+"""
+
+
 def _storage_series_from_rows(
     parts_rows: list[Any], refresh_rows: list[Any], *, now: Any
 ) -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -711,6 +752,13 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
             log.debug("sli rollup missed-rows probe failed: %s", e)
         else:
             series["sli_rollup_missed_rows"] = [(float(missed[0][0] or 0), {})]
+    try:
+        cost_missed = client.query(_COST_MISSED_SQL).result_rows
+    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
+        log.debug("cost rollup missed-rows probe failed: %s", e)
+        cost_missed = []
+    if cost_missed:
+        series["cost_rollup_missed_rows"] = [(float(cost_missed[0][0] or 0), {})]
     return series
 
 

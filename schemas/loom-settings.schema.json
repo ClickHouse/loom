@@ -6050,6 +6050,11 @@
           "type": "integer",
           "description": "Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded."
         },
+        "migrate_view_drain_timeout_s": {
+          "default": 900,
+          "type": "integer",
+          "description": "Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry."
+        },
         "model_calls_off_drop_per_pass": {
           "default": 500,
           "minimum": 1,

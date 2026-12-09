@@ -47,7 +47,7 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import table_rebuild, vector_index_ddl
+from server.core.schema import table_rebuild, vector_index_ddl, view_cutover
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -624,6 +624,7 @@ def _apply_file(
     stmts = split_statements(sql)
     tolerated = _tolerated_errors(sql)
     rebuilds = table_rebuild.targets_in(sql, stmts)
+    cutover = view_cutover.targets_in(sql, stmts)
     if rebuilds:
         table_rebuild.preflight(ch, sql)  # fails before any change when a table holds rows
     if dry:
@@ -634,6 +635,16 @@ def _apply_file(
         print(f"    [{i}/{len(stmts)}] {head} …")
         if stmt in rebuilds:
             table_rebuild.apply(ch, rebuilds[stmt], stmt)
+            continue
+        if stmt in cutover:
+            # The cutover runs every statement it claims at the first of them.
+            if stmt == next(iter(cutover)):
+                view_cutover.apply(
+                    ch,
+                    cutover[stmt],
+                    list(cutover),
+                    settings_for=lambda s: {**_consistency_settings(s), **sync.settings_for(s)},
+                )
             continue
         codec_settings: dict[str, int] = {}
         if coded:

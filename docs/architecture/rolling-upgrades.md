@@ -2975,6 +2975,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
 
+160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
+     `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
+     `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
+     for one org, which never matches a sentinel's empty org, and a live tail of the
+     ledger rows with `ts > max(ts_hwm)`. The new query still writes `ts_hwm` = max(ts)
+     of its refresh on every data row, and every row the rollup holds has a `ts` at or
+     below that max, so N-1 counts no row twice. It misses the rows with a `ts` at or
+     below the max that the 70 s `ingested_at` margin has not yet let a refresh fold,
+     for at most the margin plus one refresh. Budgets read the ledger and are
+     unaffected. A rollback keeps N's query, so N-1's `cost.summary` keeps that lag until
+     N serves again; nothing else needs a step.
+     `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the new
+     rollup, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

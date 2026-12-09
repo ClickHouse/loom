@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_cost_rollup_daily
     `marked_cost_usd_state` AggregateFunction(sum, Decimal(18, 6)),
     `marked_tokens_state` AggregateFunction(sum, UInt64),
     `marked_embed_tokens_state` AggregateFunction(sum, UInt64),
-    `marked_ops_state` AggregateFunction(count)
+    `marked_ops_state` AggregateFunction(count),
+    `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3)
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(day)
@@ -5844,11 +5845,11 @@ GROUP BY
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.agent_cost_rollup_refresh
 REFRESH EVERY 1 MINUTE APPEND TO loom.agent_cost_rollup_daily
 (
-    `org` LowCardinality(String),
-    `namespace` LowCardinality(String),
-    `agent` LowCardinality(String),
+    `org` String,
+    `namespace` String,
+    `agent` String,
     `day` Date,
-    `operation` LowCardinality(String),
+    `operation` String,
     `cost_usd_state` AggregateFunction(sum, Decimal(18, 6)),
     `tokens_state` AggregateFunction(sum, UInt64),
     `embed_tokens_state` AggregateFunction(sum, UInt64),
@@ -5860,14 +5861,55 @@ REFRESH EVERY 1 MINUTE APPEND TO loom.agent_cost_rollup_daily
     `marked_tokens_state` AggregateFunction(sum, UInt64),
     `marked_embed_tokens_state` AggregateFunction(sum, UInt64),
     `marked_ops_state` AggregateFunction(count),
-    `ts_hwm` DateTime64(3)
+    `ts_hwm` DateTime64(3),
+    `ingested_hwm` DateTime64(3)
 )
 DEFINER = loom SQL SECURITY DEFINER
-AS SELECT
+AS WITH
+    toStartOfMonth(now('UTC')) AS this_month,
+    this_month - toIntervalMonth(1) AS last_month,
+    ifNull((
+        SELECT max(ingested_hwm)
+        FROM loom.agent_cost_rollup_daily
+        WHERE (org = '') AND (namespace = '') AND (agent = '') AND (day = last_month) AND (operation = '')
+    ), toDateTime64(0, 3)) AS last_mark,
+    ifNull((
+        SELECT max(ingested_hwm)
+        FROM loom.agent_cost_rollup_daily
+        WHERE (org = '') AND (namespace = '') AND (agent = '') AND (day = this_month) AND (operation = '')
+    ), toDateTime64(0, 3)) AS this_mark,
+    ifNull((
+        SELECT max(ts_hwm)
+        FROM loom.agent_cost_rollup_daily
+        WHERE (org = '') AND (namespace = '') AND (agent = '') AND (day >= last_month) AND (operation = '')
+    ), toDateTime64(0, 3)) AS since,
+    toDateTime64(last_month, 3, 'UTC') AS last_start,
+    toDateTime64(this_month, 3, 'UTC') AS this_start,
+    toDateTime64(this_month + toIntervalMonth(1), 3, 'UTC') AS next_start,
+    ifNull((
+        SELECT min(ingested_at)
+        FROM
+        (
+            SELECT
+                ts,
+                org,
+                ingested_at
+            FROM loom.agent_events
+            UNION ALL
+            SELECT
+                ts,
+                org,
+                ingested_at
+            FROM loom.agent_events_private
+        )
+        WHERE (org != '') AND (ts > since) AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark)) OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))
+    ), toDateTime64(0, 3)) AS first_unfolded,
+    least(if(first_unfolded > toDateTime64(0, 3), first_unfolded + toIntervalHour(1), now64(3)), now64(3) - toIntervalSecond(70)) AS fold_to
+SELECT
     org,
     namespace,
     agent,
-    toDate(ts) AS day,
+    toDate(ts, 'UTC') AS day,
     operation,
     sumStateIf(upstream_cost_usd, mirror_marked = 0) AS cost_usd_state,
     sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked = 0) AS tokens_state,
@@ -5880,7 +5922,8 @@ AS SELECT
     sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked != 0) AS marked_tokens_state,
     sumStateIf(toUInt64(embedding_tokens), mirror_marked != 0) AS marked_embed_tokens_state,
     countStateIf(mirror_marked != 0) AS marked_ops_state,
-    max(ts) AS ts_hwm
+    max(ts) AS ts_hwm,
+    toDateTime64(0, 3) AS ingested_hwm
 FROM
 (
     SELECT
@@ -5888,39 +5931,15 @@ FROM
         org,
         namespace,
         agent,
-        user_id,
-        session_id,
-        run_id,
         operation,
-        request_id,
-        trace_id,
         latency_ms,
         input_tokens,
         output_tokens,
         embedding_tokens,
         upstream_cost_usd,
-        bytes_written,
         success,
-        error_code,
-        memory_key,
-        impersonated_by,
-        kind,
-        args,
-        model,
-        llm_calls,
-        build_commit,
-        instance,
-        instance_label,
-        consumer,
-        response_tokens,
-        traffic_class,
-        subject,
-        transport,
-        slo_class,
-        status_class,
-        budget_ms,
-        ingested_at,
-        mirror_marked
+        mirror_marked,
+        ingested_at
     FROM loom.agent_events
     UNION ALL
     SELECT
@@ -5928,51 +5947,91 @@ FROM
         org,
         namespace,
         agent,
-        user_id,
-        session_id,
-        run_id,
         operation,
-        request_id,
-        trace_id,
         latency_ms,
         input_tokens,
         output_tokens,
         embedding_tokens,
         upstream_cost_usd,
-        bytes_written,
         success,
-        error_code,
-        memory_key,
-        impersonated_by,
-        kind,
-        args,
-        model,
-        llm_calls,
-        build_commit,
-        instance,
-        instance_label,
-        consumer,
-        response_tokens,
-        traffic_class,
-        subject,
-        transport,
-        slo_class,
-        status_class,
-        budget_ms,
-        ingested_at,
-        mirror_marked
+        mirror_marked,
+        ingested_at
     FROM loom.agent_events_private
 )
-WHERE (ts > (
-    SELECT max(ts_hwm)
-    FROM loom.agent_cost_rollup_daily
-)) AND (ts <= (now64(3) - toIntervalSecond(10)))
+WHERE (org != '') AND (ts > since) AND (ingested_at <= fold_to) AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark)) OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))
 GROUP BY
     org,
     namespace,
     agent,
     day,
-    operation;
+    operation
+UNION ALL
+WITH
+    toStartOfMonth(now('UTC')) AS this_month,
+    this_month - toIntervalMonth(1) AS last_month,
+    ifNull((
+        SELECT max(ingested_hwm)
+        FROM loom.agent_cost_rollup_daily
+        WHERE (org = '') AND (namespace = '') AND (agent = '') AND (day = last_month) AND (operation = '')
+    ), toDateTime64(0, 3)) AS last_mark,
+    ifNull((
+        SELECT max(ingested_hwm)
+        FROM loom.agent_cost_rollup_daily
+        WHERE (org = '') AND (namespace = '') AND (agent = '') AND (day = this_month) AND (operation = '')
+    ), toDateTime64(0, 3)) AS this_mark,
+    ifNull((
+        SELECT max(ts_hwm)
+        FROM loom.agent_cost_rollup_daily
+        WHERE (org = '') AND (namespace = '') AND (agent = '') AND (day >= last_month) AND (operation = '')
+    ), toDateTime64(0, 3)) AS since,
+    toDateTime64(last_month, 3, 'UTC') AS last_start,
+    toDateTime64(this_month, 3, 'UTC') AS this_start,
+    toDateTime64(this_month + toIntervalMonth(1), 3, 'UTC') AS next_start,
+    ifNull((
+        SELECT min(ingested_at)
+        FROM
+        (
+            SELECT
+                ts,
+                org,
+                ingested_at
+            FROM loom.agent_events
+            UNION ALL
+            SELECT
+                ts,
+                org,
+                ingested_at
+            FROM loom.agent_events_private
+        )
+        WHERE (org != '') AND (ts > since) AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark)) OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))
+    ), toDateTime64(0, 3)) AS first_unfolded,
+    least(if(first_unfolded > toDateTime64(0, 3), first_unfolded + toIntervalHour(1), now64(3)), now64(3) - toIntervalSecond(70)) AS fold_to
+SELECT
+    '' AS org,
+    '' AS namespace,
+    '' AS agent,
+    month AS day,
+    '' AS operation,
+    sumStateIf(toDecimal64(0, 6), false) AS cost_usd_state,
+    sumStateIf(toUInt64(0), false) AS tokens_state,
+    sumStateIf(toUInt64(0), false) AS embed_tokens_state,
+    countStateIf(false) AS ops_state,
+    sumStateIf(toUInt64(0), false) AS errors_state,
+    sumStateIf(toUInt64(0), false) AS latency_sum_state,
+    quantilesStateIf(0.5, 0.95, 0.99)(toUInt32(0), false) AS latency_quantile_state,
+    sumStateIf(toDecimal64(0, 6), false) AS marked_cost_usd_state,
+    sumStateIf(toUInt64(0), false) AS marked_tokens_state,
+    sumStateIf(toUInt64(0), false) AS marked_embed_tokens_state,
+    countStateIf(false) AS marked_ops_state,
+    since AS ts_hwm,
+    fold_to AS ingested_hwm
+FROM
+(
+    SELECT arrayJoin([last_month, this_month]) AS month
+)
+WHERE fold_to > if(month = this_month, this_mark, last_mark)
+GROUP BY month
+SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000000000, min_insert_block_size_bytes = 0;
 
 -- loom.chunk_context_term_freq_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.chunk_context_term_freq_mv TO loom.chunk_term_freq
