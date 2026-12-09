@@ -316,6 +316,79 @@ def test_skill_removed_since_reads_as_incomplete_once_its_rows_are_gone(
     assert _at(empty["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
 
 
+@pytest.mark.parametrize("removed", [False, True], ids=["rows-kept", "rows-removed"])
+def test_a_draft_deleted_before_the_first_publish_dates_no_viewers_history(
+    space: Space, skill: _Skill, removed: bool
+) -> None:
+    """Revision 1 was saved and deleted as a draft, then revision 2 was saved and
+    published; the draft's `save` row is in the table or its removal has run. A viewer
+    is dated from the publish, and a time before it is before their history. A writer
+    is dated from the delete. Fails when a viewer's block, of the skill or of the
+    namespace, holds the time the draft was deleted, or reads a time between the delete
+    and the publish as complete."""
+    writer, viewer = space.token("sa:writer"), space.token("sa:viewer", "viewer")
+    saved, deleted, published = _hours_ago(9), _hours_ago(8), _hours_ago(5)
+    if removed:
+        skill.seq += 1
+        skill.sha[1] = manifest_sha(folder(skill.name, "Deploy with the draft runbook."))
+    else:
+        skill.act("save", 1, saved, "Deploy with the draft runbook.")
+    skill.act("delete", 1, deleted)
+    skill.published(2, _hours_ago(6), published, "Deploy with the new runbook.")
+
+    def start(answer: dict[str, Any]) -> datetime:
+        return _at(answer["coverage"]["kinds"][0]["retained_from"])
+
+    after = skill.get(viewer, known_as_of=_hours_ago(1))
+    assert (after["found"], after["revision"], after["since"]) == (True, 2, "current")
+    assert start(after) == published and after["coverage"]["complete"] is True
+    # Before the delete, and between it and the publish: nothing a viewer may learn of.
+    for k in (_hours_ago(8.5), _hours_ago(7)):
+        early = skill.get(viewer, known_as_of=k)
+        assert (early["found"], early["since"], early["revision"]) == (False, "", 0)
+        assert _gaps(early) == [("skills", "before_retained_history", None)]
+        assert start(early) == published
+        assert "draft runbook" not in str(early)
+
+    seen = skill.get(writer, known_as_of=_hours_ago(1))
+    assert (seen["revision"], start(seen), _gaps(seen)) == (2, deleted, [])
+    between = skill.get(writer, known_as_of=_hours_ago(7))
+    assert (between["found"], start(between), _gaps(between)) == (False, deleted, [])
+    before = skill.get(writer, known_as_of=_hours_ago(8.5))
+    assert _gaps(before) == [("skills", "before_retained_history", None)]
+    assert start(before) == deleted
+
+    def namespace_start(token: str) -> datetime:
+        cover = space.ok("namespace.history_coverage", token)
+        return _at(
+            next(c for c in cover["coverage"]["kinds"] if c["kind"] == "skills")["retained_from"]
+        )
+
+    assert namespace_start(viewer) == published
+    assert namespace_start(writer) == (deleted if removed else saved)
+
+
+def test_a_published_revision_deleted_since_dates_a_viewers_history(
+    space: Space, skill: _Skill
+) -> None:
+    """Revision 1 was published, replaced by revision 2 and deleted after that. The
+    delete is later than the oldest publish a viewer may read, so it dates their
+    history as it dates a writer's: rows before it may be gone. Fails when a viewer
+    reads a time before the delete as complete."""
+    viewer = space.token("sa:viewer", "viewer")
+    skill.published(1, _hours_ago(9), _hours_ago(8), "Deploy with the withdrawn runbook.")
+    skill.published(2, _hours_ago(5), _hours_ago(4), "Deploy with the new runbook.")
+    skill.act("delete", 1, _hours_ago(2))
+
+    then = skill.get(viewer, known_as_of=_hours_ago(3))
+    assert (then["found"], then["revision"]) == (True, 2)
+    assert _gaps(then) == [("skills", "before_retained_history", None)]
+    assert _at(then["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
+    after = skill.get(viewer, known_as_of=_hours_ago(1))
+    assert after["coverage"]["complete"] is True
+    assert _at(after["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
+
+
 def test_nothing_published_at_k_is_empty(space: Space, skill: _Skill) -> None:
     """A draft saved before the time asked and published after it: nothing was served
     then. Fails when a read at a time answers a revision that was a draft then."""

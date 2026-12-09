@@ -845,12 +845,16 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
     times = _times_readable(rows, now, writer=writer)
     # A `delete` removes the rows of its revision, so the rows left are the skill's
     # whole record only from its newest `delete` on, whether or not the removal ran.
+    # A `delete` older than every time the caller may read took nothing from their
+    # history and is not a time they may learn (a deleted draft's is its writers'),
+    # so their oldest readable time dates the block. A writer reads the time of every
+    # act, the `delete` among them, so no `delete` is older than theirs.
     deleted = [as_aware_utc(row["at"]) for row in rows if row["act"] == DELETE]
     block = past_reads.coverage(
         instants,
         input.namespace,
         "skills",
-        retained_from=max(deleted, default=min(times, default=None)),
+        retained_from=max([min(times), *deleted]) if times else None,
         same_instant=k_s in times,
         todays=_TODAYS,
     )

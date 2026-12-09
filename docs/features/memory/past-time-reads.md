@@ -442,7 +442,7 @@ Both answers carry `since` (`current` when that revision is still the one in for
 `current`) and `coverage`. The block names the kind read (`skills` or `guides`) at
 `exact` with `retained_from`: the first stored act of the skill (for a caller who may
 not write to the namespace, the oldest `publish` of a revision they may read), or its
-newest delete when it has one, or the first stored revision of the guide. Every other
+newest delete when that is later, or the first stored revision of the guide. Every other
 kind is at `none`. A read by `revision` is today's read and carries none of these
 fields.
 
