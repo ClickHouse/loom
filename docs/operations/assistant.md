@@ -17,11 +17,13 @@ provider defaults to `fake-echo-1` for offline verification.
 | `openai`    | Existing OpenAI key or guarded inference gateway; chat-completions streaming tools                                             |
 | `bedrock`   | Standard AWS credential chain, `LOOM_BEDROCK_REGION`, Converse streaming permission and an explicit model or inference profile |
 | `vertex`    | Google Application Default Credentials, `LOOM_VERTEX_PROJECT`, `LOOM_VERTEX_LOCATION` and an explicit Gemini model             |
-| `local`     | `LOOM_LOCAL_LLM_BASE_URL` (Ollama's by default) and an explicit model it serves; its answers cost nothing                      |
+| `local`     | `LOOM_LOCAL_LLM_BASE_URL` (Ollama's by default) and an explicit model it serves; off the gateway its answers cost nothing      |
 | `fake`      | No credentials, no model network; explicit offline verification only                                                           |
 
 For a route alias, set `LOOM_ASSISTANT_PRICE_MODEL` to the model that supplies its
-verified completion rate.
+verified completion rate. A `local` server you run needs none. A `local` route through an
+inference gateway, with a workload token or at a host `LOOM_INFERENCE_GATEWAY_HOSTS`
+lists, may be billed, so it needs one like any other route.
 When the assistant and the general LLM both use the `openai` provider, their shared
 API root must serve both Chat Completions and Responses.
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as

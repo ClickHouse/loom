@@ -182,6 +182,8 @@ def _price(request: httpx.Request) -> tuple[str, float]:
     if (
         not isinstance(model, str)
         or model.startswith("fake-")
+        # Loom's own $0 name for a local server's calls: a gateway sent it may bill it.
+        or model == cost_accumulator.LOCAL_MODEL_PRICE
         or not cost_accumulator.is_priced(model)
     ):
         raise ValueError("provider has no price")

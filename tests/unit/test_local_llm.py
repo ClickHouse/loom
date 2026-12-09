@@ -67,6 +67,26 @@ def test_a_call_goes_to_the_local_root_with_no_key(_setup: _Client) -> None:
     assert (result.text, result.provider, result.model) == ("ok", "local", "qwen2.5:3b")
 
 
+@pytest.mark.parametrize(("bearer_mode", "priced_as"), [("", "local"), ("bearer", "qwen2.5:3b")])
+def test_a_local_call_is_free_only_off_the_gateway(
+    _setup: _Client, monkeypatch: pytest.MonkeyPatch, bearer_mode: str, priced_as: str
+) -> None:
+    from server.llm import gateway
+    from server.observability import cost_accumulator
+    from server.settings import settings
+
+    async def bearer(key: str, url: str) -> str:
+        return "workload-token" if bearer_mode else key
+
+    # Behind a gateway the call is billed: the served model's name keeps it unpriced.
+    monkeypatch.setattr(settings, "inference_workload_token_mode", bearer_mode or "exchange")
+    monkeypatch.setattr(gateway, "bearer", bearer)
+    with cost_accumulator.isolated_op() as acc:
+        asyncio.run(LocalLLMClient("qwen2.5:3b").complete("s", "u", max_tokens=10))
+    assert list(acc.by_model) == [priced_as]
+    assert acc.cost_usd == 0
+
+
 def test_the_openai_client_still_calls_openai(
     _setup: _Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -161,10 +161,28 @@ def test_a_model_on_the_operators_own_server_is_ready_at_no_cost(configured, mon
     # Whatever the model's name, with auth off too: the local provider bills nothing.
     monkeypatch.setattr(settings, "assistant_provider", "local")
     monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
     assert service.configuration_error() == ""
     price = service.current_definition().price_model
     assert cost_accumulator.turn_cost_usd(price, input_tokens=1000, output_tokens=1000) == 0
+
+
+@pytest.mark.parametrize("route", ("workload_bearer", "gateway_host"))
+def test_a_local_model_behind_a_gateway_needs_its_price_reference(configured, monkeypatch, route):
+    # A Chat-Completions-only gateway bills per token: no ceiling holds at $0.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
+    if route == "workload_bearer":
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+        monkeypatch.setattr(service.gateway, "keyless", service.gateway.bearing)
+    else:
+        monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+        monkeypatch.setattr(settings, "local_llm_base_url", "https://gateway.example/v1")
+    assert service.current_definition().price_model == "routed-model-alias"
+    assert service.configuration_error() == "model_price_unknown"
+    monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    assert service.configuration_error() == ""
 
 
 def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, monkeypatch):

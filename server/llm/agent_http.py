@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any
 
@@ -16,6 +17,10 @@ from server.llm import customer, gateway
 from server.llm.agent import ToolCall, Turn, Usage, count, model_stream, sse
 from server.observability.provider_health import recording
 from server.settings import settings
+
+log = logging.getLogger(__name__)
+# How much of a local server's 404 body is read to tell a missing model from a wrong path.
+_NOT_FOUND_BYTES = 4096
 
 
 def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -130,10 +135,7 @@ class HTTPAgentModel:
                 extensions={"loom_identity_retried": True, "loom_bounded_refusal": True},
             ) as response:
                 if self.provider == "local" and response.status_code == 404:
-                    raise AssistantUpstreamError(
-                        f"the model server at {url} does not serve {self.model} "
-                        f"(with Ollama: ollama pull {self.model})"
-                    )
+                    raise await _not_served(response, url, self.model)
                 # A streaming refusal's body may be endless or contain credentials.
                 response.raise_for_status()
                 parser = (
@@ -152,16 +154,48 @@ class HTTPAgentModel:
 @contextlib.contextmanager
 def _local_server(provider: str, url: str) -> Iterator[None]:
     """A local model server that is not running is named, not reported as an invalid
-    provider response."""
+    provider response. The caller reads the setting's name; its value, which can carry a
+    credential, goes only to the log."""
     try:
         yield
     except httpx.ConnectError as e:
         if provider != "local":
             raise
+        log.warning("no model server answers at %s: start it (with Ollama: ollama serve)", url)
         raise AssistantUpstreamError(
-            f"no model server answers at {url}: start it (with Ollama: ollama serve), or set "
-            "LOOM_LOCAL_LLM_BASE_URL"
+            "no model server answers at LOOM_LOCAL_LLM_BASE_URL: start it, or point the "
+            "setting at one"
         ) from e
+
+
+async def _not_served(response: httpx.Response, url: str, model: str) -> AssistantUpstreamError:
+    """A local server's 404: the model is missing when the body's start says so,
+    else the base URL's path serves no Chat Completions (Ollama's ends in /v1)."""
+    body = b""
+    with contextlib.suppress(httpx.HTTPError, httpx.StreamError):
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) >= _NOT_FOUND_BYTES:
+                break
+    text = body[:_NOT_FOUND_BYTES].decode("utf-8", "replace").lower()
+    if "model" in text and ("not found" in text or "does not exist" in text):
+        log.warning(
+            "the model server at %s does not serve %s (with Ollama: ollama pull %s)",
+            url,
+            model,
+            model,
+        )
+        return AssistantUpstreamError(
+            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL"
+        )
+    log.warning(
+        "the model server answered 404 at %s: is the base URL's path its "
+        "Chat Completions root (Ollama's ends in /v1)?",
+        url,
+    )
+    return AssistantUpstreamError(
+        "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint"
+    )
 
 
 class OpenAIStream:

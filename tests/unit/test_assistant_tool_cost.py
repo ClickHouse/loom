@@ -483,6 +483,8 @@ def test_builtin_llm_reranking_still_uses_priced_bounded_dispatch(
     [
         ("embeddings", {"model": "fake-ngram-3072", "input": "query"}),
         ("chat/completions", {"model": "fake-echo-1", "messages": [], "max_tokens": 100}),
+        # An aliasing gateway may bill a request naming `local`; only Loom's own price is $0.
+        ("chat/completions", {"model": "local", "messages": [], "max_tokens": 100}),
     ],
 )
 def test_offline_fake_prices_cannot_authorize_http_inference(path: str, payload: dict) -> None:

@@ -633,7 +633,9 @@ OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a sign
 Converse stream through that pool. The fake route is explicit and offline. Real
 providers need configured credentials and a known price. `assistant_price_model`
 names a price-table reference for an alias; its operator must verify that rate for
-the selected route. Usage records preserve cache reads and both cache-write TTLs;
+the selected route. A `local` server off the inference gateway (no workload token, a
+host `LOOM_INFERENCE_GATEWAY_HOSTS` does not list) is priced at the $0 `local` entry;
+behind the gateway it needs a price like any route. Usage records preserve cache reads and both cache-write TTLs;
 reasoning tokens remain unknown when the provider does not report them. No default
 temperature or speculative 400 negotiation is sent.
 

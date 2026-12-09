@@ -308,8 +308,6 @@ class OpenAILLMClient:
     _needs_key = True
     # This client's own reasoning effort ('' = the pin, else the lowest the model takes).
     reasoning_effort = ""
-    # The price-table name its calls are reported under ('' = the model's own).
-    _price_model = ""
 
     def __init__(
         self, model: str, *, api_key: str | None = None, reasoning_effort: str = ""
@@ -329,6 +327,11 @@ class OpenAILLMClient:
         from server.settings import settings
 
         return settings.openai_base_url
+
+    @property
+    def _price_model(self) -> str:
+        """The price-table name its calls are reported under."""
+        return self.model
 
     async def _headers(self, url: str) -> dict[str, str]:
         bearer = await gateway.bearer(self._api_key, url)  # an outage is the provider's
@@ -364,7 +367,7 @@ class OpenAILLMClient:
             # unreadable answer) marks the provider failing for /v1/health.
             with recording(self._source):
                 reply = await self._send(call, who, gen)
-            _report(gen, self._price_model or self.model, call, reply)
+            _report(gen, self._price_model, call, reply)
         return LLMResult(
             text=reply.text,
             tokens_in=reply.tokens_in,

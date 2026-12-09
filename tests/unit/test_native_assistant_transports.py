@@ -104,16 +104,29 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
 
 
 @pytest.mark.parametrize(
-    ("reply", "said"),
+    ("reply", "said", "logged"),
     [
         (
             httpx.Response(404, json={"error": {"message": "model 'qwen3:8b' not found"}}),
+            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
             "ollama pull qwen3:8b",
         ),
-        (httpx.ConnectError("refused"), "no model server answers at http://localhost:11434"),
+        (
+            # Ollama's answer to a base URL without /v1.
+            httpx.Response(404, text="404 page not found"),
+            "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
+            "http://localhost:11434/v1/chat/completions",
+        ),
+        (
+            httpx.ConnectError("refused"),
+            "no model server answers at LOOM_LOCAL_LLM_BASE_URL",
+            "ollama serve",
+        ),
     ],
 )
-def test_a_local_model_server_that_cannot_answer_says_what_to_do(monkeypatch, reply, said):
+def test_a_local_model_server_that_cannot_answer_names_the_setting(
+    monkeypatch, caplog, reply, said, logged
+):
     async def customer():
         return Customer()
 
@@ -136,7 +149,37 @@ def test_a_local_model_server_that_cannot_answer_says_what_to_do(monkeypatch, re
             async for _ in model.stream([{"role": "user", "content": "q"}], [], 10, Turn()):
                 pass
 
-    with pytest.raises(AssistantUpstreamError, match=said):
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        with pytest.raises(AssistantUpstreamError, match=said) as raised:
+            asyncio.run(scenario())
+    # Every Ask AI viewer reads the error; a URL can carry a credential, so only the log has it.
+    assert "localhost" not in str(raised.value) and "ollama" not in str(raised.value)
+    assert logged in caplog.text
+
+
+def test_a_hosted_provider_that_cannot_be_reached_keeps_its_transport_error(monkeypatch):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    def answer(request):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("openai", "gpt-4o-mini")
+            async for _ in model.stream([{"role": "user", "content": "q"}], [], 10, Turn()):
+                pass
+
+    # The runtime reports it as "the native assistant received an invalid provider response".
+    with pytest.raises(httpx.ConnectError):
         asyncio.run(scenario())
 
 
