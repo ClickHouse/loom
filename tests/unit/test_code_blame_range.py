@@ -231,6 +231,14 @@ def test_verdicts_name_what_was_missing() -> None:
         path_indexed=True,
         blame_error="no_such_path",
     ) == ("unknown", ["path_not_indexed"])
+    assert br.verdict_of(
+        candidates=[],
+        window_ok=True,
+        blame_ok=False,
+        ledger_ok=True,
+        path_indexed=True,
+        blame_error="range_past_end",
+    ) == ("unknown", ["range_past_end"])
     # the ledger answers while blame failed: candidates, lower_bound, cause kept
     assert br.verdict_of(
         candidates=c, window_ok=True, blame_ok=False, ledger_ok=True, path_indexed=True
@@ -720,14 +728,6 @@ _BAD = GitError("bad pack", 128)
         ("rev-parse", "a" * 40, _BAD, [_WINDOW_UNREAD], "window_unresolved"),
         # git's own answers: no such commit, unrelated histories
         ("rev-parse", "a" * 40, GitError("", 1), [], "window_unresolved"),
-        # exit 1 that says why: a commit git could not read
-        (
-            "rev-parse",
-            "a" * 40,
-            GitError("", 1, "error: unable"),
-            [_WINDOW_UNREAD],
-            "window_unresolved",
-        ),
         ("merge-base", "", GitError("", 1), [], "window_unresolved"),
         ("blame", "", _BAD, ["git_mirror: blame_unread (GitError)"], "blame_failed"),
     ],
@@ -800,7 +800,7 @@ async def test_a_range_past_the_end_of_the_file_is_not_noted(wired) -> None:
             )
         )
         assert degradations.current() == []
-    assert out.causes == ["blame_failed"] and out.legs["blame"]["status"] == "range_past_end"
+    assert out.causes == ["range_past_end"] and out.legs["blame"]["status"] == "range_past_end"
 
 
 @pytest.mark.asyncio

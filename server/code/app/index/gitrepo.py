@@ -41,12 +41,6 @@ class GitError(RuntimeError):
         self.returncode = returncode
         self.stderr = stderr
 
-    @property
-    def absent(self) -> bool:
-        """git's quiet exit 1: no such commit, or no common history. An exit 1 that says
-        why on stderr (an object it could not read) is a failed read."""
-        return self.returncode == 1 and not self.stderr.strip()
-
 
 class ArgumentsTooLong(GitError):
     """A git command whose arguments are past the system's limit (E2BIG)."""
@@ -850,14 +844,15 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
-    """`git merge-base a b`; '' when the histories are unrelated (`GitError.absent`) or a
-    value is no revision. A failed read raises GitError."""
+    """`git merge-base a b`; '' when the histories are unrelated (a quiet exit 1) or a value
+    is no revision. A failed read raises GitError, an exit 1 that says why on stderr (a
+    commit git could not read) included."""
     if not (_is_rev(a) and _is_rev(b)):
         return ""
     try:
         return (await _git(git_dir, "merge-base", a, b)).strip()
     except GitError as e:
-        if e.absent:
+        if e.returncode == 1 and not e.stderr.strip():
             return ""
         raise
 
@@ -972,7 +967,7 @@ async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None
             timeout_s=timeout_s,
         )
     except GitError as e:
-        if e.absent:
+        if e.returncode == 1:
             return False
         raise
     return True
@@ -1358,6 +1353,8 @@ async def _capped_blob(
                 parts = (await proc.stdout.readline()).split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
+            if not parts:  # git died before it answered: no answer of absence
+                raise GitError(f"git cat-file {path}: no reply")
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed

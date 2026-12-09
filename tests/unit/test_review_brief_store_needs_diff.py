@@ -36,8 +36,10 @@ def _build(
     store: bool = True,
     provenance: dict[str, Any] | None = None,
     diff: str = "diff --git a/x b/x\n",
+    paths_section: bool = False,
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
-    """The repo it stored into, the payload served and the request's notes."""
+    """The repo it stored into, the payload served and the request's notes; with
+    `paths_section`, the brief's paths section is built for real."""
 
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
@@ -45,7 +47,10 @@ def _build(
         return "parent\n" if args[0] == "rev-parse" else diff
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
-        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": sections or {}}
+        built = dict(sections or {})
+        if paths_section:
+            built["paths"] = rbb._paths_section(None, inp.changed_paths, inp, inp.diff, {})
+        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": built}
 
     async def author(*a: Any) -> str:
         return ""
@@ -120,14 +125,22 @@ def test_each_reason_holds_a_brief_back_alone(
     assert held is held_back and payload.get(rb.HELD_BACK, False) is held_back
 
 
-def test_a_merge_whose_diff_reads_empty_is_whole_and_stored(
+def test_a_merge_whose_diff_reads_empty_is_held_back_as_its_paths_say(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A merge that adds nothing over its first parent (its change landed first by another
-    commit) reads an empty diff: nothing failed, so the brief is stored."""
+    commit) reads an empty diff. Its paths section says `diff_unread` as a failed read, so
+    the brief is not stored with a cause no later build would clear."""
+    repo, payload, notes = _build(
+        monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="", paths_section=True
+    )
+    assert notes == [] and repo.inserted == [] and payload[rb.HELD_BACK]
+    assert payload["sections"]["paths"]["failed"] == ["diff_unread"]
 
-    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="")
-    assert notes == [] and len(repo.inserted) == 1 and rb.HELD_BACK not in payload
+
+def test_a_merge_with_its_diff_has_no_failed_paths_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, payload, _ = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], paths_section=True)
+    assert len(repo.inserted) == 1 and "failed" not in payload["sections"]["paths"]
 
 
 @pytest.mark.parametrize("git_ok", [True, False])

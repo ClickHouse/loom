@@ -394,7 +394,9 @@ def _paths_section(
     for r in rows:
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
-    causes = ["diff_unread"] if inp.changed_paths and not inp.diff else []
+    # no diff for changed files: unread, or read empty, and a later build may read one
+    unread_diff = ["diff_unread"] if inp.changed_paths and not inp.diff else []
+    causes = list(unread_diff)
     cut = _cut_paths(diff)
     if any(r["class"] == PATH_CLASS_SRC and r["path"] in cut for r in rows):
         causes.append("diff_cut")
@@ -410,6 +412,7 @@ def _paths_section(
         note=f"the first {PATHS_ROWS} of {len(rows)} changed paths"
         if len(rows) > PATHS_ROWS
         else "",
+        failed=unread_diff,
     )
     out["rows_total"] = len(rows)
     return out
@@ -1438,11 +1441,12 @@ def brief_row(org: str, ns: str, payload: dict[str, Any]) -> dict[str, Any]:
 def mark_held_back(payload: dict[str, Any]) -> list[str]:
     """Why a build must not store `payload`, marking it `HELD_BACK` when there is a reason.
     A stored brief is served as it is, without the `degraded` of its build, so it must be
-    the brief every later build would make: no read failed or fell back (a diff that was
-    not read is noted), and an open PR's overlay did not stop short (was off, left a
-    changed file unreached, parsed another head). A file over the size cap, or a parse
-    that failed or ran past its limits, comes out the same way again, so its brief is
-    stored. Call it inside the build's `degradations.unit()`."""
+    the brief every later build would make: no read failed or fell back (changed files
+    with no diff are the paths section's failed `diff_unread`), and an open PR's overlay
+    did not stop short (was off, left a changed file unreached, parsed another head). A
+    file over the size cap, or a parse that failed or ran past its limits, comes out the
+    same way again, so its brief is stored. Call it inside the build's
+    `degradations.unit()`."""
     why = []
     if failed := failed_reads(payload.get("sections") or {}):
         why.append(f"failed reads {failed}")

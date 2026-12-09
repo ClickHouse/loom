@@ -209,7 +209,7 @@ async def _resolve_ref(
         try:
             out = await gitrepo.run(git_dir, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
         except gitrepo.GitError as e:
-            if not e.absent:  # absent: no such commit
+            if e.returncode != 1:  # 1: no such commit
                 degradations.partial("git_mirror", "window_unread", e)
             return "", ""
         return (out.strip(), "sha") if await view.holds(out.strip()) else ("", "")
@@ -436,7 +436,7 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
             leg.error = "range_past_end"
         elif isinstance(e, gitrepo.GitTimedOut):  # a limit: the same blame runs out again
             leg.error = "timeout"
-        else:
+        else:  # the blame or its window graph
             leg.error = "git_error"
             degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
