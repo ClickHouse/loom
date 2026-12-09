@@ -232,7 +232,11 @@ async def _registry_reads(ch: Any) -> list[tuple[str, str, str]]:
         )
         unregistered = [str(r["org"]) for r in await conn.fetch(_UNREGISTERED)]
         rows = {str(r["org"]) for r in await conn.fetch("SELECT org FROM loom.orgs")}
-    state = RegistryState(*found) if found else RegistryState(None, None)
+    state = (
+        RegistryState(found["required_at"], found["backfilled_at"])
+        if found
+        else RegistryState(None, None)
+    )
     out: list[tuple[str, str, str]] = []
     if not unregistered:
         out.append(("org_registry_rows", PASS, "every held org has a registry row"))

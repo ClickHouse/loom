@@ -238,7 +238,7 @@ async def test_each_route_takes_only_its_cells_credential(router_db: str) -> Non
     finally:
         await conn.close()
     client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=build_app(Router())), base_url="http://router.test"
+        transport=httpx.ASGITransport(app=build_app(Router())), base_url="http://test"
     )
 
     def auth(name: str) -> dict[str, str]:
@@ -284,7 +284,7 @@ async def first_cell(router_db: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     )
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "cell", FIRST)
-    monkeypatch.setattr(settings, "cell_router_url", "http://router.test")
+    monkeypatch.setattr(settings, "cell_router_url", "http://test")
     monkeypatch.setattr(settings, "cell_router_token", TOKENS[FIRST])
     monkeypatch.setattr(cell, "is_first", lambda: True)
     org_registry._reset_for_tests()

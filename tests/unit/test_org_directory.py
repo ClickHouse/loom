@@ -497,3 +497,56 @@ async def test_the_closing_pass_waits_one_fence_window_on_the_cell_clock(
     registry.synced = 11
     assert await org_backfill.run_pass() == "closed" and registry.backfilled_at is not None
     assert await org_backfill.run_pass() == ""  # done: nothing more, ever
+
+
+async def test_the_doctor_names_each_registry_defect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A held org with no row, required without backfilled, a live process below the gate
+    and a row the router's feed of this cell does not list: one line each."""
+    import contextlib
+
+    from server.cli import doctor_cell
+    from server.core import cell_router, pg
+
+    required = datetime(2030, 1, 1, tzinfo=UTC)
+
+    class Conn:
+        async def fetchrow(self, sql: str) -> dict[str, Any]:
+            assert "org_registry_state" in sql
+            return {"required_at": required, "backfilled_at": None}
+
+        async def fetch(self, sql: str) -> list[dict[str, str]]:
+            if "loom.tenancy" in sql:
+                return [{"org": "held"}]
+            return [{"org": "acme"}, {"org": "lost"}]
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_kw: Any) -> Any:
+        yield Conn()
+
+    async def below(_ch: Any, migration: int) -> tuple[float, list[str]]:
+        assert migration == org_registry.GATE_MIGRATION
+        return 0.0, ["old-process"]
+
+    async def ask(_what: str, _method: str, _path: str, **_kw: Any) -> dict[str, Any]:
+        return {"changes": [{"org": "acme", "seq": 1}], "more": False}
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(instances, "read_below", below)
+    monkeypatch.setattr(cell_router, "unset", lambda: [])
+    monkeypatch.setattr(org_directory_sync, "ask", ask)
+    lines = {name: (grade, text) for name, grade, text in await doctor_cell._registry_reads(None)}
+    assert set(lines) == {
+        "org_registry_rows",
+        "org_registry_switch",
+        "org_registry_gate",
+        "org_registry_placements",
+    }
+    assert {grade for grade, _ in lines.values()} == {doctor_cell.WARN}, {
+        n: g for n, (g, _) in lines.items()
+    }
+    assert (
+        "held" in lines["org_registry_rows"][1] and "ORG_NOT_FOUND" in lines["org_registry_rows"][1]
+    )
+    assert "not backfilled yet" in lines["org_registry_switch"][1]
+    assert "lost" in lines["org_registry_placements"][1]
+    assert "acme" not in lines["org_registry_placements"][1]
