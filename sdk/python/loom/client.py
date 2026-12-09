@@ -1795,6 +1795,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.schema_checks.list", body, **options),
         )
 
+    async def schema_checks_run(
+        self, body: _ops.KnowledgeSchemaChecksRunBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksRunOutput:
+        """`knowledge.schema_checks.run`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksRunOutput",
+            await self._agent.call("knowledge.schema_checks.run", body, **options),
+        )
+
     async def schema_checks_set(
         self, body: _ops.KnowledgeSchemaChecksSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSchemaChecksSetOutput:

@@ -2486,16 +2486,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `157_knowledge_schema_checks.sql`): N-1 answers `knowledge.schema_checks.set` as an
      unknown operation, reads and writes nothing in the table, and its erasure saga has
      no step for it. So while any live replica's schema version is below 157, or no
-     heartbeat has been read, N refuses `knowledge.schema_checks.set` with a 503 and a
-     30-second retry; it reads the fleet before it takes the namespace's lease and again
-     under it. No row exists before the fleet is on N, so a roll forward leaves nothing
-     for N-1's erasure to miss. After a rollback the rows stay stored and nothing reads
+     heartbeat has been read, N refuses `knowledge.schema_checks.set` and
+     `knowledge.schema_checks.run` with a 503 and a 30-second retry; a set reads the
+     fleet before it takes the namespace's lease and again under it, and a run reads it
+     before anything stored. No row exists before the fleet is on N, so a roll forward
+     leaves nothing for N-1's erasure to miss. A build that has the reads and not the
+     run skips the `result` rows a newer build stored and serves each check as
+     `never_run`, `out_of_date` or `missing`. After a rollback the rows stay stored and nothing reads
      them; an erasure N-1 runs leaves the namespace's rows, or the user as actor on
      them: request it again once N serves alone
      ([schema checks](schema-checks.md#rolling-upgrades), the
      [rollback note](../operations/upgrades.md#rollback)).
-     `tests/unit/test_schema_check_set.py` and the mixed-version gate check the refusal
-     while N-1 lacks the migration.
+     `tests/unit/test_schema_check_set.py`, `tests/unit/test_schema_check_run.py` and
+     the mixed-version gate check the refusals while N-1 lacks the migration.
 
 136. **A source registered for schema checks only** (`query_log` on
      `knowledge.query_history.add` and on `loom.query_history_sources`, migration
@@ -2626,9 +2629,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `memory.history` with `since` and `until` lists the period's revisions on this build,
   and a base build that does not read the two fields names them in `ignored_args`;
 - while a base build without the migration serves, this build refuses
-  `knowledge.schema_checks.set`, and `knowledge.query_history.add` with `query_log`
-  false, with a 503 and a 30-second retry, and the base build answers
-  `knowledge.schema_checks.set` as 404 (rules 135 and 136);
+  `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
+  `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
+  retry, and the base build answers `knowledge.schema_checks.set` as 404 (rules 135 and
+  136); this build serves `knowledge.schema_checks.list` and
+  `knowledge.schema_checks.get` beside either base, and a base build with the table
+  serves the list;
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

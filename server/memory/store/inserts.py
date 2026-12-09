@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, MemoryRow
 from server.observability import pg_pipeline
@@ -46,7 +47,8 @@ async def insert_memory_versions(
 ) -> int:
     """The one loom.memory write: every row is checked against
     MEMORY_PERSISTED_COLS before the insert (see `check_memory_rows`), and
-    the insert is committed. Under the Postgres authority the rows are committed
+    the insert is committed with `mirrored_insert_settings`, so a retried block lands
+    once in the tables its views fill. Under the Postgres authority the rows are committed
     there first and published from the commit (`pg_publish`), which inserts them
     here with `published`; with `publish_now` False they are only committed, for the
     delivery worker to publish. On ClickHouse all writers take the same per-key Keeper
@@ -102,7 +104,7 @@ async def insert_memory_versions(
         await ch.insert(
             "loom.memory",
             [dict(r) for r in rows],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
+            settings=mirrored_insert_settings(),
         )
         if on_inserted is not None:
             on_inserted()
