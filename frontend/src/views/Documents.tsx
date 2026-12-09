@@ -1664,7 +1664,7 @@ export function Documents() {
                 panel={sourcesPanel}
               />
             )}
-            {!phone && timeButton}
+            {timeButton}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -1784,7 +1784,6 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
-        {phone && timeButton}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
       {/* A phone keeps the passage and sort controls under the search toolbar. */}

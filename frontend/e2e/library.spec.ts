@@ -67,6 +67,22 @@ test.describe("320 px with a touch pointer", () => {
   });
 });
 
+test("keeps keyboard focus on Another time when the Library resizes", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 800 });
+  await open(page, "/library");
+  const clock = page.getByRole("button", { name: "Another time" });
+  await clock.focus();
+  for (const width of [600, 700]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    await expect(clock).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("As recorded at")).toBeVisible();
+});
+
 test("opens a Library record-time link on startup and reload", async ({ page }) => {
   const then = "2030-01-01T09:00:00Z";
   await open(page, `/library?known_as_of=${encodeURIComponent(then)}`);
