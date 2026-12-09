@@ -350,7 +350,7 @@ async def erase_subject(org: str, subject: str, *, before: int | None = None) ->
         except pg.PostgresUnavailableError as e:
             # A user erasure whose scope grows can lock against this order; Postgres
             # aborts one side, which pg.transaction answers as a 503. Run again, as
-            # steps_pg._after_deadlocks does; the third deadlock raises.
+            # steps_pg._erase_knowledge does; the third deadlock raises.
             deadlocks += 1
             if not isinstance(e.__cause__, asyncpg.exceptions.DeadlockDetectedError) or (
                 deadlocks > 2

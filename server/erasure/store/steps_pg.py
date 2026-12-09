@@ -27,7 +27,7 @@ publishers.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from server.core import pg
@@ -96,22 +96,6 @@ async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) ->
     # among these.
     await pg.wait_out(leases)
     return removed
-
-
-async def _after_deadlocks(
-    once: Callable[..., Awaitable[tuple[int, list[float]]]], *args: Any
-) -> tuple[int, list[float]]:
-    """`once(*args)`, run again after a deadlock: a user's knowledge scope can grow by a
-    namespace that sorts before one it holds, against a concurrent erasure's order, and
-    Postgres then aborts one side. The third attempt's deadlock is raised."""
-    import asyncpg
-
-    for _ in range(2):
-        try:
-            return await once(*args)
-        except asyncpg.exceptions.DeadlockDetectedError:
-            pass
-    return await once(*args)
 
 
 async def _earlier_run(
@@ -317,7 +301,18 @@ async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str 
     approval and reader rows (`_PG_WORKER_METADATA`) out of Postgres, their documents'
     ids kept as deletion evidence, then the wait for the publishers of those deliveries,
     so the documents step below finds every copy they could land."""
-    removed, leases = await _after_deadlocks(_erase_knowledge_once, org, namespaces, user_id)
+    import asyncpg
+
+    # A user's scope can grow by a namespace that sorts before one it holds, against a
+    # concurrent erasure's order, and Postgres then aborts one side: run again. The
+    # third attempt's deadlock is raised.
+    for attempt in range(3):
+        try:
+            removed, leases = await _erase_knowledge_once(org, namespaces, user_id)
+            break
+        except asyncpg.exceptions.DeadlockDetectedError:
+            if attempt == 2:
+                raise
     await pg.wait_out(leases)
     return removed
 
