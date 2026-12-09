@@ -87,7 +87,7 @@ def _parse_file_symbol(name: str) -> tuple[str, str] | None:
     return match.group("path"), match.group("name")
 
 
-def _lines(row: dict[str, Any]) -> tuple[int, int]:
+def _extent(row: dict[str, Any]) -> tuple[int, int]:
     """A row's first and last line, 0 where the row has none."""
     return int(row.get("start_line") or 0), int(row.get("end_line") or 0)
 
@@ -96,7 +96,7 @@ def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-    inside = [(hi - lo, i) for i, (lo, hi) in enumerate(map(_lines, rows)) if lo <= line <= hi]
+    inside = [(hi - lo, i) for i, (lo, hi) in enumerate(map(_extent, rows)) if lo <= line <= hi]
     return [rows[i] for _, i in sorted(inside)]
 
 
@@ -122,7 +122,7 @@ def definitions_at_lines(
     """`_containing(rows, line)[:2]` for each of `lines` of one file, from one sort of its
     rows: a sweep up the lines keeps only the rows open at each, so a diff's runs cost the
     rows plus each run's nesting, not rows times runs."""
-    spans = [_lines(row) for row in rows]
+    spans = [_extent(row) for row in rows]
     by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
     at: dict[int, list[dict[str, Any]]] = {}
     open_rows: list[int] = []
@@ -151,7 +151,7 @@ def near_line_candidates(
     a line end just before it or start just after it."""
     if not lines:
         return {}
-    spans = [_lines(row) for row in rows]
+    spans = [_extent(row) for row in rows]
     # Ties keep the rows' order: the last rows of `by_end` below a line are the earliest.
     by_end = sorted(range(len(rows)), key=lambda i: (spans[i][1], -i))
     by_start = sorted(range(len(rows)), key=lambda i: (spans[i][0], i))
@@ -332,7 +332,7 @@ def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int) -> list[dict[
     """`rows` ordered by distance to `line`, the first `limit`."""
 
     def dist(r: dict[str, Any]) -> int:
-        lo, hi = _lines(r)
+        lo, hi = _extent(r)
         return 0 if lo <= line <= hi else min(abs(line - lo), abs(line - hi))
 
     return heapq.nsmallest(limit, rows, key=dist)
@@ -382,7 +382,7 @@ async def near_misses(
 
 def _near_miss(r: dict[str, Any]) -> dict[str, Any]:
     """A row as a `near_misses` candidate."""
-    start, end = _lines(r)
+    start, end = _extent(r)
     return {
         "qualified_name": str(r["qualified_name"]),
         "path": str(r["path"]),
