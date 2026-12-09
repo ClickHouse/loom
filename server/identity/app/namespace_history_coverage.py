@@ -16,6 +16,7 @@ with their gaps at the instant asked, from the history of shared copies (`_share
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime
 
@@ -76,8 +77,11 @@ async def handle_namespace_history_coverage(
     if since is not None:
         note_budget_shape("period")
     read = await past_time.scope_coverage(input.org, input.namespace, instants, since=since)
-    starts = await _history_starts(input.org, input.namespace)
-    shared = await _shared(input.org, input.namespace, [instants, since])
+    # Neither read uses what the other finds, so the op waits for the slower one.
+    starts, shared = await asyncio.gather(
+        _history_starts(input.org, input.namespace),
+        _shared(input.org, input.namespace, [instants, since]),
+    )
     return NamespaceHistoryCoverageOutput(
         coverage=_with_shared(_with_starts(read.at, starts), shared[0]),
         coverage_start=(
@@ -94,18 +98,15 @@ async def _shared(
 ) -> list[past_time.SharedSet]:
     """What the namespace's shared copies can answer for at each instant of `asked`
     (an instant that is None answers as a namespace that shares nothing): where their
-    history starts and the gaps of the kind, read with no text
-    (`server.memory.app.past_time.shared_at`). The erasure ledger is read after them:
-    while an erasure may reach the namespace, every instant answers as a namespace that
-    shares nothing, and nothing in the answer says so. A store or a ledger that fails
-    fails the request."""
+    history starts and the gaps of the kind, read with no text and with one read of the
+    current rows for every instant (`server.memory.app.past_time.shared_at_each`). The
+    erasure ledger is read after them: while an erasure may reach the namespace, every
+    instant answers as a namespace that shares nothing, and nothing in the answer says
+    so. A store or a ledger that fails fails the request."""
     started_s = int(time.time())
-    sets = [
-        past_time.SharedSet()
-        if instants is None
-        else await past_time.shared_at(org, namespace, instants.record_ns)
-        for instants in asked
-    ]
+    bounds = [instants.record_ns for instants in asked if instants is not None]
+    judged = iter(await past_time.shared_at_each(org, namespace, bounds))
+    sets = [past_time.SharedSet() if instants is None else next(judged) for instants in asked]
     if any(found != past_time.SharedSet() for found in sets) and await past_time.shared_fenced(
         org, namespace, started_s
     ):

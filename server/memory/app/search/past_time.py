@@ -516,20 +516,24 @@ async def _ranked(
     """The private candidates (none with `scope: "shared"`) and the shared copies of
     `shared`, ranked by the two legs and fused."""
     limit = _leg_limit(input, instants)
-    legs: list[list[Candidate]] = [[], []]
+    found: list[list[Candidate]] = [[], []]
     if input.scope != "shared":
-        legs = list(await _legs(input, instants, search, vector, model, started_s, limit))
-    legs += await _shared_legs(input, search, shared, vector, model, limit)
+        found = list(await _legs(input, instants, search, vector, model, started_s, limit))
+    found += await _shared_legs(input, search, shared, vector, model, limit)
+    # A candidate is told as a shared copy by its identity, which a private row may
+    # carry too: a row under that agent with no user and no session. It is not served
+    # as a private row and is none of the shared set's copies, so it is no candidate.
+    private = [[c for c in leg if not _is_shared(c.key)] for leg in found[:2]]
     # Each leg's order holds the private candidates and the shared copies by one
     # measure: two statements ranked them, over two tables, so they are merged here.
-    by_vector = sorted([*legs[0], *legs[2]], key=lambda c: c.measure)
-    by_words = sorted([*legs[1], *legs[3]], key=lambda c: -c.measure)
+    by_vector = sorted([*private[0], *found[2]], key=lambda c: c.measure)
+    by_words = sorted([*private[1], *found[3]], key=lambda c: -c.measure)
     fused = fuse(by_vector, by_words, _rrf_lexical_weight(_words_query(input, model)))
     # About the record alone the as-of set has applied the rule, so the guards turn few
     # candidates down; about a world time the rule judges every candidate.
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
     judged = fused[:reach]
-    full = any(len(leg) >= limit for leg in legs) or len(fused) > len(judged)
+    full = any(len(leg) >= limit for leg in found) or len(fused) > len(judged)
     return _Ranked(fused, judged, full)
 
 

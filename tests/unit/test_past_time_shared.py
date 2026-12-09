@@ -71,6 +71,17 @@ def test_the_head_check_drops_a_copy_removed_in_place_and_counts_one_still_arriv
     assert judged.gaps() == [Gap(kind="shared", reason="pending", count=1)]
 
 
+def test_a_demote_the_history_did_not_receive_is_counted_as_still_arriving() -> None:
+    """A key whose current row is a demote's, above the history's newest row of it, is
+    not served and is counted as `pending`: the mixed-version check reads that count to
+    tell that a demote by an older build reached the history. Once the history holds
+    the demote the key is absent and uncounted."""
+    late = judge_shared([_key("k", 300, 300)], {"k": (400, True)}, K)
+    assert late.copies == {} and late.gaps() == [Gap(kind="shared", reason="pending", count=1)]
+    held = [_key("k", 400, 400, retired_at_k=True, retired_now=True)]
+    assert judge_shared(held, {"k": (400, True)}, K) == SharedSet(oldest=100)
+
+
 def test_a_time_before_the_history_serves_nothing() -> None:
     """Below the history's first row no copy is served and the whole kind is the gap;
     so is an empty history beside a live copy, and not beside a retired one."""
@@ -159,3 +170,66 @@ async def test_any_erasure_that_may_reach_the_namespace_fences_its_shared_copies
 
     monkeypatch.setattr(ledger_reads, "unfinished_reaching", _rows)
     assert await reads.shared_fenced("o", "n", 1_700_000_000) is fenced
+
+
+async def test_a_copy_whose_source_users_cannot_be_proved_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy whose `promoted_from` proves no source user is a marker with no text: a
+    refusal recorded under a user could match it, and no scope to probe is known. A
+    copy whose source user is proved is probed in that user's scope and served. Fails
+    when the unproved copy is probed in the scope of no user and served."""
+    unproved = SharedCopy("unproved", 300, "current", None)
+    proved = SharedCopy("proved", 300, "changed", None)
+    rows = {
+        ("unproved", 300): {"value": '"a secret"', "promoted_from": []},
+        ("proved", 300): {"value": '"a fact"', "promoted_from": ["o/n/agent/u1/-/k"]},
+    }
+    probed: list[tuple[tuple[str, ...], list[Any]]] = []
+
+    async def _rows(*_a: Any, **_k: Any) -> dict[tuple[str, int], dict[str, Any]]:
+        return rows
+
+    async def _no_erasure(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def _no_match(_ch: Any, scope: Any, values: list[Any], **_k: Any) -> bool:
+        probed.append((tuple(scope), list(values)))
+        return False
+
+    monkeypatch.setattr(reads.store, "shared_rows", _rows)
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _no_erasure)
+    monkeypatch.setattr(reads.refusal_store, "refused_values", _no_match)
+    monkeypatch.setattr(reads, "get_client", lambda: None)
+    served = await reads.serve_shared("o", "n", [unproved, proved], 1_700_000_000)
+    assert served is not None
+    assert {key: s.refused for key, s in served.items()} == {"unproved": True, "proved": False}
+    assert probed == [(("o", "n", "u1"), ["a fact"])]
+
+
+async def test_the_current_rows_are_read_once_for_two_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two ends of a period are judged against one read of the current rows, which
+    no bound narrows, and the history's rows are read at each bound. Fails when the
+    current rows are read once a bound."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    sent: list[tuple[str, int]] = []
+
+    async def _keys(_org: str, _ns: str, record_ns: int) -> list[SharedKey]:
+        sent.append(("keys", record_ns))
+        return [_key("k", 300 if record_ns >= 300 else 0, 300, first=300)]
+
+    async def _heads(_org: str, _ns: str) -> dict[str, tuple[int, bool]]:
+        sent.append(("heads", 0))
+        return {"k": (300, False)}
+
+    monkeypatch.setattr(reads.store, "shared_keys", _keys)
+    monkeypatch.setattr(reads.store, "shared_heads", _heads)
+    monkeypatch.setattr(reads, "request_scope", lambda: WHOLE_NAMESPACE)
+    at, start = await reads.shared_at_each("o", "n", [K, 200])
+    assert sent == [("keys", K), ("keys", 200), ("heads", 0)]
+    assert at.copies == {"k": SharedCopy("k", 300, "current", None)}
+    assert start == SharedSet(oldest=300, before_history=True)
+    assert await reads.shared_at("o", "n", K) == at

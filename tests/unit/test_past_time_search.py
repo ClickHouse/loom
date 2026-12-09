@@ -132,6 +132,41 @@ async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPat
     assert [h.memory_key for h in out.results] == ["k"]
 
 
+async def test_a_private_row_under_the_shared_identity_is_no_shared_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A private row under the agent of the shared copies, with no user and no session,
+    carries the identity a shared copy is ranked under. It is no candidate: the shared
+    copies served are those of the shared set alone. Fails when the private candidate
+    is taken for a shared copy: its key is then looked up among the shared set's, which
+    does not hold it."""
+    private = Candidate((*store.SHARED_IDENTITY, "k"), "sha-k", 0.1)
+    copy = Candidate((*store.SHARED_IDENTITY, "other"), "", 0.3)
+    shared = reads.SharedSet({"other": reads.SharedCopy("other", 300, "current", None)}, 100)
+    asked: list[list[reads.SharedCopy]] = []
+
+    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
+        return [private], [private]
+
+    async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
+        return [copy], []
+
+    async def _serve(
+        _org: str, _ns: str, copies: list[reads.SharedCopy], _started_s: int
+    ) -> dict[str, reads.SharedServed]:
+        asked.append(list(copies))
+        return {}
+
+    monkeypatch.setattr(past_time, "_legs", _private_legs)
+    monkeypatch.setattr(past_time, "_shared_legs", _shared_legs)
+    monkeypatch.setattr(reads, "serve_shared", _serve)
+    search, _ = past_time._search_set(_input(), INSTANTS)
+    ranked = await past_time._ranked(_input(), INSTANTS, search, shared, None, "m", 0)
+    assert [c.key for c in ranked.fused] == [copy.key]
+    assert await past_time._shared_hits(_input(), shared, ranked, 0) == (shared, [])
+    assert asked == [[shared.copies["other"]]]
+
+
 async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
     """Under the Postgres authority a search at another time waits until ClickHouse's
     history holds the namespace's committed revisions; past the wait it answers 503

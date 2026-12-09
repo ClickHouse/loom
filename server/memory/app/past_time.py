@@ -1745,18 +1745,25 @@ def judge_shared(
     return SharedSet(copies, oldest, False, predate, pending)
 
 
-async def shared_at(org: str, namespace: str, record_ns: int) -> SharedSet:
-    """The namespace's shared copies at `record_ns` (`judge_shared`), read with two
-    statements and no text: the history's row of each key, then the current row of
-    each. A shared copy lies under no user, so a caller whose read scope is narrowed to
-    a user or a session reads none, as with no time field. A store that fails fails the
-    request."""
+async def shared_at_each(org: str, namespace: str, record_bounds: Sequence[int]) -> list[SharedSet]:
+    """The namespace's shared copies at each of `record_bounds` (`judge_shared`), read
+    with no text: the history's row of each key at each bound, then the current row of
+    each key, which no bound narrows and one statement reads for them all. A shared
+    copy lies under no user, so a caller whose read scope is narrowed to a user or a
+    session reads none, as with no time field. A store that fails fails the request."""
     if not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
-        return SharedSet()
+        return [SharedSet() for _ in record_bounds]
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        keys = await store.shared_keys(org, namespace, record_ns)
+        keys = [await store.shared_keys(org, namespace, bound) for bound in record_bounds]
         heads = await store.shared_heads(org, namespace)
-    return judge_shared(keys, heads, record_ns)
+    return [
+        judge_shared(found, heads, bound) for found, bound in zip(keys, record_bounds, strict=True)
+    ]
+
+
+async def shared_at(org: str, namespace: str, record_ns: int) -> SharedSet:
+    """The namespace's shared copies at `record_ns` (`shared_at_each`)."""
+    return (await shared_at_each(org, namespace, [record_ns]))[0]
 
 
 async def shared_fenced(org: str, namespace: str, started_s: int) -> bool:
@@ -1765,13 +1772,8 @@ async def shared_fenced(org: str, namespace: str, started_s: int) -> bool:
     does: a copy is tied to its users through `promoted_from`, and through summaries
     that only the saga resolves, so a user's erasure may remove any copy. A ledger that
     cannot be read fails the request."""
-    from server.erasure.app import ledger_reads
-    from server.erasure.domain.scopes import may_cover
-
-    rows = await ledger_reads.unfinished_reaching(
-        org, namespace, None, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
-    )
-    return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows)
+    fence = await _fence(org, namespace, started_s)
+    return fence.whole or bool(fence.users)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1788,21 +1790,27 @@ class SharedServed:
 async def _shared_refused(
     org: str, namespace: str, rows: Mapping[str, tuple[SharedCopy, dict[str, Any]]]
 ) -> set[str]:
-    """The keys of `rows` whose text matches a refusal, by the read-only digest probe.
-    A copy is probed in the scope of each user its `promoted_from` may name, as a
-    promotion is; a copy demoted since is retained history, which only an erasure's
-    refusal withholds, as a retirement is judged. A group that matches is probed a
-    copy at a time."""
+    """The keys of `rows` whose text is not served: it matches a refusal, by the
+    read-only digest probe, or the copy's `promoted_from` proves no source user. A copy
+    is probed in the scope of each user its `promoted_from` may name, as a promotion
+    is; with no user proved there is no scope to probe, and a refusal recorded under a
+    user could match the text, so the copy is withheld, as a write treats a source it
+    cannot prove. A copy demoted since is retained history, which only an erasure's
+    refusal withholds, as a retirement is judged. A group that matches is probed a copy
+    at a time."""
     from server.core.hashing import served_row_value
     from server.memory.domain.promotion_source import promotion_users
 
     groups: dict[tuple[str, bool], list[str]] = {}
+    refused: set[str] = set()
     for key, (copy, row) in rows.items():
         users = promotion_users(list(row.get("promoted_from") or []), org, namespace)
-        for user in sorted(users) if users else ["-"]:
+        if users is None:
+            refused.add(key)
+            continue
+        for user in sorted(users):
             groups.setdefault((user or "-", copy.since == "deleted"), []).append(key)
     ch = get_client()
-    refused: set[str] = set()
 
     async def matches(user: str, erasure_only: bool, keys: Sequence[str]) -> bool:
         return await refusal_store.refused_values(

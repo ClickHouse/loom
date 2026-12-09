@@ -2332,10 +2332,10 @@ def _no_erasure(monkeypatch: pytest.MonkeyPatch, erasures: list[list[dict[str, s
 def _shares_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The namespace has no shared copy and no history of one."""
 
-    async def _none(*_a: Any) -> past_time.SharedSet:
-        return past_time.SharedSet()
+    async def _none(_org: str, _ns: str, bounds: list[int]) -> list[past_time.SharedSet]:
+        return [past_time.SharedSet() for _ in bounds]
 
-    monkeypatch.setattr(past_time, "shared_at", _none)
+    monkeypatch.setattr(past_time, "shared_at_each", _none)
 
 
 async def test_coverage_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2659,6 +2659,39 @@ async def test_coverage_with_no_time_field_is_the_instant_now(
     for fields in ({"known_as_of": NOW + timedelta(hours=1)}, {"since": NOW + timedelta(hours=1)}):
         with pytest.raises(KnownAsOfInFutureError):
             await op.handle_namespace_history_coverage(_coverage_input(**fields))
+
+
+async def test_coverage_reads_the_history_starts_and_the_shared_copies_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of where the skill and guide history starts and the read of the shared
+    copies each wait, inside the read, until the other has started. Fails by the
+    timeout when the op runs one after the other: the first then waits for a read the
+    op has not sent."""
+    import asyncio
+
+    from server.identity.app import namespace_history_coverage as op
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    started = {"starts": asyncio.Event(), "shared": asyncio.Event()}
+
+    async def _starts(*_a: Any) -> dict[str, datetime]:
+        started["starts"].set()
+        await started["shared"].wait()
+        return {}
+
+    async def _shared(_org: str, _ns: str, asked: list[Any]) -> list[past_time.SharedSet]:
+        started["shared"].set()
+        await started["starts"].wait()
+        return [past_time.SharedSet() for _ in asked]
+
+    monkeypatch.setattr(op, "_history_starts", _starts)
+    monkeypatch.setattr(op, "_shared", _shared)
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    async with asyncio.timeout(1):
+        out = await op.handle_namespace_history_coverage(_coverage_input())
+    assert out.coverage.complete
 
 
 async def test_coverage_of_a_period_is_priced_as_its_own_shape(

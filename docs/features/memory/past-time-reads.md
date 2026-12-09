@@ -427,9 +427,10 @@ copy promoted before the history began and promoted again after the time asked i
 neither served nor counted, since no row held shows that it was shared then.
 
 The guards of a read of the past apply. A copy whose text matches a refusal is a hit
-with no text (`withheld: "refused"`), a copy a redaction scrubbed is no hit, and while an
-erasure that may reach the namespace is unfinished no shared copy is served, whoever it
-was promoted from. A request that filters by tag, run, user or session returns no shared
+with no text (`withheld: "refused"`), and so is a copy whose record of the rows it was
+promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
+no hit, and while an erasure that may reach the namespace is unfinished no shared copy
+is served, whoever it was promoted from. A request that filters by tag, run, user or session returns no shared
 copy: a copy lies under no user and carries no tag. A read by key (`memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
 field, as without one, and names `shared` at level `none` with the reason
