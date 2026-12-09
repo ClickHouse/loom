@@ -7,6 +7,9 @@ stored part never change: the same content again is accepted, other content is r
 so the apply worker reads a batch that stands still and is the only writer of a batch
 row after its first version.
 
+A namespace's batches are started one at a time, under a lease, each created a second
+or more after the one before: the apply takes them in that order.
+
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
 """
@@ -14,7 +17,9 @@ authorized the caller as a writer on. Nothing reads either from the header or a 
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
 from server.code.api.models_paths import (
     CodePathsIngestInput,
@@ -32,11 +37,13 @@ from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.code.store.index.paths_staging import PathsBatch
-from server.core import errors
+from server.core import errors, leases
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.settings import settings
+
+logger = logging.getLogger(__name__)
 
 # The first build whose every replica knows the staging tables and applies a batch: the
 # number of the migration that creates them (tests/unit/test_code_paths_ingest.py ties
@@ -44,6 +51,12 @@ from server.settings import settings
 PATHS_MIGRATION = 164
 # How many missing part numbers `code.paths_status` lists.
 MISSING_PARTS_SHOWN = 1000
+# The lease a batch is started under. A dead holder's lease expires.
+_START_LEASE_TTL_S = 30  # not a setting: the lease protocol between replicas
+
+
+def start_lease_name(org: str, ns: str) -> str:
+    return f"code_paths_start:{quote(org, safe='')}/{quote(ns, safe='')}"
 
 
 def _entry(org: str, ns: str) -> RepoConfig:
@@ -105,10 +118,52 @@ async def _fitting_header(
 async def _created_at(repo: CodeRepo, org: str, ns: str) -> datetime:
     """When a batch that starts now is created: after every batch the namespace holds,
     whatever this replica's clock, so that a namespace's batches apply in the order
-    they were started."""
+    they were started. The caller holds the namespace's start lease, and the read is
+    sequentially consistent: a batch another replica started a moment ago counts."""
     now = naive_utc_now().replace(microsecond=0)
-    newest = await repo.newest_paths_batch_at(org, ns)
+    with sequential_reads():
+        newest = await repo.newest_paths_batch_at(org, ns)
     return now if newest is None else max(now, newest + timedelta(seconds=1))
+
+
+async def _start(
+    repo: CodeRepo, org: str, ns: str, batch_id: str, header: PathsHeader
+) -> PathsBatch | None:
+    """Start the batch under the namespace's start lease: None once this call wrote its
+    row, else the row another upload of its part 0 wrote meanwhile. The apply orders a
+    namespace's batches by creation time, to the second: two starts that read the
+    newest time together would share one, and a delta could then apply before the batch
+    it follows. Nothing starts without the lease: one another upload holds, and one the
+    lease store cannot give, answer a one-second retry."""
+    name = start_lease_name(org, ns)
+    try:
+        async with leases.holding(name, ttl_s=_START_LEASE_TTL_S) as held:
+            if not held:
+                raise OverloadedError(
+                    "another shipment of this namespace is being started; retry",
+                    retry_after_s=1,
+                )
+            with sequential_reads():
+                batch = await repo.get_paths_batch(org, ns, batch_id)
+            if batch is None:
+                await repo.insert_paths_batch(
+                    org,
+                    ns,
+                    batch_id,
+                    header=header.canonical(),
+                    commit_sha=header.commit_sha,
+                    base_sha=header.base_sha,
+                    complete=header.complete,
+                    total_parts=header.total_parts,
+                    created_at=await _created_at(repo, org, ns),
+                )
+            return batch
+    except leases.LeaseUnavailable as e:
+        logger.warning("code.paths_ingest lease %s: %s", name, e.__cause__ or e)
+        raise OverloadedError(
+            "the lease a shipment of this namespace starts under is not available; retry",
+            retry_after_s=1,
+        ) from e
 
 
 async def _batch_of(
@@ -121,18 +176,9 @@ async def _batch_of(
     with sequential_reads():
         batch = await repo.get_paths_batch(org, ns, batch_id)
     if batch is None and header is not None:
-        await repo.insert_paths_batch(
-            org,
-            ns,
-            batch_id,
-            header=header.canonical(),
-            commit_sha=header.commit_sha,
-            base_sha=header.base_sha,
-            complete=header.complete,
-            total_parts=header.total_parts,
-            created_at=await _created_at(repo, org, ns),
-        )
-        return header.total_parts, "pending"
+        batch = await _start(repo, org, ns, batch_id, header)
+        if batch is None:
+            return header.total_parts, "pending"
     if batch is None:
         raise ValidationError(
             f"upload part 0 of batch {batch_id}, which carries its header, before part {input.seq}",

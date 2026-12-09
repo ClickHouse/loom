@@ -1,8 +1,9 @@
 """code.paths_ingest and code.paths_status: one part of an index another Loom instance
 ships. A part is taken only for an entry that instance indexes, on a deployment that
 applies shipments and whose every replica knows the staging tables; part 0 carries the
-header and starts the batch; a stored header and a stored part never change; and every
-row is stored under the org and namespace of the call, never one a header names."""
+header and starts the batch, one batch of a namespace at a time; a stored header and a
+stored part never change; and every row is stored under the org and namespace of the
+call, never one a header names."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import asyncio
 import hashlib
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +27,13 @@ from server.core import instances
 from server.core.errors import ErasureRunningError, NotFoundError, OverloadedError, ValidationError
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
+from tests.unit.claims_fake import FakeLockTable
 
 ORG, NS = kit.ORG, kit.NS
 BATCH = str(uuid.UUID(int=7))
 Key = tuple[str, str, str]
+# What the handler's clock reads in the tests that pin it.
+NOW = datetime(2001, 1, 1, 12, 0, 0, 250_000)
 
 
 class _Repo:
@@ -38,6 +42,7 @@ class _Repo:
     def __init__(self) -> None:
         self.batches: dict[Key, dict[str, Any]] = {}
         self.parts: dict[Key, dict[int, tuple[str, str]]] = {}
+        self.batch_inserts = 0
         self.part_inserts = 0
         self.state: dict[tuple[str, str, str], tuple[str, str]] = {}
 
@@ -49,6 +54,7 @@ class _Repo:
         return max(made, default=None)
 
     async def insert_paths_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
+        self.batch_inserts += 1
         row = {"status": "pending", "error": "", "cursor": "", "paths_applied": 0}
         self.batches[(org, ns, batch_id)] = {**row, "applied_at": None, **kw}
 
@@ -99,7 +105,15 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 
 @pytest.fixture
-def repo(monkeypatch: pytest.MonkeyPatch, fleet: list[Any]) -> _Repo:
+def locks(monkeypatch: pytest.MonkeyPatch) -> FakeLockTable:
+    """The lease table, where a batch's start is claimed: free unless a test seeds a key."""
+    table = FakeLockTable()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: table)
+    return table
+
+
+@pytest.fixture
+def repo(monkeypatch: pytest.MonkeyPatch, fleet: list[Any], locks: FakeLockTable) -> _Repo:
     for name, value in {
         "code_intel_enabled": True,
         "code_self_service_enabled": False,  # the operator's entries alone
@@ -136,9 +150,9 @@ def _payloads(n: int = 2) -> list[str]:
     return payloads
 
 
-def _ingest(seq: int = 0, payload: str | None = None, **kw: Any) -> Any:
-    """Upload one part of BATCH to acme/code-x: part 0 with a header that fits, of a
-    two-part batch, unless the arguments say otherwise."""
+def _part(seq: int = 0, payload: str | None = None, **kw: Any) -> CodePathsIngestInput:
+    """One part of BATCH for acme/code-x: part 0 with a header that fits, of a two-part
+    batch, unless the arguments say otherwise."""
     args: dict[str, Any] = {
         "org": ORG,
         "namespace": NS,
@@ -149,7 +163,12 @@ def _ingest(seq: int = 0, payload: str | None = None, **kw: Any) -> Any:
     }
     if seq == 0 and "header" not in args:
         args["header"] = kit.header(_cfg(args["org"], args["namespace"]), total_parts=2)
-    return asyncio.run(h.handle_code_paths_ingest(CodePathsIngestInput(**args)))
+    return CodePathsIngestInput(**args)
+
+
+def _ingest(seq: int = 0, payload: str | None = None, **kw: Any) -> Any:
+    """Upload that part."""
+    return asyncio.run(h.handle_code_paths_ingest(_part(seq, payload, **kw)))
 
 
 def _status(**kw: Any) -> Any:
@@ -411,3 +430,119 @@ def test_a_batch_is_created_after_every_batch_its_namespace_holds(repo: _Repo) -
     repo.batches[(ORG, "code-y", "elsewhere")] = {"created_at": datetime(3999, 1, 1)}
     _ingest(0)
     assert repo.batches[(ORG, NS, BATCH)]["created_at"] == datetime(2999, 1, 1, 0, 0, 1)
+
+
+async def test_two_starts_that_overlap_are_created_a_second_apart_in_lease_order(
+    repo: _Repo, locks: FakeLockTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply takes a namespace's batches by creation time, to the second. A part 0
+    that arrives between another start's read of the newest time and its insert would
+    read the same time: the namespace's start lease refuses it until that batch is
+    stored, and its retry is created a second later."""
+    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)
+    first, second = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    lease = h.start_lease_name(ORG, NS)
+    newest = repo.newest_paths_batch_at
+    overlapped: list[OverloadedError] = []
+
+    async def newest_while_another_part_zero_arrives(org: str, ns: str) -> datetime | None:
+        at = await newest(org, ns)
+        if not overlapped:  # the first start: under its lease, before its insert
+            assert locks.holder(lease) is not None
+            with pytest.raises(OverloadedError) as busy:
+                await h.handle_code_paths_ingest(_part(0, batch_id=second))
+            overlapped.append(busy.value)
+        return at
+
+    monkeypatch.setattr(repo, "newest_paths_batch_at", newest_while_another_part_zero_arrives)
+    assert (await h.handle_code_paths_ingest(_part(0, batch_id=first))).parts_received == 1
+    (busy,) = overlapped
+    assert busy.status_code == 503 and busy.extra == {"retry_after_s": 1}
+    assert set(repo.batches) == {(ORG, NS, first)} and locks.holder(lease) is None
+
+    assert (await h.handle_code_paths_ingest(_part(0, batch_id=second))).parts_received == 1
+    start = NOW.replace(microsecond=0)
+    created = [repo.batches[(ORG, NS, batch_id)]["created_at"] for batch_id in (first, second)]
+    assert created == [start, start + timedelta(seconds=1)]
+    assert locks.holder(lease) is None
+
+
+def test_a_start_lease_another_upload_holds_answers_a_retry(
+    repo: _Repo, locks: FakeLockTable
+) -> None:
+    lease = h.start_lease_name(ORG, NS)
+    assert lease == "code_paths_start:acme/code-x"
+    assert h.start_lease_name("a/b", "c d") == "code_paths_start:a%2Fb/c%20d"
+    locks.seed(lease, "other-replica:7:zz")
+    with pytest.raises(OverloadedError) as busy:
+        _ingest(0)
+    assert busy.value.status_code == 503 and busy.value.extra == {"retry_after_s": 1}
+    assert busy.value.message == "another shipment of this namespace is being started; retry"
+    assert not repo.stored() and locks.holder(lease) == "other-replica:7:zz"
+    # the lease is the namespace's: another namespace's batch starts meanwhile
+    elsewhere = kit.header(_cfg(ORG, "code-y"), total_parts=2)
+    assert _ingest(0, namespace="code-y", header=elsewhere).parts_received == 1
+
+    # the other upload is done: the batch starts, and its lease is released after
+    del locks.keys[lease]
+    assert _ingest(0).parts_received == 1 and locks.holder(lease) is None
+    # only a start takes the lease: a later part and a replay of part 0 do not wait for it
+    locks.seed(lease, "other-replica:7:zz")
+    assert _ingest(1).complete is True and _ingest(0).parts_received == 2
+    assert repo.batch_inserts == 2 and repo.part_inserts == 3
+
+
+def test_a_lease_store_that_cannot_be_asked_starts_no_batch(
+    repo: _Repo, locks: FakeLockTable
+) -> None:
+    """Without the lease two starts could read one newest time, so none starts."""
+    locks.down = True
+    with pytest.raises(OverloadedError) as unasked:
+        _ingest(0)
+    assert unasked.value.status_code == 503 and unasked.value.extra == {"retry_after_s": 1}
+    assert unasked.value.message == (
+        "the lease a shipment of this namespace starts under is not available; retry"
+    )
+    assert not repo.stored() and repo.batch_inserts == 0 and not repo.state
+
+    locks.down = False
+    assert _ingest(0).parts_received == 1
+    # a started batch takes its parts without the lease
+    locks.down = True
+    assert _ingest(1).complete is True and repo.batch_inserts == 1
+
+
+@pytest.mark.parametrize("header", ["the same header", "another header"])
+async def test_two_uploads_of_part_zero_of_one_batch_end_as_one_row(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    """Both uploads looked the batch up before either started it. The one that takes the
+    start lease second looks again under it: it finds the row, writes none, and its
+    header is held to the stored one."""
+    first, _ = _payloads()
+    read = repo.get_paths_batch
+    stored: list[dict[str, Any]] = []
+
+    async def read_before_the_other_upload_starts_it(
+        org: str, ns: str, batch_id: str
+    ) -> dict[str, Any] | None:
+        row = await read(org, ns, batch_id)
+        if not stored:  # the other upload runs whole after this one's first look
+            stored.append({})
+            assert (await h.handle_code_paths_ingest(_part(0, first))).parts_received == 1
+            stored[0] = dict(repo.batches[(ORG, NS, BATCH)])
+        return row
+
+    monkeypatch.setattr(repo, "get_paths_batch", read_before_the_other_upload_starts_it)
+    if header == "the same header":
+        assert (await h.handle_code_paths_ingest(_part(0, first))).parts_received == 1
+    else:
+        moved = kit.header(_cfg(), total_parts=2, remote_head=kit.TIP)
+        with pytest.raises(ValidationError) as conflict:
+            await h.handle_code_paths_ingest(_part(0, first, header=moved))
+        assert conflict.value.to_detail()["code"] == "BATCH_CONFLICT"
+        assert conflict.value.message == (
+            f"batch {BATCH} was started with another header; start a new batch"
+        )
+    assert (repo.batch_inserts, repo.part_inserts) == (1, 1)
+    assert repo.batches == {(ORG, NS, BATCH): stored[0]}

@@ -589,6 +589,13 @@ other content is refused, so the apply reads a batch that cannot move under it.
 is applied. The batch row is in `code_paths_batches` and the parts are in
 `code_paths_parts` (`server/code/store/index/paths_staging.py`); both expire by TTL.
 
+A namespace's batches are started one at a time, under the lease
+`code_paths_start:<org>/<namespace>`: the start reads the creation time of the
+namespace's newest batch and creates its own a second or more after it. The apply takes
+a namespace's batches by that time, so they apply in the order they were started. A
+part 0 that finds the lease held, or the lease store not answering, starts nothing and
+is answered a one-second retry.
+
 The org and the namespace of every stored row are the ones the transport authorized
 the caller for. The header has no org field, and the namespace in its `shape` is only
 compared with the entry's. A part is refused before anything is stored when the
