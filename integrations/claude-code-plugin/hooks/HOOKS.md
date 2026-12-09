@@ -774,10 +774,12 @@ in.
   of a Claude Code session, in a checkout whose repository has an id, with
   the test report on; the test cost row where the session has the test
   report, the command conventions row on a POSIX host. A row that gives no
-  line under them (a row whose value is not the plugin's, a test cost row whose file the checkout does not hold, a row whose read did not answer in time) is left out too. Another client, a
-  prompt that is no bug report and a session with the test report off name
-  no key. A server that does not know the field serves the request as
-  before and names the field in `ignored_args`.
+  line under them (a row whose value is not the plugin's, a test cost row
+  whose file the checkout does not hold, a row whose read did not answer in
+  time) is left out too. Another client, a prompt that is no bug report and
+  a session with the test report off name no key. A server that does not
+  know the field serves the request as before and names the field in
+  `ignored_args`.
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,

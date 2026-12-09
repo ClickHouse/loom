@@ -509,3 +509,14 @@ test("a checkout whose repository has no id asks the pack to leave nothing out",
   await run("the loader raises an error on a file with no final newline");
   assert.equal("exclude_keys" in requests[0].body, false);
 });
+
+test("a folder outside a checkout asks the pack to leave nothing out, with a remote named too", async (t) => {
+  // git looks for no checkout above the folder, wherever the host keeps its temporary files.
+  const switches = { LOOM_REPO_REMOTE: "https://git.example/acme/app.git", GIT_CEILING_DIRECTORIES: os.tmpdir() };
+  const { requests, run, tmp } = await fixture(t, PACK, "first", switches);
+  // The session has the test report, so the test cost key is held back on every host.
+  const state = sessionStatePath("test-report", "session", { tmp });
+  fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
+  await run("the loader raises an error on a file with no final newline");
+  assert.equal("exclude_keys" in requests[0].body, false);
+});
