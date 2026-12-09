@@ -398,6 +398,31 @@ def test_a_diff_reads_at_most_the_bound_of_files_and_of_definitions(monkeypatch)
     assert out.names_not_read == [f"pkg/m{n}.py:{line}" for n in range(8, 40) for line in (1, 12)]
 
 
+def test_a_token_budget_ends_the_answer_at_the_first_read_past_it(monkeypatch) -> None:
+    """A diff's `token_budget` answers its definitions in the diff's order while their
+    tokens fit, and lists the read past it, then every later one, in `names_not_read`."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    lines = [10 * n + 1 for n in range(1, 11)]
+    names = [f"pkg/a/x.py:{n}" for n in lines]
+    whole = run_edit_context(EditRepo(_definitions(10)), diff=_runs(lines))
+    sizes = [estimate_unit_tokens(d) for d in whole.definitions]
+    budget = sum(sizes[:3]) + sizes[3] // 2
+    repo = EditRepo(_definitions(10))
+    out = run_edit_context(repo, diff=_runs(lines), token_budget=budget)
+    assert [t.name for t in out.edit_targets] == names[:3]
+    assert [d.unit_id for d in out.definitions] == ["f1", "f2", "f3"]
+    assert out.names_not_read == names[3:]
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_diff_batch"]
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (3, 7)
+
+
+def test_a_token_budget_needs_a_diff() -> None:
+    with pytest.raises(ValidationError, match="token_budget caps a diff"):
+        run_edit_context(EditRepo([]), names=["a.py:1"], token_budget=100)
+
+
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
 def test_a_diff_is_sent_alone(other) -> None:
     with pytest.raises(ValidationError, match="diff cannot be combined"):

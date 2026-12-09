@@ -94,10 +94,8 @@ def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-    inside = [
-        r for r in rows if int(r.get("start_line") or 0) <= line <= int(r.get("end_line") or 0)
-    ]
-    return sorted(inside, key=lambda r: int(r.get("end_line") or 0) - int(r.get("start_line") or 0))
+    inside = [row for row in rows if _extent(row)[0] <= line <= _extent(row)[1]]
+    return sorted(inside, key=lambda row: _extent(row)[1] - _extent(row)[0])
 
 
 def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:

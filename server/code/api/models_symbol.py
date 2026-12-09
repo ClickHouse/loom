@@ -84,14 +84,17 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         json_schema_extra=MCP_HIDDEN,
     )
     # A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of
-    # changed lines in the first `code_edit_context_diff_reads` (64) files, answers the
-    # first 64 definitions they reach, and lists in `names_not_read`, up to 256, each
-    # definition it did not read by its first run and each run of a later file. Each run is
-    # named `path:line` by the file's old path and line, on the revision the index holds or
-    # at `at_commit` (for a merged PR's diff, its merge base);
+    # changed lines in the first `code_edit_context_diff_reads` files, answers the first
+    # `code_edit_context_diff_reads` definitions they reach, and lists in `names_not_read`,
+    # up to 256, each definition it did not read by its first run and each run of a later
+    # file. Each run is named `path:line` by the file's old path and line, on the revision
+    # the index holds or at `at_commit` (for a merged PR's diff, its merge base);
     # docs/features/code-index/operations.md gives the bounds and the files that name no
     # line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
+    # Estimated-token cap on a `diff`'s definitions and candidates; 0 (default) is no cap.
+    # The definitions past it are listed in `names_not_read`. Only with `diff`.
+    token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
 
 
 # ============================================================
@@ -407,13 +410,11 @@ class CodeSymbolOutput(BaseModel):
     # a run that stands for later runs, of its definition or of a gone file, has a row whose
     # `last` is the last of them. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: up to 256 names it did not answer, to send as
-    # `names`, eight per call, with the same `at_commit`: one per unread definition and
-    # each run of a file past the ones it took. They keep the diff's order, and an unread
-    # definition is named by its first changed line. The runs of the files past the ones
-    # taken cost fewer calls sent as another `diff` of only those files' hunks, which reads
-    # each of their definitions once (docs/features/code-index/operations.md). Off the
-    # wire otherwise.
+    # code.edit_context with a `diff`: up to 256 names it did not answer, in the diff's
+    # order, to send as `names`, eight per call, with the same `at_commit`: one per
+    # definition it did not answer, by its first changed line, each run of a file past the
+    # ones it took and each run in no definition past `token_budget`
+    # (docs/features/code-index/operations.md). Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names it neither answered nor lists, the
     # runs in no definition past the bound among them; send a smaller diff for them. Off the

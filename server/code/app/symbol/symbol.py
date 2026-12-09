@@ -8,6 +8,7 @@ import asyncio
 import dataclasses
 import logging
 import time
+from collections import Counter
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -793,6 +794,8 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     require_code_intel()
     if input.diff:
         return await _edit_context_for_diff(input)
+    if input.token_budget:
+        raise ValidationError("code.edit_context token_budget caps a diff's answer; send a diff")
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
@@ -807,9 +810,9 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     """The answer for a diff: the changed-line names of its first
     `code_edit_context_diff_reads` files (`_runs_in_files`) are read as one batch, which
     answers the first `code_edit_context_diff_reads` definitions, each by its first run
-    (`_cut_to_reads`). The rest are listed in `names_not_read` (at most
-    `DIFF_NAMES_LISTED`) and counted in `names_not_listed`, as are the runs in no
-    definition past the bound."""
+    (`_cut_to_reads`), as many as fit in `token_budget` (`_cut_to_budget`). The rest are
+    listed in `names_not_read` (at most `DIFF_NAMES_LISTED`) and counted in
+    `names_not_listed`, as are the runs in no definition past the bound."""
     from server.code.app.symbol.diff import changed_line_names
 
     if input.name or input.names or input.clues:
@@ -865,36 +868,36 @@ async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeS
     from server.code.app.symbol.lines_at import at_head_row
 
     at, at_head, differs = await _names_at_head(input)
-    heads = list(dict.fromkeys(head for head in at_head if head))
+    # the head can move several runs onto one line: a head name counts its runs
+    runs_of = Counter(head for head in at_head if head)
     out = CodeSymbolOutput(definitions=[])
     read_of: dict[str, str] = {}
-    if heads:
+    if runs_of:
         out, read_of = await _read_batch(
-            input.model_copy(update={"names": heads}), diff_reads=diff_reads
+            input.model_copy(update={"names": list(runs_of)}),
+            diff_reads=diff_reads,
+            runs_of=runs_of,
         )
     first_run, last_run = _runs_by_read(input.names, at_head, read_of)
     by_head = {target.name: target for target in out.edit_targets}
+    differ = {row["name"]: row for row in differs}
     targets: list[CodeEditContextTarget] = []
+    rows = []
     for name, head in zip(input.names, at_head, strict=True):
         if name not in last_run:
-            continue  # a later run, answered by its first
+            continue  # a later run, answered and shown by its first
         if not head:
             targets.append(CodeEditContextTarget(name=name, status="not_found"))
         elif head in by_head:
             targets.append(by_head[head].model_copy(update={"name": name}))
-    out.edit_targets = targets
-    out.names_not_read = [first_run[head] for head in out.names_not_read]
-    differ = {row["name"]: row for row in differs}
-    rows = []
-    for name, head in zip(input.names, at_head, strict=True):
-        if name not in last_run:
-            continue  # a later run, shown by its first
         row = differ.get(name)
         if last_run[name] != name:
             # a first run names its last run even where the head did not move it
             row = {**(row or at_head_row(name, head)), "last": last_run[name]}
         if row:
             rows.append(row)
+    out.edit_targets = targets
+    out.names_not_read = [first_run[head] for head in out.names_not_read]
     if at.past and rows:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": rows}
     return out
@@ -1181,12 +1184,14 @@ async def _read_batch(
     located: EditTarget | None = None,
     started: float | None = None,
     diff_reads: int | None = None,
+    runs_of: Counter[str] | None = None,
 ) -> tuple[CodeSymbolOutput, dict[str, str]]:
     """The answer for a batch of names, each resolved once before any read, and each name
     mapped to the first name that shares its read (`_shared_read_key`). `diff_reads` is
     None for a caller's batch, which answers every name. A diff's batch sets it to the
-    bound: only the names `_cut_to_reads` keeps are answered, and the rest get no target
-    and are listed in `names_not_read`."""
+    bound: only the names `_cut_to_reads` keeps and `_cut_to_budget` fits are answered,
+    and the rest get no target and are listed in `names_not_read`. `runs_of` counts the
+    diff's runs behind each name, one where it is not set."""
     from server.code.app.enrich import deduplicate_indirect_caller_sources
     from server.code.app.symbol.edit_reads import batch_read_sources
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
@@ -1207,7 +1212,7 @@ async def _read_batch(
     unread: list[str] = []
     outside_left = 0
     if diff_reads is not None:
-        read, unread, outside_left = _cut_to_reads(names, keys, outside, diff_reads)
+        read, unread, outside_left = _cut_to_reads(names, keys, outside, diff_reads, runs_of)
     near = {
         name: CodeSymbolOutput(definitions=[], candidates=line_candidates(*outside[name]))
         for name in read
@@ -1215,13 +1220,15 @@ async def _read_batch(
     }
     rest = [name for name in read if name not in near]
     by_name = near | await _read_edit_targets(input, rest, lookups, keys)
+    if diff_reads is not None and input.token_budget:
+        read, unread, by_name = _cut_to_budget(names, read, unread, by_name, input.token_budget)
     definitions, targets = _placed_definitions(requested, by_name)
     deduplicate_indirect_caller_sources(definitions)
     org, ns = resolve_code_identity(input.org, input.namespace)
     await attach_verified_caller_lessons(input, org, ns, definitions, started=started)
     if located:
         shape = "declaration_batch"
-    elif len(names) > EDIT_CONTEXT_MAX_NAMES:  # only a diff's batch, priced for its 64 reads
+    elif len(names) > EDIT_CONTEXT_MAX_NAMES:  # only a diff's batch, priced for its reads
         shape = "diff_batch"
     else:
         shape = "named_batch"
@@ -1349,15 +1356,21 @@ def _edit_target_entry(
 
 
 def _cut_to_reads(
-    names: list[str], keys: dict[str, str], outside: dict[str, _OutsideLine], limit: int
+    names: list[str],
+    keys: dict[str, str],
+    outside: dict[str, _OutsideLine],
+    limit: int,
+    runs_of: Counter[str] | None,
 ) -> tuple[list[str], list[str], int]:
     """The names answered, the names left unread in diff order, and how many runs in no
-    definition (`outside`) are left. Names with one read key (`_shared_read_key`) share a
-    read, and only the first of them is kept. The first `limit` reads are answered and the
-    rest are unread. A run in no definition takes no read, and sent back it would answer
-    as here: the first `limit` of them are answered and the rest are only counted."""
+    definition (`outside`) are left, each name counting its `runs_of`. Names with one read
+    key (`_shared_read_key`) share a read, and only the first of them is kept. The first
+    `limit` reads are answered and the rest are unread. A run in no definition takes no
+    read, and sent back it would answer as here: the first `limit` of them are answered
+    and the rest are only counted."""
     reads: set[str] = set()
     outside_seen = 0
+    outside_left = 0
     read: list[str] = []
     unread: list[str] = []
     for name in names:
@@ -1365,13 +1378,46 @@ def _cut_to_reads(
             outside_seen += 1
             if outside_seen <= limit:
                 read.append(name)
+            else:
+                outside_left += runs_of[name] if runs_of else 1
         elif keys[name] not in reads:
             reads.add(keys[name])
             if len(reads) <= limit:
                 read.append(name)
             else:
                 unread.append(name)
-    return read, unread, max(outside_seen - limit, 0)
+    return read, unread, outside_left
+
+
+def _cut_to_budget(
+    names: list[str],
+    read: list[str],
+    unread: list[str],
+    by_name: dict[str, CodeSymbolOutput],
+    token_budget: int,
+) -> tuple[list[str], list[str], dict[str, CodeSymbolOutput]]:
+    """A diff's `read` names cut to the first whose definitions and candidates fit in
+    `token_budget` estimated tokens, a definition two reads return counted once; the
+    answer ends at the first name that does not fit. Returns the names kept, `unread` with
+    the names cut, in the order of `names`, and the reads of the names kept."""
+    from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
+
+    seen: set[tuple[str, int, int, str]] = set()
+    tokens = 0
+    kept = read
+    for count, name in enumerate(read):
+        result = by_name[name]
+        for unit in result.definitions:
+            span = (unit.path, unit.start_line, unit.end_line, unit.symbol)
+            if span not in seen:
+                seen.add(span)
+                tokens += estimate_unit_tokens(unit)
+        tokens += estimate_json_tokens(result.candidates)
+        if tokens > token_budget:
+            kept = read[:count]
+            break
+    left = set(read[len(kept) :]) | set(unread)
+    return kept, [name for name in names if name in left], {name: by_name[name] for name in kept}
 
 
 async def _read_edit_targets(

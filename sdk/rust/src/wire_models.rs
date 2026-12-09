@@ -11074,6 +11074,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_budget: Option<Integer>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -11096,6 +11102,7 @@ impl CodeEditContextInput {
             include_related_source: None,
             at_commit: None,
             diff: None,
+            token_budget: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -11151,6 +11158,10 @@ impl CodeEditContextInput {
     }
     pub fn diff(mut self, diff: impl Into<String>) -> Self {
         self.diff = Some(diff.into());
+        self
+    }
+    pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
+        self.token_budget = Some(token_budget.into());
         self
     }
     pub async fn send(

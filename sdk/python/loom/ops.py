@@ -7721,6 +7721,7 @@ class CodeEditContextInput(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7737,6 +7738,7 @@ class CodeEditContextBody(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeSymbolOutput(TypedDict, total=False):

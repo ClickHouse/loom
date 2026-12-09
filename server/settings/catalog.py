@@ -7423,9 +7423,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
     # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
-    # unmeasured. "diff_batch": a `diff`'s runs in up to `code_edit_context_diff_reads`
-    # (64) definitions, read eight at a time: about 2 x the 9.9 s maximum measured at that
-    # bound with `at_commit` and lessons.
+    # unmeasured. "diff_batch": a `diff`'s batch, every run of up to
+    # `code_edit_context_diff_reads` files with up to that many definitions and that many
+    # runs in no definition answered, read eight at a time: about 2 x the 9.9 s maximum
+    # measured with the setting at its largest (64), `at_commit` and lessons.
     "code.edit_context": {"diff_batch": 19200, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in

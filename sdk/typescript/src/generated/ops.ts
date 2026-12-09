@@ -837,6 +837,7 @@ export interface CodeEditContextInput {
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
+  token_budget?: number;
 }
 
 export interface CodeUnit {

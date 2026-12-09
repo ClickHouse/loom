@@ -465,6 +465,35 @@ def test_runs_the_head_moved_onto_one_line_are_read_and_priced_once(tmp_path, mo
     assert many.tokens_returned == one.tokens_returned
 
 
+def test_runs_in_no_definition_past_the_bound_count_each_run(tmp_path, monkeypatch) -> None:
+    """Past a bound of eight runs in no definition, `names_not_listed` counts the diff's
+    runs, not the head lines: the ~970 runs the head moved onto line 99 count each."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "big.cc").write_text(_lines(3000, "x"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "big.cc").write_text(_lines(99, "x"))
+    _git(wt, "commit", "-q", "-am", "later work")
+    mirror = _serve(tmp_path, wt, old, monkeypatch)
+    repo = _HeadRepo([edit_row("f", "big::f", "big.cc", start_line=1, end_line=5)], mirror["head"])
+    moved = list(range(100, 3000, 3))  # all on head line 99
+    hunks = "".join(f"@@ -{n} +{n} @@\n-a\n+b\n" for n in [*range(10, 18), 20, *moved])
+    out = run_edit_context(
+        repo,
+        org="o",
+        namespace="n",
+        diff=f"--- a/big.cc\n+++ b/big.cc\n{hunks}",
+        at_commit=old,
+    )
+    assert [t.name for t in out.edit_targets] == [f"big.cc:{n}" for n in range(10, 18)]
+    assert not out.names_not_read
+    assert out.names_not_listed == 1 + len(moved)
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_diff_batch"]
+    assert trace["args"]["unread_n"] == 1 + len(moved)
+
+
 def test_runs_past_the_listed_bound_keep_no_at_commit_entry(tmp_path, monkeypatch) -> None:
     """Past a bound of eight and the 256 names a response lists, the definitions only
     counted in `names_not_listed` keep no `at_commit` entry."""
