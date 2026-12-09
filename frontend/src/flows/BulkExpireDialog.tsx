@@ -76,13 +76,14 @@ interface Refusal {
   text: string;
 }
 
-/** A refusal in the server's words. A validation refusal lists the inputs it failed on
- *  (`server/transport/http.py`): the first one's words are shown on its field, or with the
- *  input's name when the form has no field for it. */
+/** A preview's refusal in the server's words. A validation refusal lists the inputs it
+ *  failed on (`server/transport/http.py`): the first one's words are shown on its field, or
+ *  with the input's name when the form has no field for it. A preview writes nothing, so
+ *  the line is a read's: it never says that work may have been saved. */
 function refusalOf(e: unknown): Refusal {
   const first = e instanceof ApiError && Array.isArray(e.detail.errors) ? e.detail.errors[0] : null;
   if (!(e instanceof ApiError) || !isRecord(first) || !Array.isArray(first.loc) || typeof first.msg !== "string")
-    return { field: null, text: humanizeError(e) };
+    return { field: null, text: humanizeError(e, { read: true }) };
   const input = first.loc.join(".");
   const named = Object.keys(FIELD_OF).find((name) => input === name || input.startsWith(`${name}.`));
   const said = new ApiError({
@@ -92,7 +93,10 @@ function refusalOf(e: unknown): Refusal {
     detail: e.detail,
     message: named || !input ? first.msg : `${input}: ${first.msg}`,
   });
-  return { field: named ? FIELD_OF[named] : null, text: humanizeError(said, { bare: named !== undefined }) };
+  return {
+    field: named ? FIELD_OF[named] : null,
+    text: humanizeError(said, { bare: named !== undefined, read: true }),
+  };
 }
 
 /** What Preview still needs, or null when the request can be sent. */

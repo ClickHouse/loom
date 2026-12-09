@@ -366,7 +366,8 @@ describe("BulkExpireDialog", () => {
     expect(screen.getByLabelText("Reason")).toBeValid();
 
     await userEvent.click(previewButton());
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Lost connection to Loom"), WAIT);
+    // A preview writes nothing, so its failure never says that work may have been saved.
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Lost connection to Loom\.$/), WAIT);
     expect(sent()).toHaveLength(4);
     expect(sent().every((body) => body.dry_run === true && body.target.filter.pinned === false)).toBe(true);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();

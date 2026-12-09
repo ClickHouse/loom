@@ -180,4 +180,22 @@ describe("Expire by filter on the Memories page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Expire by filter" }, { timeout: 5000 });
     expect(within(dialog).getByLabelText("Agent")).toHaveValue("claude-desktop");
   });
+
+  // Fails when a preview made in one namespace stays on offer, with its write, in another.
+  it("another namespace closes the dialog", async () => {
+    signIn("writer");
+    const both = [
+      { ...row, role: "writer" as const },
+      { ...row, namespace: "bob", role: "writer" as const },
+    ];
+    useStore.setState({ myNamespaces: both });
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    fireEvent.click(screen.getByRole("button", { name: "Expire by filter" }));
+    await screen.findByRole("dialog", { name: "Expire by filter" }, { timeout: 5000 });
+    // Back or Forward moves the page to another namespace under the open dialog.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "bob", agent: "loom-ui" } }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Expire by filter" })).not.toHaveAttribute("aria-disabled");
+  });
 });

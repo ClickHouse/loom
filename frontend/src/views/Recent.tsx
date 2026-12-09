@@ -211,7 +211,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const [query, setQuery] = useState("");
   // Another namespace's conflict keys and agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
-  // results the same way).
+  // results the same way). An open bulk expire closes with them: its preview was of the
+  // namespace the page has left, and its write would go to this one.
   const namespaceKey = `${identity.org}/${identity.namespace}`;
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
@@ -219,6 +220,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     setConflictKeys(new Set());
     setAgentFilter(null);
     setSeenAgents([]);
+    setExpireOpen(false);
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
