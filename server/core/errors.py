@@ -1029,8 +1029,8 @@ def default_code(status: int) -> str:
     }.get(status, f"HTTP_{status}")
 
 
-# A 401 means the credential itself failed; the client must re-authenticate, so MCP
-# keeps it a transport error rather than a refusal. A 5xx is a server failure.
+# A 401 means the credential itself failed: the client must re-authenticate, so MCP
+# answers it as a transport error, never a refusal.
 NOT_REFUSALS = frozenset({401})
 
 
