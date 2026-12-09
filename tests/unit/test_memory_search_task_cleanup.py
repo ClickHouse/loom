@@ -133,6 +133,95 @@ async def test_a_failing_stage_cancels_the_key_axis_warm_up(
     assert run.key_axis_warm_task.cancelled()
 
 
+class _TakenUpRead:
+    """A pass over the search fakes whose taken-up namespace's read never answers: the
+    runs it launched, and whether that read started and was cancelled."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import server.memory.app.retrieval as retrieval
+        from tests.unit.memory_search_fakes import install_search_fakes
+
+        install_search_fakes(monkeypatch)
+        self.started = asyncio.Event()
+        self.cancelled = False
+        self.runs: list[scope._SearchRun] = []
+        answer, launch = retrieval.vector_search, scope._launch_scope_reads
+
+        async def _taken_up(org: str, home: str) -> list[str]:
+            return ["t1"]
+
+        async def _leg(q: Any, *, ch: Any = None) -> Any:
+            if q.namespace != "t1":
+                return await answer(q, ch=ch)
+            self.started.set()
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+
+        def _launch(inp: MemorySearchInput) -> scope._SearchRun:
+            self.runs.append(launch(inp))
+            return self.runs[-1]
+
+        monkeypatch.setattr(
+            "server.identity.app.namespace_membership.taken_up_memory_namespaces", _taken_up
+        )
+        monkeypatch.setattr(retrieval, "vector_search", _leg)
+        monkeypatch.setattr(search_handler, "_launch_scope_reads", _launch)
+
+    async def search(self) -> Any:
+        return await search_handler.handle_memory_search(
+            MemorySearchInput(
+                org="o",
+                namespace="n",
+                agent="a",
+                query="q",
+                namespace_scope="taken_up",
+                auto_touch=False,
+            )
+        )
+
+    async def left_nothing_running(self) -> bool:
+        (run,) = self.runs
+        await asyncio.sleep(0)
+        return self.cancelled and all(t.done() for t in run.side_tasks if t is not None)
+
+
+async def test_a_failing_stage_cancels_the_taken_up_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a pass that fails after the read of a taken-up namespace started
+    leaves that read running."""
+    reading = _TakenUpRead(monkeypatch)
+
+    async def _fail_once_reading(*_a: Any, **_k: Any) -> Any:
+        await asyncio.wait_for(reading.started.wait(), 1.0)
+        raise RuntimeError("retrieval failed")
+
+    monkeypatch.setattr(search_handler, "_run_retrieval_stages", _fail_once_reading)
+    with pytest.raises(RuntimeError):
+        await reading.search()
+    assert await reading.left_nothing_running()
+
+
+async def test_a_pass_that_serves_a_reread_cancels_its_taken_up_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass that returns another pass's answer leaves the read of a
+    taken-up namespace it started running."""
+    from types import SimpleNamespace
+
+    reading = _TakenUpRead(monkeypatch)
+    reread = SimpleNamespace(top_k_ceiling=0)
+
+    async def _reread_once_reading(*_a: Any, **_k: Any) -> Any:
+        await asyncio.wait_for(reading.started.wait(), 1.0)
+        return reread
+
+    monkeypatch.setattr(search_handler, "_consistency_reread", _reread_once_reading)
+    assert await reading.search() is reread
+    assert await reading.left_nothing_running()
+
+
 async def test_a_timed_out_pass_cancels_the_scope_reads(
     launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:

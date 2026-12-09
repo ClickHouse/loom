@@ -168,19 +168,22 @@ says what taking a namespace up is).
   `include_proposed`, `include_superseded` and `include_duplicates` do not apply to it.
   It earns no recall credit, and it is recorded in the served counters and the read
   receipts under its own namespace.
-- **A read that fails or is slow.** A namespace whose read fails or does not answer
-  within 300 ms is left out of that answer, and `degraded` names it:
+- **A read that fails or is slow.** The taken-up namespaces are read beside the home
+  search, and the taken-up part as a whole adds at most 300 ms once the home results
+  are ready. That one bound covers the read of which namespaces were taken up, the
+  namespaces' reads and the read of the current rows of the hits. A namespace whose
+  read fails, or has not answered when its share of the bound ends, is left out of that
+  answer, and `degraded` names it:
   `memory.search: taken_up_namespace_dropped (<namespace>)`. When the read of which
-  namespaces were taken up fails (`taken_up_unread`), or the read of the current rows of
-  the hits fails or takes more than 300 ms (`taken_up_rows_unread`), no taken-up hit is
-  answered. The search itself answers in each case: the namespaces are read beside the
-  home search, and the home results wait no longer than 300 ms for a namespace's read
-  and no longer than another 300 ms for the read of the current rows.
+  namespaces were taken up fails or has not answered by then (`taken_up_unread`), or
+  the read of the current rows of the hits fails or does not answer inside what is left
+  of the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
+  answers in each case.
 - **What a read costs.** A namespace's read scans that namespace's vectors, and a
   [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its
   candidates on their full vectors. Its cost therefore grows with the namespace's rows
-  and with the embedding dimension, and a namespace that does not answer inside the
-  bound on the deployment's ClickHouse is left out as above.
+  and with the embedding dimension, and a namespace that does not answer in time on
+  the deployment's ClickHouse is left out as above.
 - **Who gets none.** A token bounded to one user or session, a request whose
   `read_scope` is below `namespace`, a request whose `scope` is `shared`, and a request
   for a parked `page`. A request that sends a time field with the value is refused with

@@ -125,6 +125,12 @@ async def _search(scope: str = "taken_up", **more: Any) -> Any:
     return await handle_memory_search(MemorySearchInput(**{**base, **more}))
 
 
+def _short_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A budget a stuck read ends soon, with the row read's share of it."""
+    monkeypatch.setattr(taken_up, "BUDGET_S", 0.1)
+    monkeypatch.setattr(taken_up, "ROW_READ_RESERVE_S", 0.05)
+
+
 def _home(out: Any) -> list[tuple[str, str, float]]:
     """The home answer a taken-up read must leave as it is."""
     return [(r.namespace, r.memory_key, round(r.rank_score, 9)) for r in out.results]
@@ -143,6 +149,8 @@ async def test_at_most_three_namespaces_and_three_hits(world: _World) -> None:
     world.namespace("t3", ("f", 0.72))
     this = await _search("this")
     assert this.taken_up_results == [] and world.take_up_reads == 0
+    # scope `this` reads its own namespace and no row of another
+    assert [q.namespace for q in world.env.search_queries] == [HOME] and world.head_reads == []
     assert "taken_up_namespaces" not in this.retrieval_work
     assert [r.memory_key for r in this.results] == ["home-1", "home-2"]
 
@@ -499,7 +507,7 @@ async def test_the_calibration_of_a_taken_up_namespace_is_read_beside_its_dense_
 
     monkeypatch.setattr(retrieval, "vector_search", _leg)
     monkeypatch.setattr(ec, "resolve_calibration", _calibration)
-    monkeypatch.setattr(taken_up, "READ_TIMEOUT_S", 0.05)
+    _short_budget(monkeypatch)
     out = await _search()
     assert _keys(out) == [("t1", "a")]
     assert out.namespaces_searched == [HOME, "t1"]
@@ -587,6 +595,175 @@ async def test_a_taken_up_read_waits_for_the_probe_in_flight(
     assert _keys(out) == [("t1", "a")]
 
 
+# --- the early start and the one deadline -------------------------------------------
+
+
+async def test_the_taken_up_namespaces_are_read_beside_the_home_legs(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of a taken-up namespace starts after the home leg answered,
+    so that the home answer waits for the whole of it."""
+    import server.memory.app.retrieval as retrieval
+
+    world.namespace("t1", ("a", 0.9))
+    faked = retrieval.vector_search
+    asked = asyncio.Event()
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        if q.namespace == "t1":
+            asked.set()
+        else:  # the home leg answers once the taken-up namespace's read was sent
+            await asyncio.wait_for(asked.wait(), 1.0)
+        return await faked(q)
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    out = await _search()
+    assert [q.namespace for q in world.env.search_queries] == ["t1", HOME]
+    assert _keys(out) == [("t1", "a")]
+
+
+async def test_a_note_of_a_taken_up_read_is_not_one_of_the_home_pool(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a note a taken-up namespace's read makes while the home pool is built
+    is parked with that pool's pages, or is missing from the answer's `degraded`."""
+    import server.memory.app.retrieval as retrieval
+
+    world.namespace("t1", ("a", 0.9))
+    faked = retrieval.vector_search
+    noted = "clickhouse: vector_leg_empty (of t1)"
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        if q.namespace == "t1":
+            degradations.partial("clickhouse", "vector_leg_empty", "of t1")
+        return await faked(q)
+
+    pool_notes: list[str] = []
+    finish = taken_up.finish
+
+    async def _finish(ctx: Any, output: Any) -> None:
+        pool_notes.extend(ctx.pool_degraded)
+        assert noted not in degradations.current()
+        await finish(ctx, output)
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    monkeypatch.setattr(taken_up, "finish", _finish)
+    out = await _search()
+    assert _keys(out) == [("t1", "a")]
+    assert noted not in pool_notes
+    assert noted in degradations.current()
+
+
+class _Deadline:
+    """A search on a clock that moves only while every task waits: when `finish` was
+    entered and left, and when the stuck reads were cancelled."""
+
+    def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+        import server.memory.app.retrieval as retrieval
+
+        self.loop = asyncio.get_running_loop()
+        self.stuck_namespaces: set[str] = set()
+        self.rows_stuck = False
+        self.cancelled: dict[str, float] = {}
+        self.entered = self.left = 0.0
+        answer, finish, heads = retrieval.vector_search, taken_up.finish, taken_up.guidance_heads
+
+        async def _leg(q: Any, *, ch: Any = None) -> list[SearchHit]:
+            await self._stick(q.namespace, q.namespace in self.stuck_namespaces)
+            return await answer(q, ch=ch)
+
+        async def _heads(keys: Any) -> Any:
+            await self._stick("rows", self.rows_stuck)
+            return await heads(keys)
+
+        async def _finish(ctx: Any, output: Any) -> None:
+            self.entered = self.loop.time()
+            await finish(ctx, output)
+            self.left = self.loop.time()
+
+        monkeypatch.setattr(retrieval, "vector_search", _leg)
+        monkeypatch.setattr(taken_up, "guidance_heads", _heads)
+        monkeypatch.setattr(taken_up, "finish", _finish)
+
+    async def _stick(self, name: str, stuck: bool) -> None:
+        if not stuck:
+            return
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled[name] = self.loop.time() - self.entered
+            raise
+
+    async def search(self) -> Any:
+        from tests.unit.clock_fake import ManualClock, idle_time
+
+        with idle_time(self.loop, ManualClock(t=self.loop.time())):
+            return await _search()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_deadline_bounds_the_namespace_reads_and_the_row_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a slow namespace read and a slow row read together hold the home
+    answer longer than the budget, when a namespace is cut at another time than the
+    row read's share before that end, or when a row read that starts early is cut
+    before the end of the budget."""
+    for ns in ("t1", "t2"):
+        world.namespace(ns, (f"{ns}-key", 0.9))
+    this = await _search("this")
+    run = _Deadline(world, monkeypatch)
+    budget, reserve = taken_up.BUDGET_S, taken_up.ROW_READ_RESERVE_S
+
+    run.stuck_namespaces, run.rows_stuck = {"t2"}, True
+    out = await run.search()
+    assert _home(out) == _home(this) and out.taken_up_results == []
+    assert out.namespaces_searched == [HOME, "t1"]
+    assert run.cancelled == pytest.approx({"t2": budget - reserve, "rows": budget})
+    assert run.left - run.entered == pytest.approx(budget)
+    notes = degradations.current()
+    assert "memory.search: taken_up_namespace_dropped (t2)" in notes
+    assert any(n.startswith("memory.search: taken_up_rows_unread") for n in notes)
+
+    # every namespace answered before the home answer was built: the row read has it all
+    run.stuck_namespaces, run.cancelled = set(), {}
+    out = await run.search()
+    assert out.taken_up_results == [] and out.namespaces_searched == [HOME, "t1", "t2"]
+    assert run.cancelled == pytest.approx({"rows": budget})
+    assert run.left - run.entered == pytest.approx(budget)
+
+    # and a row read that answers leaves the home answer waiting for nothing
+    run.rows_stuck, run.cancelled = False, {}
+    out = await run.search()
+    assert _keys(out) == [("t1", "t1-key"), ("t2", "t2-key")]
+    assert run.cancelled == {} and run.left == run.entered
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_take_up_read_with_no_answer_at_the_cut_answers_none(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of which namespaces were taken up holds the home answer past
+    the namespaces' share of the budget, or ends unnamed."""
+    world.namespace("t1", ("a", 0.9))
+    this = await _search("this")
+
+    async def _unanswered(org: str, home: str) -> list[str]:
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_membership.taken_up_memory_namespaces", _unanswered
+    )
+    run = _Deadline(world, monkeypatch)
+    out = await run.search()
+    assert _home(out) == _home(this)
+    assert out.taken_up_results == [] and out.namespaces_searched == [HOME]
+    assert world.queries("t1") == []
+    assert run.left - run.entered == pytest.approx(taken_up.BUDGET_S - taken_up.ROW_READ_RESERVE_S)
+    assert any(n.startswith("memory.search: taken_up_unread") for n in degradations.current())
+
+
 # --- chaos: each fails when the search raises or `results` change -------------------
 
 
@@ -617,14 +794,15 @@ async def test_one_failing_namespace_is_dropped_and_reported(
     assert "memory.search: taken_up_namespace_dropped (t2)" in degradations.current()
 
 
-async def test_a_namespace_past_300_ms_is_dropped(
+async def test_a_namespace_with_no_answer_at_the_cut_is_dropped(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a namespace whose read outruns its bound holds the search, or when its
-    bound is not 300 ms."""
+    """Fails when a namespace whose read has not answered holds the search past the
+    budget, or when the budget and the row read's share of it are not the documented
+    ones: 250 ms, which leaves room under 300 ms, and its last 100 ms."""
     import server.memory.app.retrieval as retrieval
 
-    assert taken_up.READ_TIMEOUT_S == 0.3
+    assert (taken_up.BUDGET_S, taken_up.ROW_READ_RESERVE_S) == (0.25, 0.1)
     for ns in ("t1", "t2"):
         world.namespace(ns, (f"{ns}-key", 0.9))
     this = await _search("this")
@@ -637,7 +815,7 @@ async def test_a_namespace_past_300_ms_is_dropped(
         return await answer(q, ch=ch)
 
     monkeypatch.setattr(retrieval, "vector_search", _stuck)
-    monkeypatch.setattr(taken_up, "READ_TIMEOUT_S", 0.05)
+    _short_budget(monkeypatch)
     out = await _search()
     assert _home(out) == _home(this)
     assert _keys(out) == [("t1", "t1-key")]
@@ -692,7 +870,7 @@ async def test_a_failed_row_read_answers_none_and_degrades(
         return {}
 
     monkeypatch.setattr(taken_up, "guidance_heads", _slow)
-    monkeypatch.setattr(taken_up, "READ_TIMEOUT_S", 0.05)
+    _short_budget(monkeypatch)
     out = await _search()
     assert _home(out) == _home(this) and out.taken_up_results == []
     assert any(n.startswith(noted) for n in degradations.current())

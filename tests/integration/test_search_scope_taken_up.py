@@ -351,7 +351,7 @@ def test_memory_ask_refuses_the_value(shared: _Shared) -> None:
 _ROWS = 50_000
 _WARM_UP, _MEASURED = 5, 30
 _BOUND_MS = 300.0
-# The notes of a namespace whose read was cut at its bound, and of an unread row read.
+# The notes of a namespace whose read was cut, and of an unread row read.
 _DROPPED = "memory.search: taken_up_namespace_dropped"
 _ROWS_UNREAD = "memory.search: taken_up_rows_unread"
 
@@ -389,9 +389,9 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
     """Fails when reading three taken-up namespaces of 50,000 embedded rows each adds
     more than 300 ms to the p95 of a search of the home namespace, when a search leaves
     a namespace out without naming it in `degraded`, or when half of the searches or
-    more leave one out. A namespace's read is cut at its bound by design and the answer
-    names it, so not every search answers all three: the floor shows that the reads of
-    namespaces of this size ran."""
+    more leave one out. A namespace with no answer at its share of the taken-up budget
+    is cut by design and the answer names it, so not every search answers all three:
+    the floor shows that the reads of namespaces of this size ran."""
     from server.embedding.fake import fake_model_name
     from server.settings import settings
 

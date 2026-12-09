@@ -9,7 +9,6 @@ reassigned as stages progress (later stages see the update); the dict caches
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -120,7 +119,7 @@ class SearchContext:
 
     # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the
     # request gets none; `taken_up.finish` joins it.
-    taken_up_task: asyncio.Task[Any] | None = None
+    taken_up: Any = None
 
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.
