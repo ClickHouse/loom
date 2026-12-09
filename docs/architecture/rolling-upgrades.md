@@ -2551,7 +2551,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      with `dry_run: false` is that writer: N answers it 503 `OVERLOADED` with
      `retry_after_s: 30` until every live replica has the table, and a replica of a
      build without it refuses the call with 403 and writes nothing, so a scheduler
-     retries until the rollout is done. The answer of `memory.copy_rule.run` gains
+     retries until the rollout is done. The worker `copy_rule_runs` is the other
+     writer: its pass reads no rule until every live replica has the table, and N-1
+     has no such worker. The answer of `memory.copy_rule.run` gains
      `source_counts`, `outcome` and `reason`, and its seven counts over the source can
      be `null`, only for such a run by an account that does not read the source: a
      preview and the owner's run answer every count as before. After a rollback the
