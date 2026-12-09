@@ -385,6 +385,7 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
 ) -> None:
     """Fails when reading three taken-up namespaces of 50,000 embedded rows each adds
     more than 300 ms to the p95 of a search of the home namespace."""
+    from server.embedding.fake import fake_model_name
     from server.settings import settings
 
     org = unique_org("taken-up-load")
@@ -393,10 +394,12 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
     owner = mint_test_token(org=org, namespaces=teams, roles=["admin", "writer"], subject="owner")
     member = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"m-{tag}")
     s = _Shared(control_plane_url, org, home, teams[0], owner, member, f"m-{tag}")
+    # The label the server's embedder stores its vectors under: the dense leg reads no other.
+    model = fake_model_name(settings.embedding_dim)
     for team in teams:
         s.ok(owner, "namespace.register", {"namespace": team, "owner_email": "owner"})
         s.ok(owner, "grants.create", {"namespace": team, "subject": f"m-{tag}", "role": "viewer"})
-        _seed(ch_client, org, team, settings.embedding_model, settings.embedding_dim)
+        _seed(ch_client, org, team, model, settings.embedding_dim)
     acl_change_adopted()
     # One row of each namespace matches the query, so every measured search answers
     # three hits and makes the row read too.
@@ -407,6 +410,12 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
         value = f"The deploy day of team {n} is Tuesday after the release review."
         s.ok(owner, "memory.set", {"namespace": team, **row, "value": value})
     s.write("notes/own", "My own deploy checklist runs the smoke tests.", home=True)
+    # The seeded rows are read: a search inside each team namespace answers one of them.
+    # Seeded under a label the server does not read, the test would measure one-row reads.
+    for team in teams:
+        inside = {"namespace": team, "agent": "a", "query": asked, "auto_touch": False}
+        keys = [h["memory_key"] for h in s.ok(owner, "memory.search", inside)["results"]]
+        assert any(key.startswith("fact/") for key in keys), (team, model, keys)
 
     def answers_all_three() -> bool:
         return len(s.search(query=asked)["taken_up_results"]) == 3
