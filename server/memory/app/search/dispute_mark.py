@@ -51,6 +51,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _NAMESPACE_WIDE = ("-", "-", "-")
+# The deadline of a response's guidance reads, the mark among them. A mark that misses
+# it reads `unknown`.
+# not a setting: a share of one search's time, kept well under the search's own deadline
+MARK_TIMEOUT_S = 0.2
 
 
 @dataclass(frozen=True)
