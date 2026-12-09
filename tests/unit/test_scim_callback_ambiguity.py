@@ -126,7 +126,7 @@ def callback(people, monkeypatch):
     monkeypatch.setattr(people, "insert", insert, raising=False)
     for module in (jit, login, self_signup, sso_links):
         monkeypatch.setattr(module, "get_client", lambda: people)
-    monkeypatch.setattr(aliases, "_CACHE", {})
+    aliases._CACHE.clear()
     monkeypatch.setattr(aliases, "_GENERATION", {})
     monkeypatch.setattr(settings, "oidc_jit_provision", True)
     monkeypatch.setattr(settings, "oidc_jit_org", ORG)

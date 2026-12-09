@@ -359,7 +359,8 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   overshoot. Callers outside the guarded table, deferred extraction included, are not
   gated ([daily spend caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
-  after spending upstream; their cost is still on the ledger row.
+  after spending upstream, by operation; their cost and error code are still on the
+  ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
 
 ## Related
 

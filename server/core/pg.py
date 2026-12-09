@@ -1300,6 +1300,13 @@ async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) ->
     return await attempt()
 
 
+async def bound_lock_waits(conn: Any) -> None:
+    """A lock this transaction waits for past `pg_commit_lock_timeout_ms` answers a
+    retryable 503, so a long erasure, a forget or a slow commit does not hold every
+    pooled connection it blocks."""
+    await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
+
+
 # The advisory lock of an org's idempotency keys (`$1`, the org): a request claiming a key
 # tries it shared, and an erasure's idempotency step fences the org's claims under it alone.
 _IDEMPOTENCY_LOCK_KEY = "hashtextextended('loom.idempotency/' || $1::text, 0)"

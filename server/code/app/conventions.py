@@ -37,7 +37,6 @@ from server.code.app.index import gitrepo, history_bound
 from server.code.app.index.mirrors import history_dir
 from server.code.app.settings import history_chunks
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index import conventions as cv
 from server.code.domain.index import conventions_rules
 from server.code.domain.index import coverage_claim as cc
@@ -45,6 +44,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 # (kind, key...) -> value: docs mentions per (tip, name), category census per
 # (org, ns, prefix)
-_CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(600.0, maxsize=1024)
+_CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(600.0, name="code.conventions", maxsize=1024)
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _DOCS_PATHSPECS = (
     "docs/",

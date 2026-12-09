@@ -38,7 +38,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
-from server.code.app.ttl_cache import TtlCache
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -406,7 +406,7 @@ def parsable_paths(
 # An overlay whose indexed commit or state generation did not read is not kept; a mirror
 # read whose indexed commit does not read is not placed (`history_bound.pull_tips`).
 _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
-    lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
+    lambda: settings.code_pr_overlay_cache_ttl_s, name="code.pr_overlay", maxsize=_CACHE_MAX
 )
 
 
@@ -608,18 +608,20 @@ class _Facts(NamedTuple):
 # source).
 # (path, content digest) -> its facts.
 _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
-    lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
+    lambda: settings.code_pr_overlay_file_ttl_s, name="code.pr_file_facts", maxsize=512
 )
 
 
 # (path, content digest, digest of the name-table rows its names bind to) -> (edges,
 # whether their extraction raised, which the same file and rows do again).
 _FILE_EDGES: TtlCache[tuple[str, str, str], tuple[tuple[OverlayEdge, ...], bool]] = TtlCache(
-    lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
+    lambda: settings.code_pr_overlay_file_ttl_s, name="code.pr_file_edges", maxsize=512
 )
 # (org, ns, (index head, state generation), name) -> the index's definitions of that name.
 _NAMES: TtlCache[tuple[str, str, tuple[str, int], str], tuple[tuple[str, str, str], ...]] = (
-    TtlCache(lambda: settings.code_pr_overlay_file_ttl_s, maxsize=200_000)
+    TtlCache(
+        lambda: settings.code_pr_overlay_file_ttl_s, name="code.index_definitions", maxsize=200_000
+    )
 )
 # (org, ns) -> (cache key, future) of the one overlay parse in progress for it in this
 # server process (each web worker, `LOOM_WEB_WORKERS`, has its own)

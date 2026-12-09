@@ -98,10 +98,6 @@ def cache_hints(ttl_ms: int, scope: str) -> dict[str, Any]:
 
 _DEFAULT_MCP_AGENT = "claude-desktop"
 
-# Bounded session→agent cache (sessions are short-lived; cap so a churning
-# long-running process can't grow it unbounded).
-_MCP_SESSION_AGENT_CAP = 4096
-
 
 # ============================================================
 # JSON-RPC envelope helpers

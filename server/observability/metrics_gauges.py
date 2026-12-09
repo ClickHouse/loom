@@ -1020,6 +1020,22 @@ def _register_health_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    def _cache_evictions(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.ttl_cache import evictions
+
+        return [Observation(n, attributes={"cache": name}) for name, n in evictions()]
+
+    # A count that keeps rising means a cache drops entries requests still read: its
+    # cap is below this process's working set (raise it in process_cache_entries).
+    meter.create_observable_counter(
+        name="loom.cache.evictions",
+        callbacks=[_cache_evictions],
+        description="Live entries a process cache dropped for its cap since start, by cache",
+        unit="1",
+    )
+
     def _audit_dropped(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 

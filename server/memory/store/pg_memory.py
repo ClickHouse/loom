@@ -897,9 +897,9 @@ async def commit_versions(
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
     async with pg.transaction() as conn:
-        await _bound_lock_waits(conn)
         from server.memory.store import refusals
 
+        # It also bounds this transaction's later lock waits.
         await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
         if admission is not None:
             await check_policy(
@@ -1812,7 +1812,7 @@ async def settled_head_versions(keys: Sequence[IdentityKey]) -> dict[IdentityKey
     if not keys:
         return {}
     async with pg.rolled_back() as conn:
-        await _bound_lock_waits(conn)
+        await pg.bound_lock_waits(conn)
         rows = await conn.fetch(_SETTLED_HEAD_VERSIONS, *_key_arrays(keys))
     return {identity_key(r): int(r["version"]) for r in rows}
 
@@ -2746,12 +2746,6 @@ _SCRUBBED = (
 )
 
 
-async def _bound_lock_waits(conn: Any) -> None:
-    """A lock this transaction waits for past `pg_commit_lock_timeout_ms` answers a retryable
-    503, so a long erasure does not hold every pooled connection it blocks."""
-    await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
-
-
 async def redact(
     key: IdentityKey,
     memory_id: str,
@@ -2772,7 +2766,7 @@ async def redact(
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
     async with pg.transaction() as conn:
-        await _bound_lock_waits(conn)  # the namespace's commits queue behind this one
+        await pg.bound_lock_waits(conn)  # the namespace's commits queue behind this one
         # The namespace's generation first, so no commit lands between the statements
         # below; then the heads in key order.
         await conn.execute(

@@ -469,7 +469,7 @@ async def test_both_transports_record_search_quality_inside_the_reads_mark(monke
             rl_ns="ns",
             rl_org="o",
         )
-        mcp_outcome._record_success_telemetry(mcp_call, object(), 1)  # never raises
+        mcp_outcome._record_success_telemetry(mcp_call, object())  # never raises
         assert marks == [on, on]
 
 

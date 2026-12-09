@@ -24,7 +24,6 @@ import threading
 import time
 import types
 import unittest.mock
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -297,7 +296,7 @@ def auth_attempts(monkeypatch: pytest.MonkeyPatch) -> FakeAuthAttempts:
     monkeypatch.setattr(
         keyring, "_now", lambda: datetime.fromtimestamp(fake.now, UTC).replace(tzinfo=None)
     )
-    monkeypatch.setattr(attempts, "_known_over", OrderedDict())
+    attempts._known_over.clear()
     return fake
 
 
@@ -908,11 +907,9 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
 
     before = scim.deactivated
     scim.deactivated = not_deactivated  # type: ignore[assignment]
-    authz._ENDED.clear()  # the acted-for check's memo of the same read
-    authz._READING.clear()  # and its reads in flight, which a closed loop may leave
+    authz._READING.clear()  # the acted-for check's reads in flight, which a closed loop may leave
     yield
     scim.deactivated = before
-    authz._ENDED.clear()
     authz._READING.clear()
 
 
@@ -1136,12 +1133,12 @@ def _test_double_bound_at_import_dropped() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _code_caches_cold() -> Iterator[None]:
-    """Every code-plane process cache (`server.code.app.ttl_cache.TtlCache`) empty before
-    and after each test: a cache a test filled from one fake repo would answer the next
-    test's reads (the ErrorCodes table of a citation, a namespace's probe verdicts, a
-    repository map), an order-dependent failure."""
-    from server.code.app.ttl_cache import clear_all
+def _process_caches_cold() -> Iterator[None]:
+    """Every process cache (`server.core.ttl_cache.TtlCache`) empty before and after
+    each test: a cache a test filled from one fake would answer the next test's reads
+    (a person's spellings, a SCIM decision, a namespace's probe verdicts, a repository
+    map), an order-dependent failure."""
+    from server.core.ttl_cache import clear_all
 
     clear_all()
     yield
@@ -1552,7 +1549,9 @@ def no_directory_ties(monkeypatch: pytest.MonkeyPatch) -> None:
         spellings = await aliases.read_aliases(org, subject, None)
         return spellings, len(spellings) > 1
 
-    monkeypatch.setattr("server.auth.aliases._CACHE", {})
+    from server.auth import aliases
+
+    aliases._CACHE.clear()
     monkeypatch.setattr("server.auth.aliases.read_aliases", _alone)
     monkeypatch.setattr("server.auth.aliases.verified_tie", _tie)
     monkeypatch.setattr("server.identity.store.grants.stored_spellings", _as_given)

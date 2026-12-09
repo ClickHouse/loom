@@ -61,7 +61,6 @@ CAUSE_INDEXING = "guards_indexing"
 CAUSE_NO_SITE = "hop_without_site"
 
 
-# (org, ns) -> (converged, failed read's text or "")
 async def _guard_stage_converged(repo: Any, org: str, ns: str) -> bool:
     """Read current coverage: a pending dependency walk invalidates the guard stamp."""
     try:

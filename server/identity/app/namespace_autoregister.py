@@ -33,11 +33,13 @@ Postgres read under the Postgres authority); the hot path is a set lookup.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.core.logging_config import log_value
 from server.core.naming import reserved_for_sso
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app.directory import IdentityDirectory
 from server.identity.store.namespace_census import REQUEST_TRACES
@@ -46,8 +48,9 @@ from server.settings import settings
 
 log = logging.getLogger("loom.namespace_autoregister")
 
-_known: Final[set[tuple[str, str]]] = set()
-_MAX_CACHE = 200_000
+_known: Final[TtlCache[tuple[str, str], bool]] = TtlCache(
+    math.inf, name="identity.autoregistered", maxsize=200_000, fresh_s=RECENT_USE_S
+)
 
 AUTO_REGISTER_TAG = "auto-registered"
 # `updated_at`, the table's version column, of an auto-registered row. Aware: the
@@ -99,9 +102,7 @@ def should_autoregister(op: Operation, org: str | None, namespace: str | None) -
 
 
 def _remember(org: str, namespace: str) -> None:
-    if len(_known) >= _MAX_CACHE:
-        _known.clear()
-    _known.add((org, namespace))
+    _known.put((org, namespace), True)
 
 
 def forget_all() -> None:
@@ -172,7 +173,7 @@ async def ensure_registered(
         # Both versions sit below any explicit row's (a register, a restriction), so an
         # explicit row wins under FINAL, even one another replica wrote a moment ago.
         row["updated_at"] = OWNERLESS_ROW_VERSION if ownerless else AUTO_ROW_VERSION
-        with identity_write():
+        with identity_write(org):
             await ch.insert("loom.namespaces", [row])
         _remember(org, namespace)
         from server.identity.app.traffic_class_registry import note_registered

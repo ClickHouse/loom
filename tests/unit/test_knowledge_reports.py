@@ -2070,7 +2070,7 @@ def test_a_service_account_registry_that_cannot_be_read_files_nothing(
 
     monkeypatch.setattr(record_writes, "folded_person", people.folded_person)
     monkeypatch.setattr("server.auth.aliases.login_handle", same)
-    monkeypatch.setattr(service_accounts, "_creators", {})
+    service_accounts._creators.clear()
     owners = {"sa:bot": ("alice", "service_account"), "sa:agent-x": ("agent-x", "agent")}
     down = [True]
 

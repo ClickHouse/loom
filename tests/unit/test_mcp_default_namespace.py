@@ -777,8 +777,8 @@ def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_sea
     rows: list[str] = []
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_not_held", {})
-    monkeypatch.setattr(tenancy, "_elsewhere", {"acme": "us-1"})
+    tenancy._not_held.clear()
+    tenancy._elsewhere.put("acme", "us-1")
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _empty)
     monkeypatch.setattr(
         mcp_call,
@@ -1102,7 +1102,7 @@ def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(tenancy, "_place_once", _place)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "is_first", lambda: False)
@@ -1208,7 +1208,7 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)

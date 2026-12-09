@@ -57,7 +57,6 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.extractor_stamp import (
     extractor_stamp,
     heal_families,
@@ -88,6 +87,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
 from server.core.errors import NotFoundError, caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -241,7 +241,9 @@ class SymbolStage(NamedTuple):
 # not a setting: the five minutes the docs promise a stage read and a held rebuild
 STAGE_READ_TTL_S = 300.0
 # Per namespace, what its state says of its rows' symbol extraction.
-_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(STAGE_READ_TTL_S)
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(
+    STAGE_READ_TTL_S, name="code.symbol_stage"
+)
 
 
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:

@@ -24,9 +24,9 @@ from server.code.app.index.ingest_parse import (
     _lane_module,
 )
 from server.code.app.index.untrusted_files import PACKAGE_JSON_MAX_BYTES
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.store.index import CodeRepo
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("loom.code_index.ingest")
 
 _PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Any] = TtlCache(
-    lambda: settings.code_ingest_sibling_text_ttl_s
+    lambda: settings.code_ingest_sibling_text_ttl_s, name="code.py_layout"
 )
 
 
@@ -347,7 +347,7 @@ async def _resolve_go_imports(repo: CodeRepo, org: str, ns: str, pf: ParsedFile)
 
 
 _GO_LISTING_CACHE: TtlCache[tuple[str, ...], list[str]] = TtlCache(
-    lambda: settings.code_ingest_sibling_text_ttl_s, maxsize=50_000
+    lambda: settings.code_ingest_sibling_text_ttl_s, name="code.go_listing", maxsize=50_000
 )
 
 
@@ -373,7 +373,7 @@ GO_MOD_MAX_BYTES = 64 * 1024
 # not a setting: like the 200 TypeScript workspace members, the go.mod files read
 GO_MODS_MAX = 200
 _GO_MODULE_INDEX_CACHE: TtlCache[tuple[str, ...], list[tuple[str, str]]] = TtlCache(
-    lambda: settings.code_ingest_sibling_text_ttl_s
+    lambda: settings.code_ingest_sibling_text_ttl_s, name="code.go_module_index"
 )
 
 
@@ -409,6 +409,7 @@ async def _go_module_index(repo: CodeRepo, org: str, ns: str) -> list[tuple[str,
 PACKAGE_JSON_CACHE_BYTES = 64 * 1024 * 1024
 _PACKAGE_JSON_CACHE: TtlCache[tuple[tuple[str, ...], str, int], str] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s,
+    name="code.package_json",
     maxsize=50_000,
     weigh=sys.getsizeof,
     maxweight=PACKAGE_JSON_CACHE_BYTES,
@@ -421,6 +422,7 @@ _PACKAGE_JSON_CACHE: TtlCache[tuple[tuple[str, ...], str, int], str] = TtlCache(
 MANIFEST_VIEWS_BYTES = 4 * 1024 * 1024
 _MANIFEST_VIEWS: TtlCache[bytes, tuple[Manifest | None, int]] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s,
+    name="code.manifest_views",
     maxsize=256,
     weigh=lambda hit: hit[1],
     maxweight=MANIFEST_VIEWS_BYTES,
@@ -485,6 +487,7 @@ def git_text_source(git_dir: str, sha: str) -> Iterator[None]:
 # needs the file would read it again; a file over one cap may be within a larger one.
 _EMPTY_VERDICTS: TtlCache[tuple[Any, ...], bool] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s,
+    name="code.empty_verdicts",
     maxsize=65_536,  # a verdict is a few bytes; the barrels of one pass do not evict a manifest's
 )
 
@@ -558,10 +561,10 @@ async def _live_text(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: in
 
 
 _TSCONFIG_CACHE: TtlCache[tuple[str, ...], Any] = TtlCache(
-    lambda: settings.code_ingest_sibling_text_ttl_s, maxsize=50_000
+    lambda: settings.code_ingest_sibling_text_ttl_s, name="code.tsconfig", maxsize=50_000
 )
 _WORKSPACE_CACHE: TtlCache[tuple[str, ...], dict[str, str]] = TtlCache(
-    lambda: settings.code_ingest_sibling_text_ttl_s
+    lambda: settings.code_ingest_sibling_text_ttl_s, name="code.workspace"
 )
 
 
@@ -828,7 +831,7 @@ async def _resolve_package_exports(
 
 
 _BARREL_CACHE: TtlCache[tuple[str, ...], tuple[str, ...]] = TtlCache(
-    lambda: settings.code_ingest_sibling_text_ttl_s, maxsize=50_000
+    lambda: settings.code_ingest_sibling_text_ttl_s, name="code.barrels", maxsize=50_000
 )
 
 
