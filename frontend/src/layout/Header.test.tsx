@@ -283,6 +283,41 @@ it("names the account menu after the signed-in subject and org", async () => {
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
 });
 
+// With auth off nobody signs in: the menu says the page acts as the single user, and has
+// no Sign out, which would end no session, even with a token stored here (boot signs it out).
+it("says sign-in is off and offers no Sign out, with auth off", async () => {
+  auth.off = true;
+  listMine.mockResolvedValue(jwtOnly);
+  useStore.setState({
+    whoami: { authenticated: true, subject: "you", org: "acme", roles: ["PLATFORM_ADMIN"], namespaces: ["local"] },
+  });
+  const { unmount } = render(<Header />);
+  await userEvent.click(screen.getByRole("button", { name: "Account: you" }));
+  const menu = await screen.findByRole("menu", { name: "Sign-in is off. Acting as you, org acme" });
+  expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
+  expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
+  expect(screen.queryByText("Signed in as")).toBeNull();
+  unmount();
+  localStorage.setItem("loom_token_v1", "leftover.token.sig");
+  try {
+    render(<Header />);
+    await userEvent.click(screen.getByRole("button", { name: "Account: you" }));
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
+  } finally {
+    localStorage.removeItem("loom_token_v1");
+  }
+});
+
+it("offers Sign out to a signed-in person", async () => {
+  listMine.mockResolvedValue(jwtOnly);
+  useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
+  render(<Header />);
+  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await screen.findByRole("menu");
+  expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+});
+
 // A header menu's trigger keeps the menu's open state, which its open style reads, also
 // under a tooltip (New's, below lg): the tooltip's own state never takes its place.
 it("keeps each header menu's trigger in the menu's open state while it is open", async () => {

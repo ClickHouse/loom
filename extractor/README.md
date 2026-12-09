@@ -98,6 +98,7 @@ no address, and cannot use `ptrace`, `process_vm_*` or System V IPC on another
 process. A concurrent sibling is still writable through `/proc/<pid>/mem` until
 it makes itself non-dumpable, which is one more reason to keep one extraction at
 a time.
+
 On macOS each child applies a Seatbelt profile to itself instead: it reaches no
 address, starts no process, writes no file, signals no other process, reads no
 other process's environment, and reads only what Python loads it from and the
@@ -109,5 +110,6 @@ Run as a user with files of their own, as a supervisor outside a container runs
 it, `LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data and
 keeps each extraction to reading what Python loads it from and the system's own
 files: a Landlock ruleset on Linux, under which the service refuses to start on
-a kernel without Landlock, and on macOS the Seatbelt profile, which also refuses
-that directory.
+a kernel without Landlock or with that directory inside one Python loads from
+(site-packages, the standard library, the package), which the ruleset could then
+not open, and on macOS the Seatbelt profile, which also refuses that directory.

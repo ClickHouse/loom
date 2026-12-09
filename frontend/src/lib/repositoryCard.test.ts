@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { CodeRepoSummary } from "../api";
 import {
+  branchState,
   buildCards,
   buildCodeFacet,
   buildRecordFacet,
+  leavable,
   maintainsOutOfScope,
   primaryAction,
   verbForState,
+  waiting,
 } from "./repositoryCard";
 import type { TrackerSource, TrackerSourceNamespace } from "./trackerSources";
 import { must } from "../test/must";
@@ -224,6 +227,24 @@ describe("primaryAction: exactly one primary button", () => {
       [],
     );
     expect(primaryAction(c)?.branch?.branch).toBe("master");
+  });
+});
+
+describe("a branch read through an inheriting service account's creator", () => {
+  // code.repos names the creator's role (`my_role`) where the account holds no grant of its own.
+  const inherited = branch({ my_role: "admin" });
+  it("is read, so the card offers no join; no grant of its own to leave", () => {
+    expect(branchState(inherited)).toBe("member");
+    expect(leavable(inherited)).toBe(false);
+    expect(leavable(branch({ my_status: "member", my_role: "viewer" }))).toBe(true);
+    // A request of its own for more waits beside the role it reads.
+    const asking = branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" });
+    expect([branchState(asking), waiting(asking), leavable(asking)]).toEqual(["member", true, false]);
+  });
+  it("opens, and counts as read and maintained", () => {
+    const [c] = buildCards([inherited], []);
+    expect(primaryAction(c)).toMatchObject({ verb: "Open", branch: { branch: "master" } });
+    expect(c.code).toMatchObject({ joinedCount: 1, maintained: true, joinable: [] });
   });
 });
 

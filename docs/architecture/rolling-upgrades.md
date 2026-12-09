@@ -2637,7 +2637,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
      N's side, and the mixed-version gate does not check this rule.
 
-144. **A withheld copy of an assigned source** (setting
+144. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
+     `conflicts.resolve`, `confirmations` on `memory.definitions.disputes`, migration
+     `163_conflict_allowlist_confirmed.sql`): N stores the content hash of each
+     definition in `loom.conflict_allowlist.confirmed_sha256_a` and
+     `confirmed_sha256_b` with both content hash columns `''`, serves the name as
+     `confirmed` while both hashes are the definitions' own, and leaves such a row out
+     of the pair read a write makes and out of `conflicts.allowlist_list`. N-1 refuses
+     `decision: "confirm"` as an unknown value (422). It reads no confirmed hash: its
+     dispute read serves the name as `suspected`, and its write check and its exception
+     list read a confirmation as a pair without hashes, so the two keys are exempt by
+     key there and the pair is listed. So N's `confirm` answers 503 `OVERLOADED` until
+     every live replica of every deployment on the store runs migration 163, and while
+     the fleet cannot be read. The columns are `String DEFAULT ''`, and a pair either
+     build writes without naming them confirms nothing: N-1's `allow` of the same two
+     definitions replaces a confirmation with a decision that both apply, as N's does,
+     and an `allow` of either build that resolves a conflict between rows under the
+     same two keys replaces it with an exception by key. After a rollback a confirmed
+     disagreement reads `suspected`, and N-1 treats its row as a pair without hashes
+     until `conflicts.allowlist_remove` withdraws it; the stored confirmations apply
+     again once N serves, and nothing is turned off first.
+     `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
+     migration's file name and the read a build one release behind makes; the
+     mixed-version gate does not check this rule.
+
+145. **A withheld copy of an assigned source** (setting
      `knowledge_source_worker_copy_withhold_seconds`, no migration): N leaves the copies
      of an assigned source nobody verified within the bound out of every served read
      ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified));
@@ -2687,7 +2711,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   as it answers an address that holds nothing, and `knowledge.search` without the copy;
   the base build answers both without an error, and stays ready after this build set an
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
-  rule 144). The check prints which reads of the base build served the copy and does not
+  rule 145). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build

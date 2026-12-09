@@ -348,3 +348,257 @@ async def test_the_locate_and_the_rule_agree_on_odd_name_values(
         ),
     ]
     assert (out["capped"], out["unread_names"]) == (False, [])
+
+
+# ---- a confirmed disagreement (`conflicts.resolve` with `confirm`)
+
+PLAIN_KEY, FINANCE_KEY = "definition/zz-active-user", "definition/active-user-finance"
+
+
+class _Calls:
+    """The calls of one caller on one namespace, each sent again after the namespace's
+    rate limit refuses it."""
+
+    def __init__(self, client: Any, org: str, ns: str, token: str) -> None:
+        self.client, self.org, self.ns = client, org, ns
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    async def post(self, op: str, body: dict[str, Any]) -> Any:
+        from tests.integration._resources import past_rate_limit
+
+        sent = {"org": self.org, "namespace": self.ns, **body}
+        return await past_rate_limit(
+            lambda: self.client.post(f"/v1/{op}", json=sent, headers=self.headers)
+        )
+
+    async def define(self, key: str, value: Any) -> None:
+        body = {"agent": "-", "memory_key": key, "value": value, "memory_type": "definition"}
+        r = await self.post("memory.set", body)
+        assert r.status_code == 200, r.text
+
+    async def dispute(self) -> dict[str, Any]:
+        """The namespace's one dispute, with its claims by key."""
+        r = await self.post("memory.definitions.disputes", {})
+        assert r.status_code == 200, r.text
+        (dispute,) = r.json()["disputes"]
+        return {**dispute, "by_key": {c["memory_key"]: c for c in dispute["claims"]}}
+
+    async def confirm(self, first: dict[str, Any], second: dict[str, Any], **more: Any) -> Any:
+        """`conflicts.resolve` confirming that the two claims disagree, on the hashes read."""
+        body = {
+            "memory_id": first["memory_id"],
+            "peer_id": second["memory_id"],
+            "decision": "confirm",
+            "reason": "two teams count different windows",
+            "approved_sha256": first["content_sha256"],
+            "peer_approved_sha256": second["content_sha256"],
+        }
+        return await self.post("conflicts.resolve", {**body, **more})
+
+
+def _pair_rows(ch_client: Any, org: str, ns: str, *, final: bool) -> list[tuple[Any, ...]]:
+    """The namespace's pair rows as stored, or its live ones as a read merges them."""
+    live = "FINAL WHERE tombstoned_at IS NULL AND" if final else "WHERE"
+    found = ch_client.query(
+        "SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b,"
+        f" confirmed_sha256_a, confirmed_sha256_b, reason FROM loom.conflict_allowlist {live}"
+        " org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": ns},
+    )
+    return [tuple(row) for row in found.result_rows]
+
+
+@pytest.mark.asyncio
+async def test_confirm_then_edit_reopens_the_dispute(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Fails when a confirm changes a memory, is recorded under the body's name, is served
+    or listed as an exception, leaves the dispute suspected, or still counts after either
+    text changed; and when `conflicts.allowlist_remove` leaves it."""
+    import httpx
+
+    org, ns = _space("dispute-confirm")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+        a = _Calls(c, org, ns, tok)
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        before = await a.dispute()
+        assert (before["state"], before["confirmations"]) == ("suspected", [])
+        plain, finance = before["by_key"][PLAIN_KEY], before["by_key"][FINANCE_KEY]
+
+        # Refused by name, with nothing written: no peer, no reason, a stale hash.
+        no_peer = {"memory_id": plain["memory_id"], "decision": "confirm", "reason": "why"}
+        assert (await a.post("conflicts.resolve", no_peer)).status_code == 422
+        assert (await a.confirm(plain, finance, reason="  ")).status_code == 422
+        stale = await a.confirm(plain, finance, peer_approved_sha256="0" * 64)
+        assert stale.status_code == 409, stale.text
+        detail = stale.json()["detail"]
+        assert (detail["current_sha256"], detail["peer_current_sha256"]) == (
+            plain["content_sha256"],
+            finance["content_sha256"],
+        )
+        assert _pair_rows(ch_client, org, ns, final=False) == []
+
+        r = await a.confirm(plain, finance, resolved_by="somebody else")
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert (out["resolved"], out["decision"]) == (True, "confirm")
+        assert (out["affected_memory_ids"], out["total"]) == ([], None)
+        assert out["resolved_at"] and out["ignored_args"] == ["resolved_by"]
+        # The stored row, every field: both confirmed hashes in key order, no content hash.
+        assert _pair_rows(ch_client, org, ns, final=True) == [
+            (
+                FINANCE_KEY,
+                PLAIN_KEY,
+                "",
+                "",
+                finance["content_sha256"],
+                plain["content_sha256"],
+                "two teams count different windows",
+            )
+        ]
+
+        confirmed = await a.dispute()
+        assert (confirmed["state"], confirmed["exceptions"]) == ("confirmed", [])
+        (record,) = confirmed["confirmations"]
+        assert record["confirmed_at"]
+        assert {k: v for k, v in record.items() if k != "confirmed_at"} == {
+            "memory_key_a": FINANCE_KEY,
+            "memory_key_b": PLAIN_KEY,
+            # The actor of the token that confirmed, whatever name the body carried.
+            "confirmed_by": "process:lead",
+            "reason": "two teams count different windows",
+            "current": True,
+        }
+        # No memory changed, and the pair is listed as no exception.
+        assert confirmed["claims"] == before["claims"]
+        listed = await a.post("conflicts.allowlist_list", {})
+        assert listed.status_code == 200 and listed.json()["rows"] == []
+
+        # An edit of one definition returns the dispute to suspected; the record stays,
+        # served as not current.
+        await a.define(FINANCE_KEY, {**NINETY, "body": "Signed in during the last 60 days."})
+        reopened = await a.dispute()
+        assert reopened["state"] == "suspected"
+        assert [c["current"] for c in reopened["confirmations"]] == [False]
+        edited = reopened["by_key"][FINANCE_KEY]
+        assert edited["content_sha256"] != finance["content_sha256"]
+        # A confirm on the text as it was is refused; one on the edited text counts again.
+        assert (await a.confirm(plain, finance)).status_code == 409
+        assert (await a.confirm(edited, plain)).status_code == 200
+        again = await a.dispute()
+        assert (again["state"], [c["current"] for c in again["confirmations"]]) == (
+            "confirmed",
+            [True],
+        )
+
+        # Withdrawn with the two keys, in either order: no record is left.
+        keys = {"memory_key_a": PLAIN_KEY, "memory_key_b": FINANCE_KEY, "reason": "rethink"}
+        removed = await a.post("conflicts.allowlist_remove", keys)
+        assert removed.status_code == 200 and removed.json()["removed"] is True
+        gone = await a.dispute()
+        assert (gone["state"], gone["confirmations"], gone["exceptions"]) == ("suspected", [], [])
+
+
+@pytest.mark.asyncio
+async def test_twenty_rounds_of_a_confirm_racing_an_edit_never_confirm_text_the_caller_did_not_see(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Twenty rounds of a confirm sent together with an edit of one of its two
+    definitions, the edit first in every other round. Each round ends in a 409 that
+    carries the edited hash, or in a row that holds the two hashes the confirm sent; and
+    the dispute reads suspected once the edit has landed, whichever came first."""
+    import asyncio
+
+    import httpx
+
+    org, ns = _space("dispute-confirm-race")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+        a = _Calls(c, org, ns, tok)
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        for n in range(20):
+            by_key = (await a.dispute())["by_key"]
+            plain, finance = by_key[PLAIN_KEY], by_key[FINANCE_KEY]
+            edit = a.define(FINANCE_KEY, {**NINETY, "body": f"Signed in during round {n}."})
+            confirm = a.confirm(plain, finance, reason=f"round {n}")
+            if n % 2:
+                _, r = await asyncio.gather(edit, confirm)
+            else:
+                r, _ = await asyncio.gather(confirm, edit)
+            after = await a.dispute()
+            now = after["by_key"][FINANCE_KEY]["content_sha256"]
+            assert now != finance["content_sha256"], f"round {n}: the edit landed"
+            if r.status_code == 409:
+                detail = r.json()["detail"]
+                assert (detail["current_sha256"], detail["peer_current_sha256"]) == (
+                    plain["content_sha256"],
+                    now,
+                ), f"round {n}"
+            else:
+                assert r.status_code == 200 and r.json()["resolved"] is True, f"round {n}: {r.text}"
+                (row,) = _pair_rows(ch_client, org, ns, final=True)
+                assert row[2:] == (
+                    "",
+                    "",
+                    finance["content_sha256"],
+                    plain["content_sha256"],
+                    f"round {n}",
+                ), f"round {n}"
+            # Either way no record covers the edited text.
+            assert after["state"] == "suspected", f"round {n}"
+            assert not any(c["current"] for c in after["confirmations"]), f"round {n}"
+
+        # The one order made on purpose: the edit has landed, and the confirm still
+        # names the text before it.
+        by_key = (await a.dispute())["by_key"]
+        await a.define(FINANCE_KEY, {**NINETY, "body": "Signed in after the last round."})
+        late = await a.confirm(by_key[PLAIN_KEY], by_key[FINANCE_KEY], reason="late")
+        assert late.status_code == 409, late.text
+        assert all(row[6] != "late" for row in _pair_rows(ch_client, org, ns, final=False))
+
+
+@pytest.mark.asyncio
+async def test_fifty_parallel_confirms_of_one_pair_leave_one_live_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Fifty confirms of one pair sent at once, half naming the definitions in the other
+    order. Fails when two rows are live for the pair, or when a stored row holds a hash
+    under the key of the other definition or a content hash."""
+    import asyncio
+
+    import httpx
+
+    org, ns = _space("dispute-confirm-fifty")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    limits = httpx.Limits(max_connections=50)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120.0, limits=limits) as c:
+        a = _Calls(c, org, ns, tok)
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        by_key = (await a.dispute())["by_key"]
+        plain, finance = by_key[PLAIN_KEY], by_key[FINANCE_KEY]
+        reasons = [f"confirmation {i}" for i in range(50)]
+        answers = await asyncio.gather(
+            *(
+                a.confirm(*((plain, finance) if i % 2 else (finance, plain)), reason=reason)
+                for i, reason in enumerate(reasons)
+            )
+        )
+        assert [r.status_code for r in answers] == [200] * 50, {r.text for r in answers}
+        assert all(r.json()["resolved"] is True for r in answers)
+
+        # Every row a call wrote, merged or not, holds each hash under its own key.
+        stored = _pair_rows(ch_client, org, ns, final=False)
+        assert stored and {row[6] for row in stored} <= set(reasons)
+        hashes = ("", "", finance["content_sha256"], plain["content_sha256"])
+        assert {row[:6] for row in stored} == {(FINANCE_KEY, PLAIN_KEY, *hashes)}
+        assert len(_pair_rows(ch_client, org, ns, final=True)) == 1
+        dispute = await a.dispute()
+        assert (dispute["state"], [c["current"] for c in dispute["confirmations"]]) == (
+            "confirmed",
+            [True],
+        )
+        assert dispute["exceptions"] == []
