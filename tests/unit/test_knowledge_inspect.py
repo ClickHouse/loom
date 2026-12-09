@@ -454,6 +454,35 @@ async def test_a_report_of_one_document_reads_no_other_section(
 
 
 @pytest.mark.asyncio
+async def test_a_report_of_one_withheld_copy_names_no_document(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report of one document reads or names a copy of a source nobody
+    verified within the bound, or answers it differently from an address that holds
+    nothing. A copy of a source verified within the bound is the control: it is listed."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from tests.unit.withheld_copies import withhold
+
+    uri = withhold("o", "ns")
+    # A copy of another source of the namespace, which holds no stamp past the bound.
+    verified = assigned_uri("7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "doc-2")
+
+    async def one_document(org: str, ns: str, asked: str) -> list[dict[str, Any]]:
+        stubs.calls.setdefault("one_document", []).append((org, ns, asked))
+        # The store holds a row at both copy addresses and none elsewhere.
+        return [{**NEWEST[0], "source_uri": asked, "superseded_at": None}] if ":" in asked else []
+
+    monkeypatch.setattr(store, "one_document", one_document)
+    control = await ki.handle_knowledge_inspect(_inp(source_uri=verified))
+    assert [d.source_uri for d in control.listed] == [verified]
+    none = await ki.handle_knowledge_inspect(_inp(source_uri="docs/none.md"))
+    stubs.calls.clear()
+    out = await ki.handle_knowledge_inspect(_inp(source_uri=uri))
+    assert (out.listed, out.skipped) == ([], none.skipped) and stubs.calls == {}
+    assert out.model_dump(exclude={"computed_at"}) == none.model_dump(exclude={"computed_at"})
+
+
+@pytest.mark.asyncio
 async def test_the_totals_fold_the_format_and_scheme_groups(stubs: Stubs) -> None:
     out = await ki.handle_knowledge_inspect(_inp())
     d = out.documents

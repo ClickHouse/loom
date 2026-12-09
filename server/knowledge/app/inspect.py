@@ -924,8 +924,11 @@ class _Inspect:
             )
 
     async def one(self) -> list[InspectDocument]:
-        """The one document the request names, live or deleted, with its revisions."""
+        """The one document the request names, live or deleted, with its revisions;
+        none for a withheld copy, which is not read."""
         i = self.inp
+        if await self.hides(i.source_uri):
+            return []
         rows = await self.guarded(
             "listed", lambda: store.one_document(i.org, i.namespace, i.source_uri), None
         )

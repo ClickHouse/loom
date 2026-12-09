@@ -10,9 +10,10 @@ since answers the passages of then with today's title, tags and metadata
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
 erasure may cover (the ledger fence), a document a restore's record says was deleted at
-the time asked, a mirrored or companion copy, or the original file. It stores, caches
-and credits nothing but the receipt a present-time read leaves. Access is the caller's
-access now.
+the time asked, a mirrored or companion copy, a copy of an assigned source nobody
+verified within the bound (`copy_freshness`: it is withheld now, whatever it served
+then), or the original file. It stores, caches and credits nothing but the receipt a
+present-time read leaves. Access is the caller's access now.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import vector_index_read
+from server.knowledge.app import copy_freshness, vector_index_read
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -262,7 +263,12 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
 
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
     org, ns, uri = input.org, input.namespace, input.source_uri
-    head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    # A withheld copy is not read: it answers as an address that holds nothing.
+    head = (
+        None
+        if await copy_freshness.hidden(org, ns, uri)
+        else await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    )
     if head is None:
         # Only the namespace's own document is read at a past time.
         return await _missing(input, asked, _Found(level="none", reason=_NO_ORDINARY_ROW))
@@ -292,7 +298,11 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
 
 async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGetOutput:
     org, ns, uri = input.org, input.namespace, input.source_uri
-    head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    head = (
+        None  # a withheld copy, as in `_get_at`
+        if await copy_freshness.hidden(org, ns, uri)
+        else await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    )
     if head is None:
         return await _missing(input, _now(), _Found(level="none", reason=_NO_ORDINARY_ROW))
     if head.superseded_at is None and head.revision == revision:
@@ -490,12 +500,14 @@ async def _ranked_at(
 async def _kept(
     input: KnowledgeSearchInput, asked: _Asked, model: str, hits: list[Any], found: _Found
 ) -> tuple[list[Any], _Restores, dict[str, RevisionHead]]:
-    """`hits` without the documents absent at the time asked, deleted now or fenced,
-    the restores recorded since and the live heads of the hits' documents."""
+    """`hits` without the documents absent at the time asked, deleted now, withheld or
+    fenced, the restores recorded since and the live heads of the hits' documents."""
     org, ns = input.org, input.namespace
     restores = await _Restores.after(org, ns, asked)
     found.cut = restores.cut
-    uris = list(dict.fromkeys(h.source_uri for h in hits))
+    # A source can pass the bound after the legs ranked its copies: such a hit has no
+    # head here, so it leaves with the documents that have no row.
+    uris = await copy_freshness.served(org, ns, dict.fromkeys(h.source_uri for h in hits))
     if not uris:
         return [], restores, {}
     heads = await documents_repo.revision_heads(org, ns, uris)

@@ -559,6 +559,11 @@ ingestion by its number and is not combined with a time
   by a search.
 - **Erasure.** A chunk an erasure stamped is never returned, and while an erasure that
   may cover a document is unfinished the document answers as one that does not exist.
+- **Withheld copies.** A copy of an assigned source nobody verified within the bound is
+  never returned, whatever it served at the time asked: `knowledge.get` with
+  `known_as_of` or `revision` answers `found: false`, as at an address that holds
+  nothing, and a search at a time leaves the copy out
+  ([copies of a connection nobody verified](../../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
 - **Refusals.** `known_as_of` with `revision` answers `AS_OF_AMBIGUOUS`; either with
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
