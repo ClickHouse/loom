@@ -2936,6 +2936,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
      the mixed-version gate does not check this rule.
 
+158. **The receipt of a document read under a read scope that does not resolve** (rows
+     of `loom.read_receipts`, no migration, no column): `knowledge.search` and
+     `knowledge.get` take no user and no session, so a token narrowed to a session, or
+     to a user with no pin, is served a read whose scope did not resolve. N files its
+     receipt under the token's subject with user and session `-`
+     ([read receipts](read-receipts.md#a-read-scope-that-does-not-resolve)). N-1 serves
+     the read, writes no receipt and logs each such answer. While both serve, such a
+     read has a receipt or none by the replica that answered it, and a missing receipt
+     means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
+     holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
