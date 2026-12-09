@@ -553,20 +553,21 @@ month of `created_at` written, at the default, whatever the write rate; a flush'
 retirement of old vectors (`OLD_VECTORS`) and a refused flush sent again commit by
 commit add their own.
 
-Measured: the parts per-process flushes make do not call for one leased publisher loop per
-cell, which would replace them only if merges fell behind those parts: a table's active
-parts piling up while processes write, and not merged back down after. On one ClickHouse
-node merges kept up with about 21 new parts a second into one partition of each memory
-table, from flush-shaped inserts with no server (about five busy processes at the default
-pace), against at most 7.9 a second from 16 single-worker serving processes at 8
-`memory.set` a second. Whether every flush publishes under load is a separate question this
-does not settle: in other runs, at 1, 4 and 16 processes, flushes left writes to the
-delivery worker on a `TimeoutError`, a `FenceUnavailableError` or a
-`BackendUnavailableError`, and the cause is not established. Not measured: past about five
-busy processes, a cluster, `audit_log` past the 15.4 new parts a second the runs gave it,
-and a flush of updates to keys of older months, which also makes a part in each older month
-it spans, since an update keeps its key's `created_at`. The runs and their figures are in
-[results](../benchmarks/results.md#memory-at-scale).
+Measured: two-minute bursts of the parts per-process flushes make do not call for one leased
+publisher loop per cell, which would replace them only if merges fell behind those parts: a
+table's active parts piling up while processes write, and not merged back down after. On one
+ClickHouse node, flush-shaped inserts with no server (about five busy processes at the
+default pace) made two-minute bursts of about 21 new parts a second into one partition of
+each memory table, peaking at 58 active parts, and merges brought them back to 9 within 30
+seconds; 16 single-worker serving processes at 8 `memory.set` a second made at most 7.9 a
+second. Whether every flush publishes under load is a separate question this does not
+settle: in other runs, at 1, 4 and 16 processes, flushes left writes to the delivery worker
+on a `TimeoutError`, a `FenceUnavailableError` or a `BackendUnavailableError`, and the cause
+is not established. Not measured: such a load held past two minutes, past about five busy
+processes, a cluster, `audit_log` past the 15.4 new parts a second the 16-process fleet run
+gave it, and a flush of updates to keys of older months, which also makes a part in each
+older month it spans, since an update keeps its key's `created_at`. The runs and their
+figures are in [results](../benchmarks/results.md#memory-at-scale).
 
 The search document is built, and its vector computed, by the writer before its commit,
 as on the ClickHouse authority; until its flush it is held in the writer's process, and
