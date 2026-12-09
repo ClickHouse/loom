@@ -27,6 +27,8 @@ _PASSAGE = "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_i
 
 # The most restore records one read of the past takes; one more means cut.
 RESTORES_BOUND = 10_000  # not a setting: a bound on one read's rows, flagged when reached
+# The most ingestions under another embedding model one search judges; one more means cut.
+UNREAD_BOUND = 256  # not a setting: a bound on one read's rows, flagged when reached
 # The most ingestions of one document a report lists.
 REVISIONS_LISTED = 50  # not a setting: a bound on one report's rows, flagged when reached
 
@@ -151,19 +153,20 @@ async def ingestions_at(
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The ingestions of these documents under `model` that were live at the stamp `k`:
-    each one's stamp, the user it was written for, the oldest write time of its chunks,
-    and `newest`, the newest such stamp of its document."""
+    """The ingestions of these documents under `model` (under any model when it is '')
+    that were live at the stamp `k`: each one's stamp, the user it was written for, the
+    oldest write time of its chunks, and `newest`, the newest such stamp of its
+    document."""
     if not source_uris:
         return []
+    scope = f"embedding_model = {{em:String}} AND {_LIVE_AT_MODEL}" if model else _LIVE_AT
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, any(user_id) AS user_id,
                min(ingested_at) AS ingested_at,
                max(doc_version) OVER (PARTITION BY source_uri) AS newest
         FROM loom.chunks
-        WHERE {_NS} AND embedding_model = {{em:String}}
-          AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_MODEL}
+        WHERE {_NS} AND source_uri IN {{uris:Array(String)}} AND {scope}
         GROUP BY source_uri, doc_version
         """,
         params={
@@ -229,18 +232,22 @@ async def retired_in_second(
     return int(row["n"]) if row else 0
 
 
-async def unsearched_at(
-    org: str, namespace: str, model: str, k: int, k_s: datetime, *, ch: _CHClient | None = None
-) -> bool:
-    """Whether the namespace held, at the stamp `k`, a document with live chunks and
-    none of them under `model`: a search under `model` reads no passage of it as it was
-    then. No text is read."""
-    row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n FROM (SELECT source_uri FROM loom.chunks WHERE {_NS} AND {_LIVE_AT}"
-        " GROUP BY source_uri HAVING countIf(embedding_model = {em:String}) = 0 LIMIT 1)",
-        params={"org": org, "ns": namespace, "em": model, "k": k, "k_s": k_s},
+async def other_model_ingestions(
+    where: list[str], params: dict[str, Any], *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, int]]:
+    """The first `limit` ingestions, by address and stamp, with a chunk under the
+    caller's scope (`where` with its `params`), each as (source_uri, doc_version). A
+    search at a record time builds that scope for the chunks its legs do not read: those
+    live then inside its filters under any embedding model but its own
+    (`search._where`). That model is in the table's sort key after the namespace, so a
+    namespace written under one model reads no chunk row. No text is read."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT source_uri, doc_version FROM loom.chunks"
+        f" WHERE {' AND '.join(where)} ORDER BY source_uri, doc_version LIMIT {{limit:UInt32}}",
+        # The statement names no vector: the query's is not sent with it.
+        params={**{k: v for k, v in params.items() if k not in ("q", "top_k")}, "limit": limit},
     )
-    return bool(row and int(row["n"]))
+    return [(str(r["source_uri"]), int(r["doc_version"])) for r in rows]
 
 
 async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:

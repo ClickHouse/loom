@@ -12,6 +12,7 @@ No I/O: every plane's domain and api code may import this module.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -264,7 +265,9 @@ def _day(instant: datetime) -> str:
     return f"{as_aware_utc(instant).astimezone(UTC):%Y-%m-%d}"
 
 
-def _gap_phrase(gap: Gap, retained_from: datetime | None) -> str:
+def _gap_phrase(gap: Gap, retained_from: datetime | None, said: Mapping[str, str]) -> str:
+    if gap.reason in said:
+        return said[gap.reason]
     if gap.reason == "before_retained_history" and retained_from is not None:
         return f"{_GAP_PHRASES[gap.reason]}, which starts {_day(retained_from)}"
     if gap.reason != "date_not_stated":
@@ -288,11 +291,14 @@ def summary_sentence(
     gaps: list[Gap],
     todays: list[str],
     searched: bool = False,
+    gap_phrases: Mapping[str, str] | None = None,
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
     the level of each further kind a read of the past reads, what is today's, and the
     two sentences every answer about the past ends with. `searched` (a search, which
-    reads one namespace where today's may read several) says so after naming it."""
+    reads one namespace where today's may read several) says so after naming it.
+    `gap_phrases` gives the words of a gap reason for an answer the reason's usual
+    words do not describe."""
     first = kinds[0] if kinds else None
     subject = (first.kind if first else "memory").capitalize()
     recorded = f"as recorded at {_stamp(known_as_of)}"
@@ -302,7 +308,8 @@ def summary_sentence(
         lead = f"{subject} about {_stamp(as_of)} {'as held now' if clock == 'world' else recorded}"
     retained_from = first.retained_from if first is not None else None
     if gaps:
-        state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from) for g in gaps) + "."
+        said = gap_phrases or {}
+        state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from, said) for g in gaps) + "."
     elif retained_from is not None:
         state = f"complete from {_day(retained_from)}."
     else:
@@ -336,8 +343,10 @@ def build_coverage(
     retention_days: int | None,
     valid_basis: ValidBasis | None = None,
     searched: bool = False,
+    gap_phrases: Mapping[str, str] | None = None,
 ) -> Coverage:
-    """The coverage block of an answer read at `instants`; `searched` for a search's."""
+    """The coverage block of an answer read at `instants`; `searched` for a search's,
+    and `gap_phrases` as `summary_sentence` takes them."""
     known_as_of = bound_time(instants.record_ns)
     return Coverage(
         clock=instants.clock,
@@ -361,5 +370,6 @@ def build_coverage(
             gaps=gaps,
             todays=todays,
             searched=searched,
+            gap_phrases=gap_phrases,
         ),
     )

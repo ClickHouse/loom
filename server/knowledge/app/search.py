@@ -306,19 +306,24 @@ def _provenance(row: dict[str, Any]) -> _Provenance:
     }
 
 
-async def _where(q: HybridSearchQuery, ch: _CHClient) -> tuple[list[str], dict[str, Any]]:
+async def _where(
+    q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
     chunks, without the copies of an assigned source nobody verified within the bound
     (`copy_freshness`). Every such statement takes its WHERE from here, so none can
-    read without the check."""
-    where, params = _common_where(q)
+    read without the check. `other_models` turns the scope to the chunks no leg reads:
+    those stored under any embedding model but the request's."""
+    where, params = _common_where(q, other_models=other_models)
     withheld = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql(params)
     if withheld:
         where.append(withheld)
     return where, params
 
 
-def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+def _common_where(
+    q: HybridSearchQuery, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any]]:
     params: dict[str, Any] = {
         "org": q.org,
         "nss": list(q.namespaces),
@@ -326,11 +331,13 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
+    # Retirements are read under the one model the statement reads, or under all of them.
+    retired_under = "" if other_models else "model"
     if q.record_ns is None:
-        live = live_chunk_sql(namespaces="nss", model="model")
+        live = live_chunk_sql(namespaces="nss", model=retired_under)
     else:
         (namespace,) = q.namespaces  # a search at a past time reads one namespace
-        live = live_chunk_at_sql(namespace="ns_at", model="model")
+        live = live_chunk_at_sql(namespace="ns_at", model=retired_under)
         params |= {
             "ns_at": namespace,
             "k": q.record_ns,
@@ -339,7 +346,7 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     where = [
         "org = {org:String}",
         "namespace IN {nss:Array(String)}",
-        "embedding_model = {model:String}",
+        f"embedding_model {'!=' if other_models else '='} {{model:String}}",
         "embedding_dim > 0",
         live,
     ]

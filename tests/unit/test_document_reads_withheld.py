@@ -207,12 +207,12 @@ async def test_a_search_at_a_past_time_drops_a_hit_whose_source_passed_the_bound
             doc_version=10,
         )
 
-    kept, _restores, heads = await past_time._kept(
+    kept, heads = await past_time._kept(
         KnowledgeSearchInput(org=ORG, namespace=NS, query="text", known_as_of=now),
         past_time._Asked.at(now),
         "fixture",
         [hit(uri), hit(THERE)],
-        past_time._Found(),
+        past_time._Restores([]),
     )
     assert [h.source_uri for h in kept] == [THERE] and list(heads) == [THERE]
     assert store.asked == [THERE] and listed == [[THERE]]

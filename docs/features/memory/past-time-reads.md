@@ -554,10 +554,23 @@ ingestion by its number and is not combined with a time
   was restored after the time asked with no recorded delete time (`restored_since` on
   the document or the hit), so it may have been deleted then. `cut`: more restore
   records follow the time asked than one read takes, or a search left out a document
-  that was live at the time asked with no passage under today's embedding model, which
-  is the one the search reads; `knowledge.get` reads such a document by its address.
-  `pending`: the time asked is inside the settle window, or, on a read by `revision`,
-  the record time of the ingestion that answers is.
+  whose passages of then are stored under another embedding model (below). `pending`:
+  the time asked is inside the settle window, or, on a read by `revision`, the record
+  time of the ingestion that answers is.
+- **Another embedding model.** A search reads the passages stored under today's
+  embedding model. When an ingestion live at the time asked is stored under another
+  model and a hit of it would be served, the block lists `cut`, and its sentence says
+  that documents live then hold passages under another embedding model. The ingestion
+  is judged as a hit is: it is inside the request's filters, and its document is live
+  now, was not deleted at the time asked, is no withheld copy and is under no
+  unfinished erasure. After `LOOM_EMBEDDING_MODEL` changed, a search at a time before
+  a document was written again under the new model does not find that document, and
+  `loom rechunk --apply` does not change that, since it writes a new ingestion. The
+  gap names no document and carries no count: `knowledge.list` gives the addresses of
+  the namespace's documents, and `knowledge.get` with the same `known_as_of` reads
+  each as it was. One search judges at most 256 ingestions under another model; when
+  none of them would be served and more follow, the block lists `cut` in the words of
+  a read cut at its bound.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a
   `knowledge.restore` writes holds the delete time and the version it restored. A

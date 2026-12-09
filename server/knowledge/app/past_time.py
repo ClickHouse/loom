@@ -41,6 +41,7 @@ from server.core.past_time import (
     resolve_instants,
     settled_at,
 )
+from server.core.repo_base import _default_client
 from server.embedding import get_embedder
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
@@ -53,7 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import copy_freshness, vector_index_read
+from server.knowledge.app import copy_freshness, search, vector_index_read
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -71,6 +72,11 @@ _IDENTIFIED = KIND_LEVELS["documents"][1]
 _TODAYS_EXACT = ["access"]
 _TODAYS_PASSAGES = ["access", "title", "tags"]
 _TODAYS_SEARCH = ["access", "title", "tags", "ranking", "vectors"]
+# The words of the gap `cut` on a search that left out a document it could return.
+_UNSEARCHED = (
+    "documents live then hold passages under another embedding model, "
+    "which the search does not read"
+)
 
 Since = Literal["current", "changed", "deleted"]
 
@@ -115,10 +121,11 @@ class _Found:
     unrecorded: int = 0
     # Documents with a retirement in the very second asked.
     in_second: int = 0
-    # The restore records were cut at their bound.
+    # A read was cut at its bound: the restore records, or the ingestions under another
+    # embedding model a search judges.
     cut: bool = False
-    # A search left out a document live at the time asked: it had no passage under the
-    # embedding model the legs read.
+    # A search left out a document it could return: its passages live at the time asked
+    # are stored under another embedding model than the legs read.
     unsearched: bool = False
     searched: bool = False
 
@@ -169,6 +176,8 @@ async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> C
         todays=found.todays,
         retention_days=chunk_days or None,
         searched=found.searched,
+        # A read cut at its bound keeps the reason's own words, which are true of it.
+        gap_phrases={"cut": _UNSEARCHED} if found.unsearched and not found.cut else None,
     )
 
 
@@ -426,12 +435,12 @@ def _check_search(input: KnowledgeSearchInput) -> None:
 async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     """`knowledge.search` with `known_as_of`: the legs of the present-time search over
     the chunks live at that time in `namespace` alone, ranked, narrowed and reranked
-    with today's model and statistics. The legs read the chunks stored under today's
-    embedding model: a document live then with no chunk under it is not searched, and
-    the block lists `cut`. Before the page is cut, a hit is dropped when its
+    with today's model and statistics. Before the page is cut, a hit is dropped when its
     document was deleted at the time asked by a restore's record, when its document is
     deleted now or has no row (a document deleted since is read by address, never found
-    by meaning), and when an unfinished erasure may cover it."""
+    by meaning), and when an unfinished erasure may cover it. The legs read the chunks
+    stored under today's embedding model: when an ingestion under another model would
+    have passed the same filters and the same drops, the block lists `cut` (`_left_out`)."""
     from server.knowledge.app import knowledge_search as live
 
     assert input.known_as_of is not None
@@ -446,10 +455,12 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             query_vec = await embedder.embed(input.query)
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
+            query = _query_at(input, asked, embedder.model_name, query_vec, pool)
             with vector_index_read.reporting() as vector:
-                hits = await _ranked_at(input, asked, embedder.model_name, query_vec, pool)
-            found = _Found(todays=list(_TODAYS_SEARCH), searched=True)
-            kept, restores, heads = await _kept(input, asked, embedder.model_name, hits, found)
+                hits = await _ranked_at(input, query)
+            restores = await _Restores.after(org, ns, asked)
+            found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
+            kept, heads = await _kept(input, asked, embedder.model_name, hits, restores)
             results = live._as_search_hits([(ns, kept)])
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by = ""
@@ -466,9 +477,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone
             )
-            found.unsearched = await store.unsearched_at(
-                org, ns, embedder.model_name, asked.k, asked.k_s
-            )
+            await _left_out(input, asked, query, restores, found)
             return KnowledgeSearchOutput(
                 results=top,
                 embedding_model=embedder.model_name,
@@ -478,18 +487,16 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             )
 
 
-async def _ranked_at(
+def _query_at(
     input: KnowledgeSearchInput, asked: _Asked, model: str, query_vec: list[float], pool: int
-) -> list[Any]:
-    """The legs' fused hits over the chunks live at the time asked."""
+) -> search.HybridSearchQuery:
+    """The legs' query over the chunks live at the time asked, under `model`."""
     from server.knowledge.app import bm25 as knowledge_bm25
     from server.knowledge.app import knowledge_search as live
-    from server.knowledge.app.search import HybridSearchQuery
-    from server.knowledge.app.search_legs import collect
     from server.knowledge.domain.date_range import date_range
     from server.knowledge.domain.exact_keys import query_keys
 
-    base = HybridSearchQuery(
+    return search.HybridSearchQuery(
         org=input.org,
         namespaces=(input.namespace,),
         embedding_model=model,
@@ -508,23 +515,56 @@ async def _ranked_at(
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,
     )
-    legs = await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
+
+
+async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuery) -> list[Any]:
+    """The legs' fused hits over the chunks `query` reads."""
+    from server.knowledge.app.search_legs import collect
+
+    legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
     return legs.ranked()
 
 
+async def _left_out(
+    input: KnowledgeSearchInput,
+    asked: _Asked,
+    query: search.HybridSearchQuery,
+    restores: _Restores,
+    found: _Found,
+) -> None:
+    """Set on `found` whether the search left out a document it could return. The legs
+    read the chunks under one embedding model; the ingestions live at the time asked
+    under any other, inside the request's filters and outside the withheld copies
+    (`search._where`), are judged as hits are (`_kept`), so a document absent then,
+    deleted since, without a row or fenced does not count, nor an ingestion a newer one
+    stands for. More such ingestions than one read takes, none of them kept, is a read
+    cut at its bound. No address and no number of them reaches the answer."""
+    ch = _default_client()
+    where, params = await search._where(query, ch, other_models=True)
+    unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)
+    if not unread:
+        return
+    keys = [
+        search.ChunkHit(input.namespace, uri, 0, "", [], 1.0, doc_version=version)
+        for uri, version in unread[: store.UNREAD_BOUND]
+    ]
+    kept, _heads = await _kept(input, asked, "", keys, restores)
+    found.unsearched = bool(kept)
+    found.cut = found.cut or (not kept and len(unread) > store.UNREAD_BOUND)
+
+
 async def _kept(
-    input: KnowledgeSearchInput, asked: _Asked, model: str, hits: list[Any], found: _Found
-) -> tuple[list[Any], _Restores, dict[str, RevisionHead]]:
-    """`hits` without the documents absent at the time asked, deleted now, withheld or
-    fenced, the restores recorded since and the live heads of the hits' documents."""
+    input: KnowledgeSearchInput, asked: _Asked, model: str, hits: list[Any], restores: _Restores
+) -> tuple[list[Any], dict[str, RevisionHead]]:
+    """`hits` without the documents absent at the time asked (`restores`), deleted now,
+    withheld or fenced, and the live heads of the hits' documents. `model` is the
+    embedding model the hits' chunks are stored under; '' for any."""
     org, ns = input.org, input.namespace
-    restores = await _Restores.after(org, ns, asked)
-    found.cut = restores.cut
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
     uris = await copy_freshness.served(org, ns, dict.fromkeys(h.source_uri for h in hits))
     if not uris:
-        return [], restores, {}
+        return [], {}
     heads = await documents_repo.revision_heads(org, ns, uris)
     ingestions = await store.ingestions_at(org, ns, model, uris, asked.k, asked.k_s)
     writer = {(str(r["source_uri"]), int(r["doc_version"])): r for r in ingestions}
@@ -548,7 +588,7 @@ async def _kept(
         kept = [
             h for h in kept if str(writer[(h.source_uri, h.doc_version)]["user_id"]) not in fenced
         ]
-    return kept, restores, heads
+    return kept, heads
 
 
 async def _mark(

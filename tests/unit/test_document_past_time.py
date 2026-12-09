@@ -1,10 +1,11 @@
 """What the block of a document read at a past time or by revision states: whether the
 instant it names is settled, whether a delete in the second asked decides the answer,
-and whether a search read every passage live then.
+and whether a search left out a document it could return because its passages of then
+are stored under another embedding model.
 
-The statement that finds the documents a search does not read runs on clickhouse-local
-against the real `loom.chunks` and `loom.chunk_supersessions`; that case skips without
-the `clickhouse` binary.
+The cases that read the ingestions under another model run the statements on
+clickhouse-local against the real `loom.chunks` and `loom.chunk_supersessions`; they
+skip without the `clickhouse` binary.
 """
 
 from __future__ import annotations
@@ -18,16 +19,25 @@ import pytest
 
 from server.core.datetimes import utc_now
 from server.core.past_time import record_bound_ns, settle_seconds
-from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeSearchInput
-from server.knowledge.app import copy_freshness, document_reads, past_time
+from server.knowledge.api.models_knowledge import (
+    KnowledgeDeleteInput,
+    KnowledgeGetInput,
+    KnowledgeSearchInput,
+    KnowledgeSearchOutput,
+)
+from server.knowledge.app import document_reads, past_time, writes
 from server.knowledge.app import knowledge_search as live
+from server.knowledge.store import chunks as chunks_store
+from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
-from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.documents import DocumentRow, RevisionHead
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.withheld_copies import withhold
 
 ORG, NS, URI = "acme", "team", "notes/plan.md"
 TODAYS, EARLIER = "model-now", "model-before"
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
 @pytest.fixture
@@ -39,7 +49,6 @@ def now(monkeypatch: pytest.MonkeyPatch) -> datetime:
     monkeypatch.setattr(past_time, "utc_now", lambda: held)
     monkeypatch.setattr(past_time, "namespace_retention_days", AsyncMock(return_value=0))
     monkeypatch.setattr(past_time.ledger_reads, "unfinished_reaching", AsyncMock(return_value=[]))
-    monkeypatch.setattr(copy_freshness, "hidden", AsyncMock(return_value=False))
     monkeypatch.setattr(past_store, "retained_from", AsyncMock(return_value=1))
     monkeypatch.setattr(past_store, "restores_after", AsyncMock(return_value=[]))
     monkeypatch.setattr(past_store, "retirements", AsyncMock(return_value={}))
@@ -104,24 +113,38 @@ async def test_a_read_by_revision_is_pending_while_its_ingestion_may_still_land(
 
 
 @pytest.mark.parametrize(
-    ("asked_ms", "gaps"),
-    [(700, []), (200, [("below_precision", 1)])],
+    ("asked_ms", "flagged"),
+    [(700, False), (200, True)],
     ids=["at or after the delete's stamp", "earlier in the delete's second"],
 )
 async def test_a_delete_in_the_second_asked_is_flagged_when_the_second_decides(
-    now: datetime, monkeypatch: pytest.MonkeyPatch, asked_ms: int, gaps: list[Any]
+    now: datetime, monkeypatch: pytest.MonkeyPatch, asked_ms: int, flagged: bool
 ) -> None:
-    """A deleted document's row carries the delete's own stamp, in nanoseconds. Fails
-    when a read at or after that stamp lists `below_precision` (the stamp says the
-    document was deleted by then), or when a read earlier in that second, which only
-    the retirement's second answers, does not list it."""
-    second = (now - timedelta(days=1)).replace(microsecond=0)
-    deleted = _head(
-        now,
-        record_bound_ns(second + timedelta(milliseconds=500)),
-        revision=1,
-        superseded_at=second.replace(tzinfo=None),
+    """`knowledge.delete` writes the row the read judges: it carries the delete's own
+    stamp, in nanoseconds. Fails when a read at or after that stamp lists
+    `below_precision` (the stamp says the document was deleted by then), or when a read
+    earlier in that second, which only the retirement's second answers, does not."""
+    second = now.replace(microsecond=0)
+    clock = record_bound_ns(second + timedelta(milliseconds=500)) - 500
+    monkeypatch.setattr(documents_store.time, "time_ns", lambda: clock)
+    live_row = _head(now, _stamp(now, 3600), revision=1)
+    written: list[dict[str, Any]] = []
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        written.append(dict(row))
+
+    monkeypatch.setattr(chunks_store, "count_active_for_doc", AsyncMock(return_value=1))
+    monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=live_row))
+    monkeypatch.setattr(documents_store, "insert_one", insert_one)
+    monkeypatch.setattr(writes, "_retire_late_chunks", AsyncMock(return_value={}))
+    monkeypatch.setattr(datasets_store, "forget_published", AsyncMock())
+    out = await writes.handle_knowledge_delete(
+        KnowledgeDeleteInput(org=ORG, namespace=NS, source_uri=URI)
     )
+    (row,) = written
+    deleted = documents_store._hydrate(row)
+    assert out.deleted and deleted.superseded_at is not None and deleted.version == clock
+
     monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=deleted))
     monkeypatch.setattr(past_time, "get_embedder", lambda: SimpleNamespace(model_name=TODAYS))
     # The delete retired every ingestion in that second: none is live at a time in it.
@@ -137,96 +160,228 @@ async def test_a_delete_in_the_second_asked_is_flagged_when_the_second_decides(
         )
     )
     assert got.found is False and got.history_coverage is not None
-    assert [(g.reason, g.count) for g in got.history_coverage.gaps] == gaps
+    gaps = {g.reason: g.count for g in got.history_coverage.gaps}
+    assert gaps.get("below_precision") == (1 if flagged else None)
 
 
-@pytest.mark.parametrize("unsearched", [True, False])
-async def test_a_search_says_when_passages_of_then_are_under_another_model(
-    now: datetime, monkeypatch: pytest.MonkeyPatch, unsearched: bool
-) -> None:
-    """Fails when a search at a past time whose namespace held, at that time, a
-    document with no passage under today's embedding model answers a complete block:
-    the legs read today's model alone, so the search did not read that document."""
-    asked: list[tuple[Any, ...]] = []
+# --------------------------------------------------- a search and another embedding model
 
-    async def unsearched_at(*args: Any) -> bool:
-        asked.append(args)
-        return unsearched
+_UNSEARCHED = (
+    "incomplete: documents live then hold passages under another embedding model, "
+    "which the search does not read."
+)
+_CUT = "incomplete: the answer was cut at its bound."
 
-    async def resolve(input: KnowledgeSearchInput) -> SimpleNamespace:
-        return SimpleNamespace(input=input)
 
-    embedder = SimpleNamespace(model_name=TODAYS, embed=AsyncMock(return_value=[0.0]))
-    monkeypatch.setattr(past_store, "unsearched_at", unsearched_at, raising=False)
-    monkeypatch.setattr(live, "resolve_search", resolve)
-    monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "")
-    monkeypatch.setattr(past_time, "get_embedder", lambda: embedder)
-    monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=[]))
-    at = now - timedelta(days=1)
-    out = await past_time.search_past(
-        KnowledgeSearchInput(org=ORG, namespace=NS, query="tide tables", known_as_of=at)
-    )
+class _Search:
+    """`knowledge.search` at a time a day before `now`, its legs finding nothing, over
+    the ingestions `unread` stored under another embedding model, or over the rows of
+    `tables`, where the statements run for real. Each document is live now, was live
+    then and is unfenced unless a case says otherwise."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, now: datetime, tables: LocalCH | None = None
+    ) -> None:
+        self.at = now - timedelta(days=1)
+        self.k = record_bound_ns(self.at)
+        self.unread: list[tuple[str, int]] = []
+        self.deleted: set[str] = set()
+        self.asked: list[tuple[list[str], dict[str, Any], int]] = []
+        self.judged: list[tuple[str, list[str]]] = []
+        self.heads_read: list[list[str]] = []
+        embedder = SimpleNamespace(model_name=TODAYS, embed=AsyncMock(return_value=[0.0]))
+
+        async def resolve(input: KnowledgeSearchInput) -> SimpleNamespace:
+            return SimpleNamespace(input=input)
+
+        monkeypatch.setattr(live, "resolve_search", resolve)
+        monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "")
+        monkeypatch.setattr(past_time, "get_embedder", lambda: embedder)
+        monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=[]))
+        monkeypatch.setattr(documents_store, "revision_heads", self.revision_heads)
+        if tables is None:
+            monkeypatch.setattr(past_time, "_default_client", lambda: None)
+            monkeypatch.setattr(past_store, "other_model_ingestions", self.other_model_ingestions)
+            monkeypatch.setattr(past_store, "ingestions_at", self.ingestions_at)
+        else:
+            for module in (past_time, past_store):
+                monkeypatch.setattr(module, "_default_client", lambda: tables)
+            # clickhouse-local answers a write time as text, which the fence does not read.
+            monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+
+    async def other_model_ingestions(
+        self, where: list[str], params: dict[str, Any], *, limit: int, **_: Any
+    ) -> list[tuple[str, int]]:
+        self.asked.append((where, params, limit))
+        return self.unread[:limit]
+
+    async def ingestions_at(
+        self, org: str, namespace: str, model: str, uris: list[str], *_: Any
+    ) -> list[dict[str, Any]]:
+        self.judged.append((model, uris))
+        return [
+            {"source_uri": u, "doc_version": v, "user_id": "-", "ingested_at": self.at, "newest": v}
+            for u, v in self.unread
+            if u in uris
+        ]
+
+    async def revision_heads(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, RevisionHead]:
+        self.heads_read.append(uris)
+        return {u: RevisionHead(2, self.k + 1, 10) for u in uris if u not in self.deleted}
+
+    async def run(self, **filters: Any) -> KnowledgeSearchOutput:
+        return await past_time.search_past(
+            KnowledgeSearchInput(
+                org=ORG, namespace=NS, query="tide tables", known_as_of=self.at, **filters
+            )
+        )
+
+
+def _block(out: KnowledgeSearchOutput) -> tuple[list[tuple[str, int | None]], str]:
+    """The gaps of a search's block and the part of its sentence that states them."""
     assert out.results == [] and out.coverage is not None
-    assert [(g.reason, g.count) for g in out.coverage.gaps] == (
-        [("cut", None)] if unsearched else []
-    )
-    assert out.coverage.complete is not unsearched
-    k = record_bound_ns(at)
-    assert asked == [(ORG, NS, TODAYS, k, at.replace(microsecond=0, tzinfo=None))]
+    stated = out.coverage.summary.split(": ", 1)[1].split(" Only this namespace", 1)[0]
+    return [(g.reason, g.count) for g in out.coverage.gaps], stated
 
 
-def _chunk(uri: str, version: int, model: str, namespace: str = NS) -> str:
+async def test_a_search_lists_cut_for_a_document_it_could_return_under_another_model(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search at a past time that left out a document live then, whose
+    passages are stored under another embedding model, answers a complete block, states
+    the gap in the words of a read cut at its bound, or names or counts the document."""
+    world = _Search(monkeypatch, now)
+    world.unread = [(URI, world.k - 5)]
+    out = await world.run(uri_prefix=["notes/"])
+    assert _block(out) == ([("cut", None)], _UNSEARCHED)
+    assert out.coverage is not None and out.coverage.complete is False
+    assert URI not in out.model_dump_json()
+    # The statement is asked for the chunks the legs do not read, inside the request's
+    # filters, and the candidates are judged under any model.
+    ((where, params, limit),) = world.asked
+    assert "embedding_model != {model:String}" in where
+    assert "(startsWith(source_uri, {pfx0:String}))" in where
+    assert (params["model"], params["pfx0"], params["k"]) == (TODAYS, "notes/", world.k)
+    assert limit == past_store.UNREAD_BOUND + 1
+    assert world.judged == [("", [URI])]
+
+
+async def test_a_search_with_nothing_under_another_model_reads_no_more(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search whose namespace holds nothing under another model lists a
+    gap, or reads a head or an ingestion for the check."""
+    world = _Search(monkeypatch, now)
+    out = await world.run()
+    assert _block(out) == ([], "complete from 1970-01-01.")
+    assert len(world.asked) == 1 and (world.judged, world.heads_read) == ([], [])
+
+
+@pytest.mark.parametrize("case", ["deleted since", "withheld", "absent then", "fenced"])
+async def test_a_document_the_search_would_not_return_lists_no_gap(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when an ingestion under another model lists `cut` although no hit of its
+    document would be served: a document deleted since, a copy of a source nobody
+    verified within the bound, a document a restore's record says was deleted at the
+    time asked, and one an unfinished erasure may cover."""
+    world = _Search(monkeypatch, now)
+    uri = withhold(ORG, NS) if case == "withheld" else URI
+    world.unread = [(uri, world.k - 5)]
+    if case == "deleted since":
+        world.deleted = {uri}
+    if case == "absent then":
+        absent = {"source_uri": uri, "absent": 1, "in_second": 0, "unrecorded": 0, "records": 1}
+        monkeypatch.setattr(past_store, "restores_after", AsyncMock(return_value=[absent]))
+    if case == "fenced":
+        erasure = {"scope_type": "namespace", "scope_value": NS}
+        monkeypatch.setattr(
+            past_time.ledger_reads, "unfinished_reaching", AsyncMock(return_value=[erasure])
+        )
+    out = await world.run()
+    assert _block(out) == ([], "complete from 1970-01-01.")
+    assert out.coverage is not None and out.coverage.complete is True
+    if case == "withheld":  # left out before any read of it
+        assert (world.heads_read, world.judged) == ([], [])
+
+
+async def test_more_unread_ingestions_than_one_read_judges_is_a_read_cut_at_its_bound(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search that judged a full read of ingestions under another model,
+    kept none and left more unjudged answers a complete block, or says a document was
+    left out, which it does not know."""
+    world = _Search(monkeypatch, now)
+    world.unread = [(f"gone/{n:04d}.md", world.k - 5) for n in range(past_store.UNREAD_BOUND + 1)]
+    world.deleted = {uri for uri, _version in world.unread}
+    assert _block(await world.run()) == ([("cut", None)], _CUT)
+    # The one past the bound is not judged, and a kept one decides whatever follows.
+    assert [len(uris) for uris in world.heads_read] == [past_store.UNREAD_BOUND]
+    world.deleted.discard(world.unread[0][0])
+    assert _block(await world.run()) == ([("cut", None)], _UNSEARCHED)
+
+
+def _chunk(
+    uri: str, version: int, model: str, *, org: str = ORG, namespace: str = NS, tags: str = "[]"
+) -> str:
     """One embedded chunk of `uri` written at the stamp `version` under `model`."""
     return (
         "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
-        f"doc_version, content, embedding_dim, embedding) VALUES ('{ORG}', '{namespace}', "
-        f"'{model}', '{uri}', 0, {version}, 'text', 3072, "
+        f"doc_version, content, tags, embedding_dim, embedding) VALUES ('{org}', "
+        f"'{namespace}', '{model}', '{uri}', 0, {version}, 'text', {tags}, 3072, "
         "arrayWithConstant(3072, toBFloat16(0.1)))"
     )
 
 
-def _retired(uri: str, version: int, model: str, at: str) -> str:
+def _retired(uri: str, version: int, model: str, at: datetime) -> str:
     return (
         "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
         f"doc_version, superseded_at) VALUES ('{ORG}', '{NS}', '{model}', '{uri}', {version}, "
-        f"toDateTime('{at}', 'UTC'))"
+        f"toDateTime('{at:%Y-%m-%d %H:%M:%S}', 'UTC'))"
     )
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_statement_finds_a_document_live_then_under_another_model_alone() -> None:
-    """The statement on the real tables. A document written under the earlier model and
-    written again under today's after the change is not read by a search at a time
-    before the change, and is read at a time after it. Fails when the statement counts
-    a document that also had passages under today's model then, one written after the
-    time asked, one retired by it or another namespace's."""
-    change = datetime(2031, 5, 1, 12, 0, 0)
-    before, after = change - timedelta(hours=1), change + timedelta(hours=1)
-    written, rewritten = record_bound_ns(change - timedelta(days=1)), record_bound_ns(change)
-
-    def read(at: datetime, *rows: str) -> bool:
-        ch = LocalCH(
-            "SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"), *rows
-        )
-        return past_store.unsearched_at(ORG, NS, TODAYS, record_bound_ns(at), at, ch=ch)
-
-    moved = [
-        _chunk("moved", written, EARLIER),
-        _retired("moved", written, EARLIER, f"{change:%Y-%m-%d %H:%M:%S}"),
-        _chunk("moved", rewritten, TODAYS),
-    ]
-    assert await read(before, *moved) is True
-    assert await read(after, *moved) is False
-    # Nothing but today's model, at either time.
-    assert await read(before, _chunk("plain", written, TODAYS)) is False
-    # Passages under both models at the time asked: the search reads the document.
-    both = [_chunk("both", written, EARLIER), _chunk("both", written, TODAYS)]
-    assert await read(before, *both) is False
-    # Retired by the time asked, written after it, or in another namespace.
-    gone = [
-        _chunk("retired", written, EARLIER),
-        _retired("retired", written, EARLIER, f"{before - timedelta(hours=1):%Y-%m-%d %H:%M:%S}"),
-        _chunk("later", rewritten, EARLIER),
-        _chunk("elsewhere", written, EARLIER, namespace="other"),
-    ]
-    assert await read(before, *gone) is False
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("filters", "left_out"),
+    [
+        ({}, True),
+        ({"uri_prefix": ["other/"]}, True),
+        ({"uri_prefix": ["docs/"]}, False),
+        ({"tags": ["harbour"]}, False),
+        ({"tags": ["ledger"]}, True),
+    ],
+    ids=["no filter", "its prefix", "another prefix", "a tag it lacks", "its tag"],
+)
+async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_gap(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, filters: dict[str, Any], left_out: bool
+) -> None:
+    """The statements on the real tables. One document, in `other/`, has its passages
+    of the time asked under the earlier model. Under `docs/` are documents under
+    today's model, and under the earlier one a document of another org, one of another
+    namespace, one retired by the time asked and one written after it. Fails when a
+    search whose filters exclude the document in `other/` lists `cut`, when one whose
+    filters admit it does not, or when any document under `docs/` counts."""
+    at = now - timedelta(days=1)
+    written = record_bound_ns(at) - 5
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk("other/ledger.md", written, EARLIER, tags="['ledger']"),
+        _chunk("docs/tides.md", written, TODAYS, tags="['harbour']"),
+        _chunk("docs/pilots.md", written, TODAYS, tags="['harbour', 'ledger']"),
+        _chunk("docs/elsewhere.md", written, EARLIER, org="globex", tags="['ledger']"),
+        _chunk("docs/other-space.md", written, EARLIER, namespace="other", tags="['ledger']"),
+        _chunk("docs/retired.md", written, EARLIER, tags="['ledger']"),
+        _retired("docs/retired.md", written, EARLIER, at - timedelta(hours=1)),
+        _chunk("docs/later.md", written + 10, EARLIER, tags="['ledger']"),
+    )
+    world = _Search(monkeypatch, now, tables)
+    assert _block(await world.run(**filters)) == (
+        ([("cut", None)], _UNSEARCHED) if left_out else ([], "complete from 1970-01-01.")
+    )
+    # Only the one document is ever judged, and only when the filters admit it.
+    assert world.heads_read == ([["other/ledger.md"]] if left_out else [])
