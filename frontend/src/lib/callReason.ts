@@ -137,6 +137,10 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The settings dialog's Document vector search block reads on open; an admin builds and
+  // removes the index from it.
+  "knowledge.vector_search_status": "viewer",
+  "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
   "memory.delete": "writer",
