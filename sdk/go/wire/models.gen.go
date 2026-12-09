@@ -8053,6 +8053,38 @@ type MemoryAggregateOutput struct {
 	SQLExecuted *string            `json:"sql_executed,omitempty"`
 }
 
+// MemoryAmendInput is the request to memory.amend.
+type MemoryAmendInput struct {
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	MemoryKey     string           `json:"memory_key"`
+	Value         json.RawMessage  `json:"value"`
+	ValidFrom     string           `json:"valid_from"`
+	ValidTo       string           `json:"valid_to"`
+	Agent         *string          `json:"agent,omitempty"`
+	UserID        *string          `json:"user_id,omitempty"`
+	SessionID     *string          `json:"session_id,omitempty"`
+	Reason        *string          `json:"reason,omitempty"`
+	SourceTrace   *string          `json:"source_trace,omitempty"`
+	IfMatchSHA256 Optional[string] `json:"if_match_sha256,omitempty"`
+}
+
+// MemoryAmendOutput is the response from memory.amend.
+type MemoryAmendOutput struct {
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Amended           bool               `json:"amended"`
+	Reason            *string            `json:"reason,omitempty"`
+	MemoryID          *string            `json:"memory_id,omitempty"`
+	MemoryKey         *string            `json:"memory_key,omitempty"`
+	CorrectionVersion Optional[int64]    `json:"correction_version,omitempty"`
+	HeadVersion       Optional[int64]    `json:"head_version,omitempty"`
+	ContentSHA256     *string            `json:"content_sha256,omitempty"`
+	HeadValidFrom     Optional[string]   `json:"head_valid_from,omitempty"`
+}
+
 // MemoryAppendBatchInput is the request to memory.append_batch.
 type MemoryAppendBatchInput struct {
 	Org       string             `json:"org"`

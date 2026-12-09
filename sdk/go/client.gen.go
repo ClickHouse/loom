@@ -2114,6 +2114,12 @@ type MemoryAggregateInput = wire.MemoryAggregateInput
 // MemoryAggregateOutput is the response from memory.aggregate.
 type MemoryAggregateOutput = wire.MemoryAggregateOutput
 
+// MemoryAmendInput is the request to memory.amend.
+type MemoryAmendInput = wire.MemoryAmendInput
+
+// MemoryAmendOutput is the response from memory.amend.
+type MemoryAmendOutput = wire.MemoryAmendOutput
+
 // MemoryAppendBatchInput is the request to memory.append_batch.
 type MemoryAppendBatchInput = wire.MemoryAppendBatchInput
 
@@ -7590,6 +7596,17 @@ func (s MemoryService) Aggregate(ctx context.Context, opts ...Option[MemoryAggre
 	return callOperation[MemoryAggregateOutput](s.client, ctx, "memory.aggregate", in)
 }
 
+// Amend calls memory.amend.
+func (s MemoryService) Amend(ctx context.Context, in MemoryAmendInput) (*MemoryAmendOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryAmendOutput](s.client, ctx, "memory.amend", in)
+}
+
 // AppendBatch calls memory.append_batch.
 func (s MemoryService) AppendBatch(ctx context.Context, in MemoryAppendBatchInput) (*MemoryAppendBatchOutput, error) {
 	if in.Agent == "" {
@@ -10999,6 +11016,7 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.review":                   {idempotent: true, readOnly: false},
 	"memory.agents_list":                 {idempotent: true, readOnly: true},
 	"memory.aggregate":                   {idempotent: true, readOnly: true},
+	"memory.amend":                       {idempotent: false, readOnly: false},
 	"memory.append_batch":                {idempotent: true, readOnly: false},
 	"memory.apply":                       {idempotent: false, readOnly: false},
 	"memory.ask":                         {idempotent: true, readOnly: true},

@@ -553,6 +553,22 @@ month of `created_at` written, at the default, whatever the write rate; a flush'
 retirement of old vectors (`OLD_VECTORS`) and a refused flush sent again commit by
 commit add their own.
 
+Measured, for merges alone: merges kept up with the parts per-process flushes make in
+two-minute bursts, up to about five busy processes' worth. One leased publisher loop per
+cell would replace those flushes only if merges fell behind (a table's active parts piling
+up while processes write, and not merged down after); at what was measured it is not needed.
+On one ClickHouse node, flush-shaped inserts with no server (about five busy processes at
+the default pace) made two-minute bursts of about 21 new parts a second into one partition
+of each memory table, peaking at 58 active parts, and merges brought the peak down to 9
+within 30 seconds; 16 single-worker serving processes at 8 `memory.set` a second made at
+most 7.9 new parts a second in each memory table. This settles merges only, not whether
+every flush publishes under load. Not measured: such a load held past two minutes, past
+about five busy processes, a cluster, `audit_log` past the 15.4 new parts a second the
+16-process fleet run gave it, and a flush of updates to keys of older months, which also
+makes a part in each older month it spans, since an update keeps its key's `created_at`. The
+runs, their figures and the series left out are in
+[results](../benchmarks/results.md#memory-at-scale).
+
 The search document is built, and its vector computed, by the writer before its commit,
 as on the ClickHouse authority; until its flush it is held in the writer's process, and
 Postgres stores no vector. A process that stops before its flush loses the document, not
@@ -633,10 +649,10 @@ lineage until a rewrite.
 `memory.reject` and `memory.clear` write their changes as revisions, and their vectors
 are re-emitted at the revision's version (a search document a writer still owes, at an
 older version, lands under them). The table TTL a retention setting puts on
-`loom.memory` and `loom.memory_embeddings` (`LOOM_RETENTION_MEMORY_DAYS`,
-`LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`, a namespace's `retention_days`) would delete
-ClickHouse's copies alone, so it is not applied to either table under this authority,
-and the boot refuses the two settings.
+`loom.memory`, `loom.memory_versions` and `loom.memory_embeddings`
+(`LOOM_RETENTION_MEMORY_DAYS`, `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`, a namespace's
+`retention_days`) would delete ClickHouse's copies alone, so it is not applied to any of
+the three under this authority, and the boot refuses the two settings.
 
 ### Audit
 

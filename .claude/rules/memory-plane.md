@@ -30,6 +30,6 @@ The design, its invariants and the code paths are in [memory architecture](../..
 
 ## Deletion and erasure
 
-- No TTL, retention sweep or cleanup removes durable memory (`loom.memory`, `loom.shared`, `loom.memory_versions`) its writer did not ask to remove. A cache, queue or trace that copies content may expire.
+- No TTL, retention sweep or cleanup removes durable memory (`loom.memory`, `loom.shared`, `loom.memory_versions`) its writer did not ask to remove, except the memory retention window, off by default, that the operator (`retention_memory_days`) or a namespace's administrator (`retention_days`) sets: it removes a key from `loom.memory` and its versions from `loom.memory_versions` (`server/storage/retention_overrides.py`). A cache, queue or trace that copies content may expire.
 - A table that can hold memory content gets an erasure saga step and a `Substrate(...)` row in `server/erasure/store/census.py::_CENSUS`; a step with no census row goes in `STEP_ONLY_TABLES`, a table with no memory content in `NO_MEMORY_CONTENT`, each with its reason.
 - The saga fails closed: a backend that cannot confirm a deletion records `failed`, and the final residue census fails the saga on any live row in scope ([erasure saga](../../docs/architecture/memory-architecture.md#erasure-saga)).

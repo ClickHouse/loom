@@ -1,0 +1,671 @@
+"""Every reader of the document store applies the withhold bound or is exempt for a
+stated reason.
+
+The copies of an assigned source whose connection nobody verified within the bound are
+served by no read (`server.knowledge.app.copy_freshness`). This file reads syntax trees,
+with no import of a handler, and fails when a function under `server/` reads documents
+or chunks through a store module without the bound and without a reason here, and when
+a module names one of the two tables in a statement of its own without being listed.
+
+Four tables:
+
+- `READS` and `NOT_READS` classify every public function of the store modules in
+  `STORES`.
+- `APPLIES` names the functions that read and apply the bound: each calls
+  `copy_freshness.hidden`, `copy_freshness.served`, `copy_freshness.withheld` or
+  another function listed there.
+- `EXEMPT` names the functions that read without the bound, each with one reason of
+  `REASONS`.
+- `TABLE_MODULES` names every module whose text names `loom.documents` or
+  `loom.chunks`.
+
+Names are dotted paths under `server/`: `knowledge.app.query._live_versions`,
+`knowledge.app.inspect._Inspect.listed`. A function nested in another counts as the
+outer one, and code outside every function as its module.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVER = ROOT / "server"
+
+# The store modules whose callers are walked.
+STORES = (
+    "server/knowledge/store/documents.py",
+    "server/knowledge/store/pg_documents.py",
+    "server/knowledge/store/chunks.py",
+    "server/knowledge/store/inspect.py",
+    "server/knowledge/store/tune.py",
+)
+
+# The only reasons a read may see a withheld copy.
+REASONS = {
+    "worker": "the worker subject's own page of stored copies and its turn: a worker that "
+    "verifies again must find its copies, or it would upload and embed them again",
+    "erasure": "erasure removes a withheld copy as any other",
+    "retirement and sync": "a pass that retires, mirrors or syncs copies",
+    "writer": "a write reads the stored head to keep storage consistent",
+    "offline": "an operator's command with no caller",
+    "count": "it answers a number or a flag over stored rows and names no document",
+    "mirror": "it reads a mirror namespace, which holds no assigned source",
+    "inner": "it is called only by listed functions that applied the bound",
+}
+
+# The functions of a store module that return documents, chunks, their addresses,
+# their heads or a figure over them.
+READS: dict[str, frozenset[str]] = {
+    "knowledge.store.documents": frozenset(
+        {
+            "committed_lists",
+            "current_document_counts",
+            "current_document_tally",
+            "document_heads",
+            "get_many_by_uris",
+            "get_one",
+            "known_uris",
+            "list_with_chunk_counts",
+            "live_versions",
+            "ordinary_live_source_uris",
+            "page_documents",
+            "publication_may_land",
+            "publications_owed",
+            "revision_by_ingestion",
+            "revision_heads",
+            "shared_document_exists",
+        }
+    ),
+    "knowledge.store.pg_documents": frozenset(
+        {
+            "backlog",
+            "committed_revision",
+            "head_hashes",
+            "head_lists",
+            "head_page",
+            "head_revisions",
+            "heads",
+            "held_sources",
+            "owed_ending",
+            "owed_originals",
+            "parked_count",
+            "publication_may_land",
+            "serving",
+            "unpublished",
+        }
+    ),
+    "knowledge.store.chunks": frozenset(
+        {
+            "count_active_by_uri",
+            "count_active_for_doc",
+            "count_matching_chunk_hashes",
+            "count_revision",
+            "count_version",
+            "embedding_models",
+            "find_chunk_duplicate_clusters",
+            "find_doc_by_content_sha256",
+            "find_doc_duplicate_clusters",
+            "first_written_s",
+            "list_for_doc",
+            "live_versions_by_uri",
+            "vectors_by_input",
+        }
+    ),
+    "knowledge.store.inspect": frozenset(
+        {
+            "chunk_health",
+            "chunk_models",
+            "document_chunks",
+            "document_groups",
+            "document_retired_versions",
+            "extraction_by_format",
+            "extraction_health",
+            "format_unavailable_sources",
+            "ingestion_health",
+            "longer_document_uris",
+            "newest_documents",
+            "retired_versions",
+            "source_jobs",
+            "sources_without_document",
+        }
+    ),
+    "knowledge.store.tune": frozenset(
+        {
+            "document_writers",
+            "sample_documents",
+        }
+    ),
+}
+
+# The rest: a write, a claim, a row builder, a pure helper, a read of no document row.
+NOT_READS: dict[str, frozenset[str]] = {
+    "knowledge.store.documents": frozenset(
+        {
+            "agent_opens",  # the `knowledge.get` calls of the event log, at any address
+            "build_document_row",
+            "check_storable",
+            "drop_committed",
+            "insert_many",
+            "insert_one",
+            "publish",
+            "serves_original",
+            "version_of",
+            "version_past",
+        }
+    ),
+    "knowledge.store.pg_documents": frozenset(
+        {
+            "claim_due",
+            "commit",
+            "complete",
+            "complete_own",
+            "decode_row",
+            "drop_unbacked",
+            "drop_version",
+            "encode_row",
+            "failed",
+            "hold_for_republish",
+            "hold_heads",
+            "keep_text",
+            "refuse_unstorable_keys",
+            "release",
+            "release_held",
+            "restore_text",
+            "sweep_erasure_evidence",
+            "sweep_settled",
+        }
+    ),
+    "knowledge.store.chunks": frozenset(
+        {
+            "build_chunk_rows",
+            "copy_revision",
+            "delete_versions",
+            "insert_chunks",
+            "mark_doc_superseded",
+            "mark_docs_superseded",
+            "retire_versions",
+        }
+    ),
+    "knowledge.store.inspect": frozenset(
+        {
+            "format_sql",
+        }
+    ),
+    "knowledge.store.tune": frozenset({}),
+}
+
+# Readers that apply the bound, and the helpers they apply it through.
+APPLIES = frozenset(
+    {
+        "knowledge.app.citations._compared",
+        "knowledge.app.citations._identified",
+        "knowledge.app.datasets.handle_knowledge_dataset_approve",
+        "knowledge.app.datasets.handle_knowledge_dataset_get",
+        "knowledge.app.dedup.handle_knowledge_dedup_list",
+        "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads.document_chunks",
+        "knowledge.app.document_reads.document_heads",
+        "knowledge.app.document_reads.handle_knowledge_outline",
+        "knowledge.app.document_reads.known_documents",
+        "knowledge.app.document_reads.ordinary_source_uris",
+        "knowledge.app.document_reads.run_checked_list",
+        "knowledge.app.download_routes._download",
+        "knowledge.app.hit_documents.fill",
+        "knowledge.app.inspect._Inspect.extraction",
+        "knowledge.app.inspect._Inspect.findings",
+        "knowledge.app.inspect._Inspect.hides",
+        "knowledge.app.inspect._Inspect.ingestions",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.named",
+        "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.query._live_versions",
+        "knowledge.app.report_refs.revisions_now",
+        "knowledge.app.search._where",
+        "knowledge.app.source_corpus.load",
+        "knowledge.app.tune._chunking",
+        "knowledge.app.tune._routes",
+        "knowledge.app.vector_index_read.plan",
+        "knowledge.app.worklist.open_reports",
+    }
+)
+
+# Readers that do not: name -> reason, and for `inner` the listed callers.
+EXEMPT: dict[str, str | tuple[str, ...]] = {
+    "cli.instance_export.refuse_unpublished_documents": "offline",
+    "cli.instance_import._held_uri": "offline",
+    "cli.ops.rechunk_namespace": "offline",
+    "health._backlog": "count",
+    "health._postgres_block": "count",
+    "knowledge.app.datasets._switch": "writer",
+    "knowledge.app.document_reads.document_counts": "count",
+    "knowledge.app.document_reads.document_tally": "count",
+    "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.ingest_run._check_unchanged": "writer",
+    "knowledge.app.ingest_run._finish_published": "writer",
+    "knowledge.app.ingest_run._overtaken": "writer",
+    "knowledge.app.ingest_run._own_publish": "writer",
+    "knowledge.app.ingest_run._publish": "writer",
+    "knowledge.app.ingest_run._vectors": "writer",
+    "knowledge.app.inspect._Inspect.chunks": "count",
+    "knowledge.app.inspect._Inspect.decisions": "count",
+    "knowledge.app.inspect._Inspect.documents": "count",
+    "knowledge.app.inspect._Inspect.served": ("inner", "knowledge.app.inspect._Inspect.listed"),
+    "knowledge.app.inspect._Inspect.unpublished": "count",
+    "knowledge.app.move._arrived_s": "writer",
+    "knowledge.app.move._claimed": "writer",
+    "knowledge.app.move._copy": "writer",
+    "knowledge.app.move._head_is": "writer",
+    "knowledge.app.move._move": "writer",
+    "knowledge.app.move._serves": "writer",
+    "knowledge.app.move.handle_knowledge_move": "writer",
+    "knowledge.app.pg_serving.stale": "retirement and sync",
+    "knowledge.app.restore._claimed": "writer",
+    "knowledge.app.restore._undo": "writer",
+    "knowledge.app.restore._write_back": "writer",
+    "knowledge.app.restore.handle_knowledge_restore": "writer",
+    "knowledge.app.restore_reconcile.held_sources": "offline",
+    "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    "knowledge.app.source_retirements._settled": "retirement and sync",
+    "knowledge.app.source_sync._may_write": "retirement and sync",
+    "knowledge.app.source_sync_connected.turn": "retirement and sync",
+    "knowledge.app.source_sync_crawl._publish": "retirement and sync",
+    "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
+    "knowledge.app.source_sync_mirror._in_mirror": "retirement and sync",
+    "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
+    "knowledge.app.source_sync_mirror._write_lists": "retirement and sync",
+    "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    "knowledge.app.tune.document_drafts": "count",
+    "knowledge.app.writes._bulk_delete": "writer",
+    "knowledge.app.writes._delete": "writer",
+    "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._edit_ingested": "writer",
+    "knowledge.app.writes._retire_late_chunks": "writer",
+    "knowledge.app.writes._retire_leftovers": "writer",
+    "knowledge.app.writes._retire_orphans": "writer",
+    "knowledge.app.writes._retire_overtaken": "writer",
+    "knowledge.app.writes._unchanged": "writer",
+    "knowledge.app.writes.handle_knowledge_add": "writer",
+    "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
+    "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
+    "knowledge.app.writes.handle_knowledge_upsert": "writer",
+    "knowledge.workers.pg_delivery._read_backlog": "count",
+}
+
+# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
+# `listed` (functions of it are in APPLIES or EXEMPT), `text` (it names the table in
+# prose, a setting or DDL and holds no statement that reads its rows), or, separated
+# by commas, one part for each kind of statement it holds: `through: <function>` (the
+# statements take their WHERE from that APPLIES function, or their keys from a
+# statement that did) and reasons of REASONS.
+TABLE_MODULES: dict[str, str] = {
+    "server/cli/instance_export.py": "offline",
+    "server/cli/instance_import.py": "offline",
+    "server/core/hashing.py": "text",
+    "server/core/vectors/codes_state.py": "text",
+    "server/core/vectors/placeholders.py": "text",
+    "server/erasure/app/saga_steps.py": "erasure",
+    "server/erasure/store/census.py": "erasure",
+    "server/erasure/store/exports.py": "erasure",
+    "server/erasure/store/health.py": "erasure",
+    "server/erasure/store/mutations.py": "erasure",
+    "server/erasure/store/steps_chunk_vectors.py": "erasure",
+    "server/erasure/store/steps_ledgers.py": "erasure",
+    "server/erasure/store/steps_memory.py": "erasure",
+    "server/erasure/store/steps_pg.py": "erasure",
+    "server/insights/store/mentor.py": "count",
+    "server/insights/store/provider_index.py": "text",
+    "server/knowledge/api/models_knowledge.py": "text",
+    "server/knowledge/api/models_sources.py": "text",
+    "server/knowledge/app/bm25.py": "count",
+    "server/knowledge/app/chunk_writes.py": "writer",
+    "server/knowledge/app/download_routes.py": "listed",
+    "server/knowledge/app/hit_documents.py": "listed",
+    "server/knowledge/app/ingest_run.py": "listed",
+    "server/knowledge/app/pg_delivery.py": "writer",
+    "server/knowledge/app/restore_reconcile.py": "listed",
+    "server/knowledge/app/search.py": "listed",
+    "server/knowledge/app/vector_index_build.py": "text",
+    "server/knowledge/app/vector_index_read.py": "listed",
+    "server/knowledge/app/writes.py": "listed",
+    "server/knowledge/domain/access_list.py": "text",
+    "server/knowledge/domain/assigned_source.py": "text",
+    "server/knowledge/domain/chunk_metadata.py": "text",
+    "server/knowledge/domain/list_order.py": "text",
+    "server/knowledge/domain/live_chunks.py": "text",
+    "server/knowledge/domain/vector_index.py": "text",
+    "server/knowledge/store/blobs.py": "writer",
+    "server/knowledge/store/chunks.py": "store",
+    "server/knowledge/store/documents.py": "store",
+    "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
+    "server/knowledge/store/pg_documents.py": "store",
+    "server/knowledge/store/restore.py": "writer",
+    "server/knowledge/store/source_access.py": "mirror",
+    "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
+    "server/knowledge/store/source_documents.py": "mirror",
+    "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    "server/knowledge/store/tune.py": "store",
+    "server/knowledge/store/vector_index.py": "writer",
+    "server/knowledge/workers/blob_gc.py": "text",
+    "server/memory/store/learnings.py": "count",
+    "server/memory/store/term_freq.py": "count",
+    "server/observability/otel_probes.py": "count",
+    "server/observability/state_inputs.py": "text",
+    "server/settings/catalog.py": "text",
+    "server/storage/retention_overrides.py": "text",
+}
+
+_TABLE = re.compile(r"\bloom\.(documents|chunks)\b")
+_BOUND = frozenset(
+    {
+        "server.knowledge.app.copy_freshness.hidden",
+        "server.knowledge.app.copy_freshness.served",
+        "server.knowledge.app.copy_freshness.withheld",
+    }
+)
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _store_name(path: str) -> str:
+    return path.removeprefix("server/").removesuffix(".py").replace("/", ".")
+
+
+def _dotted(path: Path) -> str:
+    """`server/knowledge/app/query.py` as `server.knowledge.app.query`."""
+    parts = path.relative_to(ROOT).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+@cache
+def public_functions() -> dict[str, frozenset[str]]:
+    """The public functions each store module defines at its top level."""
+    out = {}
+    for path in STORES:
+        tree = ast.parse((ROOT / path).read_text())
+        out[_store_name(path)] = frozenset(
+            node.name
+            for node in tree.body
+            if isinstance(node, _DEFS) and not node.name.startswith("_")
+        )
+    return out
+
+
+@dataclass
+class Found:
+    """What one function references: reads of the store, the bound, and other functions."""
+
+    reads: set[str] = field(default_factory=set)
+    bound: bool = False
+    calls: set[str] = field(default_factory=set)
+
+
+def walk_module(module: str, source: str, reads: dict[str, frozenset[str]]) -> dict[str, Found]:
+    """Each function of `module` (a dotted name under `server`) with what it references.
+    `reads` maps a store module's name under `server` to its reading functions. A
+    reference counts whether it is called or passed on, through a module alias, a name
+    imported from the module or the dotted module itself, in the function or in one
+    nested in it."""
+    tree = ast.parse(source)
+    package = module.rsplit(".", 1)[0]
+    targets: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    targets[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                up = package.split(".")
+                up = up[: len(up) - (node.level - 1)]
+                base = ".".join([*up, base] if base else up)
+            for alias in node.names:
+                targets[alias.asname or alias.name] = f"{base}.{alias.name}"
+    top = {node.name for node in tree.body if isinstance(node, (*_DEFS, ast.ClassDef))}
+
+    def resolved(node: ast.AST, cls: str) -> str:
+        """The dotted name an expression refers to, or ''."""
+        chain: list[str] = []
+        while isinstance(node, ast.Attribute):
+            chain.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return ""
+        chain.reverse()
+        if node.id in ("self", "cls") and cls:
+            return ".".join([module, cls, *chain])
+        if node.id in targets:
+            return ".".join([targets[node.id], *chain])
+        if node.id in top:
+            return ".".join([module, node.id, *chain])
+        return ".".join([node.id, *chain])
+
+    out: dict[str, Found] = {}
+
+    def visit(owner: str, body: list[ast.AST], cls: str) -> None:
+        found = out.setdefault(owner, Found())
+        for stmt in body:
+            for node in ast.walk(stmt):
+                if not isinstance(node, (ast.Attribute, ast.Name)):
+                    continue
+                name = resolved(node, cls)
+                if not name.startswith("server."):
+                    continue
+                if name in _BOUND:
+                    found.bound = True
+                store, _, function = name.removeprefix("server.").rpartition(".")
+                if function in reads.get(store, ()):
+                    found.reads.add(f"{store}.{function}")
+                else:
+                    found.calls.add(name.removeprefix("server."))
+
+    name = module.removeprefix("server.")
+    rest: list[ast.AST] = []
+    for node in tree.body:
+        if isinstance(node, _DEFS):
+            visit(f"{name}.{node.name}", [node], "")
+        elif isinstance(node, ast.ClassDef):
+            inner: list[ast.AST] = []
+            for member in node.body:
+                if isinstance(member, _DEFS):
+                    visit(f"{name}.{node.name}.{member.name}", [member], node.name)
+                else:
+                    inner.append(member)
+            visit(f"{name}.{node.name}", inner, node.name)
+        else:
+            rest.append(node)
+    visit(name, rest, "")
+    return out
+
+
+@cache
+def walked() -> dict[str, Found]:
+    """Every function under `server/` outside the store packages: the app, worker,
+    transport and command-line modules of every plane, and the modules beside them. A
+    store module's own statements are pinned by `TABLE_MODULES`."""
+    out: dict[str, Found] = {}
+    for path in sorted(SERVER.rglob("*.py")):
+        if "store" in path.relative_to(SERVER).parts[:-1]:
+            continue
+        out.update(walk_module(_dotted(path), path.read_text(), READS))
+    return out
+
+
+def readers() -> dict[str, set[str]]:
+    """The functions that reference a reading function of a store, with what they read."""
+    return {name: found.reads for name, found in walked().items() if found.reads}
+
+
+def applies_bound(found: Found) -> bool:
+    """Whether the function references the bound or a function listed in APPLIES."""
+    return found.bound or bool(found.calls & APPLIES)
+
+
+def table_modules() -> set[str]:
+    """The modules under `server/` whose text names one of the two tables."""
+    return {
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(SERVER.rglob("*.py"))
+        if _TABLE.search(path.read_text())
+    }
+
+
+_HOW = (
+    "Apply the bound before the store is asked (`copy_freshness.hidden` for one "
+    "address, `copy_freshness.served` for a list of them, `copy_freshness.withheld` for "
+    "a statement over many) and add the function "
+    "to APPLIES, or add it to EXEMPT with one of REASONS."
+)
+
+
+def test_every_public_function_of_the_document_stores_is_classified() -> None:
+    for store, public in public_functions().items():
+        reads, others = READS.get(store, frozenset()), NOT_READS.get(store, frozenset())
+        assert not reads & others, f"{store}: in READS and in NOT_READS: {sorted(reads & others)}"
+        assert sorted(public - reads - others) == [], (
+            f"{store}: add each new function to READS when it returns documents, chunks, "
+            "their addresses, their heads or a figure over them, else to NOT_READS"
+        )
+        assert sorted((reads | others) - public) == [], f"{store}: no longer defined"
+    assert set(READS) == set(NOT_READS) == set(public_functions())
+
+
+def test_every_reader_of_the_document_store_applies_the_bound_or_is_exempt() -> None:
+    found = walked()
+    assert sorted(APPLIES & set(EXEMPT)) == [], "listed as applying the bound and as exempt"
+    unlisted = {
+        name: sorted(reads)
+        for name, reads in readers().items()
+        if name not in APPLIES and name not in EXEMPT
+    }
+    assert unlisted == {}, f"these read the document store and are on neither list. {_HOW}"
+    assert sorted(APPLIES - set(found)) == [], "listed in APPLIES and no longer defined"
+    unbound = sorted(name for name in APPLIES if not applies_bound(found[name]))
+    assert unbound == [], (
+        "listed in APPLIES, yet none of these calls copy_freshness.hidden, "
+        f"copy_freshness.served, copy_freshness.withheld or a function of APPLIES. {_HOW}"
+    )
+    stale = sorted(name for name in EXEMPT if name not in readers())
+    assert stale == [], "listed in EXEMPT and no longer a reader of the document store"
+
+
+def test_every_exemption_has_a_reason() -> None:
+    found = walked()
+    for name, entry in EXEMPT.items():
+        reason, callers = (entry, ()) if isinstance(entry, str) else (entry[0], entry[1:])
+        assert reason in REASONS, f"{name}: {reason!r} is not one of REASONS"
+        if reason != "inner":
+            assert callers == (), f"{name}: only an `inner` entry names callers"
+            continue
+        assert callers, f"{name}: an `inner` entry names the listed functions that call it"
+        calling = {caller for caller, refs in found.items() if name in refs.calls}
+        assert calling == set(callers), (
+            f"{name}: `inner` holds only while every function that calls it is named in "
+            f"the entry; called by {sorted(calling)}"
+        )
+        for caller in callers:
+            assert caller in APPLIES, f"{name}: its caller {caller} must be in APPLIES"
+
+
+def test_every_module_that_names_the_document_tables_is_known() -> None:
+    named = table_modules()
+    assert sorted(named - set(TABLE_MODULES)) == [], (
+        "these modules name loom.documents or loom.chunks and are not in TABLE_MODULES: a "
+        "statement that reads documents or chunks goes through a walked store, or its "
+        f"module is listed with why it may see a withheld copy. {_HOW}"
+    )
+    assert sorted(set(TABLE_MODULES) - named) == [], "listed and names neither table now"
+    listed = APPLIES | set(EXEMPT)
+    for module, why in TABLE_MODULES.items():
+        dotted = module.removeprefix("server/").removesuffix(".py").replace("/", ".")
+        if why == "store":
+            assert module in STORES, f"{module}: `store` is for the modules of STORES"
+        elif why == "listed":
+            assert any(name.startswith(f"{dotted}.") for name in listed), (
+                f"{module}: `listed` needs a function of it in APPLIES or EXEMPT"
+            )
+        elif why != "text":
+            for part in why.split(", "):
+                if part.startswith("through: "):
+                    through = part.removeprefix("through: ")
+                    assert through in APPLIES, f"{module}: {through!r} is not in APPLIES"
+                    continue
+                assert part in REASONS and part != "inner", (
+                    f"{module}: {part!r} is not a reason a module may give"
+                )
+    assert sorted(set(STORES) - set(TABLE_MODULES)) == []
+
+
+_FIXTURE = """
+from server.knowledge.app import copy_freshness
+from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.chunks import list_for_doc as chunks_of
+
+
+async def direct(org, namespace, uri):
+    from server.knowledge.store import documents
+
+    return await documents.get_one(org, namespace, uri)
+
+
+async def through_an_alias(org, namespace, uris):
+    return await documents_repo.get_many_by_uris(org, namespace, uris)
+
+
+async def by_an_imported_name(org, namespace, uri):
+    return await chunks_of(org, namespace, uri)
+
+
+class Reader:
+    async def method(self, org, namespace, uri):
+        if await self.checked(org, namespace, uri):
+            return None
+        return await documents_repo.get_one(org, namespace, uri)
+
+    async def checked(self, org, namespace, uri):
+        return await copy_freshness.hidden(org, namespace, uri)
+
+
+async def nested(org, namespace, uris):
+    async def one(uri):
+        return await documents_repo.document_heads(org, namespace, [uri])
+
+    return [await one(uri) for uri in uris]
+
+
+async def passed_on(run):
+    return await run(documents_repo.live_versions)
+
+
+async def a_write(row):
+    await documents_repo.insert_one(row)
+"""
+
+
+def test_the_walk_sees_each_kind_of_call() -> None:
+    """A direct call, a call through an imported alias, a method of a class, a call
+    inside a nested function and a function passed on are each found, and a write is
+    not: a change to the walk cannot make it blind."""
+    found = walk_module("server.fixture.app.sample", _FIXTURE, READS)
+    documents = "knowledge.store.documents"
+    reads = {name.removeprefix("fixture.app.sample."): f.reads for name, f in found.items()}
+    assert reads == {
+        "fixture.app.sample": set(),  # the code outside every function
+        "direct": {f"{documents}.get_one"},
+        "through_an_alias": {f"{documents}.get_many_by_uris"},
+        "by_an_imported_name": {"knowledge.store.chunks.list_for_doc"},
+        "Reader": set(),
+        "Reader.method": {f"{documents}.get_one"},
+        "Reader.checked": set(),
+        "nested": {f"{documents}.document_heads"},
+        "passed_on": {f"{documents}.live_versions"},
+        "a_write": set(),
+    }
+    assert found["fixture.app.sample.Reader.checked"].bound
+    assert not found["fixture.app.sample.Reader.method"].bound
+    assert "fixture.app.sample.Reader.checked" in found["fixture.app.sample.Reader.method"].calls
+    assert not found["fixture.app.sample.direct"].bound

@@ -54,7 +54,7 @@ from server.identity.api.models_namespace_tune import (
     TuneEvidence,
     TuneProposal,
 )
-from server.knowledge.app import extractors
+from server.knowledge.app import copy_freshness, extractors
 from server.knowledge.app.ingest_run import JOB_LEASE_S
 from server.knowledge.domain.chunking import chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.extract import Artifact, parse_artifact
@@ -403,8 +403,10 @@ async def _chunking(
             f"tried ({tried}) gives {fits}"
         )
         return sample, None
+    # The evidence names no withheld copy; its counts are of the stored sample.
+    named = await copy_freshness.served(org, ns, flagged)
     return sample, _chunking_proposal(
-        inp, sample, before, after, why, flagged, agents, total, size, set_stride
+        inp, sample, before, after, why, flagged, named, agents, total, size, set_stride
     )
 
 
@@ -415,6 +417,7 @@ def _chunking_proposal(
     after: ChunkStats,
     why: str,
     flagged: list[str],
+    named: list[str],
     agents: list[str],
     total: int | None,
     size: int,
@@ -443,7 +446,7 @@ def _chunking_proposal(
         proposed=f"knowledge_chunk_size={after.size}, knowledge_chunk_stride={after.stride}",
         evidence=TuneEvidence(
             supporting_count=len(flagged),
-            documents=flagged[: inp.sample_limit],
+            documents=named[: inp.sample_limit],
             counter_count=sample.documents - len(flagged),
         ),
         affected_agents=agents,
@@ -693,6 +696,10 @@ async def _routes(
     incomplete = [
         [str(u) for u in lossy[f]["incomplete_uris"]] for f in fmts if drafted[f].incomplete
     ]
+    # The evidence names no withheld copy; its counts are of what is stored.
+    named = set(
+        await copy_freshness.served(org, ns, [u for uris in failed + incomplete for u in uris])
+    )
     complete = [
         int(by_format[f]["documents"]) - int(by_format[f]["incomplete"])
         for f in fmts
@@ -714,7 +721,10 @@ async def _routes(
             finding_codes=codes,
             supporting_count=sum(len(x) for x in failed)
             + sum(int(lossy[f]["incomplete"]) for f in fmts if drafted[f].incomplete),
-            documents=_round_robin(failed + incomplete, inp.sample_limit),
+            documents=_round_robin(
+                [[u for u in uris if u in named] for uris in failed + incomplete],
+                inp.sample_limit,
+            ),
             # The documents of these formats extracted whole.
             counter_count=sum(complete) if coverage is not None else None,
         ),

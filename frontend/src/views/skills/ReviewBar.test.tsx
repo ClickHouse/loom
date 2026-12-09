@@ -5,6 +5,7 @@ import {
   ApiError,
   decideSkill,
   getSkill,
+  isSingleUser,
   listGrants,
   type MyNamespaceEntry,
   type SkillDetail,
@@ -27,6 +28,7 @@ vi.mock("../../api", async (importOriginal) => ({
   checkSkill: vi.fn(),
   decideSkill: vi.fn(),
   listGrants: vi.fn(),
+  isSingleUser: vi.fn(() => false),
 }));
 
 const DRAWN = "a".repeat(64);
@@ -120,6 +122,7 @@ describe("The decision bar", () => {
       view: "skills",
     });
     resetNamespaceRoleCache();
+    vi.mocked(isSingleUser).mockReturnValue(false);
     reads(() => DRAFT);
     vi.mocked(listGrants).mockResolvedValue({
       rows: [
@@ -218,6 +221,26 @@ describe("The decision bar", () => {
     await waitFor(() => expect(live(publishButton(again))).toBe(true));
     await user.click(publishButton(again) as HTMLElement);
     await waitFor(() => expect(decisions()).toBe(before + 1));
+  });
+
+  // Fails if the one user of a single-user server only this machine reaches is not offered
+  // Publish on a draft it saved itself, which the server takes from it with sign-in off.
+  it("offers the single user of a local server its own draft", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    // What `/auth/whoami` answers a call without a token.
+    useStore.setState({ whoami: { authenticated: false } });
+    reads(() => ({ ...DRAFT, author: "human:you", contributors: ["you"] }));
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(decideSkill).mock.calls[0][2]).toEqual({
+      decision: "publish",
+      revision: 3,
+      approvedSha256: DRAWN,
+    });
   });
 
   // Fails if a caller the server would refuse sees a live Publish, or no reason.

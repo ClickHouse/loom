@@ -203,7 +203,9 @@ Loom keeps every row until its writer deletes it. Nothing is removed by age by d
 the retention gauges (`loom.retention.*`) only count candidates.
 
 - **Per table.** `LOOM_RETENTION_<TABLE>_DAYS=N` for `audit_log`, `agent_events`,
-  `memory`, `memory_embeddings`, `conversations`, `chunks` and `documents`.
+  `memory`, `memory_embeddings`, `conversations`, `chunks` and `documents`. The memory
+  window also expires `memory_versions`, a key's version history
+  ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
 - **Per namespace.** `retention_days` in the namespace's registration
   (`namespace.register`); the managed tables' TTL becomes one `multiIf` over every
   namespace that sets it. Audit deletion uses only `LOOM_RETENTION_AUDIT_LOG_DAYS`;

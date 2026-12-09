@@ -524,6 +524,10 @@ function RecordFacetLine({
   actions: RecordActionProps;
 }) {
   const f = r.freshness;
+  // A leave ends a grant of the caller's own, never a role read through its creator; a
+  // request of its own may wait beside that role, which Withdraw ends.
+  const leaving = r.joined.filter((n) => n.ns.member_role !== "");
+  const waiting = r.joined.filter((n) => n.ns.member_role === "" && n.ns.pending_role !== "");
   return (
     <>
       <div className="text-xs text-text-muted tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -564,9 +568,9 @@ function RecordFacetLine({
           </li>
         ))}
       </ul>
-      {r.joined.length > 0 && (
+      {leaving.length + waiting.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-          {r.joined.map((n) => (
+          {leaving.map((n) => (
             <Button
               key={n.ns.namespace}
               type="empty"
@@ -575,6 +579,17 @@ function RecordFacetLine({
               disabled={busy}
             >
               Leave · {r.joined.length > 1 ? n.label : RECORD_NOUN}
+            </Button>
+          ))}
+          {waiting.map((n) => (
+            <Button
+              key={n.ns.namespace}
+              type="empty"
+              htmlType="button"
+              onClick={() => actions.onCancel(n)}
+              disabled={busy}
+            >
+              Withdraw request · {r.joined.length > 1 ? n.label : RECORD_NOUN}
             </Button>
           ))}
         </div>

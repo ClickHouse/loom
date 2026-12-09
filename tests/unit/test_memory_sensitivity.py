@@ -303,11 +303,11 @@ async def test_an_update_labels_a_token_on_its_own_line(monkeypatch: pytest.Monk
     # The write path detects on the decoded value, not the stored JSON.
     from types import SimpleNamespace
 
-    from server.memory.app.update import _update_sensitivity
+    from server.memory.app.update import update_sensitivity
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_sensitivity_autodetect", True)
-    level, _tags = await _update_sensitivity(
+    level, _tags = await update_sensitivity(
         SimpleNamespace(sensitivity=""), json.dumps({"note": "token:\n" + _TOKEN}), []
     )
     assert level == "high"

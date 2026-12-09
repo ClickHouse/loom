@@ -552,7 +552,7 @@ HTTP 409, raised as `server.core.errors.ErasureRunningError`. 409 — an erasure
 
 #### `EXPIRED`
 
-Raised in `server/memory/app/update.py`.
+Raised in `server/memory/app/amend.py`, `server/memory/app/update.py`.
 
 #### `EXTRACTION_FAILED`
 
