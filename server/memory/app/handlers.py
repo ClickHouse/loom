@@ -65,6 +65,7 @@ from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
 from server.memory.domain.past_time import Verdict
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock
@@ -1516,15 +1517,24 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     )
 
 
-async def handle_memory_touch(input: MemoryTouchInput) -> MemoryTouchOutput:
+async def handle_memory_touch(
+    input: MemoryTouchInput, *, expected_version: int | None = None
+) -> MemoryTouchOutput:
     """Change only the expiry: write a new RMT(version) row with the same
     value and every other column, and the new (or cleared)
     expires_at. Cheaper than a full set, and it leaves entities, conflict
     state and reinforcement untouched. `memory_keys` does the same for many
     keys of one identity in one read, one insert and one batched embedding
-    re-emit."""
+    re-emit.
+
+    `expected_version`, for a call with one `memory_key`, is the head its caller
+    resolved: the touch is written only over that version (409 when the key's live
+    head is another or gone, and the insert is exact), so an expiry built from a head
+    never lands above a write its caller did not see."""
     import server.memory.store as memory_repo
 
+    if expected_version is not None and input.memory_keys:
+        raise ValueError("`expected_version` names the head of one `memory_key`")
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -1547,6 +1557,8 @@ async def handle_memory_touch(input: MemoryTouchInput) -> MemoryTouchOutput:
             strong=True,  # the head feeds a write
             scope=request_scope(),
         )
+        if expected_version is not None:
+            assert_head_at(one, expected_version)
         rows = [one] if one is not None else []
     by_key = {r.memory_key: r for r in rows}
     for r in rows:
@@ -1574,7 +1586,9 @@ async def handle_memory_touch(input: MemoryTouchInput) -> MemoryTouchOutput:
         touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
         touched.append(existing)
     if touch_rows:
-        await memory_repo.insert_versions_over_heads(touch_rows, touched, ch=ch)
+        await memory_repo.insert_versions_over_heads(
+            touch_rows, touched, ch=ch, exact=expected_version is not None
+        )
         # search filters on the denormalized memory_embeddings.expires_at, so mirror the new
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave
