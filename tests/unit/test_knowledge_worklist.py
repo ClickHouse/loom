@@ -15,6 +15,7 @@ import pytest
 from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import worklist as knowledge_worklist
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
@@ -160,18 +161,25 @@ def test_a_report_about_a_withheld_copy_names_no_address_and_the_copy_is_not_loo
     """Fails when the address of an assigned source's copy that nobody verified within
     the bound is served, or when the store is asked for it."""
     withheld = withhold("o", "n")
+    # A copy of another source of the namespace, which holds no stamp past the bound.
+    verified = assigned_uri("7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "doc-2")
     own = {"target_kind": "document", "target_copy": ""}
     reads = _Reads(
         monkeypatch,
-        [_report(0, **own, target_key="wiki:held"), _report(1, **own, target_key=withheld)],
+        [
+            _report(0, **own, target_key="wiki:held"),
+            _report(1, **own, target_key=withheld),
+            _report(2, **own, target_key=verified),
+        ],
     )
-    reads.known = {"wiki:held", withheld}
+    reads.known = {"wiki:held", withheld, verified}
     _, _, entries = _read()
     assert [(e.target_kind, e.target_key) for e in entries] == [
         ("document", "wiki:held"),
         ("document", ""),
+        ("document", verified),
     ]
-    assert reads.checked == [["wiki:held"]]
+    assert reads.checked == [["wiki:held", verified]]
 
 
 def test_a_report_with_no_target_is_an_entry_with_no_address(

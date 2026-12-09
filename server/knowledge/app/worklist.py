@@ -60,8 +60,7 @@ async def open_reports(
         for r in rows
         if r["target_kind"] == "document" and not r["target_copy"]
     ]
-    # A copy nobody verified within the bound is read by no one: its report lists
-    # without an address, as one about a document the namespace does not hold.
+    # A withheld copy is not looked up: its report lists with no address.
     own = await copy_freshness.served(org, namespace, own)
     known = await documents_repo.known_uris(org, namespace, own) if own else set()
     entries = []
