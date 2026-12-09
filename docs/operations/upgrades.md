@@ -34,7 +34,9 @@ The journal, numbering, runner directives and the rules for writing a migration 
   heartbeats or has a query running.
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
-  stops the boot with the file named in the log.
+  stops the boot with the file named in the log. The mutation's id is kept in
+  `loom._migration_mutations`, so the next boot waits on a mutation still running instead
+  of issuing its statement again ([migrations](../development/migrations.md)).
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
   itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
   table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot

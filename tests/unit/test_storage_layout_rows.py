@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 
 from server.core.schema import pg_migrate
-from server.core.schema.migrate_lease import LOCK_DDL, RUNNER_TABLES
+from server.core.schema.migrate_lease import RUNNER_DDL
 from server.erasure.store import census
 from tests.unit.tracked_files import tracked
 
@@ -126,10 +126,10 @@ def _clickhouse_statements() -> dict[str, str]:
             key = name if database == "loom" else f"{database}.{name}"
             statements[key] = chunk.split("\n\n")[0]
     # The schema dump leaves out names that start with `_`; their migrations create them,
-    # and the migrator creates its own lock table before any migration runs.
+    # and the migrator creates its own lock table and mutation journal before any migration runs.
     statements.update(_underscore_statements())
-    for name in RUNNER_TABLES:
-        statements[name] = re.sub(r" (ENGINE = |PRIMARY KEY )", r"\n\1", LOCK_DDL)
+    for name, ddl in RUNNER_DDL.items():
+        statements[name] = re.sub(r" (ENGINE = |PRIMARY KEY |ORDER BY |TTL )", r"\n\1", ddl)
     return statements
 
 

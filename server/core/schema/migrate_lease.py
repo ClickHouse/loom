@@ -83,14 +83,30 @@ def _absent_table(e: BaseException) -> str:
     return f"table {LOCK_TABLE} absent" if error_code(e) == 60 else ""
 
 
-# Tables the runner creates itself, before any migration file runs.
-RUNNER_TABLES: frozenset[str] = frozenset({LOCK_TABLE.removeprefix("loom.")})
 LOCK_DDL = (
     f"CREATE TABLE IF NOT EXISTS {LOCK_TABLE} "
     "(name String, holder String, acquired_at DateTime64(3), renewed_at DateTime64(3), "
     "ttl_s UInt32, build_commit String) "
     "ENGINE = KeeperMap('/loom/migration_lock') PRIMARY KEY name"
 )
+# The mutations each migration statement started, so a rerun waits on them instead of
+# issuing the statement again (`server/core/schema/mutation_journal.py`). A retried
+# insert of a row collapses on its key.
+JOURNAL_TABLE = "loom._migration_mutations"
+JOURNAL_DDL = (
+    f"CREATE TABLE IF NOT EXISTS {JOURNAL_TABLE} "
+    "(filename String, statement_index UInt32, table String, mutation_id String, "
+    "issued_at DateTime64(3)) "
+    "ENGINE = ReplacingMergeTree(issued_at) ORDER BY (filename, statement_index, mutation_id) "
+    "TTL toDateTime(issued_at) + toIntervalDay(90) "
+    "SETTINGS non_replicated_deduplication_window = 1000"
+)
+# Tables the runner creates itself, before any migration file runs, with their DDL.
+RUNNER_DDL: dict[str, str] = {
+    LOCK_TABLE.removeprefix("loom."): LOCK_DDL,
+    JOURNAL_TABLE.removeprefix("loom."): JOURNAL_DDL,
+}
+RUNNER_TABLES: frozenset[str] = frozenset(RUNNER_DDL)
 # A server with no Keeper configured (no keeper_map_path_prefix).
 NO_KEEPER_CODES = frozenset({139, 36})
 
@@ -408,11 +424,21 @@ def cluster_lock(
     return KeeperLock(ch, cfg=cfg, lock_name=name, label=label, out=out)
 
 
+def ensure_journal(ch: Any) -> None:
+    """Create the mutation journal where system.tables lacks it."""
+    rows = ch.query(ENGINE_SQL, parameters={"table": "_migration_mutations"}).result_rows
+    if not rows:
+        ch.command(JOURNAL_DDL)
+
+
 __all__ = [
+    "JOURNAL_DDL",
+    "JOURNAL_TABLE",
     "KEEPER_ERROR_CODE",
     "LEASE_NAME",
     "LOCK_DDL",
     "NO_KEEPER_CODES",
+    "RUNNER_DDL",
     "RUNNER_TABLES",
     "KeeperLock",
     "KeeperRequired",
@@ -421,5 +447,6 @@ __all__ = [
     "bootstrap_keeper_lock",
     "cluster_lock",
     "describe_error",
+    "ensure_journal",
     "operator_error_text",
 ]
