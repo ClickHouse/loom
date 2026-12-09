@@ -2813,6 +2813,37 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
+     migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
+     `memory.refusals.delivered`, which records refusals again from the scope's
+     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
+     document of either build that lands after the `memory.refusals` step read history is
+     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
+     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
+     what was written after the erasure, and a replay after a ClickHouse restore runs no
+     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
+     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
+     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
+     again too. An open erasure requeued after a Postgres restore runs both captures again:
+     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
+     lists them, and the scope's intake is still blocked, so the rerun refuses no later
+     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
+     undid is lost once the saga has run the ClickHouse steps after the captures
+     (`memory_versions.delete` among them), and so is every refusal a completed erasure
+     recorded after the restore's point, since its Postgres-restore replay runs no
+     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
+     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
+     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
+     step waits only for those fences and N-1 does not run the capture.
+     `tests/unit/test_pg_authority.py` checks the step's place,
+     `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
+     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
+     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
+     runs it again and that a Postgres-restore requeue reruns both captures, and
+     `tests/integration/test_pg_authority.py` a memory row and a search document that land
+     after the refusal step.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

@@ -198,12 +198,45 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_audit_by_subject_substring(ORG, "alice", limit=100, ch=ch)
 
 
+# A sort-key value of each cursor parameter type the refusal capture binds.
+_PAGE_KEY_VALUES = {
+    "String": "x",
+    "UInt32": 1,
+    "UInt64": 1,
+    "FixedString(64)": "a" * 64,
+    "DateTime": datetime(2026, 1, 1),
+    "UUID": _ID,
+}
+
+
+def _first_page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """A full first page of each source, so its next page's cursor renders too, and one
+    summary of the user's memories, so a user capture's summary pass renders."""
+    from server.erasure.store import refusals
+
+    if "page_key" not in sql:
+        summary = {"ns": "n", "agent": "a", "user_id": "bob", "session_id": "-"}
+        return [{**summary, "memory_key": "k", "id": _ID, "version": 1}]
+    if "after0" in params:
+        return []
+    table = sql.split(" FROM ", 1)[1].split(" ", 1)[0]
+    page_key = tuple(
+        "private" if column == "scope" else _PAGE_KEY_VALUES[kind]
+        for column, kind in refusals._SORT_KEYS[table]
+    )
+    identity = {"org": ORG, "namespace": "n", "agent": "a", "user_id": "alice", "session_id": "-"}
+    row = {"memory_key": "k", "version": 1, "value_json": "{}", "value": '"x"'}
+    return [{**identity, **row, "page_key": page_key} for _ in range(refusals._PAGE)]
+
+
 async def _consent_capture(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import refusals
 
     for kind, value in (("namespace", "n"), ("user_id", "alice")):
         for table, projection in refusals._sources():
-            await refusals._capture_source(ch, table, projection, ORG, kind, value)
+            await refusals._capture_source(
+                ch, table, projection, ORG, kind, value, tag="erasure.memory_refusals"
+            )
 
 
 def cases() -> list[Case]:
@@ -236,7 +269,13 @@ def cases() -> list[Case]:
         ]
     return [
         *steps,
-        Case("erasure.consent_capture", "server.erasure.store.refusals", _consent_capture, {}),
+        Case(
+            "erasure.consent_capture",
+            "server.erasure.store.refusals",
+            _consent_capture,
+            {},
+            rows=_first_page,
+        ),
         Case(
             "erasure.census_and_ledger",
             CENSUS_MODULE,

@@ -322,7 +322,8 @@ async def _reopen_checkpointed_steps(
     run that stopped between it and the terminal row left no census on the ledger, so a
     resume that skipped it would complete without one. A step that owns a table the last
     census found rows in runs again, and under Postgres its mark in the ledger row is
-    dropped (`pg_ledger.unmark_steps`)."""
+    dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
+    `pg_memory.delete` does."""
     completed = set(previously_completed) - {"verify.residue"}
     reopened = erasure_census.steps_to_reopen(residue, census_scope_type) & completed
     if reopened:
@@ -335,6 +336,10 @@ async def _reopen_checkpointed_steps(
         completed -= reopened
         if pg.enabled() and reopened & PG_ONLY_STEPS:
             await erasure_pg_ledger.unmark_steps(org, erasure_id, sorted(reopened & PG_ONLY_STEPS))
+    if "pg_memory.delete" not in completed:
+        # Its rerun waits out the deliveries it removes again, and only the capture after it
+        # finds what lands during that wait.
+        completed.discard("memory.refusals.delivered")
     return completed
 
 
