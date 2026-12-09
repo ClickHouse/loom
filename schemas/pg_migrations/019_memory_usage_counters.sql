@@ -1,6 +1,6 @@
 -- The usage fold's counters of each memory, kept apart from its heads so a fold never
 -- rewrites a head's row: a head read takes the greater of these and the row's own
--- (`pg_memory._COUNTED_ROW`). Keyed as `loom.memory_usage_totals` in ClickHouse is: a
+-- (`pg_memory._counted`). Keyed as `loom.memory_usage_totals` in ClickHouse is: a
 -- namespace restored into itself under another agent holds an id under two keys, and
 -- both read the one memory's counters.
 CREATE TABLE IF NOT EXISTS loom.memory_usage_counters (

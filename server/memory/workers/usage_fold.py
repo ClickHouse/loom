@@ -328,8 +328,8 @@ def _scope_params(keys: list[tuple[str, str, str]]) -> dict[str, Any]:
 
 
 def _counters(row: dict[str, Any]) -> tuple[int, int, datetime | None]:
-    """A totals row's evidence_count, recall_count and last_recalled_at (None when never
-    recalled): the targets of both the ClickHouse UPDATE and the Postgres counter rows."""
+    """A totals row's evidence_count, recall_count and last_recalled_at for the Postgres
+    counter rows, None when never recalled."""
     last_recalled = _utc(row.get("last_recalled"))
     return (
         _u32(1 + int(row.get("evidence_total") or 0)),
@@ -350,8 +350,7 @@ def _targets(
         evidence_total = int(row.get("evidence_total") or 0)
         used_total = int(row.get("used_total") or 0)
         harm_total = int(row.get("harm_total") or 0)
-        evidence, recall, recalled_at = _counters(row)
-        last_recalled = recalled_at or UNIX_EPOCH
+        last_recalled = _utc(row.get("last_recalled"))
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.
         for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["memory_id"]), []):
@@ -389,8 +388,8 @@ def _targets(
                     agent=str(ident["agent"]),
                     user_id=str(ident["user_id"]),
                     memory_key=str(ident["memory_key"]),
-                    evidence=evidence,
-                    recall=recall,
+                    evidence=_u32(1 + evidence_total),
+                    recall=_u32(recall_total),
                     last_recalled=last_recalled,
                     # Harm subtracts, floored at the write-time base: a memory the
                     # agent relied on in failed runs loses the reinforcement it

@@ -803,16 +803,47 @@ async def test_under_postgres_the_fold_raises_the_counter_rows_per_chunk(pg_fold
     ]
 
 
+LATER = T0 + timedelta(hours=1)
+
+
+def _seed_later_batch(ch: StubCH) -> None:
+    """One batch bumped an hour after the first unfolded row: a batch that lands moves
+    the watermark from T0 - 1s to LATER - 1s."""
+    _seed_active_pass(
+        ch, totals=[_totals_row(recall=3, bumped=LATER)], idents=[_ident_row()], hwm=LATER
+    )
+
+
 async def test_a_failing_clickhouse_update_still_folds_postgres(pg_folds) -> None:
     """The Postgres counters do not wait on the ClickHouse UPDATE: one that fails leaves
     them folded, and the pass retries both from the same watermark."""
     ch = StubCH()
     ch.fail_execute_prefixes = ["UPDATE "]
     ch.fail_execute_message = "Code: 242. DB::Exception: Table is in readonly mode"
-    _seed_active_pass(ch, totals=[_totals_row(recall=3)], idents=[_ident_row()])
+    _seed_later_batch(ch)
     with pytest.raises(RuntimeError):
         await run_pass(ch=ch)
     assert pg_folds == [[(*_key(MID), 1, 3, T0.replace(tzinfo=UTC))]]
+    assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
+
+
+async def test_a_failing_postgres_fold_stops_the_batch_before_clickhouse(monkeypatch) -> None:
+    """A new leader finds unfolded usage by ClickHouse's counters alone, so a Postgres
+    fold that fails sends ClickHouse nothing and holds the watermark."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    async def _fail(rows: Any) -> None:
+        raise RuntimeError("postgres down")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "fold_usage", _fail)
+    ch = StubCH()
+    _seed_later_batch(ch)
+    with pytest.raises(RuntimeError, match="postgres down"):
+        await run_pass(ch=ch)
+    assert _updates(ch, "loom.memory") == [] and _reinf_rows(ch) == []
+    assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
 
 
 async def test_keys_cut_by_size_keep_each_memory_with_its_own_counters() -> None:

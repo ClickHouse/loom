@@ -180,17 +180,23 @@ async def _erase_once(
             f"{bound}) FROM held HAVING count(*) > 0), now())"
         )
         earlier = await _earlier_run(conn, org, scoped)
-        # The scope's counter rows go with its memory ids; a racing fold's row goes with the
-        # id's evidence (`pg_memory.sweep_erasure_evidence`).
+        # The scope's counter rows go with its memory ids, locked in key order as the usage
+        # fold locks them (`pg_memory.fold_usage`); a racing fold's row goes with the id's
+        # evidence (`pg_memory.sweep_erasure_evidence`).
         if user_id is None:
-            counters = f"DELETE FROM loom.memory_usage_counters WHERE {where_c}"
+            scope_counters = f"FROM loom.memory_usage_counters u WHERE {where_c}"
         else:
-            counters = (
-                "DELETE FROM loom.memory_usage_counters u USING loom.memory_revisions r "
-                f"WHERE {where_r} "
-                "AND (u.org, u.namespace, u.memory_id) = (r.org, r.namespace, r.memory_id)"
+            scope_counters = (
+                "FROM loom.memory_usage_counters u JOIN loom.memory_revisions r "
+                "ON (r.org, r.namespace, r.memory_id) = (u.org, u.namespace, u.memory_id) "
+                f"WHERE {where_r}"
             )
-        await conn.execute(counters, *args)
+        await conn.execute(
+            "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("
+            f"SELECT u.org, u.namespace, u.memory_id {scope_counters} "
+            "ORDER BY u.org, u.namespace, u.memory_id FOR UPDATE OF u)",
+            *args,
+        )
         removed = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
             "RETURNING org, namespace, seq, memory_id, audit), "

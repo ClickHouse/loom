@@ -486,17 +486,34 @@ ON CONFLICT (org, scope) DO UPDATE SET generation = g.generation + EXCLUDED.gene
 RETURNING org, scope, generation
 """
 
-# A head's row with each usage counter the greater of the row's and
-# loom.memory_usage_counters' (`fold_usage`). Alias the heads `c`.
-_COUNTED_ROW = """(c.row || coalesce((SELECT jsonb_strip_nulls(jsonb_build_object(
-    'evidence_count', greatest(coalesce((c.row->>'evidence_count')::bigint, 1), u.evidence_count),
-    'recall_count', greatest(coalesce((c.row->>'recall_count')::bigint, 0), u.recall_count),
-    'last_recalled_at', to_char(
-        greatest((c.row->>'last_recalled_at')::timestamp, u.last_recalled_at),
-        'YYYY-MM-DD"T"HH24:MI:SS')))
+# A head `c`'s row with the usage fold's counters beside it as columns (`fold_usage`),
+# which `_counted` lays over the decoded row, so the stored row is sent through unchanged.
+_COUNTED_ROW = "c.row, uc.folded_evidence, uc.folded_recall, uc.folded_recalled_at"
+_COUNTERS = """
+LEFT JOIN LATERAL (
+    SELECT u.evidence_count AS folded_evidence, u.recall_count AS folded_recall,
+           u.last_recalled_at AS folded_recalled_at
     FROM loom.memory_usage_counters u
-    WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id),
-    '{}'::jsonb))"""
+    WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id
+) uc ON true
+"""
+
+
+def _counted(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A head read's row (`_COUNTED_ROW`) decoded, each usage counter the greater of the
+    row's own and its counter row's."""
+    row = decode_row(record["row"])
+    if record["folded_recall"] is None:
+        return row  # no counter row
+    row["evidence_count"] = max(row["evidence_count"], record["folded_evidence"])
+    row["recall_count"] = max(row["recall_count"], record["folded_recall"])
+    recalled = record["folded_recalled_at"]
+    if recalled is not None and (
+        row["last_recalled_at"] is None or recalled > row["last_recalled_at"]
+    ):
+        row["last_recalled_at"] = recalled
+    return row
+
 
 # The heads of exact keys, bound as six arrays ($1..$6, `_key_arrays`).
 _EXACT_KEYS = """
@@ -525,7 +542,7 @@ _SETTLED_HEAD_VERSIONS = f"""{_HEAD_VERSIONS}
 FOR SHARE OF c
 """
 
-_HEADS_BY_KEYS = f"SELECT {_COUNTED_ROW} AS row {_EXACT_KEYS}"
+_HEADS_BY_KEYS = f"SELECT {_COUNTED_ROW} {_EXACT_KEYS} {_COUNTERS}"
 
 # A head whose value fits `max_value_chars`, bound as $7.
 _VALUE_WITHIN = (
@@ -534,7 +551,7 @@ _VALUE_WITHIN = (
 )
 
 _HEADS_OWING = f"""
-SELECT {_COUNTED_ROW} AS row, coalesce(d.targets, 0) AS owed {_EXACT_KEYS}
+SELECT {_COUNTED_ROW}, coalesce(d.targets, 0) AS owed {_EXACT_KEYS} {_COUNTERS}
 LEFT JOIN loom.memory_deliveries d
   ON d.org = c.org AND d.namespace = c.namespace AND d.seq = c.seq
 """
@@ -979,12 +996,21 @@ LATE_DELIVERY_S = 15 * 60.0
 # the revision is no longer its key's head.
 PAYLOAD_CLEARED = "payload cleared, nothing to send"
 # The row a delivery of revision `r` sends: its own payload, or for a cleared revision
-# that is still its key's head, the head's row of the same version with the usage fold's
-# counters (read only then, through the `memory_current_by_id` index).
-_SENT_ROW = (
-    f"coalesce(r.row, (SELECT {_COUNTED_ROW} FROM loom.memory_current c WHERE c.org = r.org "
-    "AND c.memory_id = r.memory_id AND c.namespace = r.namespace AND c.seq = r.seq))"
-)
+# that is still its key's head, the head's row of the same version (read only then,
+# through the `memory_current_by_id` index). That row takes the usage fold's counters in
+# SQL, as the claim returns one row column (`_counted` does the same in Python).
+_SENT_ROW = """coalesce(r.row, (
+  SELECT c.row || coalesce((SELECT jsonb_strip_nulls(jsonb_build_object(
+    'evidence_count', greatest(coalesce((c.row->>'evidence_count')::bigint, 1), u.evidence_count),
+    'recall_count', greatest(coalesce((c.row->>'recall_count')::bigint, 0), u.recall_count),
+    'last_recalled_at', to_char(
+        greatest((c.row->>'last_recalled_at')::timestamp, u.last_recalled_at),
+        'YYYY-MM-DD"T"HH24:MI:SS')))
+    FROM loom.memory_usage_counters u
+    WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id),
+    '{}'::jsonb)
+  FROM loom.memory_current c WHERE c.org = r.org AND c.memory_id = r.memory_id
+  AND c.namespace = r.namespace AND c.seq = r.seq))"""
 # The revisions `emptied` (org, namespace, seq) delivered late ($6: LATE_DELIVERY_S),
 # stamped at this statement's time.
 _STAMP_LATE = (
@@ -1624,11 +1650,11 @@ async def head_by_key(
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
-        f"SELECT {_COUNTED_ROW} AS row FROM loom.memory_current c WHERE {where} "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}WHERE {where} "
         "ORDER BY version DESC, c.row->>'created_at' DESC LIMIT 1",
         *args,
     )
-    return decode_row(row["row"]) if row else None
+    return _counted(row) if row else None
 
 
 async def heads_for_identity(
@@ -1661,12 +1687,12 @@ async def heads_for_identity(
     if retained_only:
         where += f" AND NOT (row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED})"
     rows = await pg.fetch(
-        f"SELECT DISTINCT ON (memory_key) memory_key, {_COUNTED_ROW} AS row "
-        f"FROM loom.memory_current c WHERE {where} "
+        f"SELECT DISTINCT ON (memory_key) memory_key, {_COUNTED_ROW} "
+        f"FROM loom.memory_current c{_COUNTERS}WHERE {where} "
         "ORDER BY memory_key, version DESC, c.row->>'created_at' DESC",
         *args,
     )
-    return {r["memory_key"]: decode_row(r["row"]) for r in rows}
+    return {r["memory_key"]: _counted(r) for r in rows}
 
 
 async def head_versions(keys: Sequence[IdentityKey]) -> dict[IdentityKey, int]:
@@ -1716,7 +1742,7 @@ async def heads_by_keys(
         args.append(max_value_chars)
     sql = _HEADS_BY_KEYS + (" WHERE " + " AND ".join(where) if where else "")
     rows = await _read(sql, *args, durable=durable)
-    return {identity_key(r["row"]): decode_row(r["row"]) for r in rows}
+    return {identity_key(r["row"]): _counted(r) for r in rows}
 
 
 async def guidance_heads(
@@ -1818,7 +1844,7 @@ async def heads_on_connection(
     if lock:
         sql += " " + _KEY_ORDER + " FOR UPDATE OF c"
     rows = await conn.fetch(sql, *args)
-    return {identity_key(r["row"]): decode_row(r["row"]) for r in rows}
+    return {identity_key(r["row"]): _counted(r) for r in rows}
 
 
 async def heads_owing(
@@ -1831,7 +1857,7 @@ async def heads_owing(
     if not keys:
         return {}
     rows = await _read(_HEADS_OWING, *_key_arrays(keys), durable=durable)
-    return {identity_key(r["row"]): (decode_row(r["row"]), int(r["owed"])) for r in rows}
+    return {identity_key(r["row"]): (_counted(r), int(r["owed"])) for r in rows}
 
 
 async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
@@ -1864,11 +1890,11 @@ async def head_by_id(
     where = "memory_id = $1 AND org = $2 AND namespace = $3"
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
-        f"SELECT {_COUNTED_ROW} AS row FROM loom.memory_current c WHERE {where} "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}WHERE {where} "
         "ORDER BY version DESC LIMIT 1",
         *args,
     )
-    return decode_row(row["row"]) if row else None
+    return _counted(row) if row else None
 
 
 async def heads_by_ids(
@@ -1879,8 +1905,8 @@ async def heads_by_ids(
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
     rows = await pg.fetch(
-        f"SELECT DISTINCT ON (memory_id) memory_id, {_COUNTED_ROW} AS row "
-        "FROM loom.memory_current c WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
+        f"SELECT DISTINCT ON (memory_id) memory_id, {_COUNTED_ROW} "
+        f"FROM loom.memory_current c{_COUNTERS}WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
         "AND namespace = $3"
         + _live_sql(include_tombstoned=False, include_expired=True)
         + " ORDER BY memory_id, version DESC",
@@ -1888,7 +1914,7 @@ async def heads_by_ids(
         org,
         namespace,
     )
-    return {str(r["memory_id"]): decode_row(r["row"]) for r in rows}
+    return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
 async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set[str]:
@@ -2259,11 +2285,11 @@ async def live_heads_in(
             f" AND (agent, user_id, session_id, memory_key) > (${n - 3}, ${n - 2}, ${n - 1}, ${n})"
         )
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} AS row FROM loom.memory_current c WHERE {where} "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}WHERE {where} "
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,
     )
-    return [decode_row(r["row"]) for r in rows]
+    return [_counted(r) for r in rows]
 
 
 async def held_in(
@@ -2371,13 +2397,13 @@ async def live_key_heads(
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, wanted]
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} AS row FROM loom.memory_current c "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}"
         "WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
         f"{_scope_sql(scope, args)}",
         *args,
     )
-    return [decode_row(r["row"]) for r in rows]
+    return [_counted(r) for r in rows]
 
 
 async def update_key_candidates(
@@ -2422,7 +2448,7 @@ async def live_heads_of(
     if pg.unstorable((org, namespace, agent, user_id, memory_key)):
         return []  # no head holds what Postgres cannot store
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} AS row FROM loom.memory_current c "
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}"
         "WHERE org = $1 AND namespace = $2 "
         "AND agent = $3 AND user_id = $4 AND memory_key = $5 "
         "AND row->>'tombstoned_at' IS NULL",
@@ -2432,7 +2458,7 @@ async def live_heads_of(
         user_id,
         memory_key,
     )
-    return [decode_row(r["row"]) for r in rows]
+    return [_counted(r) for r in rows]
 
 
 # The fields a redaction matches on: the heads' key columns and `row` fields, and the

@@ -62,9 +62,21 @@ def _head(**over: Any) -> dict[str, Any]:
     return {**row, "memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1, **over}
 
 
+def _record(
+    row: dict[str, Any], evidence: Any = None, recall: Any = None, recalled_at: Any = None
+) -> dict[str, Any]:
+    """A head read's record (`pg_memory._COUNTED_ROW`): the stored row and its counters."""
+    return {
+        "row": pg_memory.encode_row(row),
+        "folded_evidence": evidence,
+        "folded_recall": recall,
+        "folded_recalled_at": recalled_at,
+    }
+
+
 @pytest.mark.asyncio
 async def test_heads_for_identity_opens_the_wildcard_axes(fake: _PG) -> None:
-    fake.rows = [{"memory_key": "k", "row": pg_memory.encode_row(_head())}]
+    fake.rows = [{"memory_key": "k", **_record(_head())}]
     heads = await pg_memory.heads_for_identity(
         ("o", "n", "*", "-", "-"), ["k", NUL], scope=OWN_SESSION, exclude_high_sensitivity=True
     )
@@ -99,7 +111,7 @@ async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -
 
 @pytest.mark.asyncio
 async def test_a_page_of_live_heads_narrows_and_continues_after_a_key(fake: _PG) -> None:
-    fake.rows = [{"row": pg_memory.encode_row(_head())}]
+    fake.rows = [_record(_head())]
     after = ("o", "n", "a", "u", "s", "k0")
     page = await pg_memory.live_heads_in("o", "n", user_id="u", agent="a", after=after, limit=5)
     assert [h["memory_key"] for h in page] == ["k"]
@@ -160,7 +172,7 @@ async def test_head_by_key_under_the_wildcard_agent_reads_any_agent(fake: _PG) -
 
 @pytest.mark.asyncio
 async def test_head_by_key_of_one_identity(fake: _PG) -> None:
-    fake.rows = [{"row": pg_memory.encode_row(_head())}]
+    fake.rows = [_record(_head())]
     head = await pg_memory.head_by_key(
         ("o", "n", "a", "u", "s", "k"),
         scope=WHOLE_NAMESPACE,
@@ -193,7 +205,7 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     mid = str(uuid.uuid4())
     assert await pg_memory.head_by_id(mid, scope=OWN_USER, org=NUL, namespace="n") is None
     assert fake.calls == []
-    fake.rows = [{"row": pg_memory.encode_row(_head(memory_id=mid))}]
+    fake.rows = [_record(_head(memory_id=mid))]
     head = await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n")
     assert head is not None and str(head["memory_id"]) == mid
     _, args = fake.only()
@@ -223,7 +235,7 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
     assert await pg_memory.heads_by_ids("o", NUL, [a]) == {}
     assert fake.calls == []
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    fake.rows = [{"memory_id": uuid.UUID(a), "row": pg_memory.encode_row(_whole_head(a))}]
+    fake.rows = [{"memory_id": uuid.UUID(a), **_record(_whole_head(a))}]
     heads = await reads.heads_by_ids("o", "n", [a.upper(), b, "not-a-uuid", a])
     assert list(heads) == [a.upper(), a] and heads[a.upper()] is heads[a]
     assert heads[a].memory_id == a
@@ -297,7 +309,7 @@ async def test_heads_by_keys_key_each_head_by_identity(fake: _PG) -> None:
     """Each head comes back decoded and keyed by identity; that a deleted head is left
     out unless asked is proven against a real Postgres."""
     created = datetime(2026, 1, 1, 12)
-    fake.rows = [{"row": pg_memory.encode_row(_head(version=3, created_at=created))}]
+    fake.rows = [_record(_head(version=3, created_at=created))]
     heads = await pg_memory.heads_by_keys(
         [("o", "n", "a", "u", "s", "k"), ("o", "n", "a", "u", "s", NUL)]
     )
@@ -362,13 +374,32 @@ def _statements() -> list[tuple[str, str]]:
 
 def test_every_head_read_of_a_whole_row_serves_the_counters() -> None:
     """A statement that reads a head's whole row from memory_current takes it through
-    `_COUNTED_ROW`, but those in `_STORED_ROW_READS`; each overlay aliases the heads `c`,
-    which `_COUNTED_ROW` names."""
+    `_COUNTED_ROW`, joined to its counter row by `_COUNTERS`, but those in
+    `_STORED_ROW_READS`; a cleared revision's sent row takes the counters in SQL."""
     stored = set()
     for name, sql in _statements():
         if "memory_current" in sql or "{_EXACT_KEYS}" in sql:
             if _WHOLE_ROW.search(sql):
                 stored.add(name)
         if "{_COUNTED_ROW}" in sql:
-            assert "loom.memory_current c " in sql or "{_EXACT_KEYS}" in sql, name
+            assert "{_COUNTERS}" in sql, name
     assert stored == _STORED_ROW_READS
+    assert "loom.memory_usage_counters" in pg_memory._SENT_ROW
+
+
+def test_a_head_read_takes_the_greater_of_each_counter() -> None:
+    """Each counter is the greater of the row's and the counter row's; a missing counter
+    row or recall time leaves the row's own."""
+    early, late = datetime(2026, 1, 1), datetime(2026, 2, 1)
+    row = {"evidence_count": 4, "recall_count": 1, "last_recalled_at": early}
+    counted = pg_memory._counted(_record(row, 2, 5, late))
+    assert (counted["evidence_count"], counted["recall_count"]) == (4, 5)
+    assert counted["last_recalled_at"] == late
+    assert pg_memory._counted(_record(row, 2, 5, None))["last_recalled_at"] == early
+    assert pg_memory._counted(_record(row))["recall_count"] == 1
+    never = pg_memory._counted(_record({}, 3, 2, late))
+    assert (never["evidence_count"], never["recall_count"], never["last_recalled_at"]) == (
+        3,
+        2,
+        late,
+    )
