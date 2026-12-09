@@ -14485,6 +14485,13 @@ type SkillDeleteOutput struct {
 	TextRemoved      bool               `json:"text_removed"`
 }
 
+// SkillEvidence is a model used by Loom operations.
+type SkillEvidence struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	ID        string `json:"id"`
+}
+
 // SkillFetchSubject is a model used by Loom operations.
 type SkillFetchSubject struct {
 	Subject   string `json:"subject"`
@@ -14705,6 +14712,7 @@ type SkillSaveInput struct {
 	Note             *string          `json:"note,omitempty"`
 	Source           *SkillSource     `json:"source,omitempty"`
 	SourceClass      Optional[string] `json:"source_class,omitempty"`
+	Evidence         *[]SkillEvidence `json:"evidence,omitempty"`
 }
 
 // SkillSaveOutput is the response from skill.save.

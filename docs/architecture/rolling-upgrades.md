@@ -2897,6 +2897,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
      followed, and the mixed-version gate does not check this rule.
 
+157. **The evidence a skill revision names** (the key `evidence` of `origin` on a `save`
+     row of `loom.skills`; no migration, no column): N-1 does not read the `evidence`
+     field of `skill.save`. The key is no close match of a field of that save, so N-1
+     serves the call, stores no evidence and names the field in `ignored_args`;
+     `loom skill save` then says the evidence was not recorded and exits 1. N-1 does not
+     publish a revision N saved with evidence: its `origin` holds a key N-1 does not
+     know, which N-1 answers with 409 "saved by a newer build; retry", and a retry
+     reaches N, which reads the rows the revision names. N-1 rejects, archives, reads and
+     deletes such a revision as any other. A rollback needs no step: the revisions stay,
+     and N-1 publishes none of them until they are saved again without evidence.
+     `tests/unit/test_skill_evidence.py` checks that the key is no close match and
+     `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

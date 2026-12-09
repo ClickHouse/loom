@@ -14,9 +14,12 @@ A decision is one row in `loom.skills`: a `publish` or a `reject` of a revision,
    On a single-user server only this machine reaches, the one user publishes from the
    HTTP op transport (`reviewers.Reviewer.single_user`): no second person exists, so
    the part about saving none of it is waived and the audit row says `single_user`.
-4. The audit row is written and waited for. A decision without its record does not
+4. A publish that would write reads the rows its revision names as evidence
+   (`_evidence_rule`), with the server's own reach: one that is gone refuses the
+   publish, and a read that fails refuses it too.
+5. The audit row is written and waited for. A decision without its record does not
    happen: when the row cannot be written the op refuses and nothing has changed.
-5. One insert writes the row.
+6. One insert writes the row.
 
 Rejecting and archiving need the op's role alone: stopping a skill is the safe
 direction, so a service account may. With sign-in off on any other server no caller is
@@ -47,6 +50,7 @@ from server.identity.api.models_skills import (
     SkillDecideOutput,
     SkillOperation,
 )
+from server.identity.app import skill_evidence
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.app.skill_save import lease_name, refuse_label
 from server.identity.app.skills import stored_operations
@@ -121,6 +125,35 @@ async def _publish_rule(input: SkillDecideInput, target: Revision, actor: str) -
     if skill_decide.unknown_origin_keys(str(target.row["origin"])):
         raise PreconditionFailedError("this revision was saved by a newer build; retry")
     return reviewer
+
+
+async def _evidence_rule(org: str, target: Revision) -> None:
+    """Refuse a publish of a revision that names evidence which no longer exists, or
+    whose evidence could not be read. The refusal names positions and the revision's
+    contributors, never a namespace or an id: the reviewer may read none of them."""
+    entries = skill_decide.evidence_of(str(target.row["origin"]))
+    if not entries:
+        return
+    try:
+        exists = await skill_evidence.available(org, entries, strong=True)
+    except Exception as e:  # a publish must not pass on evidence it could not read
+        raise BackendUnavailableError(
+            "the evidence of this revision could not be read; nothing was published, retry",
+            operation="skill.decide",
+        ) from e
+    gone = [n for n, entry in enumerate(entries, 1) if not exists[entry]]
+    if not gone:
+        return
+    contributors = [str(name) for name in target.row["contributors"]]
+    raise PreconditionFailedError(
+        "This revision names evidence that no longer exists (entry "
+        f"{', '.join(str(n) for n in gone)}). Its contributors ({', '.join(contributors)}) "
+        "could read every entry when they saved it. Save the revision again without that "
+        "evidence, then publish the new revision.",
+        reason="evidence_unavailable",
+        positions=gone,
+        contributors=contributors,
+    )
 
 
 def _audit_subject(
@@ -232,6 +265,10 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
         ):
             reviewer = await _publish_rule(input, target, actor)
         if plan is not None:
+            # After the publish rule: a caller who may not publish learns nothing of
+            # the evidence.
+            if input.decision == PUBLISH and target is not None:
+                await _evidence_rule(input.org, target)
             row = _row(input, plan, actor)
             await _record(
                 input, plan, actor, single_user=reviewer is not None and reviewer.single_user
