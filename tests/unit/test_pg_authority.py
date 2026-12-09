@@ -4607,7 +4607,7 @@ async def test_a_skipped_postgres_file_keeps_the_replica_not_ready(
         readiness, "register", lambda name, check, **_: checks.update({name: check})
     )
 
-    async def _current() -> dict[str, Any]:
+    async def _current(**_: Any) -> dict[str, Any]:
         return {"pending": []}
 
     monkeypatch.setattr(status, "schema_status", _current)

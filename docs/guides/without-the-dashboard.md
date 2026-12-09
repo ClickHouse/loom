@@ -96,7 +96,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
 | Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))        | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
-| Bulk change, protected rows       | `loom memory apply --tag <t> --pinned no --verified no --action ...` ([bulk expire](../features/memory/retention-and-erasure.md#writer-set-expiry))  | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
+| Bulk change, protected rows       | `loom memory apply ... --out <file>`, then `loom memory apply --from <file> --apply` ([a reviewed bulk change](#apply-a-reviewed-bulk-change))       | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
@@ -166,12 +166,74 @@ if rows:
 row from `rows` to leave it as it is. In `done`, a row written since the preview is
 `refused` and is not written over
 ([what each row answers](../features/memory/writing.md#changing-and-retiring-facts)).
-`loom memory apply ... --apply` makes the same two calls.
 
 The write is idempotent: a retry with the same idempotency key returns the stored answer,
 and the SDKs draw a new key for each call. A client that sets its own key sends none with
 a preview, or a new one each time: a preview repeated under one key returns the stored
 preview, not the rows as they are now.
+
+### Preview to a plan file and apply it
+
+`loom memory apply` makes the two calls as two commands, with the preview saved between
+them as a plan file to read, trim and hand to someone else:
+
+```bash
+loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
+  --action expire --expire-ttl-seconds 86400 --reason "old notes" --out plan.jsonl
+loom memory apply --namespace team --from plan.jsonl --apply
+```
+
+The first command is always a dry run. It takes one target: the selecting flags (`--tag`,
+`--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`,
+`--confidence-lte`, `--source-trace`, narrowed by `--pinned`, `--verified` and
+`--has-files`), `--key` once for each memory (at most 500), or `--query` with an optional
+`--min-score`. It prints the totals and a line a row, and `--out` writes the rows that
+would apply to the plan file, replacing a file of that name. A row the preview refused is
+printed and is not in the file. Without `--out` nothing is saved.
+
+The plan file is JSON lines in UTF-8 and holds no memory's text:
+
+```jsonl
+{"plan": "memory.apply", "preview_id": "3f2a9c1e5b7d4a60b8e2c4d6f1a39b57", "org": "acme", "namespace": "team", "agent": "bot", "user_id": "-", "session_id": "-", "action": "expire", "reason": "old notes", "expire": {"ttl_seconds": 86400}}
+{"memory_key": "note/a", "version": "1765000000000000001", "pinned": false, "verified": false, "has_files": false}
+{"memory_key": "note/b", "version": "1765000000000000002", "pinned": false, "verified": false, "has_files": false}
+```
+
+- The first line is the head: an id drawn for this preview, the org, the namespace, the
+  identity the preview read under, the action with its block (`expire`, `lock`, `label` or
+  `demote`; `delete` has none) and the reason.
+- Each line after it is one row: its key and its version as decimal text. The three marks
+  are for the reader and are not sent back. Delete a line to leave that memory as it is.
+
+The second command takes the action, the identity, the reason and the rows from the file.
+Without `--apply` it prints what it would send and sends nothing. With `--apply` it sends
+one `memory.apply` with `target.rows` and `dry_run: false`, prints a line a row and the
+counts, and exits 1 when a row was refused or failed. `--from -` reads the plan from
+standard input. `--apply` without `--from` is refused: the command writes only what it
+read from a plan file.
+
+It refuses each of these before it sends anything, and names the file and the line of a
+fault in the file:
+
+- a flag beside `--from` that the file carries: a target, an action, an identity,
+  `--reason`, `--limit` or `--out`;
+- a line that is not a JSON object, a head without `"plan": "memory.apply"`, an org, a
+  namespace, an agent, an action or a reason, or without the block its action needs;
+- a row without a key, with a version that is not decimal digits, or with a key an earlier
+  line names;
+- more than 1,000 rows;
+- a plan of another namespace than `--namespace`, or of another org than `--org` (the
+  token's org when `--org` is not given).
+
+A plan with no row sends nothing and exits 0.
+
+The idempotency key is the hash of the file's bytes, so the same file is the same request
+and an edited file is another. A new preview is a new file and a new request, even over
+rows that did not change. A second run of the same file inside the server's idempotency
+window prints the first answer and writes nothing. After the window, or after a call that
+was cut off, it applies the rows not yet changed and reports the others as refused
+(`PRECONDITION_FAILED` or `NOT_FOUND`) or unchanged. When the call does not answer, the
+command says to run it again and exits 1.
 
 ## Work the report queue
 

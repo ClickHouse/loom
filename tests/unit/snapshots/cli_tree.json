@@ -21859,7 +21859,7 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`).",
+     "help": "Preview one change over a set of memories, with the pinned and verified rows counted, save the rows that would change as a plan file, and apply a plan file (`loom memory --help`).",
      "metavar": "memory"
     },
     {

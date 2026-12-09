@@ -27,6 +27,7 @@ import {
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  workerModeWords,
   silentLine,
   SYNC_OFF,
   syncBadge,
@@ -116,6 +117,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
   const privateSync = detailsHidden(s) || worker;
+  // How a source worker's registration reads: its mode is its freshness statement.
+  const mode = workerModeWords(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -127,6 +130,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
+          {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {assigned && (
             // The account host assigned it and is the only place it is changed.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">

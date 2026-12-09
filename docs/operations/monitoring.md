@@ -146,12 +146,12 @@ is degraded now, for a client that polls it rather than reading one answer's
 lists an incident. Each incident is `{kind, subject, severity, detail, age_s}`, errors
 first, at most 20:
 
-| `kind`      | Listed when                                                                                                                                                                                                                                                        | Severity                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
-| `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one                                                                                                                     | error when required, else warn |
-| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                           | warn                           |
-| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's) | warn                           |
-| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                     | error                          |
+| `kind`      | Listed when                                                                                                                                                                                                                                                         | Severity                       |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one; `clickhouse` also when this server's own `SELECT 1` failed within the last 5 s, since that check only gates startup | error when required, else warn |
+| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                            | warn                           |
+| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's)  | warn                           |
+| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                      | error                          |
 
 Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
 minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
@@ -166,9 +166,9 @@ are deployment state, the same for every org: a readiness or provider incident n
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
 `/v1/health?include=workers` shows only the answering process's workers. In each
-process, each of its ClickHouse reads runs at most once every 5 seconds (the worker
-streaks, and the request counts per org), and the failing sources once a minute per org
-and collection reach, since a source's sync state changes once a pass and each read
+process, each of its ClickHouse reads runs at most once every 5 seconds (the ping, the
+worker streaks, and the request counts per org), and the failing sources once a minute per
+org and collection reach, since a source's sync state changes once a pass and each read
 parses every one of the org's. A person's own collection holds no source and is left out
 of the reach, so org admins with the same grants share a read. That holds however many
 clients poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`.
