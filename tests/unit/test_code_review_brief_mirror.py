@@ -661,7 +661,7 @@ STALE = f"code.review_brief: stale_brief_served ({h.REBUILD_FAILED})"
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The clock of the TTL caches, the rebuild hold's among them, moved only by the test;
     the event loop keeps the real one."""
-    from server.code.app import ttl_cache
+    from server.core import ttl_cache
 
     c = ManualClock(t=time.monotonic())
     monkeypatch.setattr(ttl_cache, "time", c)

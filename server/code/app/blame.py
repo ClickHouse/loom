@@ -48,12 +48,12 @@ from server.code.app.common import (
 from server.code.app.index import gitrepo, history_bound, merge_shas, mirrors
 from server.code.app.index.bootstrap import history_enabled
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.store.index import CodeRepo
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -65,7 +65,7 @@ _RELEASE_BASIS = "branch-cut tags (v<minor>.1.1-new dates); backport titles"
 # (git_dir, kind, key...) -> value; blame text, window graphs and branch points,
 # each `code_blame_cache_ttl_s`
 _CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(
-    lambda: settings.code_blame_cache_ttl_s, maxsize=512
+    lambda: settings.code_blame_cache_ttl_s, name="code.blame", maxsize=512
 )
 
 

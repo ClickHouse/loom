@@ -1171,6 +1171,7 @@
  "policy_mode": "off",
  "policy_namespace_rows_ttl_seconds": 300,
  "procedure_strike_limit": 3,
+ "process_cache_entries": "",
  "profile_consolidation_cooldown_seconds": 86400,
  "profile_consolidation_enabled": false,
  "profile_consolidation_interval_seconds": 21600,

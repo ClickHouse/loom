@@ -495,7 +495,7 @@ async def test_creator_account_active(
     ch = _AccountCH(row, fail)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation, "_account_active", {})
+    delegation._account_active.clear()
     assert await delegation.creator_account_active(ORG, "alice") is active
     assert await delegation.creator_account_active(ORG, "alice") is active
     assert await delegation.creator_best_grant(ORG, "alice") == best
@@ -588,14 +588,14 @@ async def test_a_claim_release_disables_the_creator(monkeypatch: pytest.MonkeyPa
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation, "_account_active", {})
+    delegation._account_active.clear()
     assert await delegation.creator_account_active(ORG, "alice") is True
     await release_claim(org=ORG, namespace="a", reason="", actor_subject="op", ch=ch)
     released = ch.namespaces[(ORG, "a")]
     assert released["owner_email"] == ""
     # The handle-to-email binding the claim cap reads is kept, for that cap alone.
     assert released["released_aliases"] == ["a@x", "alice"]
-    monkeypatch.setattr(delegation, "_account_active", {})
+    delegation._account_active.clear()
     assert await delegation.creator_account_active(ORG, "alice") is False
 
 
@@ -611,7 +611,7 @@ async def test_an_owner_stored_under_the_email_alias_is_the_same_account(
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", aliases)
-    monkeypatch.setattr(delegation, "_account_active", {})
+    delegation._account_active.clear()
     assert await delegation.creator_account_active(ORG, "alice") is False  # deactivated
 
 
@@ -620,11 +620,53 @@ async def test_the_account_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> 
     ch = _AccountCH({})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation, "_account_active", {})
-    monkeypatch.setattr(delegation, "_ACCOUNT_CACHE_MAX", 3)
+    monkeypatch.setattr(delegation._account_active, "maxsize", 3)
     for i in range(10):
         await delegation.creator_account_active(ORG, f"c{i}")
     assert len(delegation._account_active) <= 3
+
+
+@pytest.mark.asyncio
+async def test_past_its_cap_the_least_recent_account_reads_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _AccountCH({})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
+    monkeypatch.setattr(delegation._account_active, "maxsize", 2)
+    for creator in ("a", "b", "a", "c"):
+        await delegation.creator_account_active(ORG, creator)
+    assert ch.reads == 3  # the second check of a is a hit
+    await delegation.creator_account_active(ORG, "a")
+    await delegation.creator_account_active(ORG, "c")
+    assert ch.reads == 3
+    await delegation.creator_account_active(ORG, "b")
+    assert ch.reads == 4
+
+
+@pytest.mark.asyncio
+async def test_an_account_read_is_kept_its_ttl_from_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    now = [1000.0]
+
+    class _Slow(_AccountCH):
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, int] | None:
+            now[0] += 10.0
+            return await super().query_one(sql, params)
+
+    ch = _Slow({})
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(settings, "jwt_revocation_cache_ttl_seconds", 30.0)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
+    await delegation.creator_account_active(ORG, "a")
+    now[0] += 19.9
+    assert (ORG, "a") in delegation._account_active
+    now[0] += 0.2
+    assert (ORG, "a") not in delegation._account_active
 
 
 @pytest.mark.asyncio

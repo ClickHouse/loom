@@ -12,7 +12,6 @@ import hmac
 import html
 import secrets
 import time
-from collections import OrderedDict
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -22,6 +21,7 @@ from server.auth import attempts, claims, oauth, oidc, scim
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.jwt import new_jti
 from server.auth.oauth_store import CodeReplayed, Device, token_id
+from server.core.ttl_cache import TtlCache
 from server.observability import audit
 from server.settings import settings
 
@@ -40,9 +40,9 @@ _USER_CODE_LENGTH = 8  # 20**8 ≈ 2**34.6, against 10 guesses per address per 1
 _requests_by_address = Attempts("device.start", 30, 900)
 _wrong_codes_by_address = Attempts("device.wrong_code", 10, 900)
 # One poll per interval (with a second of slack for timer jitter); a faster
-# poll gets `slow_down`. Pacing, not a limit, so it is kept per process.
-_last_polls: OrderedDict[str, float] = OrderedDict()
-_LAST_POLLS_KEPT = 10_000
+# poll gets `slow_down`. Pacing, not a limit, so it is kept per process: a device
+# polled in the last `_INTERVAL - 1` seconds.
+_last_polls: TtlCache[str, bool] = TtlCache(_INTERVAL - 1, name="auth.device_polls", maxsize=10_000)
 
 
 class _TooManyWrong(Exception):
@@ -71,14 +71,9 @@ async def _look_up_counted(code_id: str, key: str) -> Device | None:
 
 
 def _polled_too_soon(device_id: str) -> bool:
-    now = time.monotonic()
-    last = _last_polls.get(device_id)
-    if last is not None and now - last < _INTERVAL - 1:
+    if device_id in _last_polls:
         return True
-    _last_polls[device_id] = now
-    _last_polls.move_to_end(device_id)
-    if len(_last_polls) > _LAST_POLLS_KEPT:
-        _last_polls.popitem(last=False)
+    _last_polls.put(device_id, True)
     return False
 
 

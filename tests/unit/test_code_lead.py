@@ -1452,8 +1452,7 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
     nothing, so the next request reads again rather than taking the refusal as its
     answer."""
     from server.code.app import coverage as code_coverage
-    from server.code.app import ttl_cache
-    from server.core import ch_schema_guard
+    from server.core import ch_schema_guard, ttl_cache
     from server.core.schema import status
     from server.tracker.app import binding
 
@@ -1505,9 +1504,9 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         refuse.update(at=at, count=0)
         (unread,) = _unread_of_calls(1)
         kept = {
-            f"ttl{i}:{key}": value
+            f"ttl{i}:{key}": entry.value
             for i, cache in enumerate(ttl_cache._CACHES)
-            for key, (_exp, value) in cache._items.items()
+            for key, entry in cache._items.items()
         }
         kept |= {f"control:{k}": v[:2] for k, v in code_coverage._control_cache.items()}
         if status._cache["value"] is not None:

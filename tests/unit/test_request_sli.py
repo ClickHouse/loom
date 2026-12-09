@@ -543,6 +543,20 @@ def test_lost_ledger_rows_are_counted_by_reason(monkeypatch) -> None:
     assert [p.value for p in meter.callbacks["loom.ledger.batch_repeats"](None)] == [7]
 
 
+def test_cache_evictions_are_counted_by_cache_name() -> None:
+    from server.core.ttl_cache import TtlCache
+    from server.observability import metrics_gauges
+
+    cache: TtlCache[str, int] = TtlCache(60.0, name="test.metric", maxsize=1)
+    cache.put("a", 1)
+    cache.put("b", 1)
+    meter = _Meter()
+    metrics_gauges._register_health_gauges(meter)
+    points = meter.callbacks["loom.cache.evictions"](None)
+    assert all(set(p.attributes) == {"cache"} for p in points)
+    assert ("test.metric", 1) in {(p.attributes["cache"], p.value) for p in points}
+
+
 def test_health_problems_need_no_clickhouse(monkeypatch) -> None:
     """The gauge answers with ClickHouse out of reach: a read there would fail
     the callback, which then exports nothing."""
