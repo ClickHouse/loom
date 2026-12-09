@@ -430,7 +430,7 @@ the reads and not the run serves every check as `never_run`, `out_of_date` or
 
 A build that does not know the `schema_check:` evidence reference refuses it on a
 report, serves a report that holds one without it, and refuses more evidence on that
-report; nothing is gated (rule 142).
+report; nothing is gated (rule 143).
 
 ## Alternatives considered
 
@@ -489,4 +489,4 @@ report; nothing is gated (rule 142).
 - [Definition drafts](definition-drafts.md) — the registration a check names.
 - [Stewardship](stewardship.md) — the head readers and the targets they refuse.
 - [Knowledge reports](knowledge-reports.md) — the report that cites a result.
-- [Rolling upgrades](rolling-upgrades.md) — rules 135, 136 and 142.
+- [Rolling upgrades](rolling-upgrades.md) — rules 135, 136 and 143.

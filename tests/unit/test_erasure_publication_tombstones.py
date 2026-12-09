@@ -262,6 +262,55 @@ async def test_native_retirement_rechecks_on_its_only_connection(
     assert len(acknowledged) == len(ch.deletes) == int(not durable_present and not current_present)
 
 
+async def test_a_recalled_heads_embedding_is_published(monkeypatch):
+    """A usage fold between the embedding's source read and the recheck on the
+    publication's connection raises the head's counters without a commit, so the
+    recheck compares the rest of the row and still admits the embedding."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import identity_key
+
+    head = _row(value="a recalled fact")
+    stored = build_memory_version_row(head)
+    key = identity_key(stored)
+
+    class Connection:
+        async def execute(self, *args):
+            return None
+
+        async def fetch(self, *args):
+            return []
+
+        async def fetchval(self, *args):
+            return None
+
+    @asynccontextmanager
+    async def transaction():
+        yield Connection()
+
+    async def durable(*args, **kwargs):
+        return {key: stored}
+
+    async def current(*args, **kwargs):
+        return {key: {**stored, "evidence_count": 2, "recall_count": 5}}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", durable)
+    monkeypatch.setattr(pg_memory, "heads_on_connection", current)
+    row = {
+        **vector(head),
+        "content_excerpt": "a recalled fact",
+        "content_sha256": sha256_value("a recalled fact"),
+        "tombstoned_at": None,
+    }
+    ch = CH(None)
+    assert await insert_embedding_rows([row], ch=ch) == [row]
+    assert [r["memory_key"] for r in ch.inserts] == [head.memory_key]
+
+
 async def test_a_purged_queue_source_is_not_recreated_by_a_state_transition():
     from server.memory.app import extraction_queue
     from tests.unit.test_extraction_queue import _stored_row

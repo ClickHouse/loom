@@ -2591,8 +2591,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
      and the mixed-version gate does not check this rule.
+142. **The usage fold's counter rows** (`loom.memory_usage_counters`, Postgres migration
+     `020_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
+     memory's `evidence_count`, `recall_count` and `last_recalled_at` in that table and
+     leaves the head's row alone; N-1's fold still merges them into the row. N's head reads
+     serve the greater of the two, so N loses nothing either fold raised. N-1's head reads
+     see the row alone: while an N replica leads the fold, a count it raised is missing from
+     an N-1 head read and from a revision N-1 builds from that head; N's reads of that head
+     still serve it. Delivered, that revision's `loom.memory` row holds the lower counts at
+     a newer version, and `memory.list`'s score order and the auto-promote gate read them
+     until the fold's next pass, which finds the lower counts against the usage totals and
+     raises them again. `memory.get`, `memory.list` and `memory.bulk_get` on either build
+     lay ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
+     its row last held until N-1's fold next folds the memory, at its next usage event. An
+     N-1 erasure leaves the scope's counter rows, which hold no content. N's sweep of their
+     ids' deletion evidence removes them; once N-1 has swept that evidence, they stay until
+     N erases the namespace, and a snapshot restore that brings one of those ids back serves
+     its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
+     and the mixed-version gate does not check this rule.
 
-142. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
+143. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
      `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
      migration): the reference is a value in the `evidence` array of
      `loom.knowledge_reports`. N-1 does not know the reference kind: it refuses a
@@ -2640,7 +2658,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
   refuses more evidence on it with a 422, and a base build that knows the kind serves
-  the reference (rule 142);
+  the reference (rule 143);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
