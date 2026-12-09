@@ -92,7 +92,9 @@ class Content:
     # A memory revision matched by the nearest version.
     nearest: bool = False
     pending: bool = False
-    cut: bool = False
+    # The kinds whose text is cut: a key's versions past the ladder's bound, a
+    # document's passages past the passage bound.
+    cut: set[Kind] = field(default_factory=set)
 
     def none(self, kind: str) -> RunRelianceRevision:
         self.not_recorded[kind] = self.not_recorded.get(kind, 0) + 1
@@ -268,7 +270,8 @@ async def _memory(
     from server.memory.app import past_time
 
     ladder, cut = await past_time.version_ladder(org, namespace, [item.key for item in items])
-    content.cut = content.cut or cut
+    if cut:
+        content.cut.add("memory")
     resolved, identity, asked = _ladder_matches(items, ladder)
     read = await past_time.read_versions(org, namespace, asked, started_s=started_s, admitted=True)
     now = utc_now()
@@ -304,7 +307,8 @@ async def _documents(
     named, cut = await runs_store.receipted_passages(
         ch, org, namespace, label, [item.key for item in items]
     )
-    content.cut = content.cut or cut
+    if cut:
+        content.cut.add("documents")
     read = await past_time.passages_as_served(
         org, namespace, {uri: [(v, idx) for _, v, idx in triples] for uri, triples in named.items()}
     )
@@ -481,8 +485,7 @@ def reliance_coverage(
         ]
         if content.pending:
             gaps.append(Gap(kind="memory", reason="pending"))
-        if content.cut:
-            gaps.append(Gap(kind="memory", reason="cut"))
+        gaps += [Gap(kind=kind, reason="cut") for kind in read_kinds if kind in content.cut]
     return build_coverage(
         _now_instants(),
         namespace=namespace,

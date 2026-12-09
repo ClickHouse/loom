@@ -584,6 +584,18 @@ describe("RunReliance", () => {
             ],
             now: { found: false },
           }),
+          item({
+            kind: "document",
+            key: "doc://replaced",
+            revisions: [
+              {
+                versions: ["2"],
+                match: "version",
+                served: { passages: [{ chunk_idx: 1, text: "Fail over by hand." }], since: "changed" },
+              },
+            ],
+            now: { found: true },
+          }),
         ],
         { coverage: coverage() },
       ),
@@ -615,6 +627,8 @@ describe("RunReliance", () => {
     const document = await rowOf("doc://runbook");
     expect(within(document).getByText("Restart the primary first.")).toBeInTheDocument();
     expect(within(document).getByText("Deleted since")).toBeInTheDocument();
+    // A document's text of today is not in the answer: one ingested again says it changed.
+    expect(within(await rowOf("doc://replaced")).getByText("Changed: open the item to read it")).toBeInTheDocument();
     // The text is read in the run's namespace alone, and the line under the list says so.
     expect(screen.getByText("1 other namespace you can read was not read.")).toBeInTheDocument();
 

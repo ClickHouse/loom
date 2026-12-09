@@ -367,7 +367,7 @@ def test_the_coverage_of_content_counts_what_was_not_returned() -> None:
         ("skills", "exact"),
     ]
     content = Content(
-        not_recorded={"memory": 2, "skills": 1}, retention_window=3, nearest=True, cut=True
+        not_recorded={"memory": 2, "skills": 1}, retention_window=3, nearest=True, cut={"documents"}
     )
     partial = reliance_coverage("n", items, kept=True, truncated=True, content=content)
     assert partial.complete is False
@@ -377,7 +377,7 @@ def test_the_coverage_of_content_counts_what_was_not_returned() -> None:
         ("memory", "retention_window", 3),
         ("memory", "not_recorded", 2),
         ("skills", "not_recorded", 1),
-        ("memory", "cut", None),
+        ("documents", "cut", None),
     ]
 
 

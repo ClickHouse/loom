@@ -1422,8 +1422,14 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         keys=input.keys,
     )
     if input.request_id and not served:
-        # A request id of another namespace, and one that never was, hold no receipt here.
-        return _no_reliance(input.namespace)
+        # A request id of another namespace, and one that never was, hold no receipt
+        # here. A request whose items the named keys leave out is still found.
+        held = (
+            input.keys
+            and (await runs_store.receipted_items(ch, input.org, input.namespace, label, []))[0]
+        )
+        if not held:
+            return _no_reliance(input.namespace)
     items = reliance(served, [Reported(key) for key in reported], input.namespace)
     content = None
     if input.include_content:
@@ -1432,7 +1438,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         content = await run_as_served.read_content(
             input.org, input.namespace, items, label, ch, started_s=started_s
         )
-        truncated = truncated or content.cut
+        truncated = truncated or bool(content.cut)
     return RunRelianceOutput(
         found=True,
         items=[_reliance_item(item, content) for item in items],

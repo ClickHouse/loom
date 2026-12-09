@@ -447,7 +447,12 @@ function Now({ item }: { item: RunRelianceItem }) {
   if (!now) return null;
   if (!now.found) return <span className="text-text-muted">Not served today</span>;
   if (now.withheld) return <span className="text-text-muted">Withheld: open the memory to read it</span>;
-  if (now.value === null || now.value === undefined) return <span className="text-text-muted">Same as served</span>;
+  if (now.value === null || now.value === undefined) {
+    // A document's and a skill's text of today is not in the answer: the newest revision
+    // the history holds says whether the item changed since.
+    const changed = item.revisions.find((r) => r.served)?.served?.since === "changed";
+    return <span className="text-text-muted">{changed ? "Changed: open the item to read it" : "Same as served"}</span>;
+  }
   return <p className="whitespace-pre-wrap break-words">{shown(now.value)}</p>;
 }
 
