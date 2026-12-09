@@ -150,8 +150,22 @@ def test_short_name_guard_allows_long_token_typos() -> None:
         ("northwind quarterly report 2", "northwind quarterly report"),
         ("server/memory/app/decision.py module", "server/memory/app/decisions.py module"),
         ("program files/northwind/config.json", "program files/northwind/configs.json"),
+        ("server / memory / app / decision.py", "server/memory/app/decisions.py"),
+        ("server/memory/app/ab/config.py", "server/memory/app/a/bconfig.py"),
+        ("northwind release 1.11.0", "northwind release 1.1.10"),
     ],
-    ids=["path-segment", "file-name", "year", "step", "number-added", "path-word", "spaced-path"],
+    ids=[
+        "path-segment",
+        "file-name",
+        "year",
+        "step",
+        "number-added",
+        "path-word",
+        "spaced-path",
+        "spaced-slashes",
+        "moved-slash",
+        "moved-dot",
+    ],
 )
 def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candidate) -> None:
     """The character ratio of two long names stays above the fuzzy gate when

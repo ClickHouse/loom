@@ -102,37 +102,35 @@ def _short_name_mismatch(a: str, b: str) -> bool:
 
 
 _DIGIT_RUN_RE = re.compile(r"\d+")
+# A slash, or a dot inside a word: a path, a file name or a dotted symbol.
+_PATH_MARK_RE = re.compile(r"/|\.\w")
+_SEGMENT_GAP_RE = re.compile(r"[\s/]+")
 # A diff names one file `a/<path>` on one side and `b/<path>` on the other.
 _DIFF_SIDE_RE = re.compile(r"^/*[ab]/")
 
 
 def _identifier_mismatch(a: str, b: str) -> bool:
     """Whether two canonical names are different identifiers that the character
-    ratio cannot tell apart: names whose numbers differ (`report 2025`, `report
-    2026`) or whose words at one position are two different paths
-    (`app/decision.py`, `app/decisions.py`). Separators, leading slashes and a
-    diff's `a/` or `b/` side only spell one name another way."""
+    ratio cannot tell apart: names whose numbers differ (`v1.11.0`, `v1.1.10`)
+    or two paths whose segments differ (`app/decision.py`, `app/decisions.py`).
+    Separators inside a segment, leading slashes and a diff's `a/` or `b/` side
+    only spell one path another way."""
 
-    if _spellings(a) & _spellings(b):
-        return False
     if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
         return True
-    words_a, words_b = a.split(), b.split()
-    return len(words_a) == len(words_b) and any(
-        _path_shaped(wa) and _path_shaped(wb) and not _spellings(wa) & _spellings(wb)
-        for wa, wb in zip(words_a, words_b, strict=True)
-    )
+    if not (_PATH_MARK_RE.search(a) and _PATH_MARK_RE.search(b)):
+        return False
+    return not _segment_spellings(a) & _segment_spellings(b)
 
 
-def _spellings(text: str) -> set[str]:
-    """The compact form of `text`, as written and without a diff's side: `a/b/x.py`
-    is the a-side of `b/x.py`."""
-    return {_compact_canonical(text), _compact_canonical(_DIFF_SIDE_RE.sub("", text))}
+def _segment_spellings(canon: str) -> set[tuple[str, ...]]:
+    """The compact segments of `canon` between spaces and slashes, as written and
+    without a diff's side: `a/b/x.py` is the a-side of `b/x.py`."""
+    return {_segments(canon), _segments(_DIFF_SIDE_RE.sub("", canon))}
 
 
-def _path_shaped(word: str) -> bool:
-    """A word holding a `/` or a `.`: a path, a file name or a dotted symbol."""
-    return "/" in word or "." in word
+def _segments(text: str) -> tuple[str, ...]:
+    return tuple(s for part in _SEGMENT_GAP_RE.split(text) if (s := _compact_canonical(part)))
 
 
 def normalized_entropy(scores: list[float]) -> float:
