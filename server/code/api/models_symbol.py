@@ -86,10 +86,10 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     # A unified diff (at most 200,000 chars) in place of `names`: the call answers the
     # first `code_edit_context_diff_reads` (64) definitions its runs of changed lines reach
     # and lists the definitions it did not read in `names_not_read`, up to 256, each by its
-    # first run. Each run is named `path:line` by the file's
-    # old path and line, on the revision the index holds or at `at_commit` (for a merged
-    # PR's diff, its merge base); docs/features/code-index/operations.md gives the bounds
-    # and the files that name no line. Not with `name`, `names` or `clues`.
+    # first run. Each run is named `path:line` by the file's old path and line, on the
+    # revision the index holds or at `at_commit` (for a merged PR's diff, its merge base);
+    # docs/features/code-index/operations.md gives the bounds and the files that name no
+    # line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
@@ -409,8 +409,8 @@ class CodeSymbolOutput(BaseModel):
     # code.edit_context with a `diff`: up to 256 names it did not answer, to send as
     # `names`, eight per call, with the same `at_commit`: one per unread definition and
     # each run of a file past the ones it took. They keep the diff's order, and an unread
-    # definition is named by its first changed line
-    # (docs/features/code-index/operations.md). Off the wire otherwise.
+    # definition is named by its first changed line (docs/features/code-index/operations.md).
+    # Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names it neither answered nor lists, the
     # runs in no definition past the bound among them; send a smaller diff for them. Off the
@@ -418,9 +418,6 @@ class CodeSymbolOutput(BaseModel):
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
-    # A diff's batch: each name that shares the read of an earlier name, mapped to that
-    # name, which the batch answers or lists for both.
-    _shares_read_of: dict[str, str] = PrivateAttr(default_factory=dict)
 
 
 # ============================================================

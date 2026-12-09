@@ -241,12 +241,14 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
     are read at the head and answered under the diff's own names."""
     asked: list[list[str]] = []
 
-    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+    async def batched(
+        input: CodeEditContextInput, **_kw: Any
+    ) -> tuple[CodeSymbolOutput, dict[str, str]]:
         asked.append(list(input.names))
         targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
-        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+        return CodeSymbolOutput(definitions=[], edit_targets=targets), {}
 
-    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "_read_batch", batched)
     monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     diff = (
         "--- a/app/jobs.cc\n+++ b/app/jobs.cc\n@@ -3 +3 @@\n-j3\n+J3\n"
@@ -370,6 +372,26 @@ def test_thousands_of_moved_runs_answer_each_definition_and_gone_file_once(
     assert [row["last"] for row in out.at_commit["names"]] == [*lasts, "gone.cc:2998"]
     assert not out.names_not_read and not out.names_not_listed
     assert len(out.model_dump_json()) < 5_000
+
+
+def test_runs_are_grouped_by_the_read_that_answers_them() -> None:
+    """Runs whose head names share one read, and runs of a gone file, map to the first
+    run of their read; each first run maps to the last run of it."""
+    names = ["a.cc:1", "a.cc:4", "gone.cc:2", "a.cc:9", "gone.cc:7", "b.cc:3"]
+    at_head = ["a.cc:1", "a.cc:5", "", "a.cc:10", "", "b.cc:3"]
+    first_run, last_run = handler._runs_by_read(names, at_head, {"a.cc:10": "a.cc:1"})
+    assert first_run == {
+        "a.cc:1": "a.cc:1",
+        "a.cc:5": "a.cc:4",
+        "gone.cc": "gone.cc:2",
+        "b.cc:3": "b.cc:3",
+    }
+    assert last_run == {
+        "a.cc:1": "a.cc:9",
+        "a.cc:4": "a.cc:4",
+        "gone.cc:2": "gone.cc:7",
+        "b.cc:3": "b.cc:3",
+    }
 
 
 def test_a_run_that_stands_for_later_runs_names_the_last_of_them(tmp_path, monkeypatch) -> None:

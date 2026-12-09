@@ -851,8 +851,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     if out.at_commit:
         # only the runs this answer reads or lists keep an entry
         shown = {target.name for target in out.edit_targets} | set(out.names_not_read)
-        moved = [row for row in out.at_commit["names"] if row["name"] in shown]
-        out.at_commit = {**out.at_commit, "names": moved} if moved else {}
+        rows = [row for row in out.at_commit["names"] if row["name"] in shown]
+        out.at_commit = {**out.at_commit, "names": rows} if rows else {}
     return out
 
 
@@ -865,39 +865,52 @@ async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeS
     at, at_head, differs = await _names_at_head(input)
     heads = list(dict.fromkeys(head for head in at_head if head))
     out = CodeSymbolOutput(definitions=[])
+    read_of: dict[str, str] = {}
     if heads:
-        out = await _batched_edit_context(
+        out, read_of = await _read_batch(
             input.model_copy(update={"names": heads}), diff_reads=diff_reads
         )
+    first_run, last_run = _runs_by_read(input.names, at_head, read_of)
     by_head = {target.name: target for target in out.edit_targets}
-    shares = out._shares_read_of
-    # each head name, and each gone file (keyed by its path), to the first run of its read
-    first_run: dict[str, str] = {}
-    last_run: dict[str, str] = {}
     targets: list[CodeEditContextTarget] = []
     for name, head in zip(input.names, at_head, strict=True):
-        once = head or _name_path(name)
-        if once not in first_run:
-            first_run[once] = first_run[shares[once]] if once in shares else name
-            if not head:
-                targets.append(CodeEditContextTarget(name=name, status="not_found"))
-            elif head in by_head:
-                targets.append(by_head[head].model_copy(update={"name": name}))
-        last_run[first_run[once]] = name
+        if name not in last_run:
+            continue  # a later run, answered by its first
+        if not head:
+            targets.append(CodeEditContextTarget(name=name, status="not_found"))
+        elif head in by_head:
+            targets.append(by_head[head].model_copy(update={"name": name}))
     out.edit_targets = targets
     out.names_not_read = [first_run[head] for head in out.names_not_read]
     differ = {row["name"]: row for row in differs}
     rows = []
     for name, head in zip(input.names, at_head, strict=True):
         row = differ.get(name)
-        if last_run.get(name, name) != name:
-            unmoved = {"name": name, "at_head": head, "line_changed_since_at": False}
-            row = {**(row or unmoved), "last": last_run[name]}
+        last = last_run.get(name, name)
+        if last != name:
+            # a first run names its last run even where the head did not move it
+            row = row or {"name": name, "at_head": head, "line_changed_since_at": False}
+            row = {**row, "last": last}
         if row:
             rows.append(row)
     if at.past and rows:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": rows}
     return out
+
+
+def _runs_by_read(
+    names: list[str], at_head: list[str], read_of: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """A diff's runs grouped by the read that answers them: each read mapped to its first
+    run, and each first run to its last run. A run's read is the head name that reads its
+    definitions first (`read_of`, by default its own head name), or the path of a file the
+    head no longer holds."""
+    first_run: dict[str, str] = {}
+    last_run: dict[str, str] = {}
+    for name, head in zip(names, at_head, strict=True):
+        first = first_run.setdefault(read_of.get(head, head) or _name_path(name), name)
+        last_run[first] = name
+    return first_run, last_run
 
 
 def _name_path(name: str) -> str:
@@ -1156,8 +1169,21 @@ async def _batched_edit_context(
     started: float | None = None,
     diff_reads: int | None = None,
 ) -> CodeSymbolOutput:
-    """The answer for a batch of names, each resolved once before any read. `diff_reads`
-    is None for a caller's batch, which answers every name. A diff's batch sets it to the
+    """The answer for a batch of names (`_read_batch`)."""
+    out, _ = await _read_batch(input, located=located, started=started, diff_reads=diff_reads)
+    return out
+
+
+async def _read_batch(
+    input: CodeEditContextInput,
+    *,
+    located: EditTarget | None = None,
+    started: float | None = None,
+    diff_reads: int | None = None,
+) -> tuple[CodeSymbolOutput, dict[str, str]]:
+    """The answer for a batch of names, each resolved once before any read, and each name
+    mapped to the first name that shares its read (`_shared_read_key`). `diff_reads` is
+    None for a caller's batch, which answers every name. A diff's batch sets it to the
     bound: only the names `_cut_to_reads` keeps are answered, and the rest get no target
     and are listed in `names_not_read`."""
     from server.code.app.enrich import deduplicate_indirect_caller_sources
@@ -1253,13 +1279,9 @@ async def _batched_edit_context(
         tokens_returned=tokens,
         trace_run_id=trace_id,
     )
-    if diff_reads is not None:
-        first_by_key: dict[str, str] = {}
-        for name in names:
-            first = first_by_key.setdefault(keys[name], name)
-            if first != name:
-                out._shares_read_of[name] = first
-    return out
+    first_by_key: dict[str, str] = {}
+    read_of = {name: first_by_key.setdefault(keys[name], name) for name in names}
+    return out, read_of
 
 
 def _placed_definitions(
