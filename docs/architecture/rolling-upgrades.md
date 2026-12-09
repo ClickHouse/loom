@@ -2618,7 +2618,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
-142. **A withheld copy of an assigned source** (setting
+143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
+     whoami lists, beside `roles` as minted, the flat roles the checks count, where a
+     `platform_admin` the token does not wield counts as `writer`
+     ([who wields platform_admin](security.md#who-wields-platform_admin)), and N's
+     dashboard decides its role checks on them. N-1 answers without the field, and N's
+     dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
+     whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
+     admin who wields the role keeps Health › Workers and every platform page through
+     the rollout. A token that holds `platform_admin` without wielding it (a scoped or
+     delegated token, or a third-party client's session) is offered those pages there,
+     and each of their requests answers 403, as before N. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. It lasts until the tab reads whoami again from an N replica (a
+     reload), and after a rollback for every tab still on N's bundle. The command line
+     and the SDKs read `roles` on both builds. N-1's dashboard ignores the field. No
+     gate holds the rollout. `tests/unit/test_auth_routes.py`,
+     `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
+     N's side, and the mixed-version gate does not check this rule.
+
+144. **A withheld copy of an assigned source** (setting
      `knowledge_source_worker_copy_withhold_seconds`, no migration): N leaves the copies
      of an assigned source nobody verified within the bound out of every served read
      ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified));
@@ -2668,7 +2687,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   as it answers an address that holds nothing, and `knowledge.search` without the copy;
   the base build answers both without an error, and stays ready after this build set an
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
-  rule 142). The check prints which reads of the base build served the copy and does not
+  rule 144). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build

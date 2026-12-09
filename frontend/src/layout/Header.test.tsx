@@ -158,16 +158,17 @@ describe("Header", () => {
 
   // The placeholder drawn before the search's body loads makes the body's checks, the
   // token's claims included, so it does not change when the body arrives.
-  it("offers asking in the search's placeholder only where the search will, not with auth off", () => {
+  it("offers asking in the search's placeholder only where the search will, with auth off too", () => {
     viewport = 1440;
     auth.off = false;
     listMine.mockResolvedValue(jwtOnly);
     const { unmount } = render(<Header />);
     expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search or ask a question");
     unmount();
+    // With auth off Ask AI answers as the single user.
     auth.off = true;
     const again = render(<Header />);
-    expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search profile, memories, library…");
+    expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search or ask a question");
     again.unmount();
     // An org-wide token keeps the assistant from answering, so the search won't offer it.
     auth.off = false;

@@ -902,7 +902,7 @@ configuration lets the caller continue with that draft.
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
 (`/v1/health/ready`'s `assistant` check, read when the panel opens and every 10 s while its
 configuration fails; a read that takes over 10 s counts as failed, and the chat route's refusal
-then decides), and the chat route's refusals by their `detail.reason`: auth off, an org-wide
+then decides), and the chat route's refusals by their `detail.reason`: an org-wide
 or narrowed token (also read from the token's own claims), a token that expires before an
 answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
