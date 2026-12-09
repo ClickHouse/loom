@@ -471,9 +471,9 @@ fields.
   millisecond asked, is counted and listed as `below_precision` with `count: 1`, since
   it may have been written just after the time asked. For a caller who may not write to
   the namespace, the acts listed are those that decide what is served, such as a
-  `publish` or an `archive`, and the delete the block is dated from; the save, the
-  reject and the delete of a draft are listed to the namespace's writers alone. A time
-  inside the settle window lists `pending`.
+  `publish` or an `archive`, and the delete the block is dated from; a save, a reject
+  and any other delete are listed to the namespace's writers alone. A time inside the
+  settle window lists `pending`.
 - **Erasure.** While an erasure of the namespace is unfinished, and after it, both
   reads answer as a namespace that holds neither.
 - **Refusals.** `known_as_of` with a non-zero `revision` answers `AS_OF_AMBIGUOUS`; a

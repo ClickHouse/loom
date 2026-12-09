@@ -769,8 +769,9 @@ def _counted_in_second(
     caller may read, the `delete` the block is dated from counts, and so does every
     act that decides what is served (an `archive`, a `publish` of a revision deleted
     since). The answer changes at such a second, so naming it tells no time of a
-    draft. A `save`, a `reject` and an older `delete` decide nothing a reader below
-    writer is answered, and stay unnamed."""
+    draft. A `save` and a `reject` decide nothing a reader below writer is answered,
+    and stay unnamed. An older `delete` stays unnamed too: a read in its second is
+    before `retained_from` and already lists `before_retained_history`."""
     return (
         k_s in times
         or k_s == retained_from
