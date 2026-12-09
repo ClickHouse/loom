@@ -713,6 +713,42 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
     assert words_cancelled.is_set()
 
 
+async def test_a_refused_time_field_shared_vector_leg_stops_its_words_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `scope: "shared"` the vector leg over the shared copies is the request's first
+    scan: refused, it cancels the words leg over the copies."""
+    from server.memory.app import past_time as history
+    from server.memory.app.search import past_time
+
+    words_cancelled = asyncio.Event()
+
+    async def candidates(sql: str, params: Any, pairs: Any, column: str) -> list[Any]:
+        if column == "score":  # the words leg, still reading
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                words_cancelled.set()
+                raise
+        return []
+
+    async def no_settings() -> str:
+        return ""
+
+    store = past_time.store
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "shared_words_leg", lambda *args: ("SELECT 2", {}))
+    monkeypatch.setattr(store, "codes_settings", no_settings)
+    monkeypatch.setattr(store, "shared_candidates", candidates)
+    monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
+    monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
+    search = SimpleNamespace(memory_type=None, excluded_types=())
+    shared = history.SharedSet({"k": history.SharedCopy("k", 300, "current", None)}, 100)
+    with tenant_slots.hold("o"), pytest.raises(RateLimitedError):
+        await past_time._shared_legs(_input(), search, shared, [0.1], "m", 60)  # type: ignore[arg-type]
+    assert words_cancelled.is_set()
+
+
 def _embedder(embeds: bool) -> Any:
     """`get_embedder` answering a one-number vector, or failing as an unreachable one."""
 
