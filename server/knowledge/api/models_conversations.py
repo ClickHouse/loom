@@ -309,6 +309,10 @@ class ConversationGetOutput(BaseModel):
     # Whether `memory.set_from_messages` keeps a declared `source_class` downgrade (the
     # `memory_extract_declared_source_class` setting); an import extracts only when true.
     imported_extraction: bool = False
+    # With `include_messages` and one `agent`: the ids of that agent's turns in the
+    # thread that were deleted, newest first (up to `limit`); `conversation.import`
+    # refuses them. Empty otherwise.
+    deleted_msg_ids: list[str] = Field(default_factory=list)
     # Title from `conversation.create` or `update`; empty when none was set.
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's

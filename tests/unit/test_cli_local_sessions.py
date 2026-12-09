@@ -352,7 +352,7 @@ class _FakeServer:
         self.fail_import_of = ""  # a msg_id whose import answers 503
         # What conversation.get reports; conversation.import refuses an older turn.
         self.retention_cutoff: str | None = None
-        self.tombstoned: set[str] = set()  # msg_ids conversation.import refuses as deleted
+        self.tombstoned: set[str] = set()  # this importer's deleted msg_ids
         self.imported_extraction = True  # memory_extract_declared_source_class
         self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
 
@@ -372,6 +372,8 @@ class _FakeServer:
                 "imported_extraction": self.imported_extraction,
             }
             if body.get("include_messages"):
+                if agent != "*":
+                    out["deleted_msg_ids"] = sorted(self.tombstoned)
                 start = body.get("offset", 0)
                 newest = list(reversed(rows))[start : start + body["limit"]]
                 out["messages"] = [
@@ -1146,3 +1148,21 @@ def test_nothing_is_imported_until_the_server_keeps_the_imported_class(
     assert server.imports == []
     assert server.extracts == []
     assert "memory_extract_declared_source_class" in capsys.readouterr().err
+
+
+def test_a_deleted_closing_reply_is_not_extracted_again(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reply that carried the window's mark is deleted: a rerun neither queues
+    the window again nor writes the reply."""
+    _claude_fixture(tmp_path)
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    server.stored["ingest-cli"].remove("a-1")
+    server.tombstoned.add("a-1")
+    imports = len(server.imports)
+
+    for _ in range(2):
+        assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    assert server.imports[imports:] == []

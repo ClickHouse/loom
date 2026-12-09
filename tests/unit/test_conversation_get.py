@@ -16,11 +16,16 @@ import pytest
 @pytest.fixture(autouse=True)
 def _no_retention(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
 
     async def days(org: str, namespace: str) -> int:
         return 0
 
+    async def none_deleted(*_a: object, **_kw: object) -> list[str]:
+        return []
+
     monkeypatch.setattr(h, "_conversation_retention_days", days)
+    monkeypatch.setattr(conversation_repo, "deleted_msg_ids", none_deleted)
 
 
 def _thread(
@@ -798,3 +803,50 @@ async def test_get_reports_whether_extraction_keeps_the_imported_class(
         ConversationGetInput(org="clickhouse", namespace="finance", agent="*", thread_id="t-1")
     )
     assert out.imported_extraction is setting
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("agent", "include", "read"),
+    [("ingest-cli", True, True), ("*", True, False), ("ingest-cli", False, False)],
+    ids=["own-turns", "every-agent", "no-messages"],
+)
+async def test_get_reports_the_agents_deleted_turns(
+    monkeypatch: pytest.MonkeyPatch, agent: str, include: bool, read: bool
+) -> None:
+    """An importer reads which of its turns were deleted, also once none is left."""
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    calls: list[tuple[str, str, str, str, int]] = []
+
+    async def deleted_msg_ids(
+        org: str, ns: str, agent: str, thread_id: str, *, limit: int
+    ) -> list[str]:
+        calls.append((org, ns, agent, thread_id, limit))
+        return ["a-1"]
+
+    async def fetch_thread(*_a: object, **_kw: object) -> dict | None:
+        return None
+
+    async def count_thread_msgs(*_a: object, **_kw: object) -> int:
+        return 0
+
+    monkeypatch.setattr(conversation_repo, "deleted_msg_ids", deleted_msg_ids)
+    monkeypatch.setattr(conversation_repo, "fetch_thread", fetch_thread)
+    monkeypatch.setattr(conversation_repo, "count_thread_msgs", count_thread_msgs)
+
+    out = await h.handle_conversation_get(
+        ConversationGetInput(
+            org="clickhouse",
+            namespace="finance",
+            agent=agent,
+            thread_id="t-1",
+            include_messages=include,
+            limit=50,
+        )
+    )
+    assert out.found is False
+    assert out.deleted_msg_ids == (["a-1"] if read else [])
+    assert calls == ([("clickhouse", "finance", "ingest-cli", "t-1", 50)] if read else [])

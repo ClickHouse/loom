@@ -542,6 +542,9 @@ class _ThreadState:
     own: set[str]  # msg_ids this importer stored
     # Turns before this are refused by `conversation.import`; None: no retention.
     retention_cutoff: datetime | None
+    # msg_ids this importer stored that were deleted since: `conversation.import`
+    # refuses them, so they are neither written nor extracted again.
+    deleted: set[str]
 
 
 def _read_thread(
@@ -600,7 +603,7 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | N
         return 4, None
     me = run.identity["agent"]
     peer = [m for m in every if str(m.get("agent") or "") not in ("", me)]
-    code, own, _ = _read_thread(run, thread_id, me)
+    code, own, own_answer = _read_thread(run, thread_id, me)
     if code != 0:
         return code, None
     marked = next(
@@ -618,6 +621,7 @@ def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | N
         marked=marked,
         own={str(m.get("msg_id") or "") for m in own},
         retention_cutoff=parse_iso_ts(answer.get("retention_cutoff")),
+        deleted={str(i) for i in own_answer.get("deleted_msg_ids") or []},
     )
 
 
@@ -713,10 +717,10 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     def redact(text: str, n: int) -> str:
         return redact_head(text, n, token=run.token)
 
-    def past_retention(t: ExportTurn) -> bool:
-        # The server's cutoff bounds age; any other refusal (a tombstoned turn)
+    def left_out(t: ExportTurn) -> bool:
+        # The server's cutoff bounds age; a deleted turn, and any other refusal,
         # leaves out that turn alone.
-        if t.msg_id in run.tally.refused:
+        if t.msg_id in state.deleted or t.msg_id in run.tally.refused:
             return True
         return cutoff is not None and t.ts is not None and t.ts < cutoff + _RETENTION_MARGIN
 
@@ -739,11 +743,11 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         fresh = [
             t
             for t in window
-            if t.msg_id not in state.held and t.msg_id not in state.own and not past_retention(t)
+            if t.msg_id not in state.held and t.msg_id not in state.own and not left_out(t)
         ]
         if not fresh:
-            continue  # stored already, or past retention
-        live = [t for t in window if not past_retention(t)]
+            continue  # stored already, deleted, or past retention
+        live = [t for t in window if not left_out(t)]
         if n == len(windows) and not window_messages(live, redact):
             break  # too little yet: it waits, unwritten, for the turns that follow
         *head, last = fresh
@@ -751,7 +755,7 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         if code != 0 or run.tally.logging_disabled:
             return code
         # Turns another agent's batch sent are not extracted here.
-        todo = [t for t in live if not past_retention(t) and t.msg_id not in covered]
+        todo = [t for t in live if not left_out(t) and t.msg_id not in covered]
         msgs = window_messages(todo, redact)
         if msgs:
             code = _queue_window(run, file, msgs)
