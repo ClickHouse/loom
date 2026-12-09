@@ -56,8 +56,7 @@ FINGERPRINTED: Mapping[str, str] = {
 # not a setting: a bound on one command-line run, not on serving
 PAGE_ROWS = 1000
 VERIFY_TRIES = 3  # a scope failing verification this many times in a row stops the run
-# The pause between tries of a torn read, long enough for a replica to fetch the
-# revision's part.
+# Between tries of a torn read: a replica's fetch of the revision's part.
 # not a setting: a pause of one command-line run, not of serving
 TORN_WAIT_S = 30.0
 HEADROOM = 1.3  # the sizing estimate's margin over the bytes ClickHouse reports
@@ -1030,7 +1029,8 @@ class Report:
 
 # The default deadline of a pass's fingerprint reads (`--fingerprint-timeout`). One read
 # covers a whole partition: 20 million rows take about 6 s at 4 threads.
-FINGERPRINT_TIMEOUT_S = 3600.0  # not a setting: a flag's default
+# not a setting: the default of the deadline `--fingerprint-timeout` sets
+FINGERPRINT_TIMEOUT_S = 3600.0
 
 
 async def fingerprints(
