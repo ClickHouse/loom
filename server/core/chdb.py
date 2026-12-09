@@ -464,7 +464,10 @@ class AsyncChdbClient:
             for table in tables:
                 client.command(f"DROP TEMPORARY TABLE IF EXISTS {table}")
         except Exception:  # noqa: BLE001 — a connection that may still hold a table is closed, never reused
-            self._open.remove(client)
+            # A close may have taken it out already: a statement still running then
+            # fails here, and its own error must reach the caller.
+            if client in self._open:
+                self._open.remove(client)
             client.close()
         else:
             self._idle.append(client)
