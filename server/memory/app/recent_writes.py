@@ -45,7 +45,7 @@ def note_recent_write(org: str, namespace: str, *, now: float | None = None) -> 
 def written_recently(
     org: str, namespace: str, within_s: float, *, now: float | None = None
 ) -> bool:
-    """True when `namespace` saw a memory-table insert from this process
+    """True when `namespace` saw a write from this process (`namespaces_of_rows`)
     less than `within_s` seconds ago."""
     if within_s <= 0:
         return False
@@ -77,12 +77,13 @@ def namespaces_of_rows(
     Looks at the first rows only — a bulk insert writes one namespace."""
     memory_write = table.startswith(_MEMORY_TABLES_PREFIX) and table not in _READ_LEDGERS
     wanted = table in GRAPH_TABLES if graph else memory_write
+    if table == _USAGE_EVENTS:
+        # One flush holds every namespace's events: the credits must not use up the look-ahead.
+        rows = [r for r in rows if r.get("event_type") != "recall"]
     if not wanted or not rows:
         return set()
     out: set[tuple[str, str]] = set()
     for r in rows[:64]:
-        if table == _USAGE_EVENTS and r.get("event_type") == "recall":
-            continue
         org, ns = r.get("org"), r.get("namespace")
         if org and ns:
             out.add((str(org), str(ns)))
@@ -90,8 +91,8 @@ def namespaces_of_rows(
 
 
 def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
-    """After a successful insert: note a memory-table write, and a graph write
-    for the entity-graph tables."""
+    """After a successful insert: note a write of a memory table (not what a read
+    writes about itself), and a graph write for the entity-graph tables."""
     for org, ns in namespaces_of_rows(table, rows):
         note_recent_write(org, ns)
     graph_namespaces = namespaces_of_rows(table, rows, graph=True)
