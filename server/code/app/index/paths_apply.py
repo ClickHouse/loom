@@ -3,11 +3,12 @@ tables of the entry it was uploaded for.
 
 Another Loom instance (the indexer instance) built the rows; this deployment holds the
 entry with `indexer: external` and starts no git for it. A batch is read from a cursor
-in rounds, so an apply spans worker passes and continues where the last one stopped. Each
-path snapshot is key-diffed against the entry's live rows with the functions the
-built-in ingest uses, in snapshot mode: a chunk that only moved keeps its row and its
-vector, a chunk the entry lacks is embedded here, a row the snapshot lacks is
-tombstoned, and a replayed batch writes nothing.
+in rounds, so an apply spans worker passes and continues where the last one stopped. Its
+records apply in the order of the body, and a path named again replaces what its earlier
+record wrote. Each path snapshot is key-diffed against the entry's live rows with the
+functions the built-in ingest uses, in snapshot mode: a chunk that only moved keeps its
+row and its vector, a chunk the entry lacks is embedded here, a row the snapshot lacks
+is tombstoned, and a replayed batch writes nothing.
 
 The org and the namespace of every row written are the entry's. A snapshot names
 neither, and a path outside the entry's scope fails its batch.
@@ -353,7 +354,12 @@ def _checked(line: bytes, number: int, run: _Run) -> PathSnapshot | LivePaths:
 async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
     """(the next round's path records, whether the path records end with them): up to
     `code_ingest_round_files` records or `ROUND_BYTES` of lines. The records end at the
-    end of the body, or at the list of live paths, which is left unread."""
+    end of the body, or at the list of live paths, which is left unread.
+
+    A round holds a path once: its records are applied side by side over one set of
+    reads, so a record of a path the round already holds is left unread too and opens
+    the next round. A batch's records thus apply in the order of the body, and a path
+    named again replaces what its earlier record wrote."""
     limit = round_size() or _DEFAULT_ROUND
     records: list[PathSnapshot] = []
     seen: set[str] = set()
@@ -368,7 +374,8 @@ async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
             run.body.push_back(line, at)
             return records, True
         if record.path in seen:
-            raise ValidationError(f"{record.path}: the path is in the batch twice")
+            run.body.push_back(line, at)
+            return records, False
         seen.add(record.path)
         records.append(record)
         size += len(line)
@@ -377,8 +384,9 @@ async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
 
 async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
     """Apply one round: the deleted paths one after another, then the snapshots four at
-    a time, over one `RoundReads`. Leaving the round writes its rows; an insert that
-    fails raises here, before the cursor moves."""
+    a time, over one `RoundReads`. Each path is in the round once (`_round_of`): the
+    round reads a path's live rows before it writes any. Leaving the round writes its
+    rows; an insert that fails raises here, before the cursor moves."""
     cfg, model = run.cfg, run.model
     live = [r for r in records if not r.deleted]
     held = frozenset((s.qualified_name, s.symbol_id) for r in live for s in r.symbols)

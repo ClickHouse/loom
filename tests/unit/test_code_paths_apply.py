@@ -408,6 +408,81 @@ async def test_a_delta_applies_only_on_its_base_and_a_complete_snapshot_at_any_h
     assert health is not None and health.state == "ok"  # an applied batch clears the failure
 
 
+def _rounds_read(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The paths of each round the apply reads from here on."""
+    rounds: list[list[str]] = []
+    read_round = apply.RoundReads.prefetch_live
+
+    async def prefetch_live(self: Any, paths: list[str], embedding_model: str) -> None:
+        rounds.append(list(paths))
+        await read_round(self, paths, embedding_model)
+
+    monkeypatch.setattr(apply.RoundReads, "prefetch_live", prefetch_live)
+    return rounds
+
+
+@pytest.mark.parametrize("round_files", [25, 1], ids=["a round of 25", "a round of 1"])
+@pytest.mark.parametrize("last", ["a snapshot with other rows", "a deletion"])
+async def test_a_path_named_again_ends_as_its_last_record_says(
+    env: Any, monkeypatch: pytest.MonkeyPatch, round_files: int, last: str
+) -> None:
+    """A batch's records apply in the order of the body. A round's records are applied
+    side by side over one set of reads, so a record of a path the round holds ends the
+    round before it: the path ends as its last record says, whether the round size puts
+    its two records in one round or in two."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    first = [_file("src/a.py", "f", commit=A), _file("src/b.py", "h", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+
+    earlier, other = _file("src/a.py", "f", "g", commit=B), _file("src/b.py", "h", "i", commit=B)
+    later = (
+        fmt.deleted_record("src/a.py")
+        if last == "a deletion"
+        else _file("src/a.py", "g", "k", commit=B)
+    )
+    rounds = _rounds_read(monkeypatch)
+    counters: dict[str, int] = {}
+    delta = _ship(env, 2, [earlier, other, later], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta, counters=counters) == "applied"
+    assert rounds == (
+        [["src/a.py", "src/b.py"], ["src/a.py"]]
+        if round_files > 1
+        else [["src/a.py"], ["src/b.py"], ["src/a.py"]]
+    )
+    batch = env.store.batch(delta)
+    assert (batch["paths_applied"], batch["error"], counters["paths"]) == (3, "", 3)
+
+    assert await _shipped_back(env.store, "src/b.py") == other
+    if last == "a deletion":
+        for table in TABLES:
+            assert env.store.live(table, ORG, NS, path="src/a.py") == [], table
+    else:
+        assert await _shipped_back(env.store, "src/a.py") == later
+    names = sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS))
+    assert names == (["h", "i"] if last == "a deletion" else ["g", "h", "i", "k"])
+
+
+async def test_a_pass_cut_before_a_path_named_again_continues_at_its_record(env: Any) -> None:
+    """The record that ends a round is left unread: the cursor stays before it, and the
+    next pass applies it."""
+    whole = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    assert await _apply(env, whole) == "applied"
+    records = [_file("src/a.py", "f", "g", commit=B), fmt.deleted_record("src/a.py")]
+    delta = _ship(env, 2, records, commit_sha=B, base_sha=A)
+
+    env.clock.allow(1)
+    assert await _apply(env, delta) == "partial"
+    batch = env.store.batch(delta)
+    assert (batch["status"], batch["paths_applied"]) == ("pending", 1) and batch["cursor"]
+    assert sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS)) == ["f", "g"]
+
+    env.clock.allow(float("inf"))
+    assert await _apply(env, delta) == "applied"
+    assert env.store.batch(delta)["paths_applied"] == 2
+    for table in TABLES:
+        assert env.store.live(table, ORG, NS) == [], table
+
+
 def _tampered(record: fmt.PathSnapshot, **changes: Any) -> bytes:
     """The record's line with a key added or replaced on its first chunk."""
     sent = json.loads(next(iter(fmt.encode_lines([record]))))
@@ -442,10 +517,10 @@ async def test_a_bad_line_fails_the_batch(env: Any, monkeypatch: pytest.MonkeyPa
             "path record 3 of the batch: not a path record (at chunks.0.namespace: "
             "extra_forbidden)",
         ),
-        "a path twice in a round": (
-            list(fmt.encode_lines([good[0], good[0]])),
+        "a path twice in a complete snapshot": (
+            list(fmt.encode_lines([good[0], good[0], *fmt.live_path_lines([good[0].path])])),
             2,
-            "src/f0.py: the path is in the batch twice",
+            "the batch lists 1 live paths and holds 2 path records",
         ),
         "fewer records than the header says": (
             list(fmt.encode_lines(good[:2])),

@@ -570,16 +570,18 @@ A shipment is a header and a body (`server/code/domain/index/path_snapshot.py`):
 | Live-path lines              | The end of a complete snapshot: every path it holds a snapshot of.                                                                                                                                                                                                                                                                       |
 
 The body is JSON Lines cut into parts, each the base64 text of one gzip member of a
-slice of it; a line may span parts. No line names an org, a namespace, a version, an
-embedding label or a vector: the serving deployment sets them, and vectors never travel.
-Every record model forbids a field it does not name, so a line that carries one fails
-its batch.
+slice of it; a line may span parts. A batch's records apply in the order of the body,
+and a path named again replaces what its earlier record wrote. No line names an org, a
+namespace, a version, an embedding label or a vector: the serving deployment sets them,
+and vectors never travel. Every record model forbids a field it does not name, so a line
+that carries one fails its batch.
 
 Whatever builds a shipment holds to one rule the apply does not check in full: the
 live-path lines of a complete snapshot name exactly the paths of its path records. The
 apply tombstones every live path of the entry that the list lacks, and it compares the
 list with the records by their number only. A list that names one path in place of
-another retires a path the batch has just written.
+another retires a path the batch has just written, and a complete snapshot that names a
+path twice fails: its list is a path short of its records.
 
 `code.paths_ingest` (writer on the namespace) stores one part. Part 0 carries the header
 as a typed field and starts the batch; each later part carries a slice of the body. A
@@ -617,8 +619,9 @@ A batch is read from its cursor a line at a time
 (`server/code/app/index/paths_apply.py`): a part is checked against its stored hash and
 inflated only when a line needs it. A round is up to `LOOM_CODE_INGEST_ROUND_FILES` path
 records or 16 MiB of lines, read and written through one `RoundReads`, and the cursor
-moves after the round's rows are written. A pass starts no round after three quarters
-of its 15 minutes; the next pass continues at the cursor.
+moves after the round's rows are written. A round holds a path once: a record of a path
+it already holds starts the next round. A pass starts no round after three quarters of
+its 15 minutes; the next pass continues at the cursor.
 
 Each path snapshot is merged by the key-diffs `ingest_file` writes through
 (`ingest_reconcile.py`, `ingest_chunks.py`), in snapshot mode: the records are the
