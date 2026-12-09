@@ -146,7 +146,7 @@ def test_key_match_statement_filters_keys_in_prewhere_before_the_wide_read() -> 
         f"                              {KEY_PARTS})" in inner
     )
     assert "\n            WHERE" not in inner and "SELECT *" in sql  # no version rule
-    assert sql.count("FROM loom.memory_embeddings FINAL") == 3  # two statistics scans + wide pass
+    assert sql.count("FROM loom.memory_embeddings FINAL") == 2  # the statistics scan + wide pass
     assert "WHERE e.org = {org:String} AND e.tombstoned_at IS NULL" in sql
 
 
