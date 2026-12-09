@@ -369,6 +369,34 @@ def test_thousands_of_moved_runs_answer_each_definition_and_gone_file_once(
     assert len(out.model_dump_json()) < 5_000
 
 
+def test_runs_the_head_moved_onto_one_line_are_read_and_priced_once(tmp_path, monkeypatch) -> None:
+    """The head removed old lines 100 to 3000: the diff's ~1,000 runs there all land on
+    head line 99, are read once and cost the tokens of one run."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "big.cc").write_text(_lines(3000, "x"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "big.cc").write_text(_lines(99, "x"))
+    _git(wt, "commit", "-q", "-am", "later work")
+    mirror = _serve(tmp_path, wt, old, monkeypatch)
+    rows = [edit_row("f", "big::f", "big.cc", start_line=1, end_line=99)]
+
+    def answer(lines: list[int]) -> CodeSymbolOutput:
+        hunks = "".join(f"@@ -{n} +{n} @@\n-a\n+b\n" for n in lines)
+        return run_edit_context(
+            _HeadRepo(rows, mirror["head"]),
+            org="o",
+            namespace="n",
+            diff=f"--- a/big.cc\n+++ b/big.cc\n{hunks}",
+            at_commit=old,
+        )
+
+    many, one = answer(list(range(100, 3000, 3))), answer([100])
+    assert [(t.name, t.status) for t in many.edit_targets] == [("big.cc:100", "resolved")]
+    assert many.tokens_returned == one.tokens_returned
+
+
 def test_runs_past_the_listed_bound_keep_no_at_commit_entry(tmp_path, monkeypatch) -> None:
     """Past a bound of eight and the 256 names a response lists, the definitions only
     counted in `names_not_listed` keep no `at_commit` entry."""

@@ -303,7 +303,7 @@ the 256 names a response lists.
   the bound (its first changed line, which stands for all of its runs), each run in no
   definition past the bound, and each run of a file past the ones taken, at most 256
   names. Send them as `names`, eight per call, with the same `at_commit`.
-  `names_not_listed` counts the runs past them.
+  `names_not_listed` counts the names past them.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's

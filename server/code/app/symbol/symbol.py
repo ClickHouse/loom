@@ -920,8 +920,9 @@ async def _edit_context_at_commit(
     kept = [name for name in at_head if name]
     out = CodeSymbolOutput(definitions=[])
     if kept and input.names:
+        # each head name once: runs the head moved onto one line share its target
         out = await _batched_edit_context(
-            input.model_copy(update={"names": kept}), read_limit=read_limit
+            input.model_copy(update={"names": list(dict.fromkeys(kept))}), read_limit=read_limit
         )
     elif kept:
         out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
@@ -951,10 +952,10 @@ def _caller_targets(
     answers each head name, and each file gone at the head, by its first run, as its
     batch answers a definition."""
     by_head = {target.name: target for target in answered}
-    seen: set[tuple[bool, str]] = set()
+    seen: set[str] = set()
     targets: list[CodeEditContextTarget] = []
     for name, head in zip(asked, at_head, strict=True):
-        once = (bool(head), head or name.rsplit(":", 1)[0])
+        once = head or name.rsplit(":", 1)[0]
         if once_each and once in seen:
             continue
         seen.add(once)

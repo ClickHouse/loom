@@ -59,6 +59,12 @@ class _Visited(list):
         self.visited += len(got) if isinstance(key, slice) else 1
         return got
 
+    def __iter__(self):
+        # a list's own iterator reads its items without calling __getitem__
+        for item in super().__iter__():
+            self.visited += 1
+            yield item
+
 
 def test_each_line_is_placed_by_at_most_two_hunks() -> None:
     """A diff can name thousands of lines of a file the head changed in thousands of
@@ -70,7 +76,7 @@ def test_each_line_is_placed_by_at_most_two_hunks() -> None:
     index = HunkIndex(hunks)
     index.hunks = visited = _Visited(hunks)
     placed = [index.placed(line) for line in lines]
-    assert visited.visited <= 2 * len(lines)
+    assert len(lines) <= visited.visited <= 2 * len(lines)
     assert placed[:50] == [_walked(hunks, line) for line in lines[:50]]
 
 
