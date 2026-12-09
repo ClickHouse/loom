@@ -838,22 +838,25 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     # skill acts the draft read is held to: every read compares and folds them.
     tenant.definitions(settings.memory_shared_definitions_max + 1)
     tenant.skills(drafted, 20)
+    # Forty members of the namespace, each with a token of its own: no two reads are
+    # one caller's.
+    members = [tenant.token_for("admin", f"member-{n}") for n in range(readers)]
 
     def write() -> None:
         for n in range(seeded):
             tenant.row(f"stress/{n}", statuses[n % 2])
             writing.set()
 
-    def read() -> tuple[httpx.Response, float]:
+    def read(member: str) -> tuple[httpx.Response, float]:
         started = time.perf_counter()
-        r = tenant.post("namespace.worklist", {"limit": 100})
+        r = tenant.post("namespace.worklist", {"limit": 100}, member)
         return r, (time.perf_counter() - started) * 1000
 
     with ThreadPoolExecutor(max_workers=readers + 1) as pool:
         writer = pool.submit(write)
         # The reads start once the first row landed, all at once, while the rest land.
         assert writing.wait(timeout=60)
-        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        answers = [f.result() for f in [pool.submit(read, member) for member in members]]
         writer.result()
     assert [r.status_code for r, _ in answers] == [200] * readers
     per_kind = seeded // len(statuses)

@@ -13,10 +13,10 @@ A call holds one ClickHouse statement at a time, whatever kinds the table has: a
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
 to the table takes none from the calls beside it.
 
-A lister's read runs once at a time for one kind, namespace, limit, caller and read
-scope (`_shared`): the calls that ask for it while it runs share the read after it, so
-forty of them at once cost two reads of each kind and not forty. Nothing is kept once
-they are answered.
+A lister's read runs once at a time for one kind, namespace, limit and read scope
+(`_shared`): the calls that ask for it while it runs share the read after it, whoever
+makes them (`ANY_CALLER`), so forty of them at once cost two reads of each kind and not
+forty. Nothing is kept once they are answered.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError
 from server.identity.app.request_scope import request_scope
@@ -155,6 +155,11 @@ LISTERS: dict[str, Lister] = {
     "skill_draft": waiting_drafts,
 }
 
+# The kinds whose lister answers every caller of a namespace the same: one read of such
+# a kind answers the calls of them all. The read of a kind not named here is shared by
+# the calls of one caller only, so a lister that reads its caller is left out.
+ANY_CALLER: frozenset[str] = frozenset({"definition_dispute", "review", "skill_draft"})
+
 
 async def _rows(
     org: str,
@@ -207,13 +212,17 @@ async def _rows(
     return totals, items, recorded
 
 
-# What one read of a lister answers for: the kind, every argument the lister takes and
-# the request's read scope. Two calls with the same key are answered the same.
-_ReadKey = tuple[str, str, str, int, Caller, ReadFilters]
+# What one read of a lister answers for: the kind, the arguments the lister's answer
+# depends on (the caller only for a kind outside `ANY_CALLER`), the request's read scope
+# and whether the request reads sequentially. Two calls with the same key are answered
+# the same.
+_ReadKey = tuple[str, str, str, int, Caller | None, ReadFilters, bool]
 # The read of a key that has not started: the calls that ask for it are answered by it.
 _next: dict[_ReadKey, asyncio.Task[_Read]] = {}
 # The read of a key that runs: the one in `_next` starts when it ends.
 _running: dict[_ReadKey, asyncio.Task[_Read]] = {}
+# How many calls wait for a read.
+_waiting: dict[asyncio.Task[_Read], int] = {}
 
 
 async def _shared(key: _ReadKey, read: Callable[[], Awaitable[_Read]]) -> _Read:
@@ -222,13 +231,26 @@ async def _shared(key: _ReadKey, read: Callable[[], Awaitable[_Read]]) -> _Read:
     call that asked meanwhile. That read starts after the call asked, so it holds what
     the caller wrote before asking, as the call's own read would. It runs under the
     request of the call that asked first; a call that is cancelled leaves it running
-    for the others, and it fails for each call it answers. The answer is shared, so no
+    for the others, and it fails for each call it answers. A read whose every call was
+    cancelled is cancelled: it must not hold the next one. The answer is shared, so no
     call writes to it."""
     turn = _next.get(key)
     if turn is None:
         turn = _next[key] = asyncio.create_task(_turn(key, read, _running.get(key)))
         turn.add_done_callback(lambda ended: _turn_ended(key, ended))
-    return await asyncio.shield(turn)
+    _waiting[turn] = _waiting.get(turn, 0) + 1
+    try:
+        return await asyncio.shield(turn)
+    finally:
+        _waiting[turn] -= 1
+        if not _waiting[turn]:
+            del _waiting[turn]
+            # Only a cancelled call leaves a read that has not ended.
+            if not turn.done():
+                # No later call joins it: that call would be cancelled with it.
+                if _next.get(key) is turn:
+                    del _next[key]
+                turn.cancel()
 
 
 async def _turn(
@@ -255,7 +277,17 @@ async def _entries(
 ) -> _Read | NotListed:
     """One lister's answer, or the kind as unavailable when its read fails."""
     try:
-        key = (kind.kind, org, namespace, limit, caller, request_scope())
+        key = (
+            kind.kind,
+            org,
+            namespace,
+            limit,
+            None if kind.kind in ANY_CALLER else caller,
+            request_scope(),
+            # Under the Postgres authority a call that waited at the barrier reads
+            # sequentially, and shares no read with a call that does not.
+            sequential_reads_active(),
+        )
         return await _shared(key, lambda: LISTERS[kind.kind](org, namespace, limit, caller))
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
         log.warning("worklist kind %s could not be read: %s", kind.kind, type(e).__name__)

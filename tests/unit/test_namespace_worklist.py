@@ -12,13 +12,13 @@ import inspect
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 import pytest
 from pydantic import ValidationError
 
 from server.auth import agents
-from server.core.ch import sequential_reads_var
+from server.core.ch import sequential_reads, sequential_reads_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
@@ -28,6 +28,8 @@ from server.identity.api.models_worklist import (
 )
 from server.identity.app import namespace_validate, namespace_worklist, skill_worklist
 from server.identity.app import skills as skills_app
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.identity.store import skills as skills_store
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
@@ -152,16 +154,26 @@ class _Lister:
     """A lister that records the limit of each call and answers `total` entries' worth:
     at most `limit` entries, or raises `error`."""
 
+    # The namespaces a test's calls name.
+    reach: tuple[tuple[str, str], ...] = (("o", "n"),)
+
     def __init__(self, kind: str, total: int = 3, error: Exception | None = None) -> None:
         self.kind, self.total, self.error = kind, total, error
         self.limits: list[int] = []
         self.callers: list[Caller] = []
         self.inside: list[bool] = []
+        # Each read's namespace, read scope and whether it read sequentially.
+        self.asked: list[tuple[str, str]] = []
+        self.scopes: list[ReadFilters] = []
+        self.sequential: list[bool] = []
 
     async def __call__(
         self, org: str, namespace: str, limit: int, caller: Caller
     ) -> tuple[int, bool, list[Entry]]:
-        assert (org, namespace) == ("o", "n")
+        assert (org, namespace) in self.reach
+        self.asked.append((org, namespace))
+        self.scopes.append(request_scope())
+        self.sequential.append(sequential_reads_var.get())
         self.limits.append(limit)
         self.callers.append(caller)
         self.inside.append(pg_validation._published.get())
@@ -1003,11 +1015,13 @@ def test_a_call_reads_one_statement_at_a_time(monkeypatch: pytest.MonkeyPatch) -
 
 class _Numbered(_Lister):
     """A lister whose answer names its read: the total is the read's number. The first
-    read waits for `gate`; `most` is the most reads that ran at once."""
+    read waits for `gate`; `most` is the most reads that ran at once and `stopped` the
+    reads that were cancelled."""
 
     def __init__(self, kind: str, fails: tuple[int, ...] = ()) -> None:
         super().__init__(kind)
         self.fails = fails
+        self.stopped: list[int] = []
         self.reads = self.running = self.most = 0
         self.reading, self.gate = asyncio.Event(), asyncio.Event()
 
@@ -1028,12 +1042,15 @@ class _Numbered(_Lister):
             if number in self.fails:
                 raise OverloadedError("the pool is full")
             return number, False, []
+        except asyncio.CancelledError:
+            self.stopped.append(number)
+            raise
         finally:
             self.running -= 1
 
 
 async def _call(**kw: Any) -> NamespaceWorklistOutput:
-    inp = NamespaceWorklistInput(org="o", namespace="n", **kw)
+    inp = NamespaceWorklistInput(**{"org": "o", "namespace": "n", **kw})
     return await namespace_worklist.handle_namespace_worklist(inp)
 
 
@@ -1077,59 +1094,197 @@ def test_calls_that_ask_while_a_lister_reads_share_the_read_after_it(
 
 
 def test_calls_that_differ_share_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a call is answered by the read of another limit or another caller."""
+    """Fails when a call is answered by the read of another limit, another caller,
+    another namespace, another org or another read scope: the last three would serve
+    one reader what another may read."""
     _ch([]).install(monkeypatch)
-    subjects = iter(["ann", "ann", "bob", "ann"])
+    subjects = iter(["ann", "ann", "bob", "ann", "ann", "ann", "ann"])
+    own = ReadFilters("own_user", "ann", None)
 
     async def caller(org: str, namespace: str) -> Caller:
         return Caller("viewer", next(subjects))
 
     monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setattr(_Numbered, "reach", (("o", "n"), ("o", "m"), ("p", "n")))
 
     async def scenario() -> _Numbered:
         (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
         first = asyncio.create_task(_call(limit=5))
         await lister.reading.wait()
-        # Another limit, another caller, and a call that names no kind and so counts only.
+        # Another limit, another caller, a call that names no kind and so counts only,
+        # another namespace and another org.
         later = [
             asyncio.create_task(_call(**kw))
-            for kw in ({"limit": 6}, {"limit": 5}, {"limit": 5, "kinds": []})
+            for kw in (
+                {"limit": 6},
+                {"limit": 5},
+                {"limit": 5, "kinds": []},
+                {"limit": 5, "namespace": "m"},
+                {"limit": 5, "org": "p"},
+            )
         ]
+        # The first call's arguments under another read scope.
+        with read_filters_bound(None, own):
+            later.append(asyncio.create_task(_call(limit=5)))
         await _asked()
         # Each read its own and answered, with none waiting for the first to end.
-        assert (lister.reads, lister.running) == (4, 1)
+        assert (lister.reads, lister.running) == (7, 1)
         lister.gate.set()
         await asyncio.gather(first, *later)
         return lister
 
     lister = asyncio.run(scenario())
-    assert lister.limits == [5, 6, 5, 0]
-    assert [c.subject for c in lister.callers] == ["ann", "ann", "bob", "ann"]
+    assert lister.limits == [5, 6, 5, 0, 5, 5, 5]
+    assert [c.subject for c in lister.callers] == ["ann", "ann", "bob", "ann", "ann", "ann", "ann"]
+    # Each read with the arguments and the scope of its own call.
+    assert lister.asked == [("o", "n")] * 4 + [("o", "m"), ("p", "n"), ("o", "n")]
+    assert lister.scopes == [WHOLE_NAMESPACE] * 6 + [own]
 
 
-def test_a_cancelled_call_leaves_the_read_to_the_calls_that_share_it(
+def test_every_caller_shares_the_read_of_a_kind_that_answers_them_all_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the cancelled call's read is cancelled with it, or when the calls
-    waiting behind it are cancelled or never answered."""
+    """Fails when forty callers of one namespace each run their own read of a kind
+    whose lister answers them all the same."""
     _ch([]).install(monkeypatch)
+    subjects = (f"member-{n}" for n in range(40))
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("viewer", next(subjects))
+
+    monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"}))
 
     async def scenario() -> list[NamespaceWorklistOutput]:
         (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
         first = asyncio.create_task(_call())
         await lister.reading.wait()
+        later = [asyncio.create_task(_call()) for _ in range(39)]
+        await _asked()
+        lister.gate.set()
+        answers = await asyncio.gather(first, *later)
+        assert (lister.reads, lister.most) == (2, 1)
+        return answers
+
+    first, *later = asyncio.run(scenario())
+    assert [_read_number(out) for out in (first, *later)] == [1] + [2] * 39
+
+
+class _Unread:
+    """A caller whose role and subject no lister may read."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the lister read its caller's {name}")
+
+
+def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
+    under_stewardship: list[StewardshipItem],
+    disputed: _DisputeRead,
+    skill_acts: list[dict[str, Any]],
+) -> None:
+    """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
+    answer made for one caller would be served to another."""
+    assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
+    under_stewardship.append(_steward_item("policy/refunds", "overdue"))
+    disputed.disputes = [_dispute("refund")]
+    skill_acts.append(_act("triage", 1, "save", 1))
+
+    async def scenario() -> dict[str, int]:
+        return {
+            kind: (await worklist_app.LISTERS[kind]("o", "n", 5, cast(Caller, _Unread())))[0]
+            for kind in sorted(worklist_app.ANY_CALLER)
+        }
+
+    assert asyncio.run(scenario()) == {"definition_dispute": 1, "review": 1, "skill_draft": 1}
+
+
+def test_a_call_that_reads_sequentially_shares_no_read_with_one_that_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that reads sequentially, as one that waited at the barrier
+    does, is answered by the read of a call that does not: on a replica that has not
+    received the write the call waited for, that read misses it."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> tuple[_Numbered, list[NamespaceWorklistOutput]]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        # The same call twice: one beside the first, one that reads sequentially.
+        plain = asyncio.create_task(_call())
+        with sequential_reads():
+            behind = asyncio.create_task(_call())
+        await _asked()
+        # The sequential call read at once; the plain one waits for the read after the first.
+        assert (lister.reads, lister.running) == (2, 1)
+        lister.gate.set()
+        return lister, await asyncio.gather(first, plain, behind)
+
+    lister, answers = asyncio.run(scenario())
+    assert lister.sequential == [False, True, False]
+    assert [_read_number(out) for out in answers] == [1, 3, 2]
+
+
+def test_a_cancelled_call_leaves_the_read_to_the_calls_that_share_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read is cancelled with one of the calls it answers, running or not
+    yet started, or when the calls that share it are cancelled or never answered."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        # Two calls share the first read and three the read after it.
+        pair = [asyncio.create_task(_call()) for _ in range(2)]
+        await lister.reading.wait()
         later = [asyncio.create_task(_call()) for _ in range(3)]
         await _asked()
-        first.cancel()
-        await asyncio.wait([first])
-        assert first.cancelled()
+        left = [pair[0], later[0]]
+        for call in left:
+            call.cancel()
+        await asyncio.wait(left)
+        assert all(call.cancelled() for call in left)
+        await _asked()
         # The first read still runs, and the next has not started beside it.
-        assert (lister.reads, lister.running) == (1, 1)
+        assert (lister.reads, lister.running, lister.stopped) == (1, 1, [])
         lister.gate.set()
-        return await asyncio.gather(*later)
+        return await asyncio.gather(pair[1], *later[1:])
 
-    assert [_read_number(out) for out in asyncio.run(scenario())] == [2] * 3
+    assert [_read_number(out) for out in asyncio.run(scenario())] == [1, 2, 2]
     assert (worklist_app._next, worklist_app._running) == ({}, {})
+    assert worklist_app._waiting == {}
+
+
+def test_a_read_every_call_has_left_is_cancelled_and_holds_no_later_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read goes on after the only call it answers was cancelled, when the
+    next call waits for it, or when a call that asks after the cancellation is
+    cancelled with a read that had not started."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        lone = asyncio.create_task(_call())
+        await lister.reading.wait()
+        # A second call waits for the read after the lone call's, and leaves too.
+        queued = asyncio.create_task(_call())
+        await _asked()
+        queued.cancel()
+        lone.cancel()
+        # Asked in the same turn of the loop as the cancellations, before either read
+        # has stopped: neither read answers it.
+        after = asyncio.create_task(_call())
+        await asyncio.wait([lone, queued])
+        assert lone.cancelled() and queued.cancelled()
+        await _asked()
+        # The lone call's read stopped with its gate still shut.
+        assert lister.stopped == [1]
+        return [await after, await _call()]
+
+    assert [_read_number(out) for out in asyncio.run(scenario())] == [2, 3]
+    assert (worklist_app._next, worklist_app._running) == ({}, {})
+    assert worklist_app._waiting == {}
 
 
 def test_a_shared_read_that_fails_is_unavailable_in_each_call_that_shared_it(

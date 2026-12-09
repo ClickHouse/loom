@@ -704,12 +704,15 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, which is listed to a writer.
 
-A server process runs one read of a kind of entries at a time for one namespace, limit,
-caller and read scope. A call that asks while that read runs is answered by the read
-after it, together with every other call that asked meanwhile: forty such calls at once
-cost two reads of each kind. That read starts after the call asked, so the answer holds
-what the caller wrote before the call. A read that fails is `unavailable` in each call
-it answers. Nothing is kept once the calls are answered.
+A server process runs one read of a kind of entries at a time for one namespace, limit
+and read scope. A call that asks while that read runs is answered by the read after it,
+together with every other call that asked meanwhile, whoever made it: forty such calls
+at once, from one member of the namespace or from forty, cost two reads of each kind.
+That read starts after the call asked, so the answer holds what the caller wrote before
+the call. Its statements run under the request of the call that asked first, which is
+the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
+in each call it answers, and a read is cancelled once every call it answers was
+cancelled. Nothing is kept once the calls are answered.
 
 #### Reviews in the worklist
 
@@ -732,7 +735,7 @@ A signed-in person who can write the namespace records the review
 (`settle_op: stewardship.review`, `settle_role: writer`); an agent's token cannot. A
 `missing` item leaves the kind when it is live again or an admin ends its stewardship.
 
-The kind is read as `stewardship.list` reads the namespace, once per call, and fails
+The kind is read as `stewardship.list` reads the namespace and fails
 where that read fails: a namespace that holds more items under stewardship than one read
 derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
