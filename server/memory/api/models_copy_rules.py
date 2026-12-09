@@ -23,6 +23,31 @@ class CopyRuleSchedule(BaseModel):
     live: bool
 
 
+class CopyRuleLastRun(BaseModel):
+    # The rule's revision the run evaluated.
+    revision: int
+    # What started the run: `schedule`, or `request` for one run asked for.
+    trigger: str
+    # When the run started and ended (UTC).
+    started_at: datetime
+    finished_at: datetime
+    # `ran`: the run evaluated the rule and proposed what its bound allowed; `waiting`:
+    # the rule held its bound of undecided proposals and nothing was proposed; `refused`:
+    # the run was not allowed; `failed`: the run failed and is tried again an hour after
+    # its start.
+    outcome: str
+    # Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, and a
+    # code for `refused` or `failed`. Null for a caller who neither owns the rule nor
+    # reads its source.
+    reason: str | None = None
+    # Proposals the run wrote.
+    applied: int
+    # Memories whose write failed.
+    failed: int
+    # The rule's undecided proposals the destination held when the run read it.
+    pending: int
+
+
 class CopyRule(BaseModel):
     # The rule's id within its namespace.
     rule_id: str
@@ -48,6 +73,13 @@ class CopyRule(BaseModel):
     # The `source_trace` every proposal of the rule at this revision carries:
     # `copy_rule:<rule_id>@<revision>`.
     executed_as: str = ""
+    # The rule's newest unattended run; null when it never ran. `memory.copy_rule.list`
+    # answers it, and the answer of `memory.copy_rule.set` leaves it null.
+    last_run: CopyRuleLastRun | None = None
+    # When the rule is next due to run unattended (UTC), a time in the past meaning it
+    # is due; null when its schedule is not live. `memory.copy_rule.list` answers it,
+    # and the answer of `memory.copy_rule.set` leaves it null.
+    next_due: datetime | None = None
 
 
 class MemoryCopyRuleSetInput(BaseModel):

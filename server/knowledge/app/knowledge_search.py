@@ -23,6 +23,7 @@ from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
+    VectorIndexSkip,
     _SearchHit,
 )
 from server.knowledge.api.models_live_search import (
@@ -32,7 +33,12 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import hit_documents, live_search, source_publication
+from server.knowledge.app import (
+    hit_documents,
+    live_search,
+    source_publication,
+    vector_index_read,
+)
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
@@ -88,6 +94,8 @@ class _SearchRenderer:
     # Where the ordinary pass of a search ordered by date stopped: the edge of a render
     # that is given none, as the fallback without the mirrored copies is.
     ordinary_edge: PageEdge = _READ_TO_THE_END
+    # What ranked the search's vector legs, as the passes behind every render recorded it.
+    vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
 
     async def render(
         self,
@@ -148,6 +156,11 @@ class _SearchRenderer:
             namespaces_skipped=self.skipped,
             reranked_by=reranked_by,
             stale_dropped=dropped,
+            vector_methods=self.vector.vector_methods(),
+            vector_index_skipped=[
+                VectorIndexSkip(namespace=namespace, reason=reason)
+                for namespace, reason in self.vector.vector_index_skipped()
+            ],
         )
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
@@ -453,18 +466,20 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     search = _namespaces_search(
         input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
     )
-    if checked is not None:
-        results_per_ns, ordinary, ordinary_dropped = await _search_marked(
-            input, namespaces, search, checked, dropped
-        )
-        proofs: SearchProofs | None = checked.proofs if checked.proofs.mirrored else None
-        if recent:
-            # The fused list is cut at the leg's width, like each pass behind it.
-            cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
-            dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
-    else:
-        results_per_ns = await _search_private_first(input, namespaces, search)
-        ordinary, ordinary_dropped, proofs = results_per_ns, dropped.count, None
+    proofs: SearchProofs | None = None
+    with vector_index_read.reporting() as vector:
+        if checked is not None:
+            results_per_ns, ordinary, ordinary_dropped = await _search_marked(
+                input, namespaces, search, checked, dropped
+            )
+            proofs = checked.proofs if checked.proofs.mirrored else None
+        else:
+            results_per_ns = await _search_private_first(input, namespaces, search)
+            ordinary, ordinary_dropped = results_per_ns, dropped.count
+    if checked is not None and recent:
+        # The fused list is cut at the leg's width, like each pass behind it.
+        cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
+        dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
     renderer = _SearchRenderer(
         input,
         embedder,
@@ -475,6 +490,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         plan.marked,
         request.document_fields,
         dropped.ordinary,
+        vector,
     )
     lost = False
     try:
@@ -779,6 +795,7 @@ def _namespaces_search(
             keys=keys,
             recent=recent,
             after=after if recent else None,
+            brute_force=input.brute_force,
         )
         return await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
 

@@ -848,6 +848,9 @@ type CopyRule = wire.CopyRule
 // CopyRuleConditions is a model used by Loom operations.
 type CopyRuleConditions = wire.CopyRuleConditions
 
+// CopyRuleLastRun is a model used by Loom operations.
+type CopyRuleLastRun = wire.CopyRuleLastRun
+
 // CopyRuleRow is a model used by Loom operations.
 type CopyRuleRow = wire.CopyRuleRow
 
@@ -3982,6 +3985,9 @@ type UserSummary = wire.UserSummary
 
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
+
+// VectorIndexSkip is a model used by Loom operations.
+type VectorIndexSkip = wire.VectorIndexSkip
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput

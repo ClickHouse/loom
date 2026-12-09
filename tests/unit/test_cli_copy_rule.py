@@ -237,11 +237,11 @@ def test_list_prints_the_schedule(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "a-paused revision 3, from alice-notes, paused, owner alice; "
-        "schedule: every 24h for revision 3, consented 2030-01-02T03:04:05, not live",
+        "schedule: every 24h for revision 3, consented 2030-01-02T03:04:05, not live; never run",
         # A rule's text stays on its line.
-        "runbooks revision 3, from alice-notes, enabled, owner ali\\nce; schedule: none",
+        "runbooks revision 3, from alice-notes, enabled, owner ali\\nce; schedule: none; never run",
         "scheduled revision 3, from alice-notes, enabled, owner alice; "
-        "schedule: every 24h for revision 3, consented 2030-01-02T03:04:05, live",
+        "schedule: every 24h for revision 3, consented 2030-01-02T03:04:05, live; never run",
         "",
     ]
     [(op, sent)] = wire.sent
@@ -251,6 +251,74 @@ def test_list_prints_the_schedule(
     # A namespace with no rule prints nothing.
     wire.now([])
     assert _copy_rule(capsys, "list") == (0, "", "")
+
+
+LAST_RUN: dict[str, Any] = {
+    "revision": 3,
+    "trigger": "schedule",
+    "started_at": "2030-01-03T03:04:05",
+    "finished_at": "2030-01-03T03:04:09",
+    "outcome": "ran",
+    "reason": "",
+    "applied": 2,
+    "failed": 1,
+    "pending": 5,
+}
+_HEAD = "revision 3, from alice-notes, enabled, owner alice; "
+_LIVE = "schedule: every 24h for revision 3, consented 2030-01-02T03:04:05, live; "
+
+
+def test_list_prints_the_last_run_and_the_next_due(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused = {**LAST_RUN, "outcome": "refused", "reason": "restricted", "applied": 0, "failed": 0}
+    rules = [
+        {**RULE, "rule_id": "a-ran", "schedule": SCHEDULE, "last_run": LAST_RUN}
+        | {"next_due": "2030-01-04T03:04:05"},
+        # A scheduled rule that never ran is due at its consent.
+        {**RULE, "rule_id": "b-never", "schedule": SCHEDULE, "last_run": None}
+        | {"next_due": "2030-01-02T03:04:05"},
+        # No live schedule: the last run is printed and no due time.
+        {**RULE, "rule_id": "c-refused", "last_run": refused, "next_due": None},
+        {**RULE, "rule_id": "d-never", "last_run": None, "next_due": None},
+    ]
+    _wired(monkeypatch, tmp_path, _Rules(rules))
+    code, out, err = _copy_rule(capsys, "list")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        f"a-ran {_HEAD}{_LIVE}"
+        "last run 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided; "
+        "next due 2030-01-04T03:04:05",
+        f"b-never {_HEAD}{_LIVE}never run; next due 2030-01-02T03:04:05",
+        f"c-refused {_HEAD}schedule: none; "
+        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
+        f"d-never {_HEAD}schedule: none; never run",
+        "",
+    ]
+    code, out, _ = _copy_rule(capsys, "list", "--json")
+    assert code == 0 and json.loads(out) == {"rules": rules}
+
+
+def test_list_prints_no_reason_the_server_withheld(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    withheld = {**LAST_RUN, "outcome": "refused", "reason": None, "applied": 0, "failed": 0}
+    # A code is the server's text: it stays on its line.
+    odd = {**withheld, "reason": "restric\nted"}
+    rules = [
+        {**RULE, "last_run": withheld, "next_due": None},
+        {**RULE, "rule_id": "served", "last_run": odd, "next_due": None},
+    ]
+    _wired(monkeypatch, tmp_path, _Rules(rules))
+    code, out, err = _copy_rule(capsys, "list")
+    assert (code, err) == (0, "")
+    counts = ": proposed 0, failed 0, 5 undecided"
+    assert out.split("\n") == [
+        f"runbooks {_HEAD}schedule: none; last run 2030-01-03T03:04:05 refused{counts}",
+        f"served {_HEAD}schedule: none; "
+        f"last run 2030-01-03T03:04:05 refused (restric\\nted){counts}",
+        "",
+    ]
 
 
 def test_schedule_against_a_server_that_ignores_the_fields_fails_and_says_so(

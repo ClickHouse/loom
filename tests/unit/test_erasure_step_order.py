@@ -390,7 +390,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
-    ("copy_rules.delete", ((D, "loom.memory_copy_rules"),)),
+    (
+        "copy_rules.delete",
+        ((D, "loom.memory_copy_rule_runs"), (D, "loom.memory_copy_rules")),
+    ),
 ]
 
 NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -554,7 +557,10 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
-    ("copy_rules.delete", ((D, "loom.memory_copy_rules"),)),
+    (
+        "copy_rules.delete",
+        ((D, "loom.memory_copy_rule_runs"), (D, "loom.memory_copy_rules")),
+    ),
 ]
 
 

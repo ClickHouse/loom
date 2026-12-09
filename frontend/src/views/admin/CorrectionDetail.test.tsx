@@ -223,7 +223,7 @@ describe("One correction", () => {
       }),
     );
     expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
-    // The plan's state and count, and none of its content.
+    // The plan's state and count.
     expect(screen.getByText("Partly published, 1 of 3 published")).toBeInTheDocument();
   });
 
@@ -249,7 +249,7 @@ describe("One correction", () => {
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Reason" }), "the host stopped");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel correction" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // The correction as it is now, with no control that would reject its plan.
+    // The correction as it is now, with no Cancel, which would reject its plan.
     expect(await screen.findByText("Awaiting review, 0 of 2 published")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => String(url).split("/v1/")[1])).toEqual([

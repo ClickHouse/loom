@@ -5597,6 +5597,7 @@ export interface KnowledgeSearchInput {
   formats?: string[];
   block_types?: string[];
   rerank?: string;
+  brute_force?: boolean;
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
 }
@@ -5643,6 +5644,11 @@ export interface SyncedFrom {
   uploaded_by?: string;
 }
 
+export interface VectorIndexSkip {
+  namespace: string;
+  reason: string;
+}
+
 export interface KnowledgeLiveResults {
   results?: KnowledgeLiveHit[];
   sources?: LiveSourceOutcome[];
@@ -5672,6 +5678,8 @@ export interface KnowledgeSearchOutput {
   embedding_model: string;
   namespaces_skipped?: string[];
   stale_dropped?: number;
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
   next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
 }
@@ -7700,6 +7708,8 @@ export interface CopyRule {
   readable?: boolean;
   schedule?: CopyRuleSchedule | null;
   executed_as?: string;
+  last_run?: CopyRuleLastRun | null;
+  next_due?: string | null;
 }
 
 export interface CopyRuleSchedule {
@@ -7707,6 +7717,18 @@ export interface CopyRuleSchedule {
   revision: number;
   consented_at: string; // date-time
   live: boolean;
+}
+
+export interface CopyRuleLastRun {
+  revision: number;
+  trigger: string;
+  started_at: string; // date-time
+  finished_at: string; // date-time
+  outcome: string;
+  reason?: string | null;
+  applied: number;
+  failed: number;
+  pending: number;
 }
 
 export interface MemoryCopyRuleListOutput {

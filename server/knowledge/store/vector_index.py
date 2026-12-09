@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
 
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
@@ -42,6 +42,19 @@ from server.knowledge.domain.vector_index import (
     index_state,
 )
 from server.knowledge.store.chunks import SERVED_SQL
+
+
+class _SearchReader(Protocol):
+    """What a search's candidate read needs of a client: a read sent with settings."""
+
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
+    ) -> list[dict[str, Any]]: ...
+
 
 # Every insert into the index table: the write waits for its rows, and the graph is
 # left to a merge.
@@ -198,6 +211,8 @@ BUILD_STATES = _BUILD_STATE.replace("<where>", "")
 BUILD_STATE = _BUILD_STATE.replace(
     "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
 )
+# Every namespace of one org: what a search reads before it trusts an index.
+ORG_BUILD_STATES = _BUILD_STATE.replace("<where>", " WHERE org = {org:String}")
 # A `build` row. Its `detail` is three layers, the later over the earlier: the times
 # named in `keep` as the row it replaces holds them, the writer's `detail`, and
 # ClickHouse's own clock under each key of `stamp`. So the start of a fill statement
@@ -511,6 +526,12 @@ async def build_state(org: str, namespace: str, *, ch: _CHClient | None = None) 
     return index_state(rows[0] if rows else {"org": org, "namespace": namespace})
 
 
+async def org_build_states(org: str, *, ch: _CHClient | None = None) -> list[IndexState]:
+    """What the state table holds for every namespace of the org."""
+    rows = await (ch or _default_client()).query_all(ORG_BUILD_STATES, params={"org": org})
+    return [index_state(row) for row in rows]
+
+
 async def write_build(
     org: str,
     namespace: str,
@@ -716,6 +737,34 @@ def _stored_params(
         "of_v": of[2],
         "c": count,
     }
+
+
+async def candidates(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    model: str,
+    vector: Sequence[float],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    ch: _SearchReader | None = None,
+) -> list[dict[str, Any]]:
+    """The `count` index rows of the namespaces nearest to `vector`, nearest first, each
+    with its exact distance and whether its version is retired: a search's read
+    through the index. The read has `seconds`, in ClickHouse and in this process."""
+    with statement_timeout(seconds):
+        return await (ch or _default_client()).query_all(
+            CANDIDATES,
+            params={
+                "org": org,
+                "idx": list(namespaces),
+                "model": model,
+                "q": list(vector),
+                "c": count,
+            },
+            settings=_search_settings(candidate_list, seconds),
+        )
 
 
 async def candidates_of_stored(

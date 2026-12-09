@@ -544,9 +544,12 @@ subject to deployment tenancy, token validity, classification availability and
 `LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
 not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
-No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
-the generic "cannot access" message, so it does not reveal whether the namespace exists.
-If the classification cannot be read, access is denied.
+No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A token
+whose claim does not cover the namespace is refused in the words a name that does not
+exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
+covers it gets the generic "cannot access" message
+([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
+classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
   caller cannot read. `code.repos` returns readable metadata only when its authorization
