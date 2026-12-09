@@ -7,11 +7,12 @@ every statement of a proof is sent after each request that joined its group arri
 The window: for each kind of proof, `enabled` or `ensure`, the client keeps the last
 decided answer, absent or set, with the arrival of the latest request its proof was
 started for, the heartbeat's `ensure` included. A proof whose latest request arrived no
-later does not replace it. A request takes the kept answer of its kind at once when it
-arrived less than `KEPT_SECONDS` after that request, and otherwise waits for a proof as
-above. An `ensure` proof answers only set, so `ensure` never takes an absence, and it
-writes unless the caller accepts a kept `set` with `reuse_kept=True`, as the request gate
-does. A refusal is never kept.
+later does not replace it, except that a set replaces a kept absence, from the set
+proof's own arrival. A request takes the kept answer of its kind at once when it arrived
+less than `KEPT_SECONDS` after that request, and otherwise waits for a proof as above. An
+`ensure` proof answers only set, so `ensure` never takes an absence, and it writes unless
+the caller accepts a kept `set` with `reuse_kept=True`, as the request gate does. A
+refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -459,9 +460,10 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
 def _keep(ch: CHClient, proof: str, arrival: float, outcome: str) -> None:
     """Keeps a decided answer for the window from `arrival`. A proof that began earlier
-    can decide later: it does not replace an answer kept for later requests."""
+    can decide later: it does not replace an answer kept for later requests, except a
+    `set` over an absence, kept from its own earlier arrival so no window grows."""
     kept = ch.kept_answers.get(proof)
-    if kept is None or kept.arrival < arrival:
+    if kept is None or kept.arrival < arrival or (outcome == "set" and kept.answer == "absent"):
         ch.kept_answers[proof] = KeptAnswer(arrival, outcome)
 
 

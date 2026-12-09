@@ -269,8 +269,8 @@ async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
 
 async def test_admission_reads_the_latch_once_a_window(monkeypatch, kept_clock, mirror_latch_world):
     """Fails when each session-content request runs a proof of its own, or when a proof
-    answers a request that arrived `KEPT_SECONDS` after the latest request it answered.
-    The window counts from that request's arrival, not from the proof's end."""
+    answers a request that arrived `KEPT_SECONDS` after the latest request it was started
+    for. The window counts from that request's arrival, not from the proof's end."""
     world = mirror_latch_world
 
     def entering(part):
@@ -381,6 +381,37 @@ async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
     assert await mirror_latch.enabled()
     released.set()
     assert not await first
+    assert await mirror_latch.enabled()
+    assert world.counts["head"] == 2 and not world.leases
+
+
+async def test_a_set_read_by_an_earlier_proof_replaces_a_later_absence(
+    monkeypatch, kept_clock, mirror_latch_world
+):
+    """Fails when a slow proof that read the latch set, finishing after a later proof
+    read it absent, leaves this process admitting on the absence it has seen overturned:
+    the set is kept from the slow proof's own, earlier arrival."""
+    world = mirror_latch_world
+    query_one, holding, released = world.query_one, asyncio.Event(), asyncio.Event()
+
+    async def held_head(sql, params=None):
+        # The first proof stops before its head read.
+        if sql == mirror_latch._HEAD and not holding.is_set():
+            holding.set()
+            await released.wait()
+        return await query_one(sql, params)
+
+    monkeypatch.setattr(world, "query_one", held_head)
+    first = asyncio.create_task(mirror_latch.enabled())
+    await holding.wait()
+    # The first proof has begun: this request starts a proof of its own, which reads the
+    # latch absent before another process sets it.
+    kept_clock.advance(0.5)
+    assert not await mirror_latch.enabled()
+    world.enabled = True
+    released.set()
+    assert await first
+    assert world.kept_answers == {"enabled": (1000, "set")}
     assert await mirror_latch.enabled()
     assert world.counts["head"] == 2 and not world.leases
 
