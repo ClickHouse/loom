@@ -320,7 +320,7 @@ def projection(passes: Sequence[dict[str, Any]], fence_s: float, lease_s: float)
     """The rate with the fences' time taken out of every group (derived, never the
     verdict), from the cost of a group, so a pass cut at its time limit is not credited
     with its whole batch. `c`: a group's seconds without the fences, over the passes
-    that claimed (claim_due and the sweeps included, so the projection errs low). A
+    that claimed (claim_due and the audit outbox included, so the projection errs low). A
     pass starts groups until `lease_s` has gone by, checking before each one, so it
     starts at most floor(lease_s / c) + 1; past its groups formed, the projected pass is
     cut too, and the rate an upper bound (the waits for the leases it releases are not

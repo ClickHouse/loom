@@ -66,9 +66,8 @@ def _passes(clock: Clock, results: list[dict[str, Any]], owed: list[int]) -> tup
         line = r.pop("line", "")
         if line:
             logging.getLogger(app.__name__).warning(line)
-        swept = r.pop("swept", 0)
-        result = DeliveryResult(**r, expired_keys=swept)
-        if not result.claimed and not swept:
+        result = DeliveryResult(**r)
+        if not result.claimed and not result.published_audits:
             pass_context.mark_idle()
         return result
 
@@ -110,7 +109,7 @@ async def test_the_rates_count_the_wait_between_passes_and_not_after_the_last() 
     ("interval", "result", "wait"),
     [
         (2, {"claimed": 0, "published": 0}, 10.0),  # idle
-        (2, {"claimed": 0, "published": 0, "swept": 3}, 2.0),  # swept only
+        (2, {"claimed": 0, "published": 0, "published_audits": 3}, 2.0),  # outbox only
         (2, {"claimed": 5, "published": 5}, 2.0),
         (0, {"claimed": 5, "published": 5}, 0.0),
         (0, {"claimed": 0, "published": 0}, 10.0),  # idle at interval 0 too
