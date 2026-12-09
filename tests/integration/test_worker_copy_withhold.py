@@ -268,11 +268,16 @@ def test_the_statement_and_the_read_of_one_document_agree_on_every_address(ch_cl
         ("docs", f"notes/source-doc:{one}:page"),
         ("docs", f"source-doc:{one[:20]}"),
         ("docs", ""),
+        ("wiki", f"source-doc:00002999{two[8:]}:page"),
     ]
     for held in (
         Withheld(frozenset({("docs", one)}), frozenset({"down"})),
         Withheld(pairs=frozenset({("docs", one), ("wiki", two)})),
         Withheld(unread=frozenset({"down", "wiki"})),
+        # More pairs than one parameter carries: the term binds them in several.
+        Withheld(
+            pairs=frozenset({("docs", one)} | {("wiki", f"{n:08d}{two[8:]}") for n in range(3000)})
+        ),
     ):
         params: dict[str, Any] = {"rows": rows}
         served = ch_client.query(

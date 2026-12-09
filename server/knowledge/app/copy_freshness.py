@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.core import ch_params
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -195,8 +196,9 @@ class Withheld:
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides` as a WHERE term over `namespace` and `source_uri`, its values set in
-        `params`; '' when nothing is left out (`withheld_sql`)."""
-        return withheld_sql(self.pairs, self.unread, params)
+        `params`; '' when nothing is left out (`withheld_sql`). The pairs are bound in
+        parameters that each fit one form field of a ClickHouse request."""
+        return withheld_sql(self.pairs, self.unread, params, fields=ch_params.chunks)
 
 
 async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:

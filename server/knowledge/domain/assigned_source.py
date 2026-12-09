@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -81,23 +81,40 @@ def copy_source_id(source_uri: str) -> str:
     return source_uri[start : start + _SOURCE_ID_LENGTH]
 
 
+_Pairs = list[tuple[str, str]]
+
+
+def _whole(pairs: _Pairs) -> Iterable[_Pairs]:
+    return (pairs,)
+
+
 def withheld_sql(
-    pairs: Collection[tuple[str, str]], unread: Collection[str], params: dict[str, Any]
+    pairs: Collection[tuple[str, str]],
+    unread: Collection[str],
+    params: dict[str, Any],
+    *,
+    fields: Callable[[_Pairs], Iterable[_Pairs]] = _whole,
 ) -> str:
     """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
     copy address of the `(namespace, source id)` `pairs` and every copy address of the
     `unread` namespaces, with its values set in `params`; '' when both are empty. The
     address decides: a document any writer stored at a withheld source's addresses in
     that source's namespace is left out with the source's copies. One string comparison
-    a row, and no key range."""
+    a row, and no key range.
+
+    `fields` cuts the sorted pairs into the lists one parameter each carries. A
+    parameter travels as one form field, which ClickHouse bounds, so a caller that
+    binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
+    field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
+    among those the statement already binds in one parameter."""
     held: list[str] = []
     if pairs:
         params["wh_start"] = len(_COPY_ADDRESSES) + 1
-        params["wh_pairs"] = sorted(pairs)
-        held.append(
-            f"(namespace, substring(source_uri, {{wh_start:UInt8}}, {_SOURCE_ID_LENGTH})) "
-            "IN {wh_pairs:Array(Tuple(String, String))}"
-        )
+        address = f"(namespace, substring(source_uri, {{wh_start:UInt8}}, {_SOURCE_ID_LENGTH}))"
+        for n, some in enumerate(fields(sorted(pairs))):
+            name = f"wh_pairs{n or ''}"
+            params[name] = some
+            held.append(f"{address} IN {{{name}:Array(Tuple(String, String))}}")
     if unread:
         params["wh_unread"] = sorted(unread)
         held.append("namespace IN {wh_unread:Array(String)}")

@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain import assigned_source
 from server.knowledge.store import documents as documents_repo
@@ -484,3 +485,48 @@ async def test_the_list_statement_takes_the_term_and_its_values() -> None:
     assert first.params["wh_pairs"] == [("docs", ONE)] and first.params["wh_start"] == 12
     assert "wh_" not in second.sql and second.sql == third.sql
     assert second.params == third.params
+
+
+def _numbered(n: int) -> str:
+    return f"{n:08d}-1111-4111-8111-111111111111"
+
+
+def test_withheld_pairs_past_one_form_field_take_further_parameters() -> None:
+    """Fails when the pairs of a request are bound in one parameter longer than the
+    form field ClickHouse accepts (the statement is refused), or when a pair is lost
+    between the parameters."""
+    pairs = frozenset(("docs", _numbered(n)) for n in range(3000))
+    params: dict[str, Any] = {}
+    clause = copy_freshness.Withheld(pairs=pairs).sql(params)
+    names = sorted(name for name in params if name.startswith("wh_pairs"))
+    assert len(names) > 1 and names[0] == "wh_pairs"
+    assert all(ch_params.fits(params[name]) for name in names)
+    assert sorted(pair for name in names for pair in params[name]) == sorted(pairs)
+    assert all(f"IN {{{name}:Array(Tuple(String, String))}}" in clause for name in names)
+    assert clause.count(" OR ") == len(names) - 1
+
+
+async def test_a_read_of_many_sources_binds_no_parameter_past_one_form_field() -> None:
+    """Fails when the stamps of a namespace with thousands of sources, or of thousands
+    of namespaces, are read with a parameter longer than the form field ClickHouse
+    accepts: the read is refused and every copy of the request is withheld."""
+    sources = [
+        _source("docs", f"source-{n:05d}", _numbered(n), timedelta(days=3)) for n in range(3000)
+    ]
+    states = [_state("docs", f"source-{n:05d}", timedelta(hours=1)) for n in range(0, 3000, 3)]
+    ch = _store(sources, states)
+    found = await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    registry, state = _reads(ch)
+    assert registry == 1 and state > 1
+    assert all(ch_params.fits(s.params["keys"]) for s in ch.statements(STATES))
+    assert len(found["docs"]) == 3000
+    assert sum(s.stamp == NOW - timedelta(hours=1) for s in found["docs"]) == 1000
+
+    copy_freshness.reset()
+    names = [f"team-namespace-{n:05d}" for n in range(6000)]
+    wide = _store([_source(names[-1], "notes", ONE, timedelta(days=3))], [])
+    found = await copy_freshness.stamps(ORG, names, ch=wide)
+    statements = wide.statements(REGISTRY)
+    assert len(statements) > 1 and all(ch_params.fits(s.params["names"]) for s in statements)
+    assert sorted(name for s in statements for name in s.params["names"]) == names
+    assert len(found) == 6000 and found[names[-1]] and not found[names[0]]
