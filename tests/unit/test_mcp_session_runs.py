@@ -352,7 +352,7 @@ def test_ensure_mints_one_run_per_session_and_reuses_it(ledger: _Ledger) -> None
         r3 = await mcp_runs.ensure("sess-2", DEFAULTS, CALLER, now=102.0)
         assert r1 is not None and r2 is r1 and r1.run_id == rid("sess-1")
         assert r3 is not None and r3.run_id == rid("sess-2")
-        assert list(mcp_runs._RUNS) == [rid("sess-1"), rid("sess-2")]  # least recent first
+        assert rid("sess-1") in mcp_runs._RUNS and rid("sess-2") in mcp_runs._RUNS
         await mcp_runs.drain_ledger_writes()  # run.begin lands off the call's path
         b = ledger.begins[0]
         assert b.run_id == rid("sess-1")
@@ -422,14 +422,15 @@ def test_begin_failure_is_swallowed_and_not_retried_every_call(ledger: _Ledger) 
 
 
 def test_failed_begins_are_capped_like_the_runs(ledger: _Ledger, monkeypatch) -> None:
-    monkeypatch.setattr(mcp_runs, "SESSION_RUN_CAP", 2)
+    monkeypatch.setattr(mcp_runs._BEGIN_FAILED_AT, "maxsize", 2)
 
     async def _run() -> None:
         ledger.fail_begin = True
         for session in ("a", "b", "c"):
             await mcp_runs.ensure(session, DEFAULTS, CALLER, now=10.0)
         await mcp_runs.drain_ledger_writes()
-        assert list(mcp_runs._BEGIN_FAILED_AT) == [rid("b"), rid("c")]
+        failed = [s for s in "abc" if rid(s) in mcp_runs._BEGIN_FAILED_AT]
+        assert failed == ["b", "c"]
 
     asyncio.run(_run())
 
@@ -456,7 +457,7 @@ def test_close_session_completes_with_outcome_none(ledger: _Ledger) -> None:
 def test_the_cap_forgets_the_idlest_run_without_closing_it(ledger: _Ledger, monkeypatch) -> None:
     """A cap, not a sign the session ended: the evicted session's next call joins
     its run, which only the idle sweep or a DELETE closes."""
-    monkeypatch.setattr(mcp_runs, "SESSION_RUN_CAP", 2)
+    monkeypatch.setattr(mcp_runs._RUNS, "maxsize", 2)
 
     async def _run() -> None:
         await mcp_runs.ensure("a", DEFAULTS, CALLER, now=0.0)

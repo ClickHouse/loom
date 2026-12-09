@@ -979,7 +979,7 @@ def test_a_cli_process_reads_the_cells_mode_before_it_checks(
     `recording` cell records a new org and an `enforced` one refuses it."""
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     statements: list[str] = []
 
     async def _fetchrow(_sql: str) -> dict[str, Any]:
@@ -1009,7 +1009,7 @@ def test_a_cli_recording_insert_that_finds_enforced_refuses_and_places_nothing(
     it records nothing, and the command refuses with no placement call."""
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     statements: list[str] = []
 
     async def _fetchrow(_sql: str) -> dict[str, Any]:
@@ -1307,7 +1307,7 @@ def test_reconcile_records_its_org_on_a_recording_cell_only_when_it_heals(
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     statements: list[tuple[str, str]] = []
 
     async def _fetchval(sql: str, org: str) -> bool:
@@ -1386,7 +1386,7 @@ def _cli_cell(monkeypatch: pytest.MonkeyPatch, mode: str, statements: list[str])
     """A CLI process on cell eu-1 whose rows read `mode`; `statements` records its reads."""
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
 
     async def _fetchval(sql: str, org: str) -> bool:
         statements.append(sql)
@@ -1433,7 +1433,7 @@ def test_a_cli_declaring_an_org_name_past_the_limit_refuses_without_a_traceback(
 ) -> None:
     _serving_cell(monkeypatch)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(pg, "fetchval", AsyncMock(return_value=None))
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     long = "a" * (cell.ORG_MAX_BYTES + 1)
@@ -1454,7 +1454,7 @@ def test_a_cli_past_recording_is_refused_an_unheld_org_without_naming_the_token(
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "is_first", lambda: True)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(tenancy, "_place", AsyncMock(side_effect=AssertionError("placed")))
     monkeypatch.setattr(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.UNKNOWN)

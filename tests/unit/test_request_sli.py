@@ -233,8 +233,8 @@ async def test_a_refused_bearer_is_counted_once_on_each_transport(monkeypatch) -
     with pytest.raises(HTTPException):
         (await bearer.verify_bearer("not-a-jwt"))
     assert counter.calls == [
-        {"reason": "malformed", "loom.transport": "http"},
-        {"reason": "invalid", "loom.transport": "http"},
+        {"reason": "malformed", "loom.transport": "http", "loom.surface": "other"},
+        {"reason": "invalid", "loom.transport": "http", "loom.surface": "other"},
     ]
 
     # A token that cannot be checked yet is a 503, counted once, also on the
@@ -252,7 +252,8 @@ async def test_a_refused_bearer_is_counted_once_on_each_transport(monkeypatch) -
         with pytest.raises(HTTPException) as e:
             await check()
         assert e.value.status_code == 503
-    assert counter.calls == [{"reason": "unavailable", "loom.transport": "http"}] * 2
+    unavailable = {"reason": "unavailable", "loom.transport": "http", "loom.surface": "other"}
+    assert counter.calls == [unavailable] * 2
 
     counter.calls.clear()
 
@@ -267,8 +268,8 @@ async def test_a_refused_bearer_is_counted_once_on_each_transport(monkeypatch) -
     mcp_auth._token_refused(_Req(), _Resp(), {"id": 1}, TokenError("expired", reason="expired"))
     mcp_auth._reject_unauthenticated(_Req(), _Resp(), {"id": 2}, message="missing bearer token")
     assert counter.calls == [
-        {"reason": "expired", "loom.transport": "mcp"},
-        {"reason": "missing", "loom.transport": "mcp"},
+        {"reason": "expired", "loom.transport": "mcp", "loom.surface": "other"},
+        {"reason": "missing", "loom.transport": "mcp", "loom.surface": "other"},
     ]
 
 
@@ -298,14 +299,20 @@ async def test_a_missing_bearer_is_counted_on_every_http_route(monkeypatch) -> N
         with pytest.raises(HTTPException) as e:
             await refuse(request)
         assert e.value.status_code == 401
-    assert counter.calls == [{"reason": "missing", "loom.transport": "http"}] * len(refusals)
+    # The op endpoint's refusal is `op`: its verified twin writes a counted row.
+    missing = {"reason": "missing", "loom.transport": "http"}
+    assert counter.calls == [{**missing, "loom.surface": "op"}] + [
+        {**missing, "loom.surface": "other"}
+    ] * (len(refusals) - 1)
 
     # The token check counts a refused token, not a signed-out caller.
     counter.calls.clear()
     assert await routes.whoami(request) == {"authenticated": False}
     bad = Request({"type": "http", "headers": [(b"authorization", b"Bearer not-a-jwt")]})
     assert (await routes.whoami(bad))["authenticated"] is False
-    assert counter.calls == [{"reason": "invalid", "loom.transport": "http"}]
+    assert counter.calls == [
+        {"reason": "invalid", "loom.transport": "http", "loom.surface": "other"}
+    ]
 
 
 def test_mcp_refusals_before_dispatch_are_ledgered_as_the_token_alone(monkeypatch) -> None:
@@ -541,6 +548,20 @@ def test_lost_ledger_rows_are_counted_by_reason(monkeypatch) -> None:
     }
     # A caller's repeated refusals are no loss, so a loss alert never sees them.
     assert [p.value for p in meter.callbacks["loom.ledger.batch_repeats"](None)] == [7]
+
+
+def test_cache_evictions_are_counted_by_cache_name() -> None:
+    from server.core.ttl_cache import TtlCache
+    from server.observability import metrics_gauges
+
+    cache: TtlCache[str, int] = TtlCache(60.0, name="test.metric", maxsize=1)
+    cache.put("a", 1)
+    cache.put("b", 1)
+    meter = _Meter()
+    metrics_gauges._register_health_gauges(meter)
+    points = meter.callbacks["loom.cache.evictions"](None)
+    assert all(set(p.attributes) == {"cache"} for p in points)
+    assert ("test.metric", 1) in {(p.attributes["cache"], p.value) for p in points}
 
 
 def test_health_problems_need_no_clickhouse(monkeypatch) -> None:

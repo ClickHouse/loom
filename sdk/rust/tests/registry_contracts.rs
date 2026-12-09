@@ -11941,6 +11941,11 @@ fn code_review_brief() {
         "code.review_brief:stored"
     );
     assert_eq!(
+        encoded["complete"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.review_brief:complete"
+    );
+    assert_eq!(
         encoded["provenance"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.review_brief:provenance"

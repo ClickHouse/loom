@@ -34,7 +34,7 @@ from server.core.ch_errors import is_connection_failure, is_passing_state
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.store import inserts, pg_memory, pg_publish
+from server.memory.store import inserts, pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW, SEARCH_DOC, Committed
 from server.memory.store.rows import (
     IdentityKey,
@@ -209,7 +209,10 @@ async def _run(batch: _Batch) -> None:
 def _unanswered(error: BaseException) -> bool:
     """Nothing refused a row: ClickHouse did not answer (a state that clears on its own,
     a connection, a timeout), Postgres did not, or a lease ended. Sent alone, each commit
-    would fail the same way, one deadline after another."""
+    would fail the same way, one deadline after another. An erasure holding a refusal
+    lock refused before any insert, and holds back only its own scope's commits."""
+    if isinstance(error, refusals.RefusalLocked):
+        return False
     return (
         is_passing_state(error)
         or is_connection_failure(error)
@@ -255,16 +258,17 @@ async def _each_alone(
     error: BaseException,
     send: Callable[[_Entry], Awaitable[None]],
 ) -> None:
-    """After ClickHouse refused `entries` sent together: each one still live sent alone, so
-    one bad row holds back only its own commit. An error ClickHouse did not answer fails
-    them all instead, since each would wait out the same deadline one after another."""
+    """After ClickHouse, or an erasure's refusal lock, refused `entries` sent together:
+    each one still live sent alone, so one bad row or erased scope holds back only its own
+    commit. An error nobody answered fails them all instead, since each would wait out the
+    same deadline one after another."""
     live = [entry for entry in entries if entry.error is None]
     if len(live) <= 1 or _unanswered(error):
         for entry in live:
             _fail(entry, error)
         return
     log.warning(
-        "pg_batch: ClickHouse refused %d commits together (%s); one at a time",
+        "pg_batch: a send of %d commits together was refused (%s); one at a time",
         len(live),
         error_summary(error),
     )

@@ -55,7 +55,7 @@ async def handle_collection_budget_set(
         changed = any(row.get(key) != value for key, value in patch.items())
         if changed:
             row = {**row, **patch, "updated_at": max(naive_utc_now_seconds(), row["updated_at"])}
-            with identity_write():
+            with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
     return CollectionBudgetSetOutput(
         namespace=namespace, changed=changed, **{key: row[key] for key in _FIELDS}

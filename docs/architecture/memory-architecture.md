@@ -1216,7 +1216,9 @@ and shared duplicate selection by phrase completion.
    cannot hide a passage. Anonymous user and session spellings compare as the same
    sentinel. Blank-session ingests retain independent generated session ids. A chunk
    with no matching canonical parent, including such a generated session, stays
-   eligible. Hard tags also require a matching searchable parent.
+   eligible. Hard tags also require a matching searchable parent. Stage 2 and the
+   window reads name their chunks, so they read only those chunks' parents from `memory`,
+   by key; the candidate read names none and reads the namespace's rows.
 
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with

@@ -9117,6 +9117,7 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     source: NotRequired[Literal["precomputed", "built", "built_from_mirror", "missing"]]
     ledger: NotRequired[Literal["", "present", "absent"]]
     stored: NotRequired[bool]
+    complete: NotRequired[bool]
     provenance: NotRequired[dict[str, Any]]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]

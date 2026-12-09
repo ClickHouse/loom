@@ -50,10 +50,18 @@ flowchart LR
    `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
    that spent or failed, with what the pass itself drained on the same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
-   (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute with a
-   high-water mark `ts_hwm`. `cost.summary` merges the roll-up with the live tail of
-   `agent_events` past the mark, so a readout is exact. Any other dimension needs a ledger
-   scan.
+   (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute. It
+   folds the current and the previous month (UTC) by when ClickHouse took each row
+   (`ingested_at`), not by the row's `ts`, so a row whose flush was delayed is still
+   counted once; a row is folded at least 70 seconds after ClickHouse took it. Each month
+   keeps its own mark, a row with every key empty that commits with the rows it vouches
+   for. `cost.summary` reads the roll-up and the marks in one scan and merges the ledger
+   rows past each month's mark, so a readout is exact; when a refresh lands between its
+   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. A
+   ledger row dated before the previous month, or whose insert committed more than 70
+   seconds after ClickHouse took it, is never folded: `loom.cost.rollup_missed_rows`
+   counts them. Budgets read the ledger and are unaffected. Any other dimension needs a
+   ledger scan.
 
 ## `cost.summary`
 
@@ -359,7 +367,8 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   overshoot. Callers outside the guarded table, deferred extraction included, are not
   gated ([daily spend caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
-  after spending upstream; their cost is still on the ledger row.
+  after spending upstream, by operation; their cost and error code are still on the
+  ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
 
 ## Related
 

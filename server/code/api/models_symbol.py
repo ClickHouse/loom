@@ -578,16 +578,17 @@ class CodeCallersOutput(_LessonsOut):
     # was merged over the index (edges of tier `overlay` are the PR's own call sites; a
     # seed the PR adds has no index row); `overlay_head_sha` the head parsed;
     # `overlay_added` how many functions the PR adds in its parsed files; `overlay_note`
-    # why the overlay is off (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`)
-    # or how many changed files a live one did not fully read.
+    # why the overlay is off or how many changed files a live one did not fully read.
     overlay: bool = False
     # The PR head commit whose post-image was parsed; "" when there is no overlay.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
-    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
-    # when it is on, "" or how many changed files it did not fully read (a file over
-    # `code_ingest_max_file_bytes` only when a brief would place its added lines).
+    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
+    # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
+    # read failed or its load raised, which `degraded` names; when it is on, "" or how many
+    # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
+    # a brief would place its added lines).
     overlay_note: str = ""
     # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
@@ -835,9 +836,11 @@ class CodeImpactOutput(_LessonsOut):
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0
-    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
-    # when it is on, "" or how many changed files it did not fully read (a file over
-    # `code_ingest_max_file_bytes` only when a brief would place its added lines).
+    # Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
+    # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
+    # read failed or its load raised, which `degraded` names; when it is on, "" or how many
+    # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
+    # a brief would place its added lines).
     overlay_note: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

@@ -209,6 +209,15 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "(storage probe, every five minutes); above 0 the SLIs undercount",
         "1",
     ),
+    (
+        "loom.cost.rollup_missed_rows",
+        "cost_rollup_missed_rows",
+        "Ledger rows the cost rollup will never count: rows of the last two days its "
+        "month's mark passed before their insert committed, and rows taken in the last "
+        "day dated before the two months it folds (storage probe, every five minutes). "
+        "Affects cost.summary and dashboards, not budgets, which read the ledger",
+        "1",
+    ),
 )
 
 
@@ -1017,6 +1026,22 @@ def _register_health_gauges(meter: Any) -> None:
         name="loom.ledger.dropped",
         callbacks=[_dropped],
         description="Ledger rows this process lost since it started, by reason",
+        unit="1",
+    )
+
+    def _cache_evictions(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.ttl_cache import evictions
+
+        return [Observation(n, attributes={"cache": name}) for name, n in evictions()]
+
+    # A count that keeps rising means a cache drops entries requests still read: its
+    # cap is below this process's working set (raise it in process_cache_entries).
+    meter.create_observable_counter(
+        name="loom.cache.evictions",
+        callbacks=[_cache_evictions],
+        description="Live entries a process cache dropped for its cap since start, by cache",
         unit="1",
     )
 
