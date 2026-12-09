@@ -391,7 +391,8 @@ sequenceDiagram
 2. **Capture.** The admission captures the policy generations and the namespace's
    published watermark: the last revision number below which every revision's memory
    row and search document are in ClickHouse, a parked revision's left out and a stub's
-   document counted as in (`pg_memory.capture`). Nothing waits here.
+   document counted as in (`pg_memory.capture`), read from the index of the deliveries
+   still owed ([search](#search)). Nothing waits here.
 3. **Verdict.** The embedding and the conflict check run outside any transaction.
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
@@ -492,12 +493,12 @@ finds it all the same: the same-key reads (`newest_wins` supersession, the resol
 owed mark for a key held elsewhere, the guard that refuses a proposal over an accepted
 fact, and `memory.delete_version`'s check of the chunks the key's values serve, the
 deleter's own newer head included) take the authority's heads
-(`pg_memory.live_key_heads`). A bulk write's identity dedup finds a keeper of the same
-bytes under another key among those ClickHouse holds and those it is still owed
-(`pg_memory.unpublished_keepers`), each checked against its head on the authority. A
-revision fences its edges on its new row, a write with relations its facts, and a `high`
-row's fence (`fence_high`) rechecks the head in ClickHouse: each of those waits for its
-own flush.
+(`pg_memory.live_key_heads`). A bulk write's identity dedup finds a keeper of the same bytes
+under another key among those ClickHouse holds and those it is still owed
+(`pg_memory.unpublished_keepers`, read from the index of the deliveries still owed), each
+checked against its head on the authority. A revision fences its edges on its new row, a
+write with relations its facts, and a `high` row's fence (`fence_high`) rechecks the head in
+ClickHouse: each of those waits for its own flush.
 
 Every commit in a flush is sent under its own lease and token, as its writer would send
 it alone, so the guarantees below hold unchanged: the flush runs under the earliest
@@ -622,13 +623,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 - **Barrier.** A search captures, for each namespace it reads, the namespace's current
   generation, and retrieves once every revision through it is published. Usually none is
-  pending, since a flush follows each write at once, or at the publication's pace on a
-  busy process ([publication](#publication)), and the barrier is one query. Otherwise
-  the search publishes what a stopped writer left, within `LOOM_PG_PROJECTION_WAIT_MS`
-  for all its namespaces together, then answers 503 `PROJECTION_BEHIND`; a search that
-  waited reads ClickHouse with sequential consistency. Writes committed after the
-  capture do not move the barrier: it promises coverage through it, not a snapshot
-  across the two stores.
+  pending, since a flush follows each write at once, or at the publication's pace on a busy
+  process ([publication](#publication)), and the barrier is one query. The barrier query
+  reads `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the
+  deliveries still owed and not parked, so settled and parked rows are not read. It stops at
+  a listed namespace's first delivery owing a searched target. Owed rows that owe only other
+  targets are still read: the index leaves `targets` out, so clearing a target stays a
+  heap-only update. When a revision is pending, the search publishes what a stopped writer
+  left, claiming its namespace's due deliveries through the same index, within
+  `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
+  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
+  Writes committed after the capture do not move the barrier: it promises coverage through
+  it, not a snapshot across the two stores.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
@@ -899,7 +905,9 @@ its wait), and then read it sequentially; a parked delivery is not waited for.
 `namespace.worklist` reads at the same barrier and fails the same way; after its
 per-kind limit it lists a row only while the row is its key's live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
-leaves the list and stays in its kind's `total`. The
+leaves the list and stays in its kind's `total`. A call that waited at the barrier
+shares the read of a kind of entries only with calls that waited too, so two reads of
+a kind can run at once for one namespace. The
 diagnostic reports (`namespace.audit`, `namespace.validate`, `namespace.tune`,
 `memory.inspect`, and `knowledge.inspect`'s decision counts and memory findings) start
 at the same barrier, but a wait that runs out, or a Postgres that does not answer, does

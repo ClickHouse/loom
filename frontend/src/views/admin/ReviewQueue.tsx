@@ -38,6 +38,7 @@ import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
 import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
@@ -188,6 +189,10 @@ export function ReviewQueue() {
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
   // A role that decides on a skill draft: the first count asks how many wait only for it.
   const decidesSkills = canCall("skill.decide", role, whoami);
+  // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
+  // rewrites the address in place, which draws nothing: the count draws the page again.
+  const term = useUrlParam("term");
+  const [, setTermCleared] = useState(0);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
   const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
@@ -382,6 +387,8 @@ export function ReviewQueue() {
           if (t !== "learnings") setViewParam("candidate", null);
           // A correction belongs to the Corrections tab, which opens it.
           if (t !== "corrections") setViewParam("correction", null);
+          // The name the differing definitions are filtered to belongs to Definitions.
+          if (t !== "definitions") setViewParam("term", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -482,7 +489,16 @@ export function ReviewQueue() {
         <Tabs.Content value="definitions">
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
-          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} onAllowed={onAllowed} />
+          <DefinitionsPanel
+            key={scopeKey}
+            listReason={definitionsReason}
+            onAllowed={onAllowed}
+            term={term}
+            onClearTerm={() => {
+              setViewParam("term", null);
+              setTermCleared((n) => n + 1);
+            }}
+          />
         </Tabs.Content>
         <Tabs.Content value="stewardship">
           {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every
