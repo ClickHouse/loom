@@ -64,6 +64,7 @@ export function DocumentAtTime({ doc }: { doc: KnowledgeDocument }) {
               <li key={`${p.doc_version}:${p.chunk_idx}`}>
                 <div className="text-xs text-text-muted">
                   Passage {p.chunk_idx + 1}
+                  {p.revision ? ` · revision ${p.revision}` : ""}
                   {p.section_path?.length ? ` · ${p.section_path.join(" › ")}` : ""}
                 </div>
                 <pre className="m-0 whitespace-pre-wrap break-words font-sans text-xs text-text">{p.content}</pre>

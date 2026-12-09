@@ -246,6 +246,8 @@ export interface DocumentPassage {
   chunk_idx: number;
   /** The stamp of the ingestion that wrote the passage. */
   doc_version: number;
+  /** The document revision the passage was written as; 0 or absent when it records none. */
+  revision?: number;
   content: string;
   section_path?: string[];
 }

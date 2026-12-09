@@ -124,13 +124,14 @@ describe("The Library at a record time", () => {
   });
 
   // Fails if two ingestions live at the time, whose passages share an index, are drawn
-  // as rows React cannot tell apart.
+  // as rows React cannot tell apart, or under one label that does not say which
+  // ingestion wrote which.
   it("draws the passages of two live ingestions as rows of their own", async () => {
     api.getKnowledge.mockResolvedValue({
       ...OLD,
       passages: [
-        { chunk_idx: 0, doc_version: 5, content: "Roll back with the last tag." },
-        { chunk_idx: 0, doc_version: 7, content: "Roll back with the tag before." },
+        { chunk_idx: 0, doc_version: 5, revision: 1, content: "Roll back with the last tag." },
+        { chunk_idx: 0, doc_version: 7, revision: 2, content: "Roll back with the tag before." },
       ],
     });
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -138,6 +139,8 @@ describe("The Library at a record time", () => {
       const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
       const passages = within(dialog).getByRole("list", { name: "Passages recorded then" });
       expect(within(passages).getAllByRole("listitem")).toHaveLength(2);
+      expect(within(passages).getByText("Passage 1 · revision 1")).toBeInTheDocument();
+      expect(within(passages).getByText("Passage 1 · revision 2")).toBeInTheDocument();
       const sameKey = logged.mock.calls.filter((call) => String(call[0]).includes("same key"));
       expect(sameKey).toEqual([]);
     } finally {
