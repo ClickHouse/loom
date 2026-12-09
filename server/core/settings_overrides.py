@@ -55,14 +55,10 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# Where a URL's userinfo may end: an `@` after its `//`. A password the operator wrote may
-# hold an unencoded whitespace (so a span runs to the path) or `/` (so another runs to the
-# next whitespace); a client may not parse either URL, but the text is still a secret.
-# Each span is masked up to its last `@`, and a refusal counts an `@` in either, so a
-# display hides at least what a refusal catches; an `@` later in the same URL is masked
-# too, which hides more, never less. Anchored on `//`, not the scheme, so a later URL
-# whose scheme a span took still matches; each match consumes its span, which keeps both
-# passes linear.
+# A URL's userinfo may end at any `@` after its `//`: one span runs to the next whitespace (a
+# password may hold an unencoded `/`), the other to the next `/` (it may hold whitespace).
+# Each is masked up to its last `@` and a refusal counts an `@` in either, so a display hides
+# more than the userinfo, never less. Each match consumes its span: both passes are linear.
 _SPANS = (re.compile(r"(//)(\S*)"), re.compile(r"(//)([^/]*)"))
 
 
@@ -104,7 +100,7 @@ def check(name: str, value: Any) -> Any:
 def check_field(name: str, value: Any) -> Any:
     """`value` validated for LIVE field `name` alone, which no other setting can make
     valid. A live value is stored in loom.runtime_overrides and the setting.changed audit,
-    so a URL in it may not carry userinfo, which is a credential."""
+    so no URL in it may hold an `@` after its `//`, which may end a credential."""
     field = Settings.model_fields.get(name)
     if field is None:
         raise ValidationError(f"no setting is named {name!r}")
@@ -114,8 +110,8 @@ def check_field(name: str, value: Any) -> Any:
         )
     if _has_userinfo(value):
         raise ValidationError(
-            f"{name}: a live value is stored and audited, so it carries no credential: set "
-            f"LOOM_{name.upper()} with the URL's userinfo in the environment instead"
+            f"{name}: a live value is stored and audited, so no URL in it may hold an `@` "
+            f"after its `//`: set LOOM_{name.upper()} in the environment instead"
         )
     try:
         return coerce(Settings, name, value)

@@ -422,15 +422,22 @@ def test_a_url_userinfo_is_shown_as_stars(value: str, shown: str) -> None:
     assert so._redacted(value) == shown
 
 
-@pytest.mark.parametrize("unit", ["a", "a://", "a://b:", "+", "a:/", "a://?", "a:// "])
-def test_redaction_takes_linear_time(unit: str) -> None:
+@pytest.mark.parametrize(
+    ("unit", "shown"),
+    [
+        *((u, u) for u in ["a", "a://", "a://b:", "+", "a:/", "a://?", "a:// ", "a@"]),
+        ("//@ ", "//***@ "),
+        ("a://b@c ", "a://***@c "),
+    ],
+)
+def test_redaction_takes_linear_time(unit: str, shown: str) -> None:
     """Text a caller sends is redacted: no shape of it costs more than linear time."""
 
     def cost(size: int) -> float:
-        text = unit * (size // len(unit))
+        count = size // len(unit)
         started = time.process_time()
-        assert so._redacted(text) == text
-        assert not so._has_userinfo(text)
+        assert so._redacted(unit * count) == shown * count
+        assert so._has_userinfo(unit * count) == (shown != unit)
         return time.process_time() - started
 
     assert_linear(cost, 25_000, 100_000, floor=0.05)
@@ -454,6 +461,31 @@ async def test_a_change_may_expect_the_value_it_was_shown(
     with pytest.raises(so.SettingMovedError):
         await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
     assert settings.local_llm_base_url == "http://models.example/v1"
+
+
+@pytest.mark.parametrize(
+    ("environment", "shown"),
+    [
+        # Masked through the unencoded `/` in its password.
+        ("https://user:ab/cd+ef==@models.example/v1", "https://***@models.example/v1"),
+        # Masked past a URL with no userinfo, to the `@` in its query.
+        ("http://host/v1?user=a@b", "http://***@b"),
+    ],
+)
+async def test_a_change_may_expect_a_value_masked_past_its_userinfo(
+    stored: dict,
+    no_assistant: None,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    shown: str,
+) -> None:
+    """A listing may mask more of an environment's URL than its userinfo: the value shown
+    still matches as `expected`."""
+    name = "local_llm_base_url"
+    monkeypatch.setattr(settings, name, environment)
+    assert so.row(name)["value"] == shown
+    await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1"
 
 
 async def test_a_url_credential_from_the_environment_is_never_shown(
