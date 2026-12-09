@@ -37,6 +37,7 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -1096,3 +1097,123 @@ async def change_counts(
         f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
     )
     return {str(r["kind"]): int(r["n"]) for r in rows}
+
+
+# -- shared copies ------------------------------------------------------------------
+# `loom.shared` holds one current row a key; `loom.shared_versions` keeps every row
+# committed to it (`loom.shared_versions_mv`). A read at a record bound takes the text of
+# a shared copy from the history alone, and the head only to decide whether the copy may
+# still be served.
+
+_SHARED_KEYS_SQL = """
+        SELECT memory_key,
+               maxIf(version, version <= {k:UInt64}) AS at_k,
+               argMaxIf(tombstoned_at IS NOT NULL, version, version <= {k:UInt64})
+                   AS retired_at_k,
+               max(version) AS newest,
+               argMax(tombstoned_at IS NOT NULL, version) AS retired_now,
+               minIf(version, version > {k:UInt64}) AS next_after,
+               min(version) AS first
+        FROM loom.shared_versions
+        WHERE org = {org:String} AND namespace = {ns:String}
+        GROUP BY memory_key
+        """
+
+_SHARED_HEADS_SQL = """
+        SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
+        FROM loom.shared FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        """
+
+# Every column of a shared row, as `loom.shared` and its history hold them.
+_SHARED_COLUMNS = (
+    "org, namespace, memory_key, value, memory_type, confidence, promoted_from, "
+    "promotion_event, promoted_from_candidate_id, promoted_by, rationale, promoted_at, "
+    "reversible_until, superseded_by, tombstoned_at, version"
+)
+
+# The first `limit` of `pairs`, in their order, that a read may serve: a pair the history
+# no longer holds, and one whose value a redaction scrubbed, takes no place.
+_SHARED_ROWS_SQL = f"""
+        SELECT {_SHARED_COLUMNS}
+        FROM loom.shared_versions FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+          AND value != {{redacted:String}}
+        ORDER BY indexOf({{pairs:Array(Tuple(String, UInt64))}}, (memory_key, version))
+        LIMIT {{limit:UInt32}}
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class SharedKey:
+    """One key of the history of shared copies, against a record bound. A version of 0
+    is none."""
+
+    memory_key: str
+    # The newest version at or below the bound, and whether it is a demote's row.
+    at_k: int
+    retired_at_k: bool
+    # The newest version held, and whether it is a demote's row.
+    newest: int
+    retired_now: bool
+    # The lowest version above the bound.
+    next_after: int
+    # The oldest version held.
+    first: int
+
+
+async def shared_keys(
+    org: str, namespace: str, record_ns: int, *, ch: _CHClient | None = None
+) -> list[SharedKey]:
+    """Every key the namespace's history of shared copies holds, against `record_ns`.
+    One aggregate statement over the namespace's range of the history; no text is read."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(_SHARED_KEYS_SQL, {"org": org, "ns": namespace, "k": int(record_ns)})
+    return [
+        SharedKey(
+            str(r["memory_key"]),
+            int(r["at_k"]),
+            bool(r["retired_at_k"]),
+            int(r["newest"]),
+            bool(r["retired_now"]),
+            int(r["next_after"]),
+            int(r["first"]),
+        )
+        for r in rows
+    ]
+
+
+async def shared_heads(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, bool]]:
+    """The current row of each shared key of the namespace: its version, and whether it
+    is retired (a demote's row, or one an erasure stamped in place). No text is read."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(_SHARED_HEADS_SQL, {"org": org, "ns": namespace})
+    return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
+
+
+async def shared_rows(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """The first `limit` of `pairs`, each a shared key and a version of it, that the
+    history of shared copies holds with a value no redaction scrubbed: whole and with
+    its text, in the order of `pairs`. The statement skips a pair the history no longer
+    holds and a scrubbed one, so the pair after it takes its place. The pairs are bound
+    a slice at a time, in order, until `limit` rows are read."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "redacted": REDACTED_VALUE}
+    rows: list[dict[str, Any]] = []
+    for part in chunks([(key, int(version)) for key, version in pairs]):
+        if len(rows) >= limit:
+            break
+        rows += await ch.query_all(
+            _SHARED_ROWS_SQL, params | {"pairs": part, "limit": limit - len(rows)}
+        )
+    return {(str(r["memory_key"]), int(r["version"])): dict(r) for r in rows}

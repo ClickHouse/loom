@@ -974,7 +974,7 @@ reads the table's columns once, so after the migration it still stores no consum
 it restarts or a failed insert makes it read them again.
 
 An older build writes no receipt for a document read under a read scope that does not
-resolve, and logs each such answer (rule 158). While both builds serve, such a
+resolve, and logs each such answer (rule 159). While both builds serve, such a
 read has a receipt or none by the replica that answered it, and a missing receipt means
 "not recorded". The older build reads and erases the rows this build wrote as any
 receipt, no gate holds the rollout, and a rollback has nothing to undo.

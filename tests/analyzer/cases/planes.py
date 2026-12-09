@@ -477,6 +477,19 @@ _HANDLER_ROWS = rows_by_substring(
                 "not_shown": [],
             }
         ],
+        # admin.users: one subject on the page and its one membership, so the page's
+        # membership, last-active and contact reads render after the subject read.
+        "SELECT DISTINCT subject FROM (": [{"subject": "corpus@example.test"}],
+        "subject IN {page:Array(String)}": [
+            {
+                "subject": "corpus@example.test",
+                "namespace": NS,
+                "role": "writer",
+                "granted_at": _DT,
+                "pending_role": "",
+                "is_owner": 0,
+            }
+        ],
         "count()": [{"n": 1}],
     }
 )
@@ -1399,10 +1412,11 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The version read every invitation write takes (`grants.invite`, an accept, a cancel),
-    the maker read a user erasure's grant step takes, and two reads the handler cases never
-    reach, run without mail on input naming a handle no row holds and no invitation: the
-    membership read an emailed invitation takes and the kind read an invitation, a notice
-    and an accept take. The handlers read the rest."""
+    a page of the open invitations past the first, the maker read a user erasure's grant
+    step takes, and two reads the handler cases never reach, run without mail on input
+    naming a handle no row holds and no invitation: the membership read an emailed
+    invitation takes and the kind read an invitation, a notice and an accept take. The
+    handlers read the rest."""
     from datetime import UTC, datetime
 
     from server.identity.domain.invites import Invite
@@ -1420,6 +1434,10 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
         expires_at=1_800_000_000,
     )
     await invites_repo.put(made, ch=ch)
+    # A page after the first: the handler case reads the first page, which has no bound.
+    await invites_repo.open_on(
+        ORG, NS, 1_700_000_000, 20, after=(made.created_at, made.invite_id), ch=ch
+    )
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)

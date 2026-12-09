@@ -6105,13 +6105,35 @@ class StorageSettings(BaseModel):
     # Postgres connection string (libpq DSN or postgres:// URL) for the postgres
     # authority. "" = none; required when storage_authority is postgres.
     pg_dsn: str = ""
-    # Connections the Postgres pool keeps open per process.
-    pg_pool_min_size: int = Field(default=2, ge=0)
-    # Most connections the Postgres pool opens per process; a request waits for one.
-    pg_pool_max_size: int = Field(default=20, ge=1)
-    # Milliseconds a Postgres statement may run, and a request may wait for a pooled
-    # connection, before it fails.
+    # Connections the Postgres pool keeps open per process; 0 = opened on first use.
+    pg_pool_min_size: int = Field(default=0, ge=0)
+    # Most connections the Postgres pool opens per process; at least 2, what one request
+    # holds at once (a search's validation reads two side by side).
+    pg_pool_max_size: int = Field(default=20, ge=2)
+    # Milliseconds a Postgres statement may run, and a background task may wait for a
+    # pooled connection or a dedicated session, before it fails.
     pg_statement_timeout_ms: int = Field(default=5000, ge=100)
+    # Milliseconds a request waits for a pooled Postgres connection or a dedicated
+    # session when every one is in use, before it answers 503 OVERLOADED.
+    pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
+    # Postgres sessions a process opens outside the pool for request-bounded work (a
+    # document source write's lock, the capacity read) and a CLI command's work at once;
+    # more wait.
+    pg_dedicated_max_sessions: int = Field(default=4, ge=1)
+    # Postgres sessions a process opens outside the pool for work with no statement
+    # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
+    # and its census count, the boot migration, a pre-copy pass's lock) at once; more
+    # wait.
+    pg_dedicated_long_max_sessions: int = Field(default=1, ge=1)
+    # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
+    # 0 = this process's own, else at least 2.
+    workers_child_pg_pool_max_size: int = Field(default=0, ge=0)
+    # pg_dedicated_max_sessions of the workers child this process starts; 0 = this
+    # process's own.
+    workers_child_pg_dedicated_max_sessions: int = Field(default=0, ge=0)
+    # pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this
+    # process's own.
+    workers_child_pg_dedicated_long_max_sessions: int = Field(default=0, ge=0)
     # What an acknowledged write must survive: synchronous = a standby in another
     # failure domain has flushed it (boot refuses a server with no synchronous
     # standby); local = the primary's disk only (boot warns).
@@ -6242,6 +6264,14 @@ class StorageSettings(BaseModel):
                 "and LOOM_PG_DELIVERY_LEASE_SECONDS"
             )
         return self
+
+    @field_validator("workers_child_pg_pool_max_size")
+    @classmethod
+    def _check_child_pool(cls, v: int) -> int:
+        """The child's pool has the same floor as this process's own (`pg_pool_max_size`)."""
+        if v == 1:
+            raise ValueError("LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE must be 0 or at least 2")
+        return v
 
 
 # ===== Task ===================================================================

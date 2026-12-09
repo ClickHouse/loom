@@ -381,6 +381,7 @@
  "observe_extract_max_events_per_session",
  "observe_extract_notes_min_observations",
  "observe_skip_tools",
+ "pg_acquire_wait_ms",
  "pg_payload_restore_horizon_minutes",
  "pg_publish_interval_ms",
  "policy_namespace_rows_ttl_seconds",

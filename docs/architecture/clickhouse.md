@@ -29,7 +29,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 
 | Family                       | Main tables                                                                                                                                                                                                                                                                                            | Written by                                                                                                             |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Memory facts                 | `memory`, `memory_versions`, `shared`, `working_memory`                                                                                                                                                                                                                                                | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history             |
+| Memory facts                 | `memory`, `memory_versions`, `shared`, `shared_versions`, `working_memory`                                                                                                                                                                                                                             | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history             |
 | Memory embeddings            | `memory_embeddings`, `memory_reinforcement`, `memory_term_freq`, `memory_doc_stats`                                                                                                                                                                                                                    | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 |
 | Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                              | `set_from_messages` projections, consolidation                                                                         |
 | Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                             | `memory.record.*`, `namespace.*`, category assignment                                                                  |
@@ -115,9 +115,12 @@ credentials, is in the env. Process caches and file locks are listed in
 - **Retries never duplicate.** Every insert carries an `insert_deduplication_token` from
   the batch and a per-batch nonce (`insert_dedup_token`), so a retry after a dropped socket
   lands the batch once. An async insert is deduplicated by that token only, never by
-  content, so two identical rows in one flush window both land. A caller that passes its
-  own token names the row's identity instead, so two writers of one row land it once:
-  `conversation.save_message` writes a new transcript row this way.
+  content, so two identical rows in one flush window both land. The token takes the
+  deduplication switch of the mode its statement is sent in (`dedup_settings`): an insert
+  given batched settings under a lease, or into a table whose writes carry unknown
+  columns, is sent synchronously and deduplicated as a synchronous one. A caller that
+  passes its own token names the row's identity instead, so two writers of one row land it
+  once: `conversation.save_message` writes a new transcript row this way.
 
 ### Batched inserts
 
@@ -556,11 +559,36 @@ each retry adds a row to both (`tests/integration/test_mirror_retry.py`). A prof
 holds the setting read-only at 0 fails the insert, so memory writes fail until the
 constraint is lifted; a profile that holds it read-only at 1 accepts the insert.
 
+## The shared_versions mirror
+
+`loom.shared` holds one current row a key, so a promote over a key and a demote replace
+what the namespace shared before. `shared_versions_mv` copies every inserted `shared`
+row into `shared_versions`, a `ReplacingMergeTree` sorted by
+`(org, namespace, memory_key, version)`: one row a version, and an insert sent twice
+leaves one. The `shared` insert pins `deduplicate_blocks_in_dependent_materialized_views
+= 1`, as the `memory` insert does, so a retried promote writes the history row once. The
+view copies a row whichever build inserted it; rows written before the table existed are
+not copied, so the history of a namespace's shared copies starts at its first row there.
+
+A search at a past record time reads it
+([past-time reads](../features/memory/past-time-reads.md)): one aggregate statement
+gives each key's row at the time asked and its newest row, a second the current row of
+each key in `loom.shared`, and a third the text of the copies served. A copy is served
+only when the current row of its key is the history's newest row, so a row an erasure
+retired or deleted in place is served at no time. The table holds memory content: the
+erasure step `shared_versions.delete` deletes its rows, `memory.redact` scrubs a
+promoted version's copies in it, and the retirement of a copy whose source was erased
+deletes the key's older rows from it. It has no TTL: a demote keeps the history of the
+copy it retires. A new `shared` column goes into `shared_versions` and the view's
+`SELECT` in the same migration; `tests/unit/test_shared_versions_schema.py` compares the
+column lists.
+
 ## Materialized views
 
 | View                                                                                                                                       | Kind                            | From → to                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- | ----------------------------------------------------- |
 | `memory_versions_mv`                                                                                                                       | insert-time                     | `memory` → `memory_versions`                          |
+| `shared_versions_mv`                                                                                                                       | insert-time                     | `shared` → `shared_versions`                          |
 | `memory_record_versions_mv`                                                                                                                | insert-time                     | `memory_records` → `memory_record_versions`           |
 | `memory_usage_totals_mv`                                                                                                                   | insert-time                     | `memory_usage_events` → `memory_usage_totals`         |
 | `entity_degree_mv`                                                                                                                         | insert-time                     | `entity_edges` → `entity_degree`                      |

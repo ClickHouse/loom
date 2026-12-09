@@ -115,12 +115,15 @@ the filter leaves pinned and verified rows out of the change:
 
 ```bash
 loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
-  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+  --action expire --expire-ttl-seconds 86400 --reason "old notes" --out plan.jsonl
+loom memory apply --namespace team --from plan.jsonl --apply
 ```
 
-The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
-without the two flags), then a line a row, and writes nothing until it is given `--apply`.
-It sends this `memory.apply` body with the session's org:
+The first command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file
+rules` without the two flags), then a line a row, and writes no memory. `--out` saves the
+rows that would expire as a plan file, one line a row with its key and its version
+([the plan file](../../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)). It sends this
+`memory.apply` body with the session's org:
 
 ```json
 {
@@ -137,8 +140,9 @@ It sends this `memory.apply` body with the session's org:
 }
 ```
 
-Under `--apply` the command sends the same dry run and then one write that names the
-rows the dry run answered as `would_apply`, each with its `version_text`:
+The second command sends one write that names the rows of the plan file, each with the
+version the file holds, which is the row's `version_text` from the dry run. A line
+deleted from the file leaves that memory as it is:
 
 ```json
 {
@@ -345,6 +349,14 @@ flowchart TD
   and the consolidated summaries built from them, are tombstoned first and deleted in
   `memory.retire`, after every step that reads those keys. Refusal fingerprints are
   recorded before this content is removed and survive the erasure.
+- **The history of shared copies** (`loom.shared_versions`, every row written to
+  `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
+  the rows of every copy promoted from that user's rows, in `shared_versions.delete`,
+  the step after the one that retires the copies. The census counts the table. Until
+  the erasure finishes, a search at a past record time serves no shared copy of a
+  namespace it may reach. An erasure completed by a build without the table leaves the
+  rows: `loom erasure-re-verify --completed-since <ISO timestamp>` counts those stamped
+  before its census and, with `--resume`, deletes them.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -586,8 +598,9 @@ failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
-`--resume` it deletes only their orphan row links and the read receipts that landed
-after their census ([maintenance](../../operations/maintenance.md#erasure)). See
+`--resume` it deletes only their orphan row links, the read receipts that landed after
+their census and the rows of the history of shared copies stamped before it
+([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 ### A mutation that keeps failing

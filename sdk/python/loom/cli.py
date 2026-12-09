@@ -46,8 +46,9 @@ caller may make, `loom corrections cancel` ends an open one with a reason, and
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
 with `--kind` one kind's rows (`loom worklist --help`).
 
-`loom memory apply` previews one change over the memories a filter selects, with the
-pinned and verified rows counted, and writes it with `--apply` (`loom memory --help`).
+`loom memory apply` previews one change over a set of memories, with the pinned and
+verified rows counted, saves the rows that would change as a plan file with `--out`, and
+applies a plan file with `--from` and `--apply` (`loom memory --help`).
 
 `loom namespace list` prints the namespaces you reach and whether each is in your
 sessions (`loom namespace --help`).
