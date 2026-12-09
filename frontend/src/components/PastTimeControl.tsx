@@ -68,7 +68,7 @@ const GAP_WORDS: Record<string, string> = {
 const SHARED_GAP_WORDS: Record<string, string> = {
   before_retained_history: "Shared copies promoted before their history was kept are not shown.",
   pending: "Shared copies still arriving in the history are not shown.",
-  cut: "The shared copies stopped at a bound of one read, so more may exist.",
+  cut: "The read did not take every shared copy that may answer, so more may exist.",
 };
 
 function gapLine(gap: CoverageGap): string {

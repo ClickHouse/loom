@@ -203,8 +203,10 @@ describe("Recall at another time", () => {
     await score();
     await userEvent.setup().click(screen.getByRole("button", { name: "2 gaps" }));
     const gaps = within(await screen.findByRole("list", { name: "What the answer may leave out" }));
-    expect(gaps.getByText("The answer stopped at a bound of one read, so more may exist.")).toBeInTheDocument();
-    expect(gaps.getByText("The shared copies stopped at a bound of one read, so more may exist.")).toBeInTheDocument();
+    expect(gaps.getByText("The read did not take everything that may answer, so more may exist.")).toBeInTheDocument();
+    expect(
+      gaps.getByText("The read did not take every shared copy that may answer, so more may exist."),
+    ).toBeInTheDocument();
   });
 
   it("labels a shared copy, says what happened to it since, and counts the copies left out", async () => {
