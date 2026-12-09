@@ -11,7 +11,7 @@ import pytest
 
 from server.code.app.index import ingest_pass
 from server.code.app.index import rechunk_dependents as repair
-from server.code.app.index.dependents import DependentsResult
+from server.code.app.index.dependents import DependentsResult, reextract_paths
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.extract import extractor_stamp as es
 from server.settings import settings
@@ -68,6 +68,173 @@ def walk(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 async def _none():
     return None
+
+
+@pytest.fixture
+def partial_walk(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import dependents
+    from server.code.app.index.round_reads import RoundReads
+
+    walk.repo.state = _state("new", {"completed": True}, stages=CUR)
+    walk.now = 0.0
+    walk.started = []
+    walk.durable = []
+    walk.fail_write = False
+
+    async def insert_rows(table, rows):
+        assert table == "code_edges"
+        if walk.fail_write:
+            raise RuntimeError("edge flush failed")
+        walk.durable.extend(row["path"] for row in rows)
+
+    async def ingest_file(reads, *_args, path, **_kw):
+        walk.started.append(path)
+        walk.now += 1
+        await reads.insert_rows("code_edges", [{"path": path}])
+        return SimpleNamespace()
+
+    monkeypatch.setattr(walk.repo, "insert_rows", insert_rows, raising=False)
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
+    monkeypatch.setattr(dependents, "time", SimpleNamespace(monotonic=lambda: walk.now))
+    monkeypatch.setattr("server.code.app.index.gitrepo.show_file", AsyncMock(return_value=b"x"))
+    monkeypatch.setattr("server.code.app.index.ingest.ingest_file", ingest_file)
+    monkeypatch.setattr(RoundReads, "prefetch", AsyncMock())
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 3)
+    monkeypatch.setattr(settings, "code_ingest_dependents_concurrency", 1)
+    return walk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("path_count", [2, 3])
+async def test_partial_dependency_pages_resume_their_durable_prefix(
+    partial_walk, monkeypatch, round_files, path_count
+):
+    walk = partial_walk
+    walk.repo.paths = walk.repo.paths[:path_count]
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    for index, path in enumerate(walk.repo.paths):
+        await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+        assert walk.started == walk.repo.paths[: index + 1]
+        assert walk.durable == walk.started
+        assert repair.read(walk.repo.state)["through"] == path
+        assert bool(repair.read(walk.repo.state).get("completed")) == (index == path_count - 1)
+        assert not walk.result.errors
+    assert walk.repo.state["extractor_stamp"]["value"] == "new"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_partial_dependency_page_advances_over_a_skipped_prefix(
+    partial_walk, monkeypatch, round_files
+):
+    from unittest.mock import AsyncMock
+
+    walk = partial_walk
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(
+        "server.code.app.index.gitrepo.show_file",
+        AsyncMock(side_effect=lambda _git, _head, path, **_kw: None if path == "a.cpp" else b"x"),
+    )
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == walk.durable == ["b.cpp"]
+    assert repair.read(walk.repo.state)["through"] == "b.cpp"
+    assert not repair.read(walk.repo.state).get("completed")
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == walk.durable == ["b.cpp", "c.py"]
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+async def test_partial_dependency_page_checkpoint_failure_replays_the_durable_prefix(
+    partial_walk, monkeypatch
+):
+    walk = partial_walk
+    original = walk.repo.set_state
+    failed = False
+
+    async def fail_progress(org, ns, key, value, detail=""):
+        nonlocal failed
+        if (
+            key == repair.KEY
+            and json.loads(detail or "{}").get("through") == "a.cpp"
+            and not failed
+        ):
+            failed = True
+            raise RuntimeError("progress write failed")
+        await original(org, ns, key, value, detail)
+
+    monkeypatch.setattr(walk.repo, "set_state", fail_progress)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.durable == ["a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == ""
+    assert len(walk.result.errors) == 1
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.durable == ["a.cpp", "a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+
+
+@pytest.mark.asyncio
+async def test_partial_dependency_page_flush_failure_keeps_the_frontier(partial_walk, monkeypatch):
+    walk = partial_walk
+    monkeypatch.setattr(settings, "code_ingest_round_files", 2)
+    walk.fail_write = True
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == ["a.cpp"] and not walk.durable
+    assert repair.read(walk.repo.state)["through"] == ""
+    assert not repair.read(walk.repo.state).get("completed")
+    assert len(walk.result.errors) == 1
+    walk.fail_write = False
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == ["a.cpp", "a.cpp"]
+    assert walk.durable == ["a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+
+
+@pytest.mark.asyncio
+async def test_partial_dependency_page_revision_change_restarts_the_frontier(
+    partial_walk, monkeypatch
+):
+    walk = partial_walk
+    monkeypatch.setattr(settings, "code_ingest_round_files", 2)
+    original = walk.repo.insert_rows
+
+    async def changed_revision(table, rows):
+        await original(table, rows)
+        await walk.repo.set_state("o", "n", "name_table", "changed")
+
+    monkeypatch.setattr(walk.repo, "insert_rows", changed_revision)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.durable == ["a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == ""
+    assert not repair.read(walk.repo.state).get("completed")
+    monkeypatch.setattr(walk.repo, "insert_rows", original)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == ["a.cpp", "a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+
+
+@pytest.mark.asyncio
+async def test_partial_dependency_page_does_not_advance_past_a_retry_hole(walk, monkeypatch):
+    walk.repo.state = _state("new", {"completed": True}, stages=CUR)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 3)
+    pages = []
+
+    async def reextract(_repo, _org, _ns, paths, **_kw):
+        pages.append(list(paths))
+        if len(pages) == 1:
+            return DependentsResult(reingested=2, retry_paths=["b.cpp"])
+        return DependentsResult(reingested=len(paths))
+
+    monkeypatch.setattr("server.code.app.index.dependents.reextract_paths", reextract)
+    await walk.step()
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+    assert not repair.read(walk.repo.state).get("completed")
+    await walk.step()
+    assert pages == [["a.cpp", "b.cpp", "c.py"], ["b.cpp", "c.py"]]
+    assert repair.read(walk.repo.state)["completed"]
 
 
 @pytest.mark.asyncio

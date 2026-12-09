@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from hashlib import sha256
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +22,75 @@ from tests.integration.test_code_reconcile_dependents import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_successive_partial_dependency_pages_bind_every_caller(env, monkeypatch, round_files):
+    from server.code.app.index import dependents, ingest, ingest_pass, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    callers = ["src/a/caller.cpp", "src/b/caller.cpp"]
+    definer = "src/z/lib.cpp"
+    head = _commit(
+        work,
+        {
+            **{
+                path: f"namespace DB {{ int run{i}() {{ return helper(); }} }}\n".encode()
+                for i, path in enumerate(callers)
+            },
+            definer: _LIB_HELPER,
+        },
+    )
+    await _index(repo, cfg, embedder, head, [*callers, definer])
+    helper = await _helper_id(repo, cfg)
+    for path in callers:
+        assert await _declined(repo, cfg, path)
+        assert not await _edges_to(repo, cfg, path, helper)
+    current = extractor_stamp.extractor_stamp()
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        current,
+        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
+    )
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 3)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(settings, "code_ingest_dependents_concurrency", 1)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(dependents, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    original = ingest.ingest_file
+    started = []
+
+    async def paced_ingest(*args, path, **kwargs):
+        stats = await original(*args, path=path, **kwargs)
+        started.append(path)
+        clock.now += 1
+        return stats
+
+    monkeypatch.setattr(ingest, "ingest_file", paced_ingest)
+    for index, path in enumerate([*callers, definer]):
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(
+                repo, cfg, head, result, budget=SimpleNamespace(stop_after=clock.now + 0.5)
+            )
+        assert result.errors == []
+        assert started == [*callers, definer][: index + 1]
+        state = await repo.all_state(cfg.org, cfg.namespace)
+        assert rechunk_dependents.read(state)["through"] == path
+        assert bool(rechunk_dependents.read(state).get("completed")) == (path == definer)
+        for caller in callers[: index + 1]:
+            assert len(await _edges_to(repo, cfg, caller, helper)) == 1
+            assert await _declined(repo, cfg, caller) == []
+    assert state["extractor_stamp"]["value"] == current
+    assert not rechunk_dependents.pending(state)
 
 
 @pytest.mark.parametrize("completed", [False, True])

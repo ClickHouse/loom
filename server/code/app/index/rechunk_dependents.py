@@ -89,7 +89,7 @@ async def repair(
     result: Any,
     budget: Any,
 ) -> bool:
-    """Replay a failed page; advance only after all its buffered writes flush."""
+    """Advance the contiguous completed prefix after its buffered writes flush."""
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import reextract_paths
     from server.code.app.index.gitrepo import show_file
@@ -128,15 +128,18 @@ async def repair(
     result.files_done += repaired.reingested + repaired.skipped
     if repaired.errors:
         raise RuntimeError(f"dependency repair failed for {repaired.errors} files")
-    if repaired.retry_paths:
-        result.cut(f"{cfg.namespace}:rechunk-dependents@{cursor}/{len(paths)}", cfg=cfg)
-        return False
     # A concurrent fixed-head definition repair invalidates the entire edge walk.
     after = await repo.all_state(cfg.org, cfg.namespace)
     if name_revision(after) != revision:
         detail["through"] = ""
         await write(repo, cfg, detail)
         return False
-    detail["through"] = batch[-1]
-    await write(repo, cfg, detail)
+    retry_paths = set(repaired.retry_paths)
+    completed = next((i for i, path in enumerate(batch) if path in retry_paths), len(batch))
+    if completed:
+        detail["through"] = batch[completed - 1]
+        await write(repo, cfg, detail)
+    if repaired.retry_paths:
+        result.cut(f"{cfg.namespace}:rechunk-dependents@{cursor + completed}/{len(paths)}", cfg=cfg)
+        return False
     return cursor + len(batch) >= len(paths)
