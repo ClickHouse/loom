@@ -518,11 +518,12 @@ for the workers pods. */}}
 {{- $role = "workers" }}
 {{- $replicas = int $chart.Values.workers.replicaCount }}
 {{- $knob = "workers.replicaCount" }}
-{{- else if $chart.Values.autoscaling.enabled }}
-{{- /* The Deployment renders max(minReplicas, live count) and the HPA may reach
-       maxReplicas, so the worst case is the larger of the two knobs. */}}
-{{- $replicas = max (int $chart.Values.autoscaling.minReplicas) (int $chart.Values.autoscaling.maxReplicas) }}
-{{- $knob = "autoscaling.minReplicas and autoscaling.maxReplicas" }}
+{{- end }}
+{{- if and (not $isWorkers) $chart.Values.autoscaling.enabled }}
+{{- /* No HPA targets the workers Deployment. The server's HPA owns its count and
+       each revision records the live replica count (at least minReplicas), so
+       neither bound caps the pods that mount the claim. */}}
+{{- fail "cache.volume existingClaim: autoscaling must stay off with an existing claim (docs/operations/kubernetes.md); set autoscaling.enabled false and replicaCount 1, or give each pod its own volume with cache.volume ephemeral" }}
 {{- end }}
 {{- if gt $replicas 1 }}
 {{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s Deployment can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}

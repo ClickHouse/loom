@@ -626,11 +626,12 @@ jobs:
           # (the workers inherit `cache`) are each refused.
           claim=(--set cache.volume=existingClaim --set cache.existingClaim=ci)
           refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}"
-          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true
-          # The autoscaled server records max(minReplicas, live count) and the HPA may reach
-          # maxReplicas: the one-claim guard binds on the larger of the two knobs.
-          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=3
-          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=3 --set autoscaling.minReplicas=1
+          # An existing claim needs autoscaling off: the HPA owns the count and every
+          # revision records the live replica count, which no bound caps, so any bound
+          # can run more than one pod on the claim.
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=1
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=3
           refused "a ReadWriteOnce claim is held by one pod" --set workers.enabled=true --set workers.replicaCount=2 --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci
           refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true
           refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true --set workers.cache.existingClaim=ci
@@ -639,9 +640,22 @@ jobs:
           render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
           count() { grep -c -e "$1" <<<"$2" || true; }
           out=$(render --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci-workers)
-          [ "$(count 'claimName: ci-workers' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "the workers Deployment does not render its claim with Recreate"; exit 1; }
-          out=$(render --set replicaCount=1 "${claim[@]}" --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci-workers)
-          [ "$(count 'claimName: ci$' "$out")" = 1 ] && [ "$(count 'claimName: ci-workers' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 2 ] || { echo "each role does not render its own claim with Recreate"; exit 1; }
+          [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "the workers Deployment does not render its claim with Recreate"; exit 1; }
+          both=(--set replicaCount=1 "${claim[@]}" --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci-workers)
+          out=$(render "${both[@]}")
+          server=$(render "${both[@]}" --show-only templates/deployment.yaml)
+          workers=$(render "${both[@]}" --show-only templates/workers.yaml)
+          [ "$(count 'claimName: "ci"' "$server")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] && [ "$(count 'type: Recreate' "$server")" = 1 ] && [ "$(count 'type: Recreate' "$workers")" = 1 ] || { echo "each role does not render its own claim with Recreate"; exit 1; }
+          # One replica is the property the claim needs; Recreate alone does not say it,
+          # and a two-digit count would slip past a [2-9] match.
+          [ "$(count '^  replicas: ' "$out")" = "$(count '^  replicas: 1$' "$out")" ] || { echo "an accepted render puts more than one replica on a claim"; exit 1; }
+          # No HPA targets the workers Deployment, so its own claim renders with the
+          # server autoscaled: one HPA, the claim on the workers pod, none on the server.
+          ws=(--set replicaCount=1 --set autoscaling.enabled=true --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci-workers)
+          out=$(render "${ws[@]}")
+          server=$(render "${ws[@]}" --show-only templates/deployment.yaml)
+          workers=$(render "${ws[@]}" --show-only templates/workers.yaml)
+          [ "$(count 'kind: HorizontalPodAutoscaler' "$out")" = 1 ] && [ "$(count 'claimName:' "$server")" = 0 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] && [ "$(count 'type: Recreate' "$workers")" = 1 ] || { echo "a workers claim does not render with the server autoscaled"; exit 1; }
           out=$(render --set workers.enabled=true)
           [ "$(count 'persistentVolumeClaim' "$out")" = 0 ] && [ "$(count 'type: Recreate' "$out")" = 0 ] || { echo "a default render mounts a claim"; exit 1; }
           # A numeric claim name must render as a quoted string: unquoted `claimName: 123`
