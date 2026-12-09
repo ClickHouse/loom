@@ -180,7 +180,8 @@ def test_chunk_lines_carry_the_turn_clock(monkeypatch) -> None:
 def _compared(
     monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]], extracted: list[ExtractedFact]
 ) -> list[list[str]]:
-    """What `_stored_neighbours` finds for each fact where every text asked about is stored."""
+    """What `_stored_neighbours` finds for each fact, in a store that holds every text it
+    asks about: [] for a fact it does not compare."""
     import server.embedding as embedding
     import server.memory.app.handlers as handlers
     from server.memory.app import pipeline

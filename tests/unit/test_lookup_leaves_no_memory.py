@@ -135,6 +135,5 @@ def test_a_queued_capture_that_holds_recalled_keys_is_rebuilt_without_it() -> No
         "recalled_keys": ["coffee_type"],
     }
     rebuilt = rebuild_input({"payload": json.dumps(payload)})
-    assert rebuilt.messages[0].content == "I drink espresso." and not hasattr(
-        rebuilt, "recalled_keys"
-    )
+    assert rebuilt.messages[0].content == "I drink espresso."
+    assert not hasattr(rebuilt, "recalled_keys")
