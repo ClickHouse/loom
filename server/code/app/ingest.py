@@ -100,18 +100,30 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     Only a CONFIGURED namespace can be refreshed: the addressed identity
     must match a repo entry (scalar config or LOOM_CODE_REPOS_JSON), else
     404. Branch choice lives in that config — CI can fire for any push,
-    but only branches an operator configured ever get indexed.
+    but only branches an operator configured ever get indexed. An entry another
+    Loom instance indexes is refused (`INDEXED_ELSEWHERE`): this deployment runs
+    no pass for it, and nothing is written.
 
     Works even when the poller worker is disabled, so a deployment can be
     trigger-only (LOOM_CODE_INGEST_ENABLED=false + CI calls after merge).
     """
     from server.code.app.index.ingest_pass import run_pass
-    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.index.repos import (
+        INDEXED_ELSEWHERE,
+        externally_indexed,
+        repo_for_namespace,
+    )
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
-    if repo_for_namespace(org, ns) is None:
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None:
         raise NotFoundError(f"namespace {org}/{ns} is not configured for code indexing")
+    if externally_indexed(cfg):
+        raise ValidationError(
+            f"{org}/{ns} {INDEXED_ELSEWHERE}: this deployment runs no ingest pass for it",
+            code="INDEXED_ELSEWHERE",
+        )
     if await erasing.being_erased(org, ns):
         raise errors.ErasureRunningError(f"{org}/{ns} is being erased; refresh it after that")
     repo = CodeRepo()

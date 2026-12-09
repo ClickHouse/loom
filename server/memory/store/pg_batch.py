@@ -105,7 +105,8 @@ async def submit(
 ) -> None:
     """Queue a commit's publication. With `wait`, return once it is published, or raise
     PublicationPending when it is not by its lease's end. Without, return at once; the
-    request's graph fences wait for it (`own_write_published`)."""
+    request's graph fences that read `loom.memory`, and its entity projection, wait for it
+    (`own_write_published`)."""
     loop = asyncio.get_running_loop()
     entry = _Entry(
         committed,
@@ -134,8 +135,9 @@ async def submit(
 
 async def own_write_published() -> None:
     """Wait until the write this request answered at its commit is published, or its lease
-    runs out: what a read of ClickHouse that must see that write (a graph fence) waits
-    for. With none pending, returns at once; never raises."""
+    runs out: what a read of ClickHouse that must see that write (a graph fence), or an
+    insert that must follow it (its edges), waits for. With none pending, returns at once;
+    never raises."""
     own = _own_write.get()
     if own is None:
         return

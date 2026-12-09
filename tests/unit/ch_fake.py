@@ -55,6 +55,13 @@ def server_error(
     )
 
 
+def chdb_error(message: str, code: int = 395) -> DatabaseError:
+    """A ClickHouse engine error as clickhouse-connect's chDB backend raises it (Loom
+    Lite): the engine's `Code: <n>. DB::Exception: <message>`, with no driver prefix
+    (`chdb_backend.ChdbBackend._wrap_exception`, which needs chdb-core to import)."""
+    return DatabaseError(f"Code: {code}. DB::Exception: {message}", code=code)
+
+
 @dataclass(frozen=True)
 class Statement:
     kind: str  # query_one | query_all | raw_stream | execute | insert

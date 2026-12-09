@@ -27,6 +27,15 @@ settings:
 
   # ===== ClickHouse connection, query shaping and vector storage =====
 
+  # Where the ClickHouse engine runs: `clickhouse` connects to a server (`ch_host` and
+  # the rest); `chdb` runs it inside the Loom process with its data in `chdb_path` (Loom
+  # Lite, `loom lite`), and the connection settings are not read. [restart]
+  # storage: "clickhouse"
+
+  # The directory chDB keeps Loom's data in with `storage=chdb`; one process opens it.
+  # [restart]
+  # chdb_path: "~/.loom/lite"
+
   # Host name of the ClickHouse server Loom stores everything in. [restart]
   # ch_host: "localhost"
 
@@ -853,7 +862,8 @@ settings:
   # jwt_trusted_issuers: ""
 
   # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
-  # tokens, seconds; small enough to give replay no useful post-exp window. [restart]
+  # tokens, seconds; at most 300; an ended session's revocation is sized for this cap.
+  # [restart]
   # jwt_leeway_seconds: 30
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
@@ -2508,10 +2518,10 @@ settings:
   # Seconds the git diff behind code.conventions may run. [live]
   # code_conventions_diff_timeout_s: 25.0
 
-  # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
-  # time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch,
-  # and 64 is what its `diff_batch` budget prices. [live]
-  # code_edit_context_diff_names: 64
+  # Files a `diff` code.edit_context takes, and the definitions and the runs in no
+  # definition it answers per call; 8 to 64, the most the `diff_batch` budget prices.
+  # [live]
+  # code_edit_context_diff_reads: 64
 
   # Seconds a repository job's egress tunnel waits to connect to its upstream host.
   # [live]

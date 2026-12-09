@@ -113,12 +113,12 @@ async def test_a_large_source_value_never_becomes_a_cursor_parameter(ch, monkeyp
     cursors = []
     query = ch.query_all
 
-    async def observe(sql, params=None):
-        if params and params.get("after"):
-            cursors.append(params["after"])
-        return await query(sql, params=params)
+    async def observe(sql, params=None, *, settings=None):
+        cursors.extend(v for k, v in (params or {}).items() if k.startswith("after"))
+        return await query(sql, params=params, settings=settings)
 
     monkeypatch.setattr(ch, "query_all", observe)
+    monkeypatch.setattr(capture, "_PAGE", 1)  # a second page binds a cursor
     assert await capture.capture_user(org, "alice") == 1
     assert cursors and all(len(str(cursor)) < 1000 for cursor in cursors)
     await _refused(ch, _row(org, "future", "alice", value))

@@ -233,6 +233,19 @@ async def test_the_token_and_revocation_calls_go_to_the_base(monkeypatch) -> Non
     assert b"client_secret=shh" in seen[1].content  # the secret reaches the base alone
 
 
+@pytest.mark.parametrize(("status", "accepted"), [(200, True), (400, False), (503, False)])
+async def test_revoke_says_whether_the_identity_provider_accepted(
+    monkeypatch, status: int, accepted: bool
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_doc())
+        return httpx.Response(status)
+
+    _serve(monkeypatch, respond)
+    assert await oidc.revoke("idp-refresh") is accepted
+
+
 async def test_the_userinfo_read_goes_to_the_base(monkeypatch) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):

@@ -245,6 +245,11 @@ module ClickHouse
       CODE = "CLAIM_LOST"
     end
 
+    # `CLIENT_DISCONNECTED`: Server code
+    class ClientDisconnected < Error
+      CODE = "CLIENT_DISCONNECTED"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -488,6 +493,11 @@ module ClickHouse
     # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
+    end
+
+    # `INDEXED_ELSEWHERE`: Server code
+    class IndexedElsewhere < Error
+      CODE = "INDEXED_ELSEWHERE"
     end
 
     # `INTEGRATION_NOT_CONFIGURED`: Server code
@@ -1105,7 +1115,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (220 codes); a code not
+    # The Error subclass for each server code (222 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1156,6 +1166,7 @@ module ClickHouse
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
+      "CLIENT_DISCONNECTED" => ClientDisconnected,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1205,6 +1216,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,

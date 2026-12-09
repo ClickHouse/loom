@@ -1001,9 +1001,9 @@ async def _commit_revision(
     policy: dict[tuple[str, str], int] | None,
 ) -> pg_memory.Committed:
     """Under Postgres: the version row committed over the very head the write read
-    (`heads_unchanged(exact=True)`, as `_insert_revision` checks it on ClickHouse) and the
-    policy its guard ran at, owing its document (the commit decides the old vectors'
-    retirement from the head it replaces). Nothing reaches ClickHouse unless it commits."""
+    (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
+    guard ran at, owing its document (the commit decides the old vectors' retirement from
+    the head it replaces). Nothing reaches ClickHouse unless it commits."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_publish
 
@@ -1014,7 +1014,7 @@ async def _commit_revision(
             targets=pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | owed,
             admission=pg_memory.Admission(
                 generations=dict(policy or {}),
-                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}, exact=True),
+                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}),
             ),
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):

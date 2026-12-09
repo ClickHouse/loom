@@ -522,6 +522,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
 
     from server.auth.context import current_auth
     from server.core.ch import get_client
+    from server.core.ch_writes import batched_insert_settings
     from server.memory.domain.edge_relations import canonical_edge
 
     ch = get_client()
@@ -560,7 +561,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         "created_at": now,
         "tombstoned_at": now if input.tombstone else None,
     }
-    await ch.insert("loom.operator_edges", [row])
+    await ch.insert("loom.operator_edges", [row], settings=batched_insert_settings())
 
     conflict_opened = False
     if relation == "contradicts" and not input.tombstone and from_key != to_key:

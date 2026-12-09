@@ -1,11 +1,14 @@
 """What the weekly reminder counts beyond stewardship: the pending proposals with the
-days the oldest has waited, the open problem reports, the pending drafts, and from the
+days the oldest has waited, the open problem reports, the pending drafts, from the
 newest stored finding counts the critical audit findings, the validation errors and
-whether the counts stopped being stored. The pass of test_namespace_reminder_worker runs
+whether the counts stopped being stored, and the schema checks that failed or went out
+of date, derived as `knowledge.schema_checks.list` derives them over the in-memory
+table of test_schema_check_run. The pass of test_namespace_reminder_worker runs
 with the real `waiting` over reads that answer from lists, so a test sets what a
 namespace holds and reads the task the pass posts. The statements run on the server's
-store in tests/integration/test_namespace_reminder.py and
-tests/integration/test_scheduled_findings.py."""
+store in tests/integration/test_namespace_reminder.py,
+tests/integration/test_scheduled_findings.py and
+tests/integration/test_schema_check_runs.py."""
 
 from __future__ import annotations
 
@@ -17,14 +20,19 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import OverloadedError
+from server.knowledge.api.models_schema_checks import SchemaCheckListInput
+from server.knowledge.app import schema_checks
 from server.knowledge.app.report_counts import OpenReportCounts
 from server.memory.app import finding_counts
 from server.memory.app import reminders as app
 from server.memory.domain import reminders as rules
 from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_counts import Counts
-from server.memory.domain.stewardship import DUE_WINDOW_DAYS
+from server.memory.domain.stewardship import DUE_WINDOW_DAYS, Head
 from server.settings import settings
+from tests.unit.principals import acting_as, principal
+from tests.unit.schema_check_source_fake import ScriptedSource
 from tests.unit.test_finding_counts import audit_answer, validate_answer
 from tests.unit.test_namespace_reminder_worker import (  # noqa: F401 — fixtures
     NOW,
@@ -33,6 +41,8 @@ from tests.unit.test_namespace_reminder_worker import (  # noqa: F401 — fixtur
     _outcome,
     land,
 )
+from tests.unit.test_schema_check_run import OTHER_SHA, SHA, T0
+from tests.unit.test_schema_check_run import _World as Checks
 from tests.unit.test_task_inbox import ORG, fake  # noqa: F401 — fixture
 from tests.unit.test_task_reminder_post import desk  # noqa: F401 — fixture
 
@@ -43,6 +53,7 @@ ZEROS = {
     "proposals_oldest_days": 0,
     "reports_open": 0,
     "drafts_pending": 0,
+    "schema_checks_failing": 0,
 }
 # What a draft row holds beside its status: none of it may reach a task.
 TERM, DRAFT_KEY = "net revenue retention", "definition/net-revenue-retention"
@@ -68,6 +79,8 @@ class Counted:
     worker_on: bool = False
     # The namespaces whose curator mode is `off`.
     mode_off: set[str] = field(default_factory=set)
+    # The schema-check table and the heads of its targets; every row is of `team`.
+    checks: Checks = field(default_factory=lambda: Checks(ScriptedSource()))
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -123,6 +136,22 @@ class Counted:
         row = self.findings.get(namespace)
         return [row] if row else []
 
+    async def attached(self, org: str, namespace: str, cap: int) -> list[dict[str, Any]]:
+        self._read("checks", org, namespace)
+        return await self.checks.attached(org, namespace, cap)
+
+    async def fleet_at(self, _ch: object, migration: int) -> bool:
+        return self.checks.fleet >= migration
+
+    def check(self, key: str, outcome: str = "", *, edited: bool = False, **columns: Any) -> None:
+        """An attached check of the shared memory `key` of `team`: its newest result
+        when `outcome` is given, and the memory rewritten since when `edited`."""
+        definition = self.checks.define(key)
+        if outcome:
+            self.checks.result(definition, at=T0, outcome=outcome, **columns)
+        sha = OTHER_SHA if edited else SHA
+        self.checks.memory[("-", key)] = Head(content_sha256=sha, version=7)
+
     def brief(self, namespace: str) -> dict[str, Any]:
         (task,) = self.land.tasks(namespace)
         brief: dict[str, Any] = json.loads(task["brief"])
@@ -139,6 +168,13 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(finding_counts.curator_gates, "deployment_on", held.deployment_on)
     monkeypatch.setattr(finding_counts.curator_gates, "mode_on", held.mode_on)
     monkeypatch.setattr(finding_counts.store, "stored_days", held.stored_days)
+    # The table starts empty: a test attaches the checks it reads.
+    held.checks.rows.clear()
+    monkeypatch.setattr(schema_checks.store, "attached", held.attached)
+    monkeypatch.setattr(schema_checks, "stewardship_heads", held.checks.stewardship_heads)
+    monkeypatch.setattr(schema_checks.document_reads, "document_heads", held.checks.document_heads)
+    monkeypatch.setattr(schema_checks, "get_client", lambda: object())
+    monkeypatch.setattr("server.auth.machines.fleet_at", held.fleet_at)
     yield held
 
 
@@ -236,7 +272,7 @@ async def test_a_pending_draft_alone_posts_and_only_its_count_is_sent(counted: C
     assert {"knowledge_gap", "query_history", "curator_draft"} == set(PRIVATE_CANDIDATE_KINDS)
 
 
-@pytest.mark.parametrize("read", ["proposals", "reports", "drafts"])
+@pytest.mark.parametrize("read", ["proposals", "reports", "drafts", "checks"])
 async def test_a_count_that_cannot_be_read_skips_the_namespace(counted: Counted, read: str) -> None:
     """Fails when a task is posted from the counts that were read, or when one
     namespace's failed read stops the namespaces after it."""
@@ -265,7 +301,12 @@ async def test_a_restricted_namespace_reads_the_counts_after_the_audit_row(
     assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
     reads = counted.land.reads()
     assert reads[:2] == ["audit:vault", "attention:vault"]
-    assert sorted(reads[2:]) == ["drafts:vault", "proposals:vault", "reports:vault"]
+    assert sorted(reads[2:]) == [
+        "checks:vault",
+        "drafts:vault",
+        "proposals:vault",
+        "reports:vault",
+    ]
 
     await counted.land.add("vault-2", SETTLED)
     counted.land.served["vault-2"] = "restricted"
@@ -275,11 +316,11 @@ async def test_a_restricted_namespace_reads_the_counts_after_the_audit_row(
     assert counted.land.reads() == []
 
 
-async def test_an_empty_namespace_counts_four_zeros_and_posts_by_the_reviews_alone(
+async def test_an_empty_namespace_counts_five_zeros_and_posts_by_the_reviews_alone(
     counted: Counted,
 ) -> None:
-    """Fails when a namespace with no proposal, report or draft posts by its counts, or
-    its brief leaves a zero out."""
+    """Fails when a namespace with no proposal, report, draft or schema check posts by
+    its counts, or its brief leaves a zero out."""
     await counted.land.add("quiet", SETTLED)
     await counted.land.add("team")
     assert (await counted.land.run())[0] == _outcome(namespaces=2, posted=1)
@@ -504,3 +545,134 @@ async def test_a_failed_read_of_the_stored_counts_skips_the_namespace_for_the_pa
     counted.broken = (read, "broken")
     assert (await counted.land.run())[0] == _outcome(namespaces=2, posted=1, failed=1)
     assert [t["namespace"] for t in counted.land.tasks()] == ["team"]
+
+
+# ---- the schema checks that failed or went out of date --------------------------------
+
+CLAUSE = "schema check failed or went out of date"
+
+
+async def _listed(namespace: str = "team") -> dict[str, int]:
+    """The `counts.by_state` of `knowledge.schema_checks.list` for a reader."""
+    with acting_as(principal("viewer", namespaces=(namespace,))):
+        out = await schema_checks.handle_schema_checks_list(
+            SchemaCheckListInput(org=ORG, namespace=namespace)
+        )
+    return out.counts.by_state
+
+
+async def test_a_drifted_check_alone_posts(counted: Counted) -> None:
+    """Fails when the key has no trigger, the count is not read, or the objective has
+    no clause for it."""
+    assert rules.TRIGGERS["schema_checks_failing"] == 1
+    await counted.land.add("team", SETTLED)
+    counted.check("recipes/orders", "drift")
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    brief = counted.brief("team")
+    assert brief["waiting"] == {**ZEROS, "schema_checks_failing": 1}
+    assert brief["objective"] == f"Waiting in team: 1 {CLAUSE}."
+    # The task holds the number alone: no key of a checked item and no source name.
+    stored = json.dumps(counted.land.tasks("team"), default=str)
+    assert "recipes/orders" not in stored and "warehouse" not in stored
+
+
+async def test_a_passed_check_posts_nothing(counted: Counted) -> None:
+    """Fails when a check that passed, or one never run, is counted or causes a post."""
+    await counted.land.add("team", SETTLED)
+    counted.check("recipes/orders", "passed")
+    counted.check("recipes/never")
+    assert await _listed() == {"passed": 1, "never_run": 1}
+    assert await app.waiting(ORG, "team", NOW) == ZEROS
+    assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    assert counted.land.tasks() == []
+
+
+async def test_the_count_equals_the_lists_three_states(counted: Counted) -> None:
+    """Fails when the count is derived apart from the list, or counts another set of
+    states than `drift`, `unable` and `out_of_date`."""
+    counted.check("recipes/passed", "passed")
+    counted.check("recipes/never")
+    counted.check("recipes/drift", "drift")
+    counted.check("recipes/unable", "unable", reason="access_refused")
+    counted.check("recipes/edited", "passed", edited=True)
+    counted.checks.define("recipes/gone")
+    by_state = await _listed()
+    states = ("passed", "never_run", "drift", "unable", "out_of_date", "missing")
+    assert by_state == dict.fromkeys(states, 1)
+    assert schema_checks.FAILING_STATES == {"drift", "unable", "out_of_date"}
+    failing = await schema_checks.failing_count(ORG, "team")
+    assert failing == 3 == sum(by_state[state] for state in schema_checks.FAILING_STATES)
+    assert (await app.waiting(ORG, "team", NOW))["schema_checks_failing"] == 3
+
+
+async def test_a_missing_target_is_not_counted(counted: Counted) -> None:
+    """Fails when a check whose target is gone is counted, or causes a post."""
+    await counted.land.add("team", SETTLED)
+    counted.checks.define("recipes/gone")
+    assert await _listed() == {"missing": 1}
+    assert await schema_checks.failing_count(ORG, "team") == 0
+    assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    assert counted.land.tasks() == []
+
+
+async def test_an_older_replica_leaves_the_key_out(counted: Counted) -> None:
+    """Fails when an unfinished rollout of the check table raises, reads the table, or
+    is sent as a zero; the other counts still decide the post."""
+    await counted.land.add("team", SETTLED)
+    counted.check("recipes/orders", "drift")
+    counted.checks.fleet = schema_checks.SCHEMA_CHECKS_MIGRATION - 1
+    assert await schema_checks.failing_count(ORG, "team") is None
+    known = {key: n for key, n in ZEROS.items() if key != "schema_checks_failing"}
+    assert await app.waiting(ORG, "team", NOW) == known
+    assert "checks:team" not in counted.land.log
+    assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    counted.reports["team"] = (1, 0, 0)
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert counted.brief("team")["waiting"] == {**known, "reports_open": 1}
+
+
+async def test_a_namespace_with_no_check_reads_no_head(counted: Counted) -> None:
+    """Fails when a namespace with no attached check reads a head, or its map lacks
+    the zero."""
+    counted.check("recipes/orders", "drift")
+    assert (await app.waiting(ORG, "quiet", NOW))["schema_checks_failing"] == 0
+    assert "checks:quiet" in counted.land.log and "head" not in counted.checks.calls
+    # The namespace that holds a check reads its target's head.
+    assert (await app.waiting(ORG, "team", NOW))["schema_checks_failing"] == 1
+    assert counted.checks.calls.count("head") == 1
+
+
+async def test_an_unread_check_count_skips_only_that_namespace(counted: Counted) -> None:
+    """Fails when a derivation that raises is swallowed into a zero, so the namespace
+    is posted from its other counts, or stops the namespaces after it."""
+    for namespace in ("broken", "team"):
+        await counted.land.add(namespace, SETTLED)
+        counted.reports[namespace] = (1, 0, 0)
+    counted.check("recipes/orders", "drift")
+    counted.broken = ("checks", "broken")
+    assert (await counted.land.run())[0] == _outcome(namespaces=2, posted=1, failed=1)
+    assert [t["namespace"] for t in counted.land.tasks()] == ["team"]
+    assert counted.brief("team")["waiting"]["schema_checks_failing"] == 1
+    # A head ClickHouse trails raises as well. `broken`, read again, is posted; the
+    # turn of `team`, whose open reminder has it derived again, ends at the head.
+    counted.broken = ("", "")
+    counted.checks.trailing = True
+    with pytest.raises(OverloadedError):
+        await app.waiting(ORG, "team", NOW)
+    assert (await counted.land.run())[0] == _outcome(namespaces=2, posted=1, failed=1)
+    assert sorted(t["namespace"] for t in counted.land.tasks()) == ["broken", "team"]
+
+
+async def test_two_failing_checks_read_in_the_plural(counted: Counted) -> None:
+    """Fails when two failing checks are worded as one, the clause comes before the
+    clauses of the other counts, or a zero has one."""
+    await counted.land.add("team", SETTLED)
+    counted.check("recipes/orders", "drift")
+    counted.check("recipes/users", "unable", reason="access_refused")
+    counted.reports["team"] = (1, 0, 0)
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert counted.brief("team")["objective"] == (
+        "Waiting in team: 1 open report, 2 schema checks failed or went out of date."
+    )
+    quiet = {**ZEROS, "reports_open": 1}
+    assert rules.objective("team", {}, 0, quiet) == "Waiting in team: 1 open report."

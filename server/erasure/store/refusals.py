@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any
 
 from server.core import lease_writes, pg
@@ -11,23 +11,44 @@ from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.consent import current_policy
 from server.erasure.store.predicates import (
+    SUMMARY_VECTORS_IN,
+    UID,
     USER_CHUNKS,
     USER_SUMMARIES,
     USER_SUMMARY_CHUNKS,
-    USER_SUMMARY_VECTORS,
 )
+from server.erasure.store.scope_reads import user_summary_rows
 
-_KEYS = (
-    "namespace",
-    "agent",
-    "user_id",
-    "session_id",
-    "memory_key",
-    "version",
-    "body_sha",
+_IDENTITY = (
+    ("namespace", "String"),
+    ("agent", "String"),
+    ("user_id", "String"),
+    ("session_id", "String"),
 )
-_CURSOR = "Tuple(String,String,String,String,String,UInt64,FixedString(64))"
-_BODY_SHA = "hex(SHA256(toJSONString((value_json, value)))) AS body_sha"
+# Each source's sort key after `org`, with the parameter type its cursor binds. A page
+# starts after the last row's key, a range the primary index finds, so no page reads the
+# rows before its cursor. The Enum8 `scope` binds as a String, which ClickHouse converts
+# to the enum, so it compares in the enum's order, as `ORDER BY scope` sorts.
+_SORT_KEYS = {
+    "loom.memory_versions": (*_IDENTITY, ("memory_key", "String"), ("version", "UInt64")),
+    "loom.session_summaries": (*_IDENTITY, ("embedding_model", "String")),
+    "loom.memory_evidence": (*_IDENTITY, ("observed_at", "DateTime"), ("evidence_id", "UUID")),
+    "loom.memory_chunks": (
+        ("namespace", "String"),
+        ("session_id", "String"),
+        ("chunk_index", "UInt32"),
+        ("content_sha256", "FixedString(64)"),
+    ),
+    "loom.memory_embeddings": (
+        *_IDENTITY,
+        ("scope", "String"),
+        ("embedding_model", "String"),
+        ("memory_key", "String"),
+    ),
+    "loom.memory_extraction_queue": (*_IDENTITY, ("queue_id", "String")),
+    "loom.entity_summaries": (*_IDENTITY[:3], ("entity", "String"), ("embedding_model", "String")),
+}
+_PAGE = 1000
 
 
 def _sources() -> list[tuple[str, str]]:
@@ -99,69 +120,164 @@ def _sources() -> list[tuple[str, str]]:
     return sources
 
 
-def _predicate(table: str, kind: str) -> str:
-    if kind == "user_id":
-        if table == "loom.memory_embeddings":
-            return f"(user_id={{uid:String}} OR {USER_SUMMARY_VECTORS})"
-        if table == "loom.memory_chunks":
-            return f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})"
-        if table == "loom.memory_versions":
-            return f"(user_id={{uid:String}} OR {USER_SUMMARIES})"
-    return f"{kind}={{scope:String}}"
+# Another user's summary of the user's memories: its versions by their whole sort key, its
+# search documents by the summary's identity (`SUMMARY_VECTORS_IN`).
+_SUMMARY_VERSIONS = (
+    "SELECT DISTINCT toString(namespace) AS ns, agent, user_id, session_id, memory_key, "
+    "version FROM loom.memory_versions WHERE org = {org:String} AND user_id != {uid:String} "
+    f"AND {USER_SUMMARIES}"
+)
+_SUMMARY_VERSIONS_IN = (
+    "(namespace, agent, user_id, session_id, memory_key, version) "
+    "IN {rows:Array(Tuple(String, String, String, String, String, UInt64))}"
+)
 
 
-async def _capture(org: str, kind: str, value: str) -> int:
-    ch = _default_client()
+async def _predicates(
+    ch: _CHClient, table: str, org: str, kind: str, value: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """The predicates that select the scope's rows of `table`, with their bound values.
+    A user's own rows match by `user_id`; for memory rows and search documents, the
+    summaries another user holds of them are read here once and bound, not read by a
+    subquery on every page."""
+    if kind != "user_id":
+        return [(f"{kind}={{scope:String}}", {})]
+    if table == "loom.memory_chunks":
+        return [(f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})", {})]
+    if table == "loom.memory_versions":
+        found = await ch.query_all(_SUMMARY_VERSIONS, params={"org": org, "uid": value})
+        rows = sorted(
+            (r["ns"], r["agent"], r["user_id"], r["session_id"], r["memory_key"], int(r["version"]))
+            for r in found
+        )
+        return [(UID, {}), *[(_SUMMARY_VERSIONS_IN, {"rows": part}) for part in chunks(rows)]]
+    if table == "loom.memory_embeddings":
+        identities = (await user_summary_rows(org, value, ch=ch)).identities
+        theirs = f"{SUMMARY_VECTORS_IN} AND user_id != {{uid:String}}"
+        return [(UID, {}), *[(theirs, {"rows": part}) for part in chunks(identities)]]
+    return [(UID, {})]
+
+
+# The tables a delivery's send writes: memory rows (through `memory_versions_mv`) and
+# search documents.
+_DELIVERED = ("loom.memory_versions", "loom.memory_embeddings")
+
+
+async def _drain(org: str, kind: str, value: str) -> None:
+    """Wait out the sends admitted under the scope's Keeper fences; the ledger already
+    blocks new intake, and a capture can outlast a send lease."""
     refusals = current_policy()
-    names = refusals.fence_names(org, kind, value)
-    count = 0
-    # The ledger blocks new intake. Drain admitted sends before paging history;
-    # capture can outlast a send lease without admitting new writers.
     async with lease_writes.fenced_many(
-        names, ch=refusals.lease_client(ch), wait_s=write_limit_s()
+        refusals.fence_names(org, kind, value),
+        ch=refusals.lease_client(_default_client()),
+        wait_s=write_limit_s(),
     ):
         pass
+
+
+async def _record_sources(
+    org: str, kind: str, value: str, sources: list[tuple[str, str]], tag: str
+) -> int:
+    """Record refusals from the scope's rows in each of `sources`."""
+    ch = _default_client()
+    count = 0
     with sequential_reads():
-        for table, projection in _sources():
-            count += await _capture_source(ch, table, projection, org, kind, value)
+        for table, projection in sources:
+            count += await _capture_source(ch, table, projection, org, kind, value, tag=tag)
     return count
 
 
+async def _capture(org: str, kind: str, value: str) -> int:
+    await _drain(org, kind, value)
+    return await _record_sources(org, kind, value, _sources(), "erasure.memory_refusals")
+
+
+async def _capture_delivered(org: str, kind: str, value: str) -> int:
+    """Run once nothing the removed deliveries sent can still land: no drain, and only
+    the tables a delivery writes."""
+    sources = [s for s in _sources() if s[0] in _DELIVERED]
+    return await _record_sources(org, kind, value, sources, "erasure.memory_refusals_delivered")
+
+
 async def _capture_source(
-    ch: _CHClient, table: str, projection: str, org: str, kind: str, value: str
+    ch: _CHClient,
+    table: str,
+    projection: str,
+    org: str,
+    kind: str,
+    value: str,
+    *,
+    tag: str,
 ) -> int:
     refusals = current_policy()
+    params = {"org": org, "scope": value, "uid": value, "empty_text": '""'}
     count = 0
-    after: tuple[Any, ...] | None = None
-    while True:
-        set_query_tag("erasure.memory_refusals")
-        predicates = []
-        if after:
-            predicates.append(f"({', '.join(_KEYS)}) > {{after:{_CURSOR}}}")
+    set_query_tag(tag)
+    for predicate, bound in await _predicates(ch, table, org, kind, value):
+        where = f"org={{org:String}} AND {predicate}"
         if table != "loom.memory_versions":
-            predicates.append("value != {empty_text:String}")
-        cursor = "WHERE " + " AND ".join(predicates) if predicates else ""
+            where += " AND value != {empty_text:String}"
+        async for rows in _pages(ch, table, projection, where, {**params, **bound}, tag):
+            if pg.enabled():
+                async with pg.transaction() as conn:
+                    await refusals.record_postgres(conn, rows, scope_kind=kind, scope_value=value)
+            else:
+                await refusals.record_clickhouse(ch, rows, scope_kind=kind, scope_value=value)
+            count += len(rows)
+    return count
+
+
+async def _pages(
+    ch: _CHClient,
+    table: str,
+    projection: str,
+    where: str,
+    params: dict[str, Any],
+    tag: str,
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """The rows `where` selects from `table` in sort-key order, about `_PAGE` at a time.
+    A page keeps every row of its last key, and the next reads on from that key."""
+    keys = _SORT_KEYS[table]
+    columns = ", ".join(column for column, _ in keys)
+    after = f" AND {_after(keys)}"
+    cursor = ""
+    while True:
+        set_query_tag(tag)
         rows = await ch.query_all(
-            f"SELECT *, {_BODY_SHA} FROM (SELECT {projection} FROM {table} "
-            f"WHERE org={{org:String}} AND {_predicate(table, kind)}) {cursor} "
-            f"ORDER BY {', '.join(_KEYS)} LIMIT 1000",
-            params={
-                "org": org,
-                "scope": value,
-                "uid": value,
-                "after": after,
-                "empty_text": '""',
-            },
+            f"SELECT {projection}, ({columns}) AS page_key FROM {table} WHERE {where}{cursor} "
+            f"ORDER BY {columns} LIMIT {_PAGE} WITH TIES",
+            params=params,
+            settings={"max_block_size": _PAGE},  # a read in order stops near the limit
         )
         if not rows:
-            break
-        if pg.enabled():
-            async with pg.transaction() as conn:
-                await refusals.record_postgres(conn, rows, scope_kind=kind, scope_value=value)
-        else:
-            await refusals.record_clickhouse(ch, rows, scope_kind=kind, scope_value=value)
-        count += len(rows)
-        after = tuple(rows[-1][c] for c in _KEYS)
+            return
+        last = rows[-1]["page_key"]
+        for row in rows:
+            del row["page_key"]
+        yield rows
+        if len(rows) < _PAGE:  # a short page is the last: `WITH TIES` only adds rows
+            return
+        params = {**params, **{f"after{n}": v for n, v in enumerate(last)}}
+        cursor = after
+
+
+def _after(keys: Sequence[tuple[str, str]]) -> str:
+    """`(keys) > (after0, after1, ...)` spelled out a column at a time: ClickHouse finds
+    these comparisons in the primary index, but not a tuple comparison."""
+    n = len(keys) - 1
+    clause = f"{keys[n][0]} > {{after{n}:{keys[n][1]}}}"
+    for n in range(len(keys) - 2, -1, -1):
+        column, value = keys[n][0], f"{{after{n}:{keys[n][1]}}}"
+        clause = f"({column} > {value} OR ({column} = {value} AND {clause}))"
+    return clause
+
+
+async def _by_namespace(
+    capture: Callable[[str, str, str], Awaitable[int]], org: str, namespace: str | Sequence[str]
+) -> int:
+    count = 0
+    for ns in [namespace] if isinstance(namespace, str) else sorted(set(namespace)):
+        count += await capture(org, "namespace", ns)
     return count
 
 
@@ -170,10 +286,18 @@ async def capture_user(org: str, user_id: str) -> int:
 
 
 async def capture_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    count = 0
-    for ns in [namespace] if isinstance(namespace, str) else sorted(set(namespace)):
-        count += await _capture(org, "namespace", ns)
-    return count
+    return await _by_namespace(_capture, org, namespace)
+
+
+async def capture_delivered_by_user(org: str, user_id: str) -> int:
+    """Refusals from the user's memory rows and search documents, read again once
+    `pg_memory.delete` has waited out the publishers of the deliveries it removed."""
+    return await _capture_delivered(org, "user_id", user_id)
+
+
+async def capture_delivered_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """As `capture_delivered_by_user`, for each namespace."""
+    return await _by_namespace(_capture_delivered, org, namespace)
 
 
 async def capture_native_chunks(conn: Any, sources: list[dict[str, Any]], user_id: str) -> None:
@@ -224,28 +348,13 @@ async def _capture_native_dependents(
 ) -> None:
     projection = dict(_sources())[table]
     refusals = current_policy()
-    after: tuple[Any, ...] | None = None
+    where = (
+        f"org={{org:String}} AND ((namespace, agent, user_id, {parent}) "
+        "IN {identities:Array(Tuple(String,String,String,String))} OR "
+        f"(user_id='-' AND (namespace, {parent}) IN {{legacy:Array(Tuple(String,String))}})) "
+        "AND value != {empty_text:String}"
+    )
+    params = {"org": org, "identities": identities, "legacy": legacy, "empty_text": '""'}
     with sequential_reads():
-        while True:
-            set_query_tag("erasure.memory_refusals")
-            cursor = f"AND ({', '.join(_KEYS)}) > {{after:{_CURSOR}}}" if after else ""
-            rows = await ch.query_all(
-                f"SELECT *, {_BODY_SHA} FROM (SELECT {projection} FROM {table} "
-                f"WHERE org={{org:String}} AND ((namespace, agent, user_id, {parent}) "
-                "IN {identities:Array(Tuple(String,String,String,String))} OR "
-                f"(user_id='-' AND (namespace, {parent}) "
-                "IN {legacy:Array(Tuple(String,String))}))) "
-                f"WHERE value != {{empty_text:String}} {cursor} "
-                f"ORDER BY {', '.join(_KEYS)} LIMIT 1000",
-                params={
-                    "org": org,
-                    "identities": identities,
-                    "legacy": legacy,
-                    "after": after,
-                    "empty_text": '""',
-                },
-            )
-            if not rows:
-                return
+        async for rows in _pages(ch, table, projection, where, params, "erasure.memory_refusals"):
             await refusals.record_postgres(conn, rows, scope_kind="user_id", scope_value=user_id)
-            after = tuple(rows[-1][c] for c in _KEYS)

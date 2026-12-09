@@ -699,12 +699,7 @@ async def _lineage_fields(org: str, state: SkillState, revision: Revision) -> di
     lineage = lineage_of(state, revision.revision)
     if lineage is None:
         return {}
-    original = SkillForkedFrom(
-        namespace=str(lineage.get("namespace") or ""),
-        name=str(lineage.get("name") or ""),
-        revision=int(lineage.get("revision") or 0),
-        content_sha256=str(lineage.get("content_sha256") or ""),
-    )
+    original = SkillForkedFrom(**lineage)
     readable, _, _ = await reach(org, [original.namespace])
     return {"forked": True, "forked_from": original if readable else None}
 

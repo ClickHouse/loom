@@ -214,6 +214,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     my_status=state.standing.get(key, "none"),
                     my_role=state.roles.get(key, ""),
                     source=cfg.source,
+                    indexer=cfg.indexer,
                     stage=_s(stage.get("value")),
                     stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
                     chunks_total=st.chunks_total,
@@ -245,6 +246,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     my_status=state.standing.get(key, "none"),
                     my_role=state.roles.get(key, ""),
                     source=cfg.source,
+                    indexer=cfg.indexer,
                     has_maintainer=has_maintainer,
                     unreadable_reason=_unreadable_reason(
                         auth, cfg, restricted, state.roles.get(key, "")
