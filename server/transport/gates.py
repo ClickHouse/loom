@@ -612,9 +612,9 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
 
 @contextmanager
 def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
-    """Hold one of the org's in-flight slots while the handler runs
-    (`server.core.tenant_slots`). The org is the verified token's, else the
-    target's, as for the rate limiter."""
+    """Hold one of the org's in-flight slots while the handler runs, and start the request's
+    vector-scan count (`server.core.tenant_slots`). The org is the verified token's, else
+    the target's, as for the rate limiter."""
     from server.core import tenant_slots
 
     org = _rate_limit_org(auth, target) if target is not None else _token_org(auth)

@@ -583,7 +583,12 @@ lists the checks that prove a call reached the intended provider.
   misspelling with 422 `UNKNOWN_ARGUMENT`
   ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
 - **429 `RATE_LIMITED`.** See the buckets in
-  [monitoring](./monitoring.md#rate-limits-and-traffic-classes); `Retry-After` says when.
+  [monitoring](./monitoring.md#rate-limits-and-traffic-classes), the per-org cap on requests
+  in flight (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`,
+  [configuration](../reference/configuration.md#ratelimit)) and the one on requests scanning
+  memory vectors ([search cost per
+  tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)); `Retry-After`
+  says when.
 
 ## Filing a bug
 
