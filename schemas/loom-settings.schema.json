@@ -5679,6 +5679,12 @@
           "type": "number",
           "description": "Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails."
         },
+        "memory_search_org_vector_slots": {
+          "default": 128,
+          "minimum": 0,
+          "type": "integer",
+          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). 0 = no cap."
+        },
         "memory_search_page_ttl_s": {
           "default": 1800,
           "minimum": 1,
@@ -5873,12 +5879,6 @@
           "minimum": 1,
           "type": "integer",
           "description": "Most memories one usage-fold pass folds."
-        },
-        "memory_usage_fold_max_pending_mutations": {
-          "default": 20,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Backpressure: a pass is skipped — watermark untouched — while the destination table already carries this many unfinished mutations on the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending on a large table can expire replicas' Keeper sessions and leave them read-only."
         },
         "memory_usage_fold_pass_time_budget_s": {
           "default": 120.0,
@@ -6141,6 +6141,30 @@
           "minimum": 0,
           "type": "integer",
           "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
+        },
+        "namespace_scan_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on `degraded` and namespace.audit flags it; 0 = off."
+        },
+        "namespace_scan_size_max_counts": {
+          "default": 8,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per process; a write that finds this many skips its refresh."
+        },
+        "namespace_scan_size_max_namespaces": {
+          "default": 4096,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag; past it the oldest count goes."
+        },
+        "namespace_scan_size_ttl_s": {
+          "default": 300,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag before counting again."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -6946,7 +6970,7 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Placement calls one cell may make in a minute, counted by each router replica."
+          "description": "Placement calls one cell may make in a minute, and apart from them its placement reads, counted by each router replica."
         },
         "router_shared_host": {
           "default": "",
@@ -7853,13 +7877,13 @@
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Fold loom.memory_usage_totals onto the ranking columns (reinforcement boost, memory.list sort_by=score, auto-promote gate); off, they freeze at write-time values."
+          "description": "Fold loom.memory_usage_totals onto the search reinforcement boost and, under the Postgres authority, the usage counter rows, which memory.get and memory.bulk_get serve; off, those freeze at their last fold. Other reads of the usage counters take the totals."
         },
         "usage_fold_interval_seconds": {
           "default": 300,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between usage-fold passes."
+          "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,

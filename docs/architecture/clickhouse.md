@@ -137,68 +137,71 @@ two groups:
   `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
   committed: one worker writes it twice a pass, one insert after the other, so batching
   would save no parts.
-- **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the
-  policy witness's `agent_events` and `memory_exposures` rows,
-  `memory_projection_failures`, the graph Undo markers, the `namespace_write_marks`
-  flush, the usage-event flush, the carry-acknowledgement publish and withdraw, every
-  waited entity-graph insert (`memory.set`, `memory.bulk_set`; `graph_insert_settings`
-  with `wait=True`), a follow plan's successor inserts (`entity_triple_memories`,
-  `entity_triple_rows`, `entity_triples`), and the `read_receipts` sender, which sends
-  one insert each half second per process and so holds one connection whatever the read
-  rate
-  ([read receipts](read-receipts.md#cost)).
+- **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
+  witness's `agent_events` and `memory_exposures` rows, `memory_projection_failures`, the
+  graph Undo markers, the `namespace_write_marks` flush, the usage-event flush, the
+  carry-acknowledgement publish and withdraw, every waited entity-graph insert
+  (`memory.set`, `memory.bulk_set`; `graph_insert_settings` with `wait=True`) and the
+  `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
+  and triples, a follow plan's successor inserts (`entity_triple_memories`,
+  `entity_triple_rows`, `entity_triples`), the `memory_served_daily` rows of an agent read,
+  and the `read_receipts` sender, which sends one insert each half second per process and so
+  holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
-answers each once those parts are written. On return the row is as durable and as
-visible as a committed insert's, and a caller's next insert lands in a later part, so
-the order of one caller's writes holds. The buffer is ClickHouse's, so a Loom process
-that stops loses nothing it acknowledged. A flush that fails as a whole fails every
-insert waiting on it; a retry of any of them lands once, under its own token. Each
-insert waits between `ch_batched_insert_wait_min_ms` (writes are sparse) and
-`ch_batched_insert_wait_max_ms` (under load) for others to join it, and holds its pooled
-connection for the wait. The insert sends `async_insert_use_adaptive_busy_timeout = 1`
-so these bounds hold whatever the server profile sets; with it off, every flush waits
-the full maximum. Under steady load a table gets about 1000 /
-`ch_batched_insert_wait_max_ms` parts a second per ClickHouse node, insert shape
-(ClickHouse keeps one buffer per column list and settings) and partition written: more
-when a buffer fills before the wait ends, at most one per insert when writes are sparse.
-The insert also sends `async_insert_max_query_number = 10000`, so at high rates the
-window, not ClickHouse's default of 450 statements, decides the flush.
+answers each once those parts are written. On return the row is as durable and as visible as
+a committed insert's, and a caller's next insert lands in a later part, so the order of one
+caller's writes holds. The buffer is ClickHouse's, so a Loom process that stops loses
+nothing it acknowledged. A flush that fails as a whole fails every insert waiting on it; a
+retry of any of them lands once, under its own token. Each insert waits between
+`ch_batched_insert_wait_min_ms` (writes are sparse) and `ch_batched_insert_wait_max_ms`
+(under load) for others to join it, and holds its pooled connection for the wait. The insert
+sends `async_insert_use_adaptive_busy_timeout = 1` so these bounds hold whatever the server
+profile sets; with it off, every flush waits the full maximum. Under steady load a table
+gets about 1000 / `ch_batched_insert_wait_max_ms` parts a second per ClickHouse node, insert
+shape (ClickHouse keeps one buffer per column list and settings) and partition written: more
+when a buffer fills before the wait ends, at most one per insert when writes are sparse:
+inserts further apart than `ch_batched_insert_wait_min_ms` make one part each. The insert
+also sends `async_insert_max_query_number = 10000`, so at high rates the window, not
+ClickHouse's default of 450 statements, decides the flush.
 
-Two windows: the usage-event flusher and shutdown drain, the write-mark flush and the
-`read_receipts` sender wait up to `ch_batched_insert_background_wait_max_ms` (200 ms,
-ClickHouse's own default), so they collect more rows per part. Every other batched or waited async insert waits at most
+Two windows: the usage-event flusher and shutdown drain, the write-mark flush, the
+`memory_served_daily` rows and the `read_receipts` sender wait up to
+`ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
+collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
-(`flush_now` waits for a flush in flight), and so does a usage-event flush a request
-makes because the buffer is full. The two windows are two insert shapes, so they fill
-separate buffers.
+(`flush_now` waits for a flush in flight), and so does a usage-event flush a request makes
+because the buffer is full. The two windows are two insert shapes, so they fill separate
+buffers.
 
-ClickHouse's own target is about one insert, one part, a second per table, with 1,000
-rows or more per insert. These windows stay well short of it; they cut the part rate
-from one per insert to the rate above. Batching trades latency for parts: each waited
-insert adds up to its window, and holds its pooled connection meanwhile. A sustained
-R_request request-path and R_background background batched inserts a second therefore
-hold at least R_request × `ch_batched_insert_wait_max_ms` / 1000 + R_background ×
-`ch_batched_insert_background_wait_max_ms` / 1000 connections: 100 `conversation.append`
-a second, two batched inserts each, hold at least 100 × 2 × 50 / 1000 = 10. That is a
-lower bound: a waiting insert holds its connection for the window and then the flush
-and part write, which queue up and grow under load. A `memory.set` waits on six or
-more: the audit row, the outbox row (webhook namespaces), the `entity_edges` and
-`entity_edge_memories` inserts, the `entity_triples` and `entity_triple_memories`
-inserts, plus `carry_acks` on a carried write; `memory.set_from_messages` waits on
-about ten. The entity-graph inserts of both are waited async inserts, so
-`ch_batched_inserts = false` leaves them holding connections: a process taking mostly
-memory or bulk writes sizes its pool for them either way, or lowers
-`ch_batched_insert_wait_max_ms`. One process taking 200 writes a second, two batched
-inserts each (`bench/write_rate.py --target client`), refused 3,367 of 12,000 writes
-with 503 `OVERLOADED` at `ch_pool_maxsize = 20`, the formula's bound, and none at 40 or
-64; that is one run on one host, so read it as an order of magnitude. Size
-`ch_pool_maxsize` at three times the bound or more, plus the process's other
-statements: the default 64 holds three times the bound for about 300 request-path
-batched inserts a second, with about 20 connections left for other statements. A
-process above that rate either raises `ch_pool_maxsize` or sets
-`ch_batched_inserts = false`; lowering `ch_batched_insert_wait_max_ms` also frees
-connections ([troubleshooting](../operations/troubleshooting.md)).
+ClickHouse's own target is about one insert, one part, a second per table, with 1,000 rows
+or more per insert. These windows stay well short of it; they cut the part rate from one per
+insert to the rate above. Batching trades latency for parts: each waited insert adds up to
+its window, and holds its pooled connection meanwhile. A sustained R_request request-path
+and R_background background batched inserts a second therefore hold at least R_request ×
+`ch_batched_insert_wait_max_ms` / 1000 + R_background ×
+`ch_batched_insert_background_wait_max_ms` / 1000 connections: 100 `conversation.append` a
+second, two batched inserts each, hold at least 100 × 2 × 50 / 1000 = 10. That is a lower
+bound: a waiting insert holds its connection for the window and then the flush and part
+write, which queue up and grow under load. A `memory.set` waits on its audit row, the outbox
+row in a webhook namespace and `carry_acks` on a carried write. A revision that names two or
+more entities also waits on its entity-graph projection, whose two legs run side by side:
+the `entity_edge_rows` links when the write's result names its row, then the `entity_edges`
+and `entity_edge_memories` inserts; and the `entity_triple_rows` links, then the
+`entity_triples` and `entity_triple_memories` inserts. A first write projects after its
+answer. `memory.set_from_messages` waits on about ten. The entity-graph inserts are waited
+async inserts, so `ch_batched_inserts = false` leaves them holding connections: a process
+taking mostly memory or bulk writes sizes its pool for them either way, or lowers
+`ch_batched_insert_wait_max_ms`. One process taking 200 writes a second, two batched inserts
+each (`bench/write_rate.py --target client`), refused 3,367 of 12,000 writes with 503
+`OVERLOADED` at `ch_pool_maxsize = 20`, the formula's bound, and none at 40 or 64; that is
+one run on one host, so read it as an order of magnitude. Size `ch_pool_maxsize` at three
+times the bound or more, plus the process's other statements: the default 64 holds three
+times the bound for about 300 request-path batched inserts a second, with about 20
+connections left for other statements. A process above that rate either raises
+`ch_pool_maxsize` or sets `ch_batched_inserts = false`; lowering
+`ch_batched_insert_wait_max_ms` also frees connections
+([troubleshooting](../operations/troubleshooting.md)).
 
 `ch_batched_inserts` (live, on by default) switches batching off for the first group
 above: off, those inserts are committed, one part each. The second group waits on the
@@ -207,6 +210,13 @@ same bounds either way, and fire-and-forget inserts are unchanged. Turn it off
 above and whose pool cannot grow, or on a deployment with little traffic where latency
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
+
+The `memory_exposures` row a read writes after its answer stays fire-and-forget
+(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py` (`record_exposure`)).
+Its insert starts after the answer, so waiting for it cannot order the row before an erasure
+the caller asks for next: waited or not, a row that lands between the erasure's delete and
+its residue census fails the erasure. Waiting would hold a pooled connection for the batch
+wait of every read that returns memories.
 
 ClickHouse keys the async buffer by table, statement shape, settings and user, so one
 flush can hold rows from several orgs, and one row that fails (a vector of the wrong
@@ -403,9 +413,15 @@ Most time-series tables are `PARTITION BY toYYYYMM(<time column>)`. Tenant direc
 `org`; `working_memory` and `shared` by `(org, namespace)`. Small tables read whole
 (`code_pr_history`, `code_pr_reviews`) have no partition key.
 
-`code_chunks` is partitioned by `(org, namespace)`, so each repository index has its own
-parts, the text-index posting lists cover one namespace, and a retired index leaves by
-`DROP PARTITION`. The key is declared in the baseline's `CREATE`.
+`code_chunks` has no partition key. A partition per repository index would give every
+namespace parts that never merge with another's: at thousands of indexed namespaces each
+erasure mutation would walk thousands of parts, and an insert block could span at most
+`max_partitions_per_insert_block` (100) namespaces. A read or a purge of one index selects
+its rows by the sort key, which leads with `(org, namespace)`. The two text indexes keep one
+index granule per part, so the posting lists of a merged part cover every namespace in it;
+the lexical leg, the literal leg and `code.grep` read the granules the sort key selects for
+the namespace, and with 2,400 namespaces in one part they read about the bytes they read
+with 100.
 
 `chunk_vectors` is partitioned by `(org, namespace, embedding_model)`, so a part holds one
 namespace's vectors of one model, and an erasure removes a namespace by `DROP PARTITION`
@@ -503,7 +519,7 @@ flowchart LR
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
   UF --> R[(memory_reinforcement)]
-  UF --> M
+  UT -. "read with memory" .-> M
 ```
 
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
@@ -1244,7 +1260,7 @@ filter; the command is in `bench/vector_index_vs_exact.py`.
 **A tenant read never uses it.** ClickHouse searches the graph only when the primary-key
 condition keeps every granule of the part. Every Loom vector read filters on
 `(org, namespace)`, the prefix of every vector table's sort key. In every vector table
-but `code_chunks` and `chunk_vectors` a part holds many tenants (`memory_embeddings` is
+but `chunk_vectors` a part holds many tenants (`memory_embeddings` is
 partitioned by month), so the read takes the tenant's granules and sorts them exactly: no index search
 runs (`ProfileEvents['USearchSearchCount'] = 0`) and the read costs what the plain table
 costs.
@@ -1278,10 +1294,8 @@ The unfiltered row is this graph's own recall on this data at
 `hnsw_candidate_list_size_for_search = 256` (0.847 at 1024). A partition per tenant
 makes the index run for tenant reads: the 50% tenant's read under `FINAL` then takes
 76 ms instead of 141 ms, at recall@10 0.757, and the 10% and 1% tenants get 0.747 and
-0.843. `code_chunks` is partitioned by `(org, namespace)`, so an index there would run
-and read this way; the recall loss and the stale versions below are what rule it out.
-For `memory_embeddings`, a partition per namespace is not a layout a table with
-thousands of namespaces can hold.
+0.843. A partition per namespace is not a layout a table with thousands of namespaces can
+hold, which rules it out for `memory_embeddings` and `code_chunks`.
 
 **Under `FINAL` it serves superseded versions.** The graph returns rows of every version
 before `FINAL` collapses them, so a key's newest version or tombstone loses to an older
@@ -1472,31 +1486,31 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   erasure reached, and the worker's pass over what a run cut off left. A part is up to
   4 MiB, so the bundle is never rewritten in place.
 
-- **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
-  `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
-  targets, with per-row values as parallel arrays through `transform()`
-  (`server/memory/workers/usage_fold.py`). On ClickHouse Cloud each statement is a patch part and
-  a Keeper entry, so cost is per statement. A pass is skipped while the table has too many
-  unfinished mutations. Only "lightweight update unsupported" errors fall back to
-  `ALTER TABLE … UPDATE`; a transient error is retried next pass. Every batch retains
-  its boundary second because `bumped_at` has second resolution. A cursor ordered by
-  `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
-  ties. Fixed-width digests fit supported identity sizes within the cursor limit.
+- **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
+  counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
+  usage fold only inserts `memory_reinforcement` rows
+  (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
+  reached ClickHouse, so an event that lands late is still folded on the next pass. Every
+  batch retains its boundary second because `bumped_at` has second resolution. A cursor
+  ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages
+  through ties. Fixed-width digests fit supported identity sizes within the cursor limit.
   `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass that pending mutations did not skip stores its watermark as
-  `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
-  table is empty, and an empty cursor tells the supervisor to keep its previous value. A
-  cold start resumes from the earlier of the earliest discrepancy and the saved watermark.
+  pass stores its watermark as `(watermark + 1 s, "", "", "")`. A cold start resumes from
+  the saved cursor.
 
-  A full-version insert can carry counters read before a fold and replace its result.
-  Every pass therefore compares the absolute totals and last-recall time with the live
-  rows, even when the usage high-water mark is unchanged, and rewinds to the earliest
-  discrepancy. Comparisons use the same UInt32 saturation as the counter writes, so
-  an unattainable total cannot keep rewinding the scan. This adds an aggregate join
-  per nonempty pass. Repair is eventual once
-  the competing writes are visible; a read followed by an insert is not atomic. Absolute
-  targets and `greatest` make counter repair idempotent across replicas. The usage events
-  remain authoritative; the counters on `memory` are a derived projection.
+  The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
+  the namespace's totals. A statement that orders or filters one writer's rows by the
+  counters (`memory.list` by score, the stack's recent section) joins the totals the fold
+  last copied into the writer's `memory_reinforcement` rows instead, a read of that writer's
+  prefix of the table's key. Its order follows the fold, and it raises only the rows it
+  serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
+  of a key one writer holds in two sessions, only the memory the fold wrote last takes the
+  folded totals. The other keeps its own row's counters, its write's values, so the stack's
+  recent section leaves it out and the score list ranks it at its write's counts.
+
+  A row's counters are those of its last write, so a full-version insert cannot undo a
+  fold, and there is nothing to repair. The usage events remain authoritative; the
+  totals are their sum.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
   chunk, summary and evidence tables, and read receipts) a purge uses lightweight
@@ -1508,6 +1522,13 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
   `chunks.delete_versions`), so its text and author do not outlive the erasure.
+- **Code links of a deleted memory or a raw tool observation** are tombstoned by the link
+  worker, in the insert that carries the pass's other links, so the pass issues no `DELETE`
+  of its own. The code-links sweep deletes them a page of the table at a time: the links of
+  a memory that is unlinkable (gone, deleted or an observation), and each tombstone older
+  than seven days with the versions under it (`server/memory/store/code_links.py`). Only in
+  an org with a recent erasure does a link insert delete at once the links it wrote for
+  unlinkable memories.
 - **Crawl approval resealing** conditionally updates only the matching old
   `approval_enc` for an exact org, namespace and source id, under the source lease. It
   rewrites raw versions and checks for old-ciphertext residue before the previous root
@@ -1821,9 +1842,9 @@ single Keeper node, as in `deploy/clickhouse-config/keeper.xml`, needs nothing.
 - `-- loom: tolerate-error <code>` lets a statement that only some servers accept fail with
   that code (for example `MODIFY SETTING index_granularity` on OSS `ReplacingMergeTree`,
   code 472).
-- Fresh-install rewrites (vector codec, `code_chunks` partition key) and the rendering of
-  the vector index's dimension and quantization happen in the runner, so the files stay
-  byte-identical.
+- Fresh-install rewrites (vector codec, the rebuild of an empty declared table) and the
+  rendering of the vector index's dimension and quantization happen in the runner, so the
+  files stay byte-identical.
 - `schemas/schema.sql` is regenerated by `scripts/ops/dump_schema.py`; CI checks it.
 
 ```bash

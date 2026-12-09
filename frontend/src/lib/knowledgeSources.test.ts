@@ -7,6 +7,7 @@ import {
   detailsHidden,
   credentialLabel,
   emptySourceForm,
+  evidenceWords,
   folderIds,
   kindLabel,
   databaseIds,
@@ -605,5 +606,54 @@ describe("accessRuleWords", () => {
     expect(words(null, null)).toMatchObject({ copy: "", later: "" });
     expect(words()).toMatchObject({ copy: "", later: "" });
     expect(words(true, null)).toMatchObject({ copy: "Loom keeps a copy of each document.", later: "" });
+  });
+});
+
+describe("evidenceWords", () => {
+  const unowned = (mode: string, code: string | undefined, policy = "source_permission_checked") =>
+    evidenceWords({
+      credential_mode: mode,
+      access_rule: { reader_policy: policy },
+      owned_by_caller: false,
+      permission_evidence: code,
+      // An administrator may be shown no sync time: the words never read it.
+      sync: sync({ last_synced_at: "" }),
+    });
+  const NOT_CURRENT = {
+    badge: "Not current",
+    text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. A sync that completes its listing makes them current.",
+  };
+
+  it("evidence words answer for a source no person owns", () => {
+    for (const mode of ["shared", "crawl"]) {
+      expect(unowned(mode, "fresh")).toEqual({ badge: "", text: "Current." });
+      expect(unowned(mode, "stale")).toEqual(NOT_CURRENT);
+      expect(unowned(mode, "unknown")).toEqual({
+        badge: "",
+        text: "Not known. Open the source again in a moment.",
+      });
+      // A reader who is no administrator, and an older server: no row.
+      expect(unowned(mode, "")).toBeNull();
+      expect(unowned(mode, undefined)).toBeNull();
+      // Only a source whose copies the provider's permissions decide has the state.
+      for (const policy of ["collection_wide", "unavailable", "not_stated", "owner_only", ""])
+        expect(unowned(mode, "fresh", policy)).toBeNull();
+    }
+    // A connected source keeps its own answers.
+    expect(unowned("connected", "")).toEqual({ badge: "", text: "Shown to the source's owner." });
+    expect(unowned("connected", "stale")?.text).toBe(
+      "Not listed yet. Nobody can read the copies until the first sync completes.",
+    );
+    // A mode a later server writes has no row.
+    expect(unowned("worker", "fresh")).toBeNull();
+  });
+
+  it("an unknown code for an unowned source never reads as current", () => {
+    for (const mode of ["shared", "crawl"])
+      for (const code of ["a_later_code", "FRESH", "fresh "]) {
+        const words = unowned(mode, code);
+        expect(words).toEqual({ badge: "", text: "Not known. Open the source again in a moment." });
+        expect(words?.text).not.toContain(code.trim());
+      }
   });
 });

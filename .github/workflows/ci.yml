@@ -1291,6 +1291,8 @@ jobs:
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_consolidation_run_ids.py
+          tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
@@ -1302,6 +1304,7 @@ jobs:
           tests/integration/test_router_directory_pg.py
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
+          tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
@@ -1328,6 +1331,7 @@ jobs:
           tests/integration/test_cell_control_fence.py
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
+          tests/integration/test_org_registry_pg.py
           tests/integration/test_source_access_store.py
           tests/integration/test_source_document_store.py
           tests/integration/test_worker_copy_withhold.py

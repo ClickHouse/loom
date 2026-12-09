@@ -805,6 +805,45 @@ def test_native_assistant_configuration_failures_remain_visible(monkeypatch):
     assert "assistant_service_failing" in _codes(collect_problems(configured, failed))
 
 
+@pytest.mark.parametrize(
+    ("revocation_age_s", "keyring_loaded", "reason"),
+    [
+        (10.0, True, ""),
+        (900.0, True, "revocation_list_unready"),
+        (10.0, False, "signing_keyring_unready"),
+    ],
+)
+def test_with_auth_off_stale_token_state_raises_the_assistant_problem(
+    monkeypatch: pytest.MonkeyPatch, revocation_age_s: float, keyring_loaded: bool, reason: str
+) -> None:
+    from server.assistant.app import service
+    from server.auth import keyring, revocation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    monkeypatch.setattr(settings, "assistant_provider", "fake")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 0.03)
+    monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 600.0)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
+    monkeypatch.setattr(revocation, "loaded", lambda: True)
+    monkeypatch.setattr(revocation, "snapshot_age_seconds", lambda: revocation_age_s)
+    monkeypatch.setattr(keyring, "loaded", lambda: keyring_loaded)
+    monkeypatch.setattr(keyring, "snapshot_age_seconds", lambda: 10.0)
+    ok, error = service.assistant_state()
+    state = HealthState(env={}, assistant_ok=ok, assistant_error=error)
+    problems = collect_problems(_settings(monkeypatch), state)
+    if not reason:
+        assert "assistant_service_failing" not in _codes(problems)
+        return
+    found = _by_code(problems, "assistant_service_failing")
+    assert found.severity == "warn" and found.message.endswith(reason)
+    assert "revocation_list_unready clears once this process next reads loom.revoked_tokens" in (
+        found.fix
+    )
+    assert "signing_keyring_unready once it reads loom.signing_keys" in found.fix
+
+
 @pytest.mark.parametrize(("live", "shown"), [(True, None), (False, "warn")])
 def test_health_and_its_gauge_show_the_lease_the_beat_read(
     monkeypatch: pytest.MonkeyPatch, live: bool, shown: str | None

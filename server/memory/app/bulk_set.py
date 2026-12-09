@@ -37,7 +37,14 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
-from server.memory.app import after_write, blacklist_guard, pg_admission, suite_holds, webhooks
+from server.memory.app import (
+    after_write,
+    blacklist_guard,
+    pg_admission,
+    scan_ceiling,
+    suite_holds,
+    webhooks,
+)
 from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
@@ -1435,6 +1442,28 @@ async def handle_memory_bulk_set(
     conflict_check_cap: int | None = None,
     reinforce: bool = True,
     strict_append: bool = False,
+) -> MemoryBulkSetOutput:
+    """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
+    as memory.set flags its write."""
+    out = await _write_batch(
+        input,
+        dry_run=dry_run,
+        conflict_check_cap=conflict_check_cap,
+        reinforce=reinforce,
+        strict_append=strict_append,
+    )
+    if not dry_run and any(r.memory_id for r in out.written):
+        scan_ceiling.flag_write(input.org, input.namespace)
+    return out
+
+
+async def _write_batch(
+    input: MemoryBulkSetInput,
+    *,
+    dry_run: bool,
+    conflict_check_cap: int | None,
+    reinforce: bool,
+    strict_append: bool,
 ) -> MemoryBulkSetOutput:
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.

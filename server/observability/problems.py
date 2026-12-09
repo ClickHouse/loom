@@ -974,8 +974,11 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "assistant_service_failing",
             "warn",
             f"The assistant is unavailable: {state.assistant_error}",
-            "Check the native assistant provider, model price and credentials. "
-            "No database deletion or service restart is needed to inspect configuration.",
+            "Check the native assistant provider, model price and credentials. With auth "
+            "off, revocation_list_unready clears once this process next reads "
+            "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
+            "loom.signing_keys. No database deletion or service restart is needed to inspect "
+            "configuration.",
             source="runtime",
         )
     ]

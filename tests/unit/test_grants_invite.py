@@ -1028,20 +1028,21 @@ async def test_a_namespace_scoped_token_is_refused_at_the_gate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_list_past_its_cap_says_it_was_cut(world: World) -> None:
+async def test_a_list_past_its_page_says_more_follow(world: World) -> None:
     made = datetime.now(UTC)
-    for n in range(mod._LISTED + 1):
+    for n in range(3):
         world.invites[f"i{n}"] = domain.Invite(
             org="o", namespace="ns", invite_id=f"i{n}", email=f"p{n}@example.com",
             role="writer", created_by="admin-ann", created_at=made,
             expires_at=int(time.time()) + 3600,
         )  # fmt: skip
-    scope = GrantsListInvitesInput(org="o", namespace="ns")
+    scope = GrantsListInvitesInput(org="o", namespace="ns", limit=2)
     listed = await mod.handle_grants_list_invites(scope)
-    assert (len(listed.rows), listed.truncated) == (mod._LISTED, True)
+    assert (len(listed.rows), listed.truncated) == (2, True)
+    assert listed.next_cursor is not None
     del world.invites["i0"]
     listed = await mod.handle_grants_list_invites(scope)
-    assert (len(listed.rows), listed.truncated) == (mod._LISTED, False)
+    assert (len(listed.rows), listed.truncated, listed.next_cursor) == (2, False, None)
 
 
 @pytest.mark.parametrize("ended", ["lowered", "disabled", "revoked"])

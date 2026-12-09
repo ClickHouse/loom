@@ -10,12 +10,13 @@ import re
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import pg
+from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
@@ -33,6 +34,7 @@ from server.memory.app import blacklist_guard, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
 from server.memory.app.triple_projections import link_carried_facts
+from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.proposal_review import pending_review
@@ -297,10 +299,18 @@ async def _record_consolidation_run(
     duration_ms: int,
     status: str,
     failure_reason: str,
+    source_memory_ids: list[str],
+    output_memory_id: str | None,
+    ran_at: datetime,
 ) -> None:
     """One loom.consolidation_runs row per cluster examined (written OR
     failed). Fail-open (the consolidation itself already happened) but
-    never silent: a swallowed insert error here would make failed clusters disappear."""
+    never silent: a swallowed insert error here would make failed clusters disappear.
+
+    `source_memory_ids` are the rows the run tombstoned, `output_memory_id` the summary it
+    wrote (None when it wrote none) and `ran_at` the time on those tombstones, stored to
+    the second as they hold it: `id_liveness.live_or_merged` follows a tombstoned id to
+    its summary through the row that names the id at the tombstone's second."""
     try:
         await ch.insert(
             "loom.consolidation_runs",
@@ -310,11 +320,11 @@ async def _record_consolidation_run(
                     "namespace": input.namespace,
                     "agent": input.agent,
                     "user_id": input.user_id,
-                    # source_memory_keys carries lineage; source_memory_ids is
-                    # left to its CH default rather than written empty.
+                    "source_memory_ids": list(source_memory_ids),
                     "source_memory_keys": list(merged_keys),
                     "cluster_size": int(cluster_size),
                     "cluster_cohesion": float(cluster_cohesion),
+                    "output_memory_id": output_memory_id,
                     "output_memory_key": output_memory_key,
                     "memory_type": memory_type,
                     "llm_provider": getattr(llm, "provider", ""),
@@ -324,6 +334,7 @@ async def _record_consolidation_run(
                     "duration_ms": int(duration_ms),
                     "status": status,
                     "failure_reason": failure_reason[:500],
+                    "ran_at": to_naive_utc_second(ran_at),
                 }
             ],
             settings={"async_insert": 1, "wait_for_async_insert": 0},
@@ -365,7 +376,11 @@ SELECT
     m.temporal_confidence,
     m.sensitivity,
     e.embedding,
-    e.entities
+    -- Aliased: `loom.memory` has an `entities` column too, so ClickHouse names the
+    -- unaliased item `e.entities`, which no reader of these rows takes. The entity
+    -- extractor's marks are no entity: two marked rows share none, and a summary that
+    -- carried a mark would never be read by the extractor.
+    arrayFilter(x -> NOT has({sent:Array(String)}, x), e.entities) AS entities
 FROM loom.memory AS m FINAL
 INNER JOIN loom.memory_embeddings AS e FINAL
         ON m.org = e.org AND m.namespace = e.namespace
@@ -792,6 +807,14 @@ def _canonical_embedding_row(
     )
 
 
+class _Retired(NamedTuple):
+    """What `_retire_merged` did: the ids of the rows it tombstoned, and whether it left
+    no merged row live beside the summary."""
+
+    ids: list[str]
+    complete: bool
+
+
 async def _retire_merged(
     ch: Any,
     input: MemoryConsolidateInput,
@@ -799,10 +822,11 @@ async def _retire_merged(
     *,
     canonical_key: str,
     now_naive: datetime,
-) -> bool:
-    """Tombstone the merged-from rows (except the canonical itself); False when one is
-    left live beside the summary: held since the read, or moving through every admission
-    round under Postgres. The tombstone is a NEW RMT version, so it must mirror EVERY
+) -> _Retired:
+    """Tombstone the merged-from rows (except the canonical itself) and answer the ids
+    tombstoned; not `complete` when one is left live beside the summary: held since the
+    read, or moving through every admission round under Postgres (which tombstones
+    none). The tombstone is a NEW RMT version, so it must mirror EVERY
     persisted column: an omitted column would be zeroed under FINAL (memory_id/tags/
     entities/created_at/pinned/content_sha256) and leave memory.restore nothing to
     restore."""
@@ -866,7 +890,7 @@ async def _retire_merged(
             item=",".join(str(r["memory_key"]) for r in cluster if r is not kept),
             n=len(tombstone_ids),
         )
-        return False
+        return _Retired([], False)
     held = [r for r in cluster if str(r["memory_id"]) in held_ids]
     if held:
         # held since the read (`_held_since`): not the merge's to retire
@@ -914,7 +938,7 @@ async def _retire_merged(
             user_id=input.user_id,
             ch=ch,
         )
-    return not held
+    return _Retired(list(versions), not held)
 
 
 async def _left_alone(
@@ -923,6 +947,8 @@ async def _left_alone(
     out: MemoryConsolidateOutput,
     cluster: list[dict[str, Any]],
     cover: suite_holds.Cover,
+    *,
+    ran_at: datetime,
 ) -> bool:
     """Whether a required regression suite covers a key of `cluster`, which is then left
     as it is before the model is asked, in a dry run too: counted, recorded in the drop
@@ -954,6 +980,9 @@ async def _left_alone(
             duration_ms=0,
             status="skipped",
             failure_reason=f"{_CHECKS_REQUIRED}{covered}",
+            source_memory_ids=[],
+            output_memory_id=None,
+            ran_at=ran_at,
         )
     return True
 
@@ -980,6 +1009,8 @@ async def handle_memory_consolidate(
     embedder = get_embedder()
     llm = get_llm_client()
     now_utc = datetime.now(UTC)
+    # One time a call: on the summaries, on the tombstones and on every run row.
+    now_naive = now_utc.replace(tzinfo=None)
     age_cutoff = now_utc - timedelta(seconds=input.min_age_seconds)
 
     rows = await ch.query_all(
@@ -993,6 +1024,7 @@ async def handle_memory_consolidate(
             "limit": int(input.limit),
             "model": embedder.model_name,
             "definition": DEFINITION,
+            "sent": sorted(SENTINEL_ENTITIES),
         },
     )
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
@@ -1034,7 +1066,7 @@ async def handle_memory_consolidate(
             # LAST entry, and the canonical row inherits cluster[-1]'s memory_type.
             # Candidates arrive DESC, so this re-sort is required.
             cluster.sort(key=lambda r: r["created_at"])
-            if cover and await _left_alone(ch, input, out, cluster, cover):
+            if cover and await _left_alone(ch, input, out, cluster, cover, ran_at=now_naive):
                 return
             merged_keys = [r["memory_key"] for r in cluster]
             cluster_cohesion = _cluster_cohesion(cluster, _cos)
@@ -1049,15 +1081,16 @@ async def handle_memory_consolidate(
                 tokens_in += llm_result.tokens_in
                 tokens_out += llm_result.tokens_out
 
-            async def _failed(*, status: str, reason: str, drop: str = "") -> None:
+            async def _failed(*, reason: str, drop: str) -> None:
                 # Recorded like a written merge, so the Admin UI and the drop ledger see
-                # every cluster examined.
+                # every cluster examined. The run's status is `failed` whatever the cause:
+                # the ledger's column lists no other for one, and `reason` names it.
                 out.clusters_failed += 1
                 record_drop(
                     input.org,
                     input.namespace,
                     "consolidate.merge",
-                    drop or status,
+                    drop,
                     item=",".join(merged_keys),
                     n=len(cluster),
                 )
@@ -1073,8 +1106,11 @@ async def handle_memory_consolidate(
                         llm=llm,
                         llm_result=llm_result,
                         duration_ms=int((_time.monotonic() - cluster_started) * 1000),
-                        status=status,
+                        status="failed",
                         failure_reason=reason,
+                        source_memory_ids=[],
+                        output_memory_id=None,
+                        ran_at=now_naive,
                     )
 
             if not canonical_key or not canonical_value:
@@ -1088,8 +1124,8 @@ async def handle_memory_consolidate(
                 )
                 if refused_lossy:
                     out.clusters_refused_lossy += 1
-                status = "refused_lossy" if refused_lossy else "failed"
-                await _failed(status=status, reason=failure_reason)
+                drop = "refused_lossy" if refused_lossy else "failed"
+                await _failed(reason=failure_reason, drop=drop)
                 return
 
             if input.dry_run:
@@ -1101,7 +1137,6 @@ async def handle_memory_consolidate(
                 )
                 return
 
-            now_naive = now_utc.replace(tzinfo=None)
             try:
                 canonical_row = await _write_canonical(
                     ch,
@@ -1117,7 +1152,7 @@ async def handle_memory_consolidate(
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
                 if isinstance(e, _ChecksRequired):
                     out.clusters_checks_required += 1
-                await _failed(status="failed", reason=e.reason, drop=e.drop)
+                await _failed(reason=e.reason, drop=e.drop)
                 return
             canonical_key = str(canonical_row["memory_key"])  # the key written
             slots[slot] = MemoryConsolidateResult(
@@ -1141,7 +1176,10 @@ async def handle_memory_consolidate(
                 llm_result=llm_result,
                 duration_ms=int((_time.monotonic() - cluster_started) * 1000),
                 status="written",
-                failure_reason="" if retired else f"{_LEFT_LIVE}changed since the read",
+                failure_reason="" if retired.complete else f"{_LEFT_LIVE}changed since the read",
+                source_memory_ids=retired.ids,
+                output_memory_id=str(canonical_row["memory_id"]),
+                ran_at=now_naive,
             )
 
     await _asyncio.gather(*[_merge_one(i, c) for i, c in enumerate(merge_clusters)])

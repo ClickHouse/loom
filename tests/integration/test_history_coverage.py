@@ -292,7 +292,8 @@ async def test_kinds_not_read_are_named_none(client, me, ch_client) -> None:
     """Every kind is named once. Fails when one of the ten is missing, when a kind no
     read reconstructs is at another level than `none` (`graph`: `today_only`), when
     such a kind has no reason, or when one is listed as a gap. A skill and a guide are
-    read at a past time: `exact`, and undated in a namespace that holds neither."""
+    read at a past time: `exact`, and undated in a namespace that holds neither. Documents
+    are read by their passages of then: `identified`, undated in one that stores none."""
     _put(ch_client, me, "plan", "ship on Tuesday", _now() - timedelta(hours=3))
     block = (await _coverage(client, me, known_as_of=_now() - timedelta(hours=1)))["coverage"]
     kinds = {k["kind"]: k for k in block["kinds"]}
@@ -303,7 +304,13 @@ async def test_kinds_not_read_are_named_none(client, me, ch_client) -> None:
     for kind in ("skills", "guides"):
         held = (kinds[kind]["level"], kinds[kind]["reason"], kinds[kind]["retained_from"])
         assert held == ("exact", None, None), kind
-    for kind in set(EVERY_KIND) - {"memory", "graph", "skills", "guides"}:
+    documents = kinds["documents"]
+    assert (documents["level"], documents["reason"], documents["retained_from"]) == (
+        "identified",
+        "the passages recorded then, with today's title and tags",
+        None,
+    )
+    for kind in set(EVERY_KIND) - {"memory", "graph", "skills", "guides", "documents"}:
         assert kinds[kind]["level"] == "none", kind
         assert kinds[kind]["reason"] == "this kind is not read at a past time", kind
         assert kinds[kind]["retained_from"] is None, kind

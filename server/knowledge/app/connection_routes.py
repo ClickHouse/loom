@@ -99,6 +99,7 @@ async def _callback(kind: str, request: Request) -> Response:
     _key, pending = await accounts.verified_callback_pending(kind, state, binding)
     if not await tenancy.is_held(pending["org"]):
         raise accounts.unavailable()
+    await tenancy.check_registry(pending["org"])  # no tokens stored for a refused org
     await accounts.callback(
         kind,
         state,

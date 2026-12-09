@@ -17,6 +17,7 @@ import type { useStore } from "../../lib/state";
 import { NOT_CHECKED, supportLabel } from "./Sources";
 import { MAX_MESSAGE_CHARS, withContext, type AskContext, type Asked } from "./pageContext";
 import type { TurnCard } from "./cards/types";
+import { failingKind } from "./readiness";
 import { tokenReadScope } from "./tokenScope";
 import {
   ConversationDeleted,
@@ -49,7 +50,7 @@ export function refusalReason(e: unknown): AssistantReason | null {
   const reason = typeof e.detail.reason === "string" ? e.detail.reason : "";
   if (e.code === "MODEL_CALLS_DISABLED") return { kind: "model_calls_off" };
   if (e.code === "ASSISTANT_UNAVAILABLE") {
-    return { kind: reason === "not_configured" ? "not_configured" : "failing" };
+    return { kind: reason === "not_configured" ? "not_configured" : failingKind(reason) };
   }
   if (e.code === "AUTH_INSUFFICIENT") {
     if (reason === "org_wide") return { kind: "org_wide" };

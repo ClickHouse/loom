@@ -834,12 +834,13 @@ async def _merged_rows(
     whole_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
-) -> tuple[list[dict[str, Any]], bool]:
-    """(rows, links skipped): the caller's namespace, plus each readable extra namespace
-    (tag filter on the caller's only), merged in constraint-first order, deduplicated by
-    (namespace, memory_key), cut at top_k; and whether the code-links read failed, so a
-    row reached only by a link is missing. An extra namespace's failed read is dropped;
-    the caller's own raises."""
+) -> tuple[list[dict[str, Any]], bool, int]:
+    """(rows, links skipped, dropped): the caller's namespace, plus each readable extra
+    namespace (tag filter on the caller's only), merged in constraint-first order,
+    deduplicated by (namespace, memory_key), cut at top_k; whether the code-links read
+    failed, so a row reached only by a link is missing; and how many of the selected rows
+    the head filter dropped (`current_file_rows`). An extra namespace's failed read is
+    dropped; the caller's own raises."""
     extras = await _readable_extras(input)
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
@@ -856,7 +857,8 @@ async def _merged_rows(
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            return _supersede_order(await current_file_rows(input.org, own)), skipped
+            current, dropped = await current_file_rows(input.org, own)
+            return _supersede_order(current), skipped, dropped
         got = await asyncio.gather(
             *(
                 _rows_for(
@@ -889,21 +891,25 @@ async def _merged_rows(
         if k not in seen:
             seen.add(k)
             merged.append(r)
-    current = await current_file_rows(input.org, merged[: int(input.top_k)])
-    return _supersede_order(current), skipped
+    current, dropped = await current_file_rows(input.org, merged[: int(input.top_k)])
+    return _supersede_order(current), skipped, dropped
 
 
-async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]] | None:
-    """The rows for the file that the caller wrote in other namespaces of their own,
-    marked `own`, in the block's order: where the deployment's default scope is `all_mine`
-    (`memory_search_default_namespace_scope`), the namespaces a search with no named scope
-    reads (`server.auth.fanout`: its kinds, its cap), so a lesson prompt recall serves is
-    also served for the file it is about. Only for a request that names its repository:
-    those namespaces hold the rows of every repository the caller works in, and a path
-    alone is in each of them, so the rows are asked for by the request's `repo:` tags.
+async def _own_rows(
+    input: MemoryForFileInput, path: str
+) -> tuple[list[dict[str, Any]], int] | None:
+    """(rows, dropped): the rows for the file that the caller wrote in other namespaces of
+    their own, marked `own`, in the block's order, and how many of the selected rows the
+    head filter dropped (`current_file_rows`). Where the deployment's default scope is
+    `all_mine` (`memory_search_default_namespace_scope`), they are the namespaces a search
+    with no named scope reads (`server.auth.fanout`: its kinds, its cap), so a lesson
+    prompt recall serves is also served for the file it is about. Only for a request that
+    names its repository: those namespaces hold the rows of every repository the caller
+    works in, and a path alone is in each of them, so the rows are asked for by the
+    request's `repo:` tags.
     Only the caller's own writes: another person's row in a shared namespace is a team's,
     and a team's rows are read from the namespaces the request names. None when no such
-    namespace is read; [] also when the read fails or takes longer than
+    namespace is read; no rows and no drop also when the read fails or takes longer than
     `_OWN_ROWS_SECONDS`: it only adds to the request's own."""
     tags = [t for t in input.tags or [] if t.startswith("repo:")]
     if not tags or settings.memory_search_default_namespace_scope != "all_mine":
@@ -916,16 +922,16 @@ async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
         degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.warning("memory.for_file: the caller's other namespaces skipped: %r", e)
-    return []
+    return [], 0
 
 
 async def _read_own(
     input: MemoryForFileInput, path: str, tags: list[str]
-) -> list[dict[str, Any]] | None:
+) -> tuple[list[dict[str, Any]], int] | None:
     """One statement over the caller's other namespaces for the rows that name the file,
     beside the read of their links to code in it, then one for the rows those links
-    reach, whatever the number of namespaces. None with no such namespace, or with a
-    token that names no principal."""
+    reach, whatever the number of namespaces: the rows past the head filter, and how many
+    it dropped. None with no such namespace, or with a token that names no principal."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
@@ -1018,10 +1024,14 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
     )
 
 
-async def current_file_rows(org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Postgres owns visibility and metadata when enabled."""
+async def current_file_rows(
+    org: str, rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """(kept, dropped): Postgres owns visibility and metadata when enabled, so a row its
+    head no longer serves at the revision read is dropped and counted. Every row and 0
+    with ClickHouse as the only authority."""
     if not rows or not pg.enabled():
-        return rows
+        return rows, 0
     keys = [
         (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
         for r in rows
@@ -1047,7 +1057,7 @@ async def current_file_rows(org: str, rows: list[dict[str, Any]]) -> list[dict[s
             )
         ):
             kept.append(row | head | {"status_text": head["status"]})
-    return kept
+    return kept, len(rows) - len(kept)
 
 
 async def guided_file_rows(
@@ -1090,7 +1100,7 @@ async def listing_rows(
     or `constraint`). `include_source_links` carries private checked link metadata for
     callers that match the listing to retained source windows."""
     path = repo_relative(input.path)
-    rows, skipped = await _merged_rows(
+    rows, skipped, _dropped = await _merged_rows(
         input,
         path,
         whole_only=whole_only,
@@ -1149,12 +1159,14 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         # The rows the caller wrote in their other namespaces are read beside the request's
         # own and take the places `top_k` leaves after them: a wider read never costs a row
         # the narrower one served.
-        (rows, _skipped), others = await asyncio.gather(
+        (rows, _skipped, stale_dropped), others = await asyncio.gather(
             _merged_rows(input, path), _own_rows(input, path)
         )
     if others is not None:
         note_budget_shape("own_namespaces")
-        rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
+        own, own_dropped = others
+        rows = rows + own[: max(int(input.top_k) - len(rows), 0)]
+        stale_dropped += own_dropped
     await guided_file_rows(input.org, rows)
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
@@ -1187,4 +1199,5 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
             )
             for h in shown
         ],
+        stale_dropped=stale_dropped,
     )

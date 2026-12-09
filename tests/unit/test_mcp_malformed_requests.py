@@ -92,10 +92,8 @@ def test_non_object_params_or_arguments_are_invalid_params(
     r = client.post("/mcp", json=_call(params), headers=_headers(auth))
     assert r.status_code == 200, r.text
     frame = r.json()
-    if "error" in frame:
-        assert frame["id"] == 9 and frame["error"]["code"] == INVALID_PARAMS
-    else:  # loom_op drops a non-object inner `arguments`; the op then validates
-        assert frame["result"]["isError"] is True
+    # loom_op's inner `arguments` too: dropped, the op would run on its defaults.
+    assert frame["id"] == 9 and frame["error"]["code"] == INVALID_PARAMS
 
 
 def test_non_object_params_on_other_methods(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1283,21 +1283,21 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 
 ## Background passes
 
-| Worker                    | Reads                                                        | Writes                                                                                                        | LLM |
-| ------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | --- |
-| `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                                            | No  |
-| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_reinforcement`, absolute counts on `memory`, and under the Postgres authority `memory_usage_counters` | No  |
-| `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                               | Yes |
-| `projection_repair`       | `memory_projection_failures`                                 | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
-| `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
-| `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
-| `sensitivity_sweep`       | Recent rows from paths that skip detection                   | A labelled version; `high` rows' embedding rows tombstoned                                                    | No  |
-| `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
-| `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
-| `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
-| `entity_communities`\*    | The co-occurrence graph                                      | `entity_communities`                                                                                          | No  |
-| `recalibration`           | The embedder's score distribution                            | Calibration thresholds                                                                                        | No  |
-| `memory_code_links`       | Memory writes, each repository's links and its indexed head  | `memory_code_links` rows; a revised version of a memory whose text names renamed code                         | Yes |
+| Worker                    | Reads                                                        | Writes                                                                                         | LLM |
+| ------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | --- |
+| `embedding_worker`        | Stubs and memories without an embedding row                  | Embedding rows at stub version + 1                                                             | No  |
+| `usage_fold`              | `memory_usage_totals`, `memory_exposures`, `memory_versions` | `memory_reinforcement`, and under the Postgres authority `memory_usage_counters`               | No  |
+| `entity_extractor`        | Memories with empty `entities`                               | Entities on `memory` and `memory_embeddings`; missed graph rows                                | Yes |
+| `projection_repair`       | `memory_projection_failures`                                 | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over | No  |
+| `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                           | No  |
+| `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed               | No  |
+| `sensitivity_sweep`       | Recent rows from paths that skip detection                   | A labelled version; `high` rows' embedding rows tombstoned                                     | No  |
+| `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`              | Yes |
+| `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                      | Yes |
+| `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                       | Yes |
+| `entity_communities`\*    | The co-occurrence graph                                      | `entity_communities`                                                                           | No  |
+| `recalibration`           | The embedder's score distribution                            | Calibration thresholds                                                                         | No  |
+| `memory_code_links`       | Memory writes, each repository's links and its indexed head  | `memory_code_links` rows; a revised version of a memory whose text names renamed code          | Yes |
 
 \* Off by default (`LOOM_PROFILE_CONSOLIDATION_ENABLED`,
 `LOOM_REFLECTION_DISTILL_ENABLED`, `LOOM_ENTITY_COMMUNITIES_ENABLED`).
@@ -1325,7 +1325,15 @@ profiles](../features/memory/working-memory-and-profiles.md#structured-profiles)
 
 `memory.consolidate` is an op, not a worker. It clusters similar active memories by
 cosine and entity overlap (never a redacted one) and asks the LLM to merge each cluster
-into one summary. It writes `memory_belief_sources` lineage
+into one summary. A row joins a cluster when its cosine to the cluster's first row
+reaches `similarity_threshold` and either the two share an entity, read from the rows'
+vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
+summary carries the union of its sources' entities. A mark the entity extractor leaves on
+a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
+so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
+identifier, name or negation one of its sources carried is refused, whichever rule formed
+the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
+`failed` with what was lost, by kind and count, in `failure_reason`. It writes `memory_belief_sources` lineage
 (`support_type='derived_from'`) from the summary to its merged rows, tombstones the
 merged keys and logs to `loom.consolidation_runs`. A suppression memory never merges with
 a positive one. The summary is written in the namespace of its sources, in session `-`,
@@ -1349,6 +1357,29 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 `src:<key>` for each source is downgraded or retired as its sources are deleted: a `src:`
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster.
+
+A run that wrote a summary records, in its `loom.consolidation_runs` row, the ids of the
+rows it tombstoned (`source_memory_ids`), the id of the summary (`output_memory_id`) and,
+in `ran_at`, the time it stamped on those tombstones, to the second; `consolidations.list`
+answers them. The row whose key the summary took keeps its id, is the output and is never
+a source; a member the run left live, or one deleted before the run reached it, is not a
+source; a run that wrote no summary records no id. Every row of one call carries the
+call's one time. The row's insert is not waited for and never fails the merge.
+
+A reader that holds a memory id tells a merged memory from a deleted one with
+`live_or_merged` (`server/memory/app/id_liveness.py`), which reads the head of each key
+that carries the id (`live_heads`) and then the ledger (`merged_into`). A memory exists
+when one of its heads is not deleted, not `rejected` and not redacted; a superseded or
+expired head exists. A deleted head is followed only through a `written` run that names
+the id as a source at the head's tombstone second, to that run's summary, which is judged
+the same way, at most three times. The two times are equal because one process wrote
+both from one value, so no clocks are compared. Everything else reads as gone: an id no
+key holds, a rejected or redacted head, a delete no run explains (the writer's own, a
+member a run left live and its writer deleted later, a merged row restored and deleted
+again, whose tombstone carries a later time), a run whose row is missing, not yet
+flushed, older than the ledger's 180 days or written without ids, and a chain of more
+than three merges. A failed read raises and answers no id. The reader authorizes
+nothing: its caller asks only about namespaces it may read.
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
@@ -1414,8 +1445,8 @@ Every lifecycle change is a new version built with `build_memory_version_row`:
 tombstone, restore, lock, promote, demote, supersession (`status='superseded'`,
 `superseded_by`, `invalid_at`). Prior versions stay in `memory_versions`. `memory.redact`
 is the one op that edits a stored version. `memory.reject` and negative-outcome
-quarantine write `status='rejected'` as a new version too (`reject_by_identity`). The
-usage fold's counters on `memory` are batched lightweight updates; see
+quarantine write `status='rejected'` as a new version too (`reject_by_identity`). No
+worker updates the counters on `memory`; see
 [ClickHouse](clickhouse.md#deletes-and-mutations).
 
 Under the ClickHouse authority, every memory version insert holds a Keeper fence per
@@ -2108,6 +2139,7 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 | `server/memory/app/{conflicts,conflict_resolver,key_supersession}.py`, `server/memory/workers/conflict_resolver.py`                                             | Verdicts, the conflict resolver and supersession.                                                   |
 | `server/memory/app/search/`, `server/memory/app/retrieval/`, `server/memory/domain/search_sql.py`                                                               | Search phases and leg SQL.                                                                          |
 | `server/memory/store/`                                                                                                                                          | `rows.py`, `inserts.py`, `reads.py`, `lifecycle.py`, `history.py`.                                  |
+| `server/memory/app/consolidate.py`, `server/memory/app/id_liveness.py`, `server/memory/store/consolidation_runs.py`                                             | `memory.consolidate` and its run ledger; whether a memory cited by id is live, merged or gone.      |
 | `server/memory/app/{after_write,projections,projection_failures}.py`                                                                                            | Fail-open projections.                                                                              |
 | `server/memory/app/{set_entities,edge_links,edge_repair,graph_holders,triple_projections,triple_follow}.py`                                                     | A point write's entities, edges and triples, the holder reads they fence on, and the triple follow. |
 | `server/erasure/app/saga.py`, `server/erasure/store/`, `server/erasure/workers/recovery.py`                                                                     | Erasure.                                                                                            |

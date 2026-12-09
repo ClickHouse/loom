@@ -208,6 +208,33 @@ describe("reasons, worded per reader", () => {
     expect(screen.queryByLabelText("Question")).toBeNull();
   });
 
+  it.each<Who>(["platform", "viewer"])(
+    "a token state out of date, for a %s: says what clears it, read again until it does",
+    async (who) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      check = { ok: false, reason: "revocation_list_unready", required: false };
+      signIn(who);
+      show();
+      const body = await unavailable();
+      expect(body).toHaveAttribute("data-reason", "token_state");
+      expect(within(body).getByRole("heading", { level: 3 })).toHaveTextContent("Chat can't answer yet");
+      expect(body).toHaveTextContent(
+        "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does. Until it works, Loom can still answer these from its own reads.",
+      );
+      expect(body).not.toHaveTextContent("configuration");
+      expect(within(body).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(!!within(body).queryByRole("button", { name: "See Health" })).toBe(who === "platform");
+      expect(screen.queryByLabelText("Question")).toBeNull();
+      const reads = paths.filter((p) => p === "/v1/health/ready").length;
+      check = { ok: true, required: false };
+      await act(async () => {
+        vi.advanceTimersByTime(READINESS_POLL_MS + 10);
+      });
+      await waitFor(() => expect(paths.filter((p) => p === "/v1/health/ready").length).toBeGreaterThan(reads));
+      await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
+    },
+  );
+
   it("says nothing about the starters' reads in a conversation that has turns, where none show", async () => {
     signIn("viewer");
     show();
@@ -241,15 +268,16 @@ describe("reasons, worded per reader", () => {
     await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
   });
 
-  it("a route configuration refusal is read again, and goes once readiness reads ready", async () => {
+  it.each([
+    ["failing", "The assistant configuration needs attention. An admin of this deployment fixes it."],
+    ["revocation_list_unready", "has not read its token revocation list or signing keys from ClickHouse recently"],
+  ])("a route refusal for %s is read again, and goes once readiness reads ready", async (reason, said) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     signIn("viewer");
     show();
-    chat.push(refusal(503, { code: "ASSISTANT_UNAVAILABLE", message: "not set up yet", reason: "failing" }));
+    chat.push(refusal(503, { code: "ASSISTANT_UNAVAILABLE", message: "not set up yet", reason }));
     await askIt("Who owns billing?");
-    expect(await unavailable()).toHaveTextContent(
-      "The assistant configuration needs attention. An admin of this deployment fixes it.",
-    );
+    expect(await unavailable()).toHaveTextContent(said);
     const reads = paths.filter((p) => p === "/v1/health/ready").length;
     await act(async () => {
       vi.advanceTimersByTime(READINESS_POLL_MS + 10);

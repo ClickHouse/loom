@@ -30,6 +30,7 @@ _V_ROW = SimpleNamespace(
     memory_id="00000000-0000-0000-0000-00000000000v",
     memory_key="k",
     namespace="n",
+    evidence_count=1,
     agent="bot",
     user_id="V",
     session_id="-",

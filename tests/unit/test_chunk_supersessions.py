@@ -31,11 +31,13 @@ def test_liveness_is_decided_in_one_place() -> None:
     predicate (and erasure's own ALTER mutation, which writes that column)
     names it. One more statement does: a restore's fill of the index table copies
     retired ingestions that no erasure stamped, which the liveness predicate cannot
-    select."""
+    select. So do the reads of a document's revisions, for the same reason: a retired
+    ingestion is one of them unless an erasure stamped it."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
         "server/erasure/store/steps_memory.py",
         "server/knowledge/store/vector_index.py",
+        "server/knowledge/store/past_time.py",
     }
     hits = []
     for p in _server_py():

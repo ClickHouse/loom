@@ -28,6 +28,8 @@ class _Client:
         self.calls += 1
         if self.fail_first and self.calls == 1:
             raise RuntimeError("boom")
+        if "DISTINCT org" in str(a[0] if a else k.get("query", "")):
+            return _Row([("acme",)])  # the retention census's orgs
         return _Row([("acme", 3, 1, 0, 0, 0, 0)])
 
     def command(self, *a: Any, **k: Any) -> str:
@@ -173,9 +175,9 @@ def test_each_probe_query_is_tagged_with_its_probe(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Tagged())
     otel_probes._probe_retention()
+    assert [g["log_comment"] for g in got] == ["otel.probe.retention"] * 2  # orgs, one org
     otel_probe_client._probe_client().query("SELECT 1", settings={"log_comment": "mine", "x": 1})
-    assert got[0]["log_comment"] == "otel.probe.retention"
-    assert got[1] == {"log_comment": "mine", "x": 1}  # a caller's own tag wins
+    assert got[-1] == {"log_comment": "mine", "x": 1}  # a caller's own tag wins
 
 
 def test_the_database_parameters_are_bound_only_for_a_statement_that_names_them(

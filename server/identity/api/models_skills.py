@@ -573,6 +573,10 @@ class SkillDecideOutput(BaseModel):
     revision_state: RevisionState = ""
     # The served revision's number after the call; 0 when none is served.
     published_revision: int = 0
+    # The operations and MCP tools the published revision's text named when it was
+    # saved, judged against the build that answers; empty for `reject` and `archive`.
+    # A stored name has no place in the text: `path` is empty and `line` is 0.
+    operations: list[SkillOperation] = Field(default_factory=list)
 
 
 class SkillUsageInput(BaseModel):
