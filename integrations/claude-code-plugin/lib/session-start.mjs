@@ -206,7 +206,9 @@ export function refusalWords(refused) {
       ? "a request to join is pending"
       : refused.joinPolicy === "open"
         ? "the namespace is open to join"
-        : "a maintainer approves readers";
+        : refused.joinPolicy === "closed"
+          ? "the namespace is closed: an admin grants readers"
+          : "a maintainer approves readers";
   return `this session's principal is not a reader of it (${how})`;
 }
 
