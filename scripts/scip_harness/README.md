@@ -37,6 +37,26 @@ The in-server workers call the scripts by path with
 rerun as a full index; no delta is written. Any other exit is a failed run. The converter prints one `delta: N files, …` summary
 line, then `wrote <file> (sha …)`.
 
+A document the converter cannot parse or convert (a string that is not UTF-8,
+say) is skipped: it is named once on stderr (`scip_to_delta: warning: skipped
+document …`) and counted in the summary line. It is listed in the delta's
+`skipped_files` when it is one of the files the delta converts (a window's
+own, or any in a full run). The rest of the index converts. The constructor
+scan reads every document, so after it skips one, a converted file with a factory
+call (`std::make_shared<T>`) is skipped too: the skipped document may declare
+`T`'s only constructor, and without it the call would have no edge. A path that
+is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
+document whose records end before its own name can be read fails any run, and in
+a run over every document (no `--changed-files`) so does a failed document with
+no path field, since the server would read its file as gone. The server
+keeps that file's compiler rows and marks them stale until a later delta converts
+it. A delta that lists skipped files is `delta_version` 2, which a server that
+applies version 1 only refuses. With
+`SCIP_STOP_ON_FAILED_DOCUMENT=1` (the server sets it from
+`LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT`) `convert_delta` passes
+`--stop-on-failed-document`, and such a document fails the run. An index whose
+records cannot be read to the end fails the run either way.
+
 ## Requirements
 
 - a ClickHouse checkout that `cmake -G Ninja` can configure (the harness
@@ -77,17 +97,20 @@ constructor inside the library template, so scip-clang records only a type
 reference at the template argument. The converter reads the source line
 under that reference (`--source-root`, default: the index's `project_root`,
 i.e. the checkout the harness ran in) and emits a `calls` edge to each known
-constructor overload of `T`. A `--full` run claims the `ctor_calls` feature
-in the delta; the server records it in `code_index_state` and `code.callers`
+constructor overload of `T`. A `--full` run that skipped no document claims the `ctor_calls`
+feature in the delta; the server records it in `code_index_state` and `code.callers`
 stops labelling a constructor's empty answer `ctor_edges_absent` for that
-namespace. Per-merge deltas emit the edges for their files but make no
-namespace-wide claim — run `--full` once to make it.
+namespace. While a C++ (`clang` tier) file is marked stale (a run skipped its document),
+`code.callers` gives the label back, since that file may hold the only factory call;
+the label lifts once a delta converts the file. Per-merge deltas emit the edges for
+their files but make no namespace-wide claim — run `--full` once to make it.
 
 ## Go
 
 `run_go_monorepo_delta.sh` runs [scip-go](https://github.com/scip-code/scip-go)
-once per `go.mod` directory (or the `MODULES` list a merge touched) and converts
-each through the same `scip_to_delta.py`. scip-go's symbols
+once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-separated
+so a module directory ending in a newline survives) and converts each through the same
+`scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
 generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
 functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
