@@ -17,6 +17,12 @@ generator of its own, so the calls before it are the same with and without it. A
 is not sent an op it does not serve. An op and mode only build B answered takes no bar:
 its p50 and p95 are reported, as the median over B's rounds, and no verdict.
 
+`memory.redact` ends a round, since its mutations rewrite parts every later call would
+read: 200 calls on the oldest stored version of keys no other call names, which were
+never promoted, then 100 on the version the round set and promoted, once an unmeasured
+`memory.update` of each of those keys has made that version history. The store needs
+two versions a key. A redaction that scrubs nothing fails its round.
+
 The whole plan runs once under each storage authority, or under the one `--authority`
 names. Under the Postgres authority the run starts one Postgres container beside
 ClickHouse, the store is copied into it and kept as a template database, and each
@@ -27,9 +33,14 @@ round's database is created from the template.
   most 5% for p50 and 10% for p95; an invalid rig measures no branch and exits 1.
 - The comparison: six pairs in the order A B B A A B B A A B B A. For each pair, B's
   p50 over A's p50, and the same for p95.
-- The bar: the median of the six ratios. A hot path (every op but the two below) is
+- The bar: the median of the six ratios. A hot path (every op but the three below) is
   inside it at 1.03 for p50 and 1.05 for p95; an administrative act
-  (`memory.promote`, `memory.demote`) at 1.25 for both.
+  (`memory.promote`, `memory.demote`, `memory.redact`) at 1.25 for both.
+- The budget: `memory.redact` of a promoted version takes no ratio bar and no noise
+  limit, since it scrubs one more table on build B than on a base without the history
+  of shared copies. Each build's p50 and p95 are reported, as the median over its
+  rounds, and build B's must be inside the op's declared latency budget
+  (`OP_BUDGETS_P99_MS`).
 - The cross-check: the ratios of the same pairs from the server side, from the summed
   duration of each request's statements in `system.query_log`, read in microseconds.
   Where the two medians differ by more than 0.02 the op is `inconclusive` and the run
@@ -87,6 +98,7 @@ from bench import scale_load  # noqa: E402
 from bench import write_parity_store as store  # noqa: E402
 from scripts.gates import mixed_version as gate  # noqa: E402
 from server.core.ch_statement_text import statement_shape  # noqa: E402
+from server.settings.catalog import OP_BUDGETS_P99_MS  # noqa: E402
 
 # Settings whose value differs in every request.
 MASKED_SETTINGS = frozenset({"insert_deduplication_token", "log_comment"})
@@ -97,7 +109,9 @@ NOISE_PAIRS = 3
 NOISE_LIMIT = {"p50": 0.05, "p95": 0.10}
 HOT_PATH_BAR = {"p50": 1.03, "p95": 1.05}
 ADMINISTRATIVE_BAR = {"p50": 1.25, "p95": 1.25}
-ADMINISTRATIVE_ACTS = frozenset({"memory.promote", "memory.demote"})
+ADMINISTRATIVE_ACTS = frozenset({"memory.promote", "memory.demote", "memory.redact"})
+# A slot held to its op's declared latency budget in place of a ratio bar and a noise limit.
+BUDGETED = {"memory.redact/promoted": "memory.redact"}
 # The most the client-side and server-side median ratios may differ.
 CROSS_CHECK = 0.02
 
@@ -114,6 +128,14 @@ CONCURRENCY = 5
 BULK_CALLS = 100
 BULK_ITEMS = 20
 PROMOTE_CALLS = 300
+REDACT_CALLS = 200
+REDACT_PROMOTED_CALLS = 100
+# The slot that writes the promoted keys again, so the version promoted is history.
+REWRITE = "rewrite"
+# Slots whose calls prepare the store and are not measured.
+UNMEASURED = frozenset({"warmup", REWRITE})
+# The slot whose answers name the versions the round promotes.
+PROMOTED_FROM = "memory.set/sequential"
 DOCUMENT_CALLS = 200
 PASSAGES = 20
 PASSAGE_WORDS = 180
@@ -180,7 +202,12 @@ def _spread(rounds: list[Round], slot: str, stat: str) -> float:
 def noise(rounds: list[Round]) -> dict[str, Any]:
     """The spread of each slot over rounds of one build, and whether the rig is valid."""
     spread = {slot: {stat: _spread(rounds, slot, stat) for stat in STATS} for slot in rounds[0]}
-    valid = all(s[stat] <= NOISE_LIMIT[stat] for s in spread.values() for stat in STATS)
+    valid = all(
+        s[stat] <= NOISE_LIMIT[stat]
+        for slot, s in spread.items()
+        if slot not in BUDGETED
+        for stat in STATS
+    )
     return {"limit": NOISE_LIMIT, "spread": spread, "valid": valid, "rounds": _figures(rounds)}
 
 
@@ -214,6 +241,30 @@ def verdict(
     return out
 
 
+def budgeted(order: str, rounds: list[Round], slot: str) -> dict[str, Any]:
+    """A slot with no ratio bar: each build's client-side p50 and p95 in ms, as the
+    median over its rounds, and whether build B's are inside the declared latency
+    budget of the slot's op."""
+    budget = float(OP_BUDGETS_P99_MS[BUDGETED[slot]])
+    builds = {
+        build: {
+            stat: float(
+                np.median(
+                    [
+                        r[slot]["client"][stat]
+                        for b, r in zip(order, rounds, strict=True)
+                        if b == build
+                    ]
+                )
+            )
+            for stat in STATS
+        }
+        for build in sorted(set(order))
+    }
+    inside = all(builds["B"][stat] <= budget for stat in STATS)
+    return {"budget_ms": budget, "builds": builds, "verdict": "pass" if inside else "fail"}
+
+
 def _figures(rounds: list[Round]) -> list[Round]:
     """The rounds without their calls' latencies."""
     return [
@@ -244,8 +295,12 @@ def _compared(order: str, rounds: list[Round]) -> dict[str, Any]:
     out: dict[str, Any] = {"order": order, "rounds": _figures(rounds)}
     out["ratios"], out["verdicts"], out["pooled_p99"] = {}, {}, {}
     out["unbarred"] = unbarred(order, rounds)
+    out["budgeted"] = {}
     for slot in rounds[0]:
         if not all(slot in r for r in rounds):
+            continue
+        if slot in BUDGETED:
+            out["budgeted"][slot] = budgeted(order, rounds, slot)
             continue
         client, server = pair_ratios(pairs, slot, "client"), pair_ratios(pairs, slot, "server")
         out["ratios"][slot] = {"client": client, "server": server}
@@ -284,7 +339,12 @@ def compare(
     if schema_pair:  # "B" of this pair is build A on B's schema
         parts["schema_pair"] = _compared("AB", [run_round("A", "A"), run_round("A", "B")])
     report.update(parts)
-    verdicts = [v["verdict"] for part in parts.values() for v in part["verdicts"].values()]
+    verdicts = [
+        v["verdict"]
+        for part in parts.values()
+        for held in (part["verdicts"], part["budgeted"])
+        for v in held.values()
+    ]
     report["exit_code"] = 0 if all(v == "pass" for v in verdicts) else 1
     return report
 
@@ -306,6 +366,15 @@ def verdict_lines(report: dict[str, Any], authority: str) -> list[str]:
                 f"p50 {v['median']['p50']:.3f} {v['p50']}, "
                 f"p95 {v['median']['p95']:.3f} {v['p95']}, "
                 f"server side apart by {v['cross_check']:.3f}: {v['verdict']}"
+            )
+        for slot, held in report.get(part, {}).get("budgeted", {}).items():
+            figures = "; ".join(
+                f"build {build} p50 {ms['p50']:.3f} ms, p95 {ms['p95']:.3f} ms"
+                for build, ms in held["builds"].items()
+            )
+            lines.append(
+                f"{part} {slot} {authority}: budget {held['budget_ms']:.0f} ms, no ratio bar: "
+                f"{figures}: {held['verdict']}"
             )
         for slot, ms in report.get(part, {}).get("unbarred", {}).items():
             lines.append(
@@ -378,11 +447,43 @@ def plan(keys: int, divisor: int) -> list[tuple[str, int, list[dict[str, Any]]]]
     for op in LAST_KEYED_OPS:
         out += [(f"{op}/sequential", 1, untouched(op))]
         out += [(f"{op}/concurrent", CONCURRENCY, untouched(op))]
-    return out
+    return out + _redactions(keys, divisor, out, promote)
 
 
-def request_body(call: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
-    """The op's request body for one planned call."""
+def _redactions(
+    keys: int,
+    divisor: int,
+    before: list[tuple[str, int, list[dict[str, Any]]]],
+    promote: list[dict[str, Any]],
+) -> list[tuple[str, int, list[dict[str, Any]]]]:
+    """The redactions that end a round. First of stored keys no call of `before` names,
+    which were never promoted: each call scrubs the key's oldest stored version. Then
+    of the first of the keys `promote` promotes: an unmeasured `memory.update` of each
+    makes the version the round set and promoted history, and each call scrubs that
+    version and its shared copy. Their own generator: the plan before them is unchanged."""
+    rng = random.Random(SEED + 2)
+    used = {call["n"] for _slot, _c, calls in before for call in calls if "n" in call}
+    stored = rng.sample(sorted(set(range(keys)) - used), max(1, REDACT_CALLS // divisor))
+    promoted = promote[: max(1, REDACT_PROMOTED_CALLS // divisor)]
+    return [
+        ("memory.redact/sequential", 1, [{"op": "memory.redact", "n": n} for n in stored]),
+        (
+            REWRITE,
+            1,
+            [
+                {"op": "memory.update", "n": c["n"], "value": scale_load._text(rng)}
+                for c in promoted
+            ],
+        ),
+        ("memory.redact/promoted", 1, [{"op": "memory.redact", "n": c["n"]} for c in promoted]),
+    ]
+
+
+def request_body(
+    call: dict[str, Any], ids: dict[str, str], versions: dict[str, int] | None = None
+) -> dict[str, Any]:
+    """The op's request body for one planned call. `versions`: the version of each key
+    a redaction scrubs."""
     scope = {"org": scale_load.SINGLE_ORG, "namespace": scale_load.SINGLE_NS}
     op = call["op"]
     if op == "knowledge.add":
@@ -391,6 +492,10 @@ def request_body(call: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
     if op == "memory.bulk_set":
         return {**ident, "entries": call["entries"]}
     key = f"k/{call['n']}"
+    if op == "memory.redact":
+        # A version is a 64-bit stamp: sent as a string, which every JSON reader keeps whole.
+        version = str((versions or {})[key])
+        return {"org": scope["org"], "memory_id": ids[key], "version": version}
     if op == "memory.update_by_id":
         return {**ident, "memory_id": ids[key], "value": call["value"]}
     if op == "memory.set":
@@ -403,10 +508,9 @@ def request_body(call: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
 
 
 def stored_ids(ch: Any, steps: list[tuple[str, int, list[dict[str, Any]]]]) -> dict[str, str]:
-    """The memory id of each key the plan updates by id."""
-    keys = [
-        f"k/{c['n']}" for _s, _c, calls in steps for c in calls if c["op"] == "memory.update_by_id"
-    ]
+    """The memory id of each key the plan updates by id or redacts."""
+    by_id = ("memory.update_by_id", "memory.redact")
+    keys = [f"k/{c['n']}" for _s, _c, calls in steps for c in calls if c["op"] in by_id]
     rows = ch.query(
         "SELECT memory_key, toString(any(memory_id)) FROM loom.memory "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -416,6 +520,23 @@ def stored_ids(ch: Any, steps: list[tuple[str, int, list[dict[str, Any]]]]) -> d
     return {str(key): str(memory_id) for key, memory_id in rows}
 
 
+def stored_versions(ch: Any, steps: list[tuple[str, int, list[dict[str, Any]]]]) -> dict[str, int]:
+    """The oldest stored version of each key the plan redacts without promoting it."""
+    keys = [
+        f"k/{c['n']}"
+        for slot, _c, calls in steps
+        if slot == "memory.redact/sequential"
+        for c in calls
+    ]
+    rows = ch.query(
+        "SELECT memory_key, min(version) FROM loom.memory_versions "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key IN {keys:Array(String)} GROUP BY memory_key",
+        parameters={"org": scale_load.SINGLE_ORG, "ns": scale_load.SINGLE_NS, "keys": keys},
+    ).result_rows
+    return {str(key): int(version) for key, version in rows}
+
+
 def drive(
     http: httpx.Client,
     run: str,
@@ -423,10 +544,14 @@ def drive(
     concurrency: int,
     calls: list[dict[str, Any]],
     ids: dict[str, str],
+    versions: dict[str, int] | None = None,
+    answers: dict[int, dict[str, Any]] | None = None,
 ) -> list[float]:
     """Send one slot's calls from `concurrency` threads; each call's latency in ms.
     The request id names the run and the slot, so `system.query_log` can be read by
-    them. A call answered with an error fails the round."""
+    them. A call answered with an error fails the round, and so does a redaction that
+    scrubbed nothing: its latency is not a redaction's. `answers` takes each call's
+    answer by its position, read after the call was timed."""
     label = slot.replace("/", ".")
 
     def one(item: tuple[int, dict[str, Any]]) -> float:
@@ -434,12 +559,17 @@ def drive(
         started = time.perf_counter()
         r = http.post(
             f"/v1/{call['op']}",
-            json=request_body(call, ids),
+            json=request_body(call, ids, versions),
             headers={"X-Request-Id": f"{run}-{label}-{i}"},
         )
+        elapsed = (time.perf_counter() - started) * 1000
         if r.status_code != 200:
             raise RoundFailed(f"{call['op']} answered {r.status_code}: {r.text[:300]}")
-        return (time.perf_counter() - started) * 1000
+        if answers is not None:
+            answers[i] = r.json()
+        if call["op"] == "memory.redact" and r.json().get("redacted") is not True:
+            raise RoundFailed(f"memory.redact scrubbed nothing: {r.text[:300]}")
+        return elapsed
 
     with ThreadPoolExecutor(concurrency) as pool:
         return list(pool.map(one, enumerate(calls)))
@@ -485,6 +615,7 @@ class Rig:
         self.postgres = postgres
         self.steps = plan(args.keys, args.calls_divisor)
         self.ids: dict[str, str] | None = None
+        self.versions: dict[str, int] = {}
         self.rounds = 0
 
     def run_round(self, build: str, schema: str) -> Round:
@@ -512,6 +643,9 @@ class Rig:
         scale_load.own_stores(ch)
         if self.ids is None:
             self.ids = stored_ids(ch, self.steps)
+            self.versions = stored_versions(ch, self.steps)
+        # The store's, and from the round's own sets the versions it promotes.
+        ids, versions = dict(self.ids), dict(self.versions)
         run = "wp" + secrets.token_hex(4)
         out: Round = {}
         with httpx.Client(base_url=url, timeout=CALL_TIMEOUT_S) as http:
@@ -526,8 +660,12 @@ class Rig:
             for slot, concurrency, calls in self.steps:
                 if not served.issuperset(call["op"] for call in calls):
                     continue  # this build does not serve the slot's op
-                ms = drive(http, run, slot, concurrency, calls, self.ids)
-                if slot != "warmup":
+                answers: dict[int, dict[str, Any]] | None = {} if slot == PROMOTED_FROM else None
+                ms = drive(http, run, slot, concurrency, calls, ids, versions, answers)
+                for i, answer in (answers or {}).items():
+                    key = f"k/{calls[i]['n']}"
+                    ids[key], versions[key] = str(answer["memory_id"]), int(answer["version"])
+                if slot not in UNMEASURED:
                     out[slot] = {"client": summary(ms), "ms": ms}
         seen = server_side(ch, run)
         ch.close()
