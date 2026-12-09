@@ -24,6 +24,7 @@ Reason = Literal[
     "",
     "building",
     "merging",
+    "page_size",
     "unverified",
     "erasure",
     "fleet_upgrading",
@@ -60,6 +61,12 @@ DETAIL: Final[dict[str, str]] = {
     vi.SKIP_MERGING: (
         "ClickHouse is merging the index's parts. Searches use brute force until the "
         "graphs are built."
+    ),
+    vi.SKIP_PAGE_SIZE: (
+        "A search that sets only its query asks for more candidates than ClickHouse "
+        "searches a graph for, because of the deployment's reranker head "
+        "(knowledge_search_rerank_top). A search that takes no reranker can use a "
+        "ready index."
     ),
     vi.SKIP_UNVERIFIED: (
         "The index has not been verified in the last ten minutes. Searches use brute "
@@ -210,6 +217,10 @@ def not_serving(
         index.build == vi.READY and below_age_ms is not None and index.build_age_ms >= below_age_ms
     ):
         return REASON_FLEET
+    if skip == vi.SKIP_PAGE_SIZE:
+        # The plan refuses the request before it reads the build, so this is the word
+        # that search is skipped with whatever the build holds.
+        return vi.SKIP_PAGE_SIZE
     if skip == vi.SKIP_MERGING:
         return vi.SKIP_MERGING
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):

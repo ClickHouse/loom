@@ -37094,6 +37094,8 @@ pub enum VectorSearchSetOutputReason {
     Building,
     #[serde(rename = "merging")]
     Merging,
+    #[serde(rename = "page_size")]
+    PageSize,
     #[serde(rename = "unverified")]
     Unverified,
     #[serde(rename = "erasure")]
@@ -37261,6 +37263,8 @@ pub enum VectorSearchStatusOutputReason {
     Building,
     #[serde(rename = "merging")]
     Merging,
+    #[serde(rename = "page_size")]
+    PageSize,
     #[serde(rename = "unverified")]
     Unverified,
     #[serde(rename = "erasure")]

@@ -70,12 +70,13 @@ class VectorSearchReference(BaseModel):
 class VectorSearchStatusOutput(BaseModel):
     # What was chosen; 'brute_force' for a namespace that never set it.
     method: Method
-    # 'off': no index. 'building', 'ready', 'failed': what the index build last wrote.
+    # 'off': no index. 'ready': the index a search reads is built. 'failed': the build
+    # failed. 'building': the index is not built yet, or is of another model or width.
     state: State
-    # Whether an unfiltered search of the namespace uses the index now.
+    # Whether a search of the namespace that sets only its query uses the index now.
     serving: bool
-    # Why an unfiltered search does not use the index, for a namespace whose method is
-    # 'hnsw': '' when it serves, else building, merging, unverified, erasure,
+    # Why that search does not use the index, for a namespace whose method is 'hnsw':
+    # '' when it serves, else building, merging, page_size, unverified, erasure,
     # fleet_upgrading, recall_check_failed, cache_too_small or disabled.
     reason: Reason = ""
     # One sentence on what `reason` means and what ends it; '' when the index serves.

@@ -1854,9 +1854,9 @@ Set a namespace's document vector search method.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
-| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'building', 'ready', 'failed': what the index build last wrote. |
-| `serving` | `bool` | Whether an unfiltered search of the namespace uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why an unfiltered search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
+| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
@@ -1889,9 +1889,9 @@ Read a namespace's document vector search method and the status of its index.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
-| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'building', 'ready', 'failed': what the index build last wrote. |
-| `serving` | `bool` | Whether an unfiltered search of the namespace uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why an unfiltered search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
+| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |

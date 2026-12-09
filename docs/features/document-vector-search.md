@@ -81,16 +81,17 @@ of links, 275 once loaded. Those link sizes, and the build rate of about 6,000 c
 of 10,000 synthetic vectors merged into one part. A build's time grows with the merges
 ClickHouse runs before the parts settle, so `build_seconds` is a floor.
 
-| `reason`              | An unfiltered search is ranked by brute force because                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------- |
-| `building`            | the index is being built, or built again after a change of the embedding model or a worn index |
-| `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both    |
-| `unverified`          | nothing vouched for the index in the last ten minutes                                          |
-| `erasure`             | an erasure reset the index, which is built again from an empty partition                       |
-| `fleet_upgrading`     | a server below this release is still live, so no index is verified until it is gone            |
-| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve     |
-| `cache_too_small`     | the graphs of the ready indexes do not fit ClickHouse's vector index cache                     |
-| `disabled`            | the index is turned off for the deployment                                                     |
+| `reason`              | A search that sets only its query is ranked by brute force because                                                                                                |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                    |
+| `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both                                                                       |
+| `page_size`           | the deployment's default reranker takes a head of 42 hits or more (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`), which asks for more candidates than an index read returns |
+| `unverified`          | nothing vouched for the index in the last ten minutes                                                                                                             |
+| `erasure`             | an erasure reset the index, which is built again from an empty partition                                                                                          |
+| `fleet_upgrading`     | a server below this release is still live, so no index is verified until it is gone                                                                               |
+| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve                                                                        |
+| `cache_too_small`     | the graphs of the ready indexes do not fit ClickHouse's vector index cache                                                                                        |
+| `disabled`            | the index is turned off for the deployment                                                                                                                        |
 
 ## Set the method
 

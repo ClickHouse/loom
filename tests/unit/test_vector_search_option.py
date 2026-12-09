@@ -464,10 +464,13 @@ async def test_status_serving_is_the_read_paths_test(
     assert (answer.method, answer.embedding_dim) == ("hnsw", WIDTH)
 
 
+@pytest.mark.parametrize(("reranker", "rows"), [("", 45), ("builtin:openai", 90)])
 async def test_status_asks_the_plan_a_search_runs(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, reranker: str, rows: int
 ) -> None:
-    """A ready index the plan would not read is not reported as serving."""
+    """A ready index the plan would not read is not reported as serving, and the plan
+    is asked for the rows of the reranker in force."""
+    monkeypatch.setattr(settings, "knowledge_search_rerank_default", reranker)
     world.indexed(vi.READY)
     asked: list[search.HybridSearchQuery] = []
 
@@ -481,7 +484,37 @@ async def test_status_asks_the_plan_a_search_runs(
 
     assert (answer.serving, answer.reason, answer.state) == (False, "unverified", "ready")
     assert asked == [_default_search()]
+    assert asked[0].top_k == rows
     assert not search.filtered(asked[0]) and not asked[0].brute_force
+
+
+@pytest.mark.parametrize(
+    ("head", "build", "state", "reason"),
+    [
+        (41, vi.READY, "ready", ""),
+        (42, vi.READY, "ready", "page_size"),
+        (42, vi.BUILDING, "building", "page_size"),
+        (42, vi.FAILED, "failed", "building"),
+    ],
+)
+async def test_a_reranker_head_too_large_for_the_index_is_the_status_reason(
+    world: _World, monkeypatch: pytest.MonkeyPatch, head: int, build: str, state: str, reason: str
+) -> None:
+    """A deployment reranker whose head is 42 or more makes a search that sets only
+    its query ask for over 1,000 candidates, which no index read serves: the status
+    answers the word that search is skipped with, whatever the build holds, except a
+    failed build, whose own reason comes first."""
+    monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:openai")
+    monkeypatch.setattr(settings, "knowledge_search_rerank_top", head)
+    world.indexed(build)
+    plan = await vector_index_read.plan(_default_search())
+
+    answer = await _status()
+
+    assert (answer.state, answer.serving, answer.reason) == (state, not reason, reason)
+    assert answer.detail == rules.DETAIL.get(reason, "")
+    if head == 42:
+        assert plan.skipped == {NS: vi.SKIP_PAGE_SIZE}
 
 
 async def test_an_index_of_another_width_than_the_embedders_is_not_serving(
