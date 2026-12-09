@@ -30,10 +30,10 @@ orders by the integer prefix, not the name (`server/core/schema/journal.py`,
 highest on current `origin/main`; of two open pull requests with one number, the one that
 merges second renumbers its file. Two files with one number still apply, but in the
 lexical order of their suffixes, which is not the order anyone intended.
-`tests/unit/test_migration_numeric_order.py` fails on a file named otherwise, on a shared
-number, on a free number below a journal's last, and on a file that takes one of the old
-free numbers it pins in the ClickHouse journal; `000` stays free in the Postgres and
-router journals.
+`tests/unit/test_migration_numeric_order.py` fails on a file not named
+`NNN_description.sql`, on a shared number, on a free number below a journal's last, and
+on a file that takes one of the old free numbers it pins in the ClickHouse journal; `000`
+stays free in the Postgres and router journals.
 
 A file numbered below another that merged first runs out of order: a ClickHouse
 database that already ran the higher file runs it afterwards, unlike a fresh install,
