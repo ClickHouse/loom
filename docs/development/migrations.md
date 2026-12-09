@@ -25,11 +25,11 @@ This page holds the rules for writing a migration. How a deployment applies them
 ## Numbering
 
 A file is named `NNN_description.sql`. The runner orders by the integer prefix, not the
-name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs after `220_y.sql`. Take the next free number, checking `main`
-and open pull requests, and keep it: two files with one number still apply, but in the
-lexical order of their suffixes, which is not the order anyone intended, and a rebase
-that renames one re-applies nothing. `tests/unit/test_migration_numeric_order.py` fails on a
-shared number.
+name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs after
+`220_y.sql`. Take the number after `main`'s last; of two open pull requests with one
+number, the one that merges second renumbers its file. Two files with one number still
+apply, but in the lexical order of their suffixes, which is not the order anyone
+intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number.
 
 ## Rules for writing a migration
 
@@ -162,6 +162,8 @@ most 5 s for a table lock (`lock_timeout`, then retried), so an `ALTER` never qu
 every query of the table behind a long transaction. A build serves a ledger that holds a
 later build's files, with a warning naming them; a ledger file it does not carry
 numbered at or below its own last file, or one whose checksum changed, refuses the boot.
+So the Postgres and router journals are also checked for gaps in their numbers
+(`tests/unit/test_pg_online_index.py`).
 
 Ordinary files run in one transaction, so they build no index on a table that
 already ships: a transactional build blocks writes until it ends. An index on a
@@ -250,7 +252,7 @@ the last release that dumped cleanly, to compare.
 
 ## Checklist
 
-1. Take the next free number; write the file additively.
+1. Take the number after `main`'s last; write the file additively.
 2. Update the row builders, `loom.memory_versions`, the erasure census and the analyzer
    cases if the change touches them.
 3. `make migrate` against a local ClickHouse, then `make schema-dump` and commit

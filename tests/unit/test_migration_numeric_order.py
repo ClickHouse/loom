@@ -60,6 +60,6 @@ def test_migration_numbers_are_unique() -> None:
         by_number[m.group(1)].add(p.name)
     dups = {n: sorted(fs) for n, fs in by_number.items() if len(fs) > 1}
     assert not dups, (
-        f"duplicate migration numbers: {dups} — take the next free number "
-        "(check origin/main AND open PRs) and keep it"
+        f"duplicate migration numbers: {dups} — take the number after origin/main's last; "
+        "of two open pull requests with one number, the one that merges second renumbers"
     )
