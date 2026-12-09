@@ -43,11 +43,12 @@ def _result(model: str, data: dict[str, Any], *, json_mode: bool) -> LLMResult:
 
 def _record(span: Any, result: LLMResult, system: str, user: str) -> None:
     try:
-        from server.observability.cost_accumulator import is_priced, report_llm
+        from server.observability.cost_accumulator import is_priced, named_price, report_llm
 
         read, written = result.cached_input_tokens, result.cache_write_input_tokens
+        price = named_price("bedrock", result.model)
         report_llm(
-            result.model,
+            price,
             result.tokens_in - read - written,
             result.tokens_out,
             cache_read=read,
@@ -56,7 +57,7 @@ def _record(span: Any, result: LLMResult, system: str, user: str) -> None:
         span.record_usage(
             result.tokens_in,
             result.tokens_out,
-            priced=is_priced(result.model),
+            priced=is_priced(price),
             cached_input_tokens=read,
             cache_write_5m_tokens=written,
         )

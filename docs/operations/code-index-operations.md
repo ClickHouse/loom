@@ -301,7 +301,7 @@ What would index the entry here, or read its mirror, refuses it:
 that is neither `local` nor `external` skips the entry: indexing it here would clone a
 repository meant for another instance. Add the key once every replica runs a build that
 reads it; an older build ignores it and clones the entry's remote
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 146).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 148).
 
 ## First index
 
@@ -457,7 +457,11 @@ Then:
   report whose answer the pick model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  the most central chunks. `--prefix src/auth --top-pct 100` describes one area whole: the
+  files under that directory ranked within it, then those without a file summary yet.
+  The prefix is a directory, with or without the trailing slash: `src/authorship.py`
+  is not under `src/auth`. `--limit N`
+  starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
   call in flight, and the next one, at the cost of the dearest description so far, and
   runs one description at a time until one has reported a cost. A call that costs more

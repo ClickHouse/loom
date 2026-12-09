@@ -606,19 +606,30 @@ async def _describe(args: argparse.Namespace) -> int:
         )
         return 2
 
-    ranked = await repo.top_summaries(org, ns, embedder.model_name, limit=100000)
-    n_files = max(1, int(len(ranked) * args.top_pct / 100.0))
-    target_paths = [str(r["scope_path"]) for r in ranked[:n_files]]
-    if not ranked:
-        # a first index has no file summaries yet (their worker runs later): every
-        # indexed file, in path order, rather than nothing
-        everything = await repo.live_paths_under(org, ns, "", limit=1_000_000)
-        target_paths = everything[: max(1, int(len(everything) * args.top_pct / 100.0))]
+    # a directory, ending on a path boundary: `src/auth` must not select `src/authorship.py`
+    area = str(getattr(args, "prefix", "") or "").strip().rstrip("/")
+    prefix = f"{area}/" if area else ""
+    ranked = await repo.top_summaries(
+        org, ns, embedder.model_name, module_prefix=prefix, limit=100000
+    )
+    candidates = [str(r["scope_path"]) for r in ranked]
+    if prefix or not ranked:
+        everything = await repo.live_paths_under(org, ns, prefix, limit=1_000_000)
+        live = set(everything)
+        # a delete tombstones a file and its chunks but can leave its rank card; drop
+        # dead cards before the --top-pct slice so a live file is not crowded out
+        candidates = [p for p in candidates if p in live]
+        # a file without a summary yet (a first index: their worker runs later) follows
+        # the ranked ones in path order, so an area is covered whole
+        seen = set(candidates)
+        candidates += [p for p in everything if p not in seen]
+    target_paths = candidates[: max(1, int(len(candidates) * args.top_pct / 100.0))]
     if args.suffix:
         target_paths = [p for p in target_paths if p.endswith(args.suffix)]
     print(
         f"describing chunks in {len(target_paths)} files "
         f"(top {args.top_pct}% by PageRank"
+        + (f" under {prefix}" if prefix else "")
         + (f", suffix {args.suffix}" if args.suffix else "")
         + ")"
     )

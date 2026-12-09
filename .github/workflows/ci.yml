@@ -1145,7 +1145,10 @@ jobs:
     name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The storage profile runs its files in one pytest step, then the durability drills
+    # and the reconcile drills: the limit covers all of them, with room for the list to
+    # grow until the profile is split like the integration parts.
+    timeout-minutes: 90
     # The oldest supported major and the newest.
     strategy:
       fail-fast: false

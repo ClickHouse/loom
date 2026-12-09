@@ -135,6 +135,36 @@ Fetch one thread by id: thread metadata + optional messages.
 | `messages` | `list[_ConversationEntry]` | Populated only when include_messages=True; simple limit/offset slicing (cursor-paginated walks belong on conversation.list). |
 | `next_cursor` | `str \| None` | With `order="asc"`, the `conversation.list` cursor for the turns after this page; None when the page reaches the end, or the order is `desc`. |
 
+## `conversation.import`
+
+Historical turn import payload (keeps `conversation.append` wire-unchanged).
+
+`POST /v1/conversation.import` · MCP `loom_conversation_import` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `thread_id` | `str` | required | The thread to append to; it need not have been created first. |
+| `msg_id` | `str` | `''` | optional; server derives a content hash when omitted |
+| `role` | `Literal['user', 'assistant', 'system', 'tool']` | required | Who spoke: `user`, `assistant`, `system` or `tool`. |
+| `content` | `str` | required | The message text, stored verbatim; a user or assistant turn is also embedded for `conversation.search`, unless its text reads as high. |
+| `reasoning` | `str` | `''` | The model's reasoning for this turn, stored beside `content`; empty = none. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored on the message; read back by `get` and `list`. |
+| `tokens` | `int` | `0` | Token count the caller reports for the message, stored as given; 0 = not reported. |
+| `ts` | `datetime \| None` | `None` | Message time (UTC), stored as sent; refused over a minute ahead of the server's clock. |
+| `source_class` | `Literal['imported']` | `'imported'` | Provenance class for imported turns (always "imported"). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
+| `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
+| `stored` | `bool` | False when recording is off or the turn was removed while embedding ran. |
+| `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed; stored=True), "logging_disabled" or "deleted" (stored=False). |
+
 ## `conversation.list`
 
 Enumerate stored conversation threads for an agent / namespace.

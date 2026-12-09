@@ -359,6 +359,39 @@ def test_a_full_draft_tray_refuses_a_draft(tables: _Tables) -> None:
     assert _list().suites[0].pending_drafts == domain.MAX_PENDING_DRAFTS
 
 
+def test_a_draft_stores_a_report_origin_in_the_run_position(tables: _Tables) -> None:
+    """Fails when a draft stores a report under a key of its own, which a publish by a
+    build that knows only runs would drop, or stores an entry that names no run and no
+    report."""
+    report = "0123456789abcdef0123456789abcdef"
+    in_run_position = [
+        {"namespace": "team", "run_id": "report:" + report},
+        {"namespace": "team", "run_id": "run-1"},
+    ]
+    _publish(0)
+    sent = [{"namespace": "team", "report_id": report}, {"namespace": "team", "run_id": "run-1"}]
+    draft_id = _add(_draft(origin=[*sent, sent[0]])).case_id
+    assert json.loads(tables.drafts[0]["content"])["origin"] == in_run_position
+    assert "report_id" not in tables.drafts[0]["content"]
+    # the rules of a published case's entry, naming the draft
+    one = r"`case`: an `origin` entry names a run .* exactly one"
+    for entry, names in (
+        ({"namespace": "team"}, one),
+        ({**sent[0], "run_id": "run-1"}, one),
+        (
+            {"namespace": "team", "run_id": "report:" + report},
+            r"`case`: a `run_id` cannot start with `report:`",
+        ),
+    ):
+        with pytest.raises(ValidationError, match=names):
+            _add(_draft(origin=[entry]))
+    assert len(tables.drafts) == 1
+    # a publish that takes the draft keeps the report where the drafter stored it
+    assert _publish(1, [_case(), _case(draft_id)]).written is True
+    by_id = {c["case_id"]: c for c in json.loads(tables.revisions[-1]["cases"])}
+    assert by_id[draft_id]["origin"] == in_run_position
+
+
 def test_a_taken_draft_keeps_the_origin_its_drafter_stored(
     tables: _Tables, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -380,7 +413,7 @@ def test_a_taken_draft_keeps_the_origin_its_drafter_stored(
     [draft] = out.drafts
     assert (draft.case_id, draft.case.case_id) == (draft_id, draft_id)
     assert (draft.drafted_by, draft.drafted_at) == ("process:sa:agent", AT)
-    assert [o.model_dump() for o in draft.case.origin] == origin[:1]
+    assert [o.model_dump() for o in draft.case.origin] == [{**origin[0], "report_id": ""}]
     assert "private" not in out.model_dump_json() and "run-3" not in out.model_dump_json()
     assert [s.pending_drafts for s in _list().suites] == [1]
     # no revision holds a draft, and a read that names a revision serves none

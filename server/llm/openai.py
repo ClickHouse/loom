@@ -288,6 +288,7 @@ def _report(gen: Any, model: str, call: Call, reply: Reply) -> None:
             reply.tokens_out,
             priced=is_priced(model),
             cached_input_tokens=reply.cached_in,
+            price_model=model,
         )
         # Bounded prompt + completion, and the prompt-version link. Here
         # rather than at the call sites because this is the only place
@@ -328,6 +329,13 @@ class OpenAILLMClient:
 
         return settings.openai_base_url
 
+    @property
+    def _price_model(self) -> str:
+        """The price-table name its calls are reported under."""
+        from server.observability.cost_accumulator import named_price
+
+        return named_price(self.provider, self.model)
+
     async def _headers(self, url: str) -> dict[str, str]:
         bearer = await gateway.bearer(self._api_key, url)  # an outage is the provider's
         return {"Authorization": f"Bearer {bearer}"}
@@ -362,7 +370,7 @@ class OpenAILLMClient:
             # unreadable answer) marks the provider failing for /v1/health.
             with recording(self._source):
                 reply = await self._send(call, who, gen)
-            _report(gen, self.model, call, reply)
+            _report(gen, self._price_model, call, reply)
         return LLMResult(
             text=reply.text,
             tokens_in=reply.tokens_in,
