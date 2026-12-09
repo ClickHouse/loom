@@ -654,23 +654,22 @@ ClickHouse records each statement in `system.query_log` and its server log in
 `system.text_log`. A refused statement's error can quote the value it failed on, such as
 a memory key, a title or a user id, and [erasure](../features/memory/retention-and-erasure.md)
 reaches neither log. ClickHouse's default configuration keeps both logs' rows with no TTL,
-as it does for the other logs a Loom server writes to as it runs:
-`system.query_views_log` takes a row for each materialized view an insert feeds,
-`system.query_metric_log` rows for a long statement, and `system.trace_log`,
-`system.part_log`, `system.metric_log`, `system.asynchronous_metric_log` and
-`system.error_log` grow by the second or by the part. `system.text_log` takes every level
-the server logs: at the default trace level nearly every row is Trace or Debug, several
-for each statement.
+as it does for these logs, which grow while the server runs: `system.query_views_log`
+takes a row for each materialized view an insert feeds, `system.query_metric_log` rows
+for a long statement, and `system.trace_log`, `system.part_log`, `system.metric_log`,
+`system.asynchronous_metric_log` and `system.error_log` grow by the second or by the
+part. `system.text_log` takes every level the server logs: at the default trace level
+nearly every row is Trace or Debug, several for each statement.
 
 The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each of these
 logs, and `system.text_log` from Information up, from
 `deploy/clickhouse-config/system_logs.xml`. The server's log file still keeps every
 level, and `send_logs_level = 'trace'` returns one statement's lines to the client.
-ClickHouse reads the file when it starts, and an upgrade that keeps its image does not
-restart it: after one that changes the file, run
-`docker compose --project-directory ~/.loom restart clickhouse` for an install, or
-`kubectl rollout restart` the dev ClickHouse's StatefulSet. On a self-managed server, put
-the same file in `/etc/clickhouse-server/config.d/` and restart the server:
+ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls the dev
+ClickHouse, but an installer upgrade that keeps the ClickHouse image does not restart it:
+after one that changes the file, run
+`docker compose --project-directory ~/.loom restart clickhouse`. On a self-managed
+server, put the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
 ```xml
 <clickhouse>
@@ -706,7 +705,9 @@ the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 ```
 
 Each block turns its log on, on a server whose configuration had that log off; keep only
-the blocks of the logs the server writes.
+the blocks of the logs the server writes. A server whose configuration gives a log an
+`<engine>` does not start with a `<ttl>` for it: leave that log's block out and put its
+TTL in the engine.
 
 When a log's definition changes, ClickHouse renames the existing table on the next start
 to the first free name of `<log>_0`, `<log>_1` and so on, keeps it with its rows and its

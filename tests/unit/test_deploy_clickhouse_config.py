@@ -77,8 +77,8 @@ def test_the_reader_profile_caps_equal_the_caller_shaped_defaults(
     assert float(profile.findtext(f"constraints/{ch_setting}/min") or "nan") == min_
 
 
-# The logs the file bounds: two that can quote a statement's values, and the others a
-# Loom server writes to as it runs, which the image also keeps with no TTL.
+# The logs the file bounds: two that can quote a statement's values, and others that
+# grow while the server runs, which the image also keeps with no TTL.
 SYSTEM_LOGS = (
     "query_log",
     "query_views_log",
@@ -117,12 +117,15 @@ def test_the_text_log_keeps_information_and_above() -> None:
 
 
 def test_the_helm_dev_clickhouse_keeps_the_same_system_logs() -> None:
-    template = CFG.parent / "helm" / "loom" / "templates" / "dev-clickhouse.yaml"
-    text = template.read_text(encoding="utf-8")
-    block = re.search(r"^  system_logs\.xml: \|\n((?:    .*\n)+)", text, re.M)
+    """ClickHouse reads the file only when it starts, so a change to it rolls the pod."""
+    templates = CFG.parent / "helm" / "loom" / "templates"
+    config = (templates / "dev-clickhouse-config.yaml").read_text(encoding="utf-8")
+    pod = (templates / "dev-clickhouse.yaml").read_text(encoding="utf-8")
+    block = re.search(r"^  system_logs\.xml: \|\n((?:    .*\n)+)", config, re.M)
     assert block, "the dev ClickHouse ConfigMap has no system_logs.xml"
-    assert "mountPath: /etc/clickhouse-server/config.d/system_logs.xml" in text
-    assert "subPath: system_logs.xml" in text
+    assert "mountPath: /etc/clickhouse-server/config.d/system_logs.xml" in pod
+    assert "subPath: system_logs.xml" in pod
+    assert '(include (print $.Template.BasePath "/dev-clickhouse-config.yaml") .)' in pod
     assert _canonical_system_logs(block.group(1)) == _canonical_system_logs()
 
 
