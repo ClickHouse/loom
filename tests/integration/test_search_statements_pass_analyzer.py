@@ -518,14 +518,13 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
 
 
 async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
-    """The registry census, the bench-name and bench-gc candidate reads and the
-    first-write existence read, each with its real parameter types."""
+    """The registry census, the bench-gc
+    candidate read and the first-write existence read, each with its real
+    parameter types."""
     from server.identity.app import namespace_autoregister
     from server.identity.store import namespace_census
 
     ch = _StubCHWithOne()
-    # no unregistered names, then one bench name for the candidate read
-    ch.query_all_returns.extend([[], [{"org": "o", "namespace": "lme-a", "owner_email": "b"}]])
     await namespace_census.unregistered_live(org="o", ch=ch)
     await namespace_census.bench_gc_candidates(
         idle_hours=24, org="o", namespaces=("lme-a", "mb-b"), limit=200, ch=ch
@@ -539,7 +538,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
         for sql, params in ch.query_all_calls
         if sql.lstrip().upper().startswith(("SELECT", "WITH"))
     ]
-    assert len(statements) == 4, [s[:40] for s, _ in statements]
+    assert len(statements) == 3, [s[:40] for s, _ in statements]
     for sql, params in statements:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

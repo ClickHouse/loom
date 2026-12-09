@@ -4,14 +4,12 @@ its census SQL names the registry, not a prefix."""
 
 from __future__ import annotations
 
-import functools
 import json
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core import ch_params
 from server.identity.store import namespace_census as census
 from server.identity.workers import namespace_gc as gc
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -30,25 +28,24 @@ class _CH:
 
 
 def _cand(org: str, ns: str, rows: int = 3) -> dict[str, Any]:
-    return {"org": org, "namespace": ns, "owner_email": "b", "live_rows": rows, "last_write": None}
+    return {"org": org, "namespace": ns, "live_rows": rows, "last_write": None}
 
 
 @pytest.mark.asyncio
-async def test_a_pass_binds_the_bench_names_and_skips_memory_without_one() -> None:
+async def test_a_pass_is_one_statement_over_the_registry() -> None:
     ch = _CH([_cand("clickhouse", "lme-a")])
     await census.bench_gc_candidates(
         idle_hours=24, org="clickhouse", namespaces=("lme-a",), limit=5, ch=ch
     )
-    (names_sql, names_params), (sql, params) = ch.calls
-    for text in (names_sql, sql):
-        assert "retention_days" not in text, "a bench namespace is never on a TTL"
-        assert "LIKE" not in text, "the registry, not a prefix, names the candidates"
-    assert names_params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"]}
-    assert params == {"idle": 24, "names": [("clickhouse", "lme-a")]}
-    # no bench name, no memory read
+    ((sql, params),) = ch.calls
+    assert "retention_days" not in sql, "a bench namespace is never on a TTL"
+    assert "LIKE" not in sql, "the registry, not a prefix, names the candidates"
+    assert sql.endswith("LIMIT {lim:UInt32}")
+    assert params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"], "lim": 5}
     ch = _CH()
-    assert await census.bench_gc_candidates(idle_hours=24, ch=ch) == []
-    assert len(ch.calls) == 1
+    await census.bench_gc_candidates(idle_hours=24, ch=ch)
+    ((sql, params),) = ch.calls
+    assert "LIMIT" not in sql and "lim" not in params
 
 
 def _memory(org: str, ns: str, rows: int, *, days: int = 2, tombstoned: bool = False) -> str:
@@ -78,30 +75,13 @@ def _mark(org: str, ns: str, hours_ago: int = 1) -> str:
     )
 
 
-class _Bound(LocalCH):
-    """A LocalCH that keeps the bench names each candidate read binds."""
-
-    def __init__(self, *setup: str) -> None:
-        super().__init__(*setup)
-        self.names: list[list[Any]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        if params and "names" in params:
-            self.names.append(params["names"])
-        return await super().query_all(sql, params)
-
-
-def _gc_store(*statements: str) -> _Bound:
-    return _Bound(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *statements)
+def _gc_store(*statements: str) -> LocalCH:
+    return LocalCH(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *statements)
 
 
 @local
 @pytest.mark.asyncio
-async def test_candidates_are_idle_bench_names_with_live_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # each name binds alone, so the order and the limit come from merging the slices
-    monkeypatch.setattr(census, "chunks", functools.partial(ch_params.chunks, limit=1))
+async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
     ch = _gc_store(
         _registered("dev", "lme-idle"),
         _memory("dev", "lme-idle", 3, days=3),
@@ -142,7 +122,6 @@ async def test_candidates_are_idle_bench_names_with_live_rows(
         _memory("ops", "lme-idle", 2),
     )
     found = await census.bench_gc_candidates(idle_hours=24, ch=ch)
-    assert all(len(names) == 1 for names in ch.names)
     # oldest write first
     assert [(c.org, c.namespace, c.live_rows) for c in found] == [
         ("dev", "lme-late", 1),
@@ -195,8 +174,8 @@ async def test_a_pass_reads_only_the_rows_of_names_it_can_purge() -> None:
 @pytest.mark.asyncio
 async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> None:
     """A purge leaves the registry row and the write mark, so the registry keeps every
-    bench name ever purged. Six thousand of them bind in slices that each fit one
-    parameter, and another tenant's 20,000 memory rows stay unread."""
+    bench name ever purged. Six thousand of them bind no parameter, and another tenant's
+    20,000 memory rows stay unread."""
     ch = _gc_store(
         "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at)"
         " SELECT 'dev', concat('lme-purged-', toString(number)), 'b', 'bench',"
@@ -207,13 +186,11 @@ async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> No
         _memory("big", "prod", 20_000),
         _registered("dev", "lme-a"),
         _memory("dev", "lme-a", 3, days=3),
-        "SET max_rows_to_read = 15000",
+        # three registry reads and two write-mark reads of the 6,001 bench names
+        "SET max_rows_to_read = 35000",
     )
     found = await census.bench_gc_candidates(idle_hours=24, limit=200, ch=ch)
     assert [(c.namespace, c.live_rows) for c in found] == [("lme-a", 3)]
-    assert len(ch.names) > 1
-    assert sum(len(names) for names in ch.names) == 6001
-    assert all(ch_params.fits(names) for names in ch.names)
 
 
 @pytest.mark.asyncio
@@ -279,8 +256,8 @@ async def test_sagas_per_pass_bounds_the_work(monkeypatch: pytest.MonkeyPatch) -
     ch = _CH([_cand("dev", f"lme-{i}") for i in range(5)])
     res = await gc.run_pass(gc.GcConfig(batch=2, sagas_per_pass=1), ch=ch)
     assert len(submitted) == 1 and res.sagas == 1 and res.erased == 2
-    # the pass keeps only the candidates it can erase
-    assert res.candidates == 2
+    # the candidate read is bounded to what the pass can erase
+    assert ch.calls[0][1]["lim"] == 2
 
 
 @pytest.mark.asyncio

@@ -13,13 +13,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core.ch_params import chunks
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
 
-# Every (org, namespace) holding a live memory row and no loom.namespaces row
-# of any version. The memory side is one GROUP BY over the live rows (0.1 s at 830k rows).
+# Every (org, namespace) holding a live memory row and no loom.namespaces row of any
+# version: a FINAL scan of every tenant's memory, run by hand from `loom namespaces-adopt`.
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
@@ -30,43 +29,36 @@ WHERE m.tombstoned_at IS NULL
 GROUP BY m.org, m.namespace
 """
 
-# Registered bench names older than {idle:UInt32} hours, narrowed by {org} and {nss}.
-# Its own statement, so a pass opens the registry's per-org partitions once.
-BENCH_NAMES_SQL = """
-SELECT org, namespace, owner_email
-FROM loom.namespaces FINAL
-WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
-  AND ({org:String} = '' OR org = {org:String})
-  AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))"""
-
-# Of the bench names in {names}, those that still hold live memory and have not been
-# written to for {idle:UInt32} hours: both the newest write mark and the newest live
-# memory row must be older than the window. `quiet` drops the names with a recent
-# write mark first, so the memory read covers only names that can still qualify.
-# ClickHouse inlines `quiet` at both references, so a slice reads its write marks twice.
+# Each `IN bench` builds its own set and `marks` is inlined at both references, so a pass
+# reads the registry three times and the bench names' write marks twice. The NOT IN drops
+# names with a recent mark before the memory read.
 BENCH_GC_CANDIDATES_SQL = """
-WITH quiet AS (
-    SELECT b.org AS org, b.namespace AS namespace,
-           ifNull(w.last_write, toDateTime64(0, 3)) AS last_mark
-    FROM (SELECT n.1 AS org, n.2 AS namespace
-          FROM (SELECT arrayJoin({names:Array(Tuple(String, String))}) AS n)) AS b
-    LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
-               FROM loom.namespace_write_marks
-               WHERE (org, namespace) IN {names:Array(Tuple(String, String))}
-               GROUP BY org, namespace) AS w
-      ON b.org = w.org AND b.namespace = w.namespace
-    WHERE last_mark < now64(3) - INTERVAL {idle:UInt32} HOUR
+WITH bench AS (
+    SELECT org, namespace FROM loom.namespaces FINAL
+    WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
+      AND ({org:String} = '' OR org = {org:String})
+      AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))
+),
+marks AS (
+    SELECT org, namespace, max(last_write) AS last_mark
+    FROM loom.namespace_write_marks
+    WHERE (org, namespace) IN bench
+    GROUP BY org, namespace
 )
-SELECT q.org AS org, q.namespace AS namespace, live.live_rows AS live_rows,
-       greatest(q.last_mark, toDateTime64(live.last_created, 3)) AS last_write
-FROM quiet AS q
-INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
-            FROM loom.memory FINAL
-            WHERE (org, namespace) IN (SELECT org, namespace FROM quiet)
-              AND tombstoned_at IS NULL
-            GROUP BY org, namespace
-            HAVING max(created_at) < now() - INTERVAL {idle:UInt32} HOUR) AS live
-  ON q.org = live.org AND q.namespace = live.namespace"""
+SELECT live.org AS org, live.namespace AS namespace, live.live_rows AS live_rows,
+       greatest(ifNull(m.last_mark, toDateTime64(0, 3)),
+                toDateTime64(live.last_created, 3)) AS last_write
+FROM (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
+      FROM loom.memory FINAL
+      WHERE (org, namespace) IN bench
+        AND (org, namespace) NOT IN (
+            SELECT org, namespace FROM marks
+            WHERE last_mark >= now64(3) - INTERVAL {idle:UInt32} HOUR)
+        AND tombstoned_at IS NULL
+      GROUP BY org, namespace
+      HAVING max(created_at) < now() - INTERVAL {idle:UInt32} HOUR) AS live
+LEFT JOIN marks AS m ON live.org = m.org AND live.namespace = m.namespace
+ORDER BY last_write, namespace"""
 
 
 async def unregistered_live(
@@ -164,19 +156,10 @@ async def bench_gc_candidates(
     live memory, oldest write first. `org` / `namespaces` narrow the scan
     (the CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
-    bench = await ch.query_all(
-        BENCH_NAMES_SQL, {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}
-    )
-    owners = {(r["org"], r["namespace"]): r["owner_email"] for r in bench}
-    # The registry keeps every bench name a pass has purged, so the names bind in slices
-    # that each fit one parameter; the answers merge oldest write first.
-    rows: list[dict[str, Any]] = []
-    for names in chunks(list(owners)):
-        rows += await ch.query_all(BENCH_GC_CANDIDATES_SQL, {"idle": idle_hours, "names": names})
-    rows.sort(key=lambda r: (r["last_write"], r["namespace"]))
+    sql = BENCH_GC_CANDIDATES_SQL
+    params: dict[str, Any] = {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}
     if limit > 0:
-        del rows[limit:]
-    return [
-        BenchGcCandidate.from_row({**r, "owner_email": owners[(r["org"], r["namespace"])]})
-        for r in rows
-    ]
+        sql += "\nLIMIT {lim:UInt32}"
+        params["lim"] = limit
+    rows = await ch.query_all(sql, params)
+    return [BenchGcCandidate.from_row(r) for r in rows]
