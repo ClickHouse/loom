@@ -475,8 +475,8 @@ class AuthSettings(BaseModel):
     # bits). Loom's own keys live in loom.signing_keys.
     jwt_public_keys_json: str = ""
     # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
-    # tokens, seconds; small enough to give replay no useful post-exp window.
-    jwt_leeway_seconds: int = 30
+    # tokens, seconds; at most 300; an ended session's revocation is sized for this cap.
+    jwt_leeway_seconds: int = Field(default=30, le=300)
 
     # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both
     # jti and sub against it, so a revocation takes effect on other processes
@@ -739,6 +739,12 @@ _SHARED_DATABASES = frozenset({"default", "system", "information_schema"})
 class ClickHouseSettings(BaseModel):
     """ClickHouse connection, query shaping and vector storage."""
 
+    # Where the ClickHouse engine runs: `clickhouse` connects to a server (`ch_host` and
+    # the rest); `chdb` runs it inside the Loom process with its data in `chdb_path`
+    # (Loom Lite, `loom lite`), and the connection settings are not read.
+    storage: Literal["clickhouse", "chdb"] = "clickhouse"
+    # The directory chDB keeps Loom's data in with `storage=chdb`; one process opens it.
+    chdb_path: str = "~/.loom/lite"
     # Host name of the ClickHouse server Loom stores everything in.
     ch_host: str = "localhost"
     # ClickHouse HTTP port; 8443 (the Cloud HTTPS port) turns TLS on when `ch_secure` is unset.
@@ -2107,10 +2113,9 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
-    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
-    # time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch,
-    # and 64 is what its `diff_batch` budget prices.
-    code_edit_context_diff_names: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
+    # Files a `diff` code.edit_context takes, and the definitions and the runs in no
+    # definition it answers per call; 8 to 64, the most the `diff_batch` budget prices.
+    code_edit_context_diff_reads: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty. A code.grep
@@ -7424,11 +7429,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
     # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
-    # unmeasured. "diff_batch": a `diff`'s runs of changed lines, up to
-    # `code_edit_context_diff_names` (64), read eight at a time: priced as eight
-    # `named_batch` reads one after another, unmeasured. It prices the 64-name case, so a
-    # diff of nine to a few dozen names is priced loose.
-    "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
+    # unmeasured. "diff_batch": a `diff`'s batch, every run of up to
+    # `code_edit_context_diff_reads` files with up to that many definitions and that many
+    # runs in no definition answered, read eight at a time: about 2 x the 9.9 s maximum
+    # measured with the setting at its largest (64), `at_commit` and lessons.
+    "code.edit_context": {"diff_batch": 19200, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.

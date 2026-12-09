@@ -3,9 +3,11 @@
 Whatever a sign-in spends or moves lives here, one key each, in
 loom.oauth_signin_state (KeeperMap, schemas/migrations/040_oauth_signin_state.sql):
 a code, a device grant, a single-use mark per identity provider callback the
-provider vouched for, an MCP approval awaiting its click, and the current
-refresh token of each session. Every change is a compare-and-set (`swap`):
-a strict-mode KeeperMap write that Keeper applies only while the key
+provider vouched for, an MCP approval awaiting its click, each session's key
+(its current refresh token, or that the session ended), and a single-use mark
+per identity provider token an ended session revoked (`idp_revoked:<id>`).
+Every change is a compare-and-set (`swap`, or `advance` for one never taken
+back): a strict-mode KeeperMap write that Keeper applies only while the key
 still holds the value the request read. Of two requests spending one
 credential exactly one wins, however slow either is and whichever ClickHouse
 replica serves it; nothing here depends on time.
@@ -34,6 +36,7 @@ UNDO_S = 5  # an undo Keeper does not finish by then is left to the key's expiry
 # A write the server gives up on rather than lands late, after a request that
 # timed out has put its credential back or another has called it abandoned.
 _BOUNDED = "max_execution_time = 5"
+_GET_MANY_BATCH = 500  # not a setting: keeps one read's parameters small
 
 # When an insert last found the table at its key limit (monotonic seconds).
 _full_at: float | None = None
@@ -77,6 +80,23 @@ async def get(ch: Any, key: str) -> str | None:
     return str(row["value"]) if row else None
 
 
+async def get_many(ch: Any, keys: list[str]) -> dict[str, str]:
+    """`get` for many keys, 500 to a read (KeeperMap serves an IN list as point gets)."""
+    found: dict[str, str] = {}
+    for i in range(0, len(keys), _GET_MANY_BATCH):
+        batch = keys[i : i + _GET_MANY_BATCH]
+        try:
+            rows = await ch.query_all(
+                "SELECT claim_key, value FROM loom.oauth_signin_state "
+                "WHERE claim_key IN {keys:Array(String)}",
+                params={"keys": batch},
+            )
+        except Exception as e:  # Keeper unreadable: the caller handles Busy
+            raise Busy(f"{len(batch)} keys") from e
+        found |= {str(r["claim_key"]): str(r["value"]) for r in rows}
+    return found
+
+
 async def swap(ch: Any, key: str, old: str | None, new: str, expires_at: int) -> str | None:
     """Set `key` to `new`, kept until `expires_at` (epoch seconds), if it
     holds `old` (None: if it is absent). Returns what it holds afterwards:
@@ -99,6 +119,15 @@ async def swap(ch: Any, key: str, old: str | None, new: str, expires_at: int) ->
             _undo_once_settled(write, ch, key, old, new, expires_at), name="undo"
         )
         raise
+
+
+async def advance(ch: Any, key: str, old: str | None, new: str, expires_at: int) -> str | None:
+    """`swap` for a change that is never taken back (ending a session): the
+    write runs to its end even when the request is cancelled, and a write that
+    landed is kept when Keeper fails after it. Another request that read the
+    new value then never acts on a state that is put back. Raises Busy where
+    swap does."""
+    return await shielded.shielded(_swap(ch, key, old, new, expires_at), name="advance")
 
 
 async def _undo_once_settled(

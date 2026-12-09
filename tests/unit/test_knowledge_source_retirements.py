@@ -1057,7 +1057,7 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     assert library.copies(src.source_id) == []
     assert list(parked.entries) == [src.source_id]
     expired_at = world.now.replace(microsecond=0).isoformat()
-    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"])
+    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"], world.now)
     assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
     world.tick(_clear_bound() + 1)
     _pass()
@@ -1216,7 +1216,7 @@ def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked:
         _pass_in(ctx)
     assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
     shown = {
-        name: sources._assigned_sync(world.rows[name], world.states[name]).silent
+        name: sources._assigned_sync(world.rows[name], world.states[name], world.now).silent
         for name in ("aa", "bbb")
     }
     assert shown == {"aa": False, "bbb": True}

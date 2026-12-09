@@ -11420,6 +11420,99 @@
       }
      ]
     },
+    "lite": {
+     "prog": "loom lite",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.serve:_cmd_lite"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "port",
+        "path",
+        "open"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--port"
+       ],
+       "dest": "port",
+       "action": "_StoreAction",
+       "default": 7777,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "builtins:int",
+       "required": false,
+       "help": "Loopback port to serve on (default: 7777)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--path"
+       ],
+       "dest": "path",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--open"
+       ],
+       "dest": "open",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      }
+     ]
+    },
     "migrate": {
      "prog": "loom migrate",
      "usage": null,
@@ -21320,6 +21413,7 @@
     "audit-namespace": "loom audit-namespace",
     "mentor": "loom mentor",
     "serve": "loom serve",
+    "lite": "loom lite",
     "migrate": "loom migrate",
     "reconcile-status": "loom reconcile-status",
     "period-digest": "loom period-digest",
@@ -21507,6 +21601,11 @@
      "dest": "serve",
      "help": "Boot the control plane (uvicorn).",
      "metavar": "serve"
+    },
+    {
+     "dest": "lite",
+     "help": "Run Loom Lite: the server on embedded chDB, for one user on this machine.",
+     "metavar": "lite"
     },
     {
      "dest": "migrate",

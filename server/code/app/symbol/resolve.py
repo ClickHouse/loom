@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import re
 from difflib import get_close_matches
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.api.models_common import _safe_path
 from server.code.app.common import repo_relative
@@ -85,14 +85,17 @@ def _parse_file_symbol(name: str) -> tuple[str, str] | None:
     return match.group("path"), match.group("name")
 
 
+def _extent(row: dict[str, Any]) -> tuple[int, int]:
+    """A row's first and last line, 0 where the row has none."""
+    return int(row.get("start_line") or 0), int(row.get("end_line") or 0)
+
+
 def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-    inside = [
-        r for r in rows if int(r.get("start_line") or 0) <= line <= int(r.get("end_line") or 0)
-    ]
-    return sorted(inside, key=lambda r: int(r.get("end_line") or 0) - int(r.get("start_line") or 0))
+    inside = [row for row in rows if _extent(row)[0] <= line <= _extent(row)[1]]
+    return sorted(inside, key=lambda row: _extent(row)[1] - _extent(row)[0])
 
 
 def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
@@ -108,21 +111,72 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    return (await symbols_at_locations(repo, org, ns, [(path, line)]))[(path, line)]
+    rows = await definitions_at_head(repo, org, ns, [path])
+    return definitions_at_lines(rows, [line])[line]
+
+
+def definitions_at_lines(
+    rows: list[dict[str, Any]], lines: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """`_containing(rows, line)[:2]` for each of `lines` of one file, from one sort of its
+    rows: a sweep up the lines keeps only the rows open at each, so a diff's runs cost the
+    rows plus each run's nesting, not rows times runs."""
+    spans = [_extent(row) for row in rows]
+    by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
+    at: dict[int, list[dict[str, Any]]] = {}
+    open_rows: list[int] = []
+    opened = 0
+    for line in sorted(set(lines)):
+        while opened < len(by_start) and spans[by_start[opened]][0] <= line:
+            open_rows.append(by_start[opened])
+            opened += 1
+        open_rows = [i for i in open_rows if spans[i][1] >= line]
+        # tightest first, ties in the rows' order, as `_containing` sorts them
+        tightest = sorted(open_rows, key=lambda i: (spans[i][1] - spans[i][0], i))
+        at[line] = [rows[i] for i in tightest[:2]]
+    return at
+
+
+# How many near misses a not_found name or `path:line` lists.
+# not a setting: part of a not_found answer's shape, not an operator's knob
+_NEAR_LIMIT = 10
+
+
+def line_candidates(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
+    """The candidates `near_misses` gives a line of a file in no definition, from the
+    file's `rows`."""
+    return [_near_miss(row) for row in _nearest(rows, line, limit=_NEAR_LIMIT)]
+
+
+class AtLine(NamedTuple):
+    """What a `path:line` finds: the definitions containing the line, innermost first, and
+    every definition of its file, for the candidates of a line in none."""
+
+    rows: list[dict[str, Any]]
+    file_rows: list[dict[str, Any]]
 
 
 async def symbols_at_locations(
     repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
-) -> dict[tuple[str, int], list[dict[str, Any]]]:
-    """`_symbols_at_location` for several lines, one read per distinct file, at most
-    eight side by side; each file keeps the row bound of a read of it alone."""
-    paths = list(dict.fromkeys(path for path, _ in locations))
+) -> dict[tuple[str, int], AtLine]:
+    """For each `(path, line)`, the rows `_symbols_at_location` gives it and its file's
+    rows. One read per distinct file, at most eight side by side, each keeping the row
+    bound of a read of it alone; one sweep of a file's rows places all its lines, as a
+    diff can place hundreds."""
+    file_lines: dict[str, list[int]] = {}
+    for path, line in locations:
+        file_lines.setdefault(path, []).append(line)
+    paths = list(file_lines)
 
     async def read_file(path: str) -> list[dict[str, Any]]:
         return await definitions_at_head(repo, org, ns, [path])
 
-    by_path = dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
-    return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
+    at: dict[tuple[str, int], AtLine] = {}
+    for path, rows in zip(paths, await gather_edit_reads(paths, read_file), strict=True):
+        containing = definitions_at_lines(rows, file_lines[path])
+        for line in file_lines[path]:
+            at[path, line] = AtLine(containing[line], rows)
+    return at
 
 
 # Rows of both tiers per read statement; the parser tier sorts first, so a cut drops
@@ -246,15 +300,19 @@ def _joined(row: dict[str, Any]) -> bool:
 
 
 async def _functions_near(
-    repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = 10
+    repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = _NEAR_LIMIT
 ) -> list[dict[str, Any]]:
     """Functions in `path` ordered by distance to `line` — the candidates
     for a path:line lookup that landed at file scope, read as the lookup reads the file
     (`definitions_at_head`), so a stale compiler row is not the nearest."""
-    rows = await definitions_at_head(repo, org, ns, [path])
+    return _nearest(await definitions_at_head(repo, org, ns, [path]), line, limit=limit)
+
+
+def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int) -> list[dict[str, Any]]:
+    """`rows` ordered by distance to `line`, the first `limit`."""
 
     def dist(r: dict[str, Any]) -> int:
-        lo, hi = int(r.get("start_line") or 0), int(r.get("end_line") or 0)
+        lo, hi = _extent(r)
         return 0 if lo <= line <= hi else min(abs(line - lo), abs(line - hi))
 
     return sorted(rows, key=dist)[:limit]
@@ -275,7 +333,13 @@ def _near_outline_names(
 
 
 async def near_misses(
-    repo: CodeRepo, org: str, ns: str, name: str, *, fallback: str = "", limit: int = 10
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    name: str,
+    *,
+    fallback: str = "",
+    limit: int = _NEAR_LIMIT,
 ) -> list[dict[str, Any]]:
     """Suggest declarations related to the missed name or source line."""
     loc = _parse_location(name)
@@ -293,17 +357,20 @@ async def near_misses(
             fuzzy = _near_outline_names(outline, local, limit=limit)
     else:
         fuzzy = await repo.symbols_fuzzy(org, ns, name.split("::")[-1] or fallback)
-    return [
-        {
-            "qualified_name": str(r["qualified_name"]),
-            "path": str(r["path"]),
-            "kind": str(r.get("kind") or "function"),
-            "tier": str(r["tier"]),
-            "start_line": int(r.get("start_line") or 0),
-            "end_line": int(r.get("end_line") or 0),
-        }
-        for r in fuzzy[:limit]
-    ]
+    return [_near_miss(r) for r in fuzzy[:limit]]
+
+
+def _near_miss(r: dict[str, Any]) -> dict[str, Any]:
+    """A row as a `near_misses` candidate."""
+    start, end = _extent(r)
+    return {
+        "qualified_name": str(r["qualified_name"]),
+        "path": str(r["path"]),
+        "kind": str(r.get("kind") or "function"),
+        "tier": str(r["tier"]),
+        "start_line": start,
+        "end_line": end,
+    }
 
 
 async def symbol_body(

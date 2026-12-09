@@ -27,7 +27,7 @@ from server.memory.app.projection_failures import (
 )
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import canonical_entity_text
-from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, edge_holder_sql
+from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL
 from server.memory.store import edge_row_links
 from server.memory.store.rows import version_time
 
@@ -96,7 +96,7 @@ async def project_memory_set_entities(
         input.namespace,
         [(memory_id, content_sha256)],
         ch=ch,
-        holder=edge_holder_sql(ents),
+        holder=graph_holders.edge_holder(ents),
         key=key,
     ):
         return 0
@@ -566,7 +566,7 @@ async def project_revised_edges(
     before the close of what the revision dropped, so an edge its new value still names
     stays open. A row that holds no edge (`holds_edges`: retired, ended, ...) projects
     none. A 'high' row's value is never mined: it projects the pairs of the list it has,
-    fenced as `memory.set` fences them (`edge_holder_sql`). A revision of the
+    fenced as `memory.set` fences them (`graph_holders.edge_holder`). A revision of the
     `same_value` the row held projects only the pairs the row does not link at that
     value yet: a pair it links keeps its links, its weight and its edge as it is, open
     or ended, as a `memory.set` of an unchanged value leaves them. Fail-open: a failed

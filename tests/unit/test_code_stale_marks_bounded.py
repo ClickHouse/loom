@@ -12,6 +12,7 @@ from server.code.app.index.packs import _envelope_line
 from server.code.app.symbol.coverage import MARKS_UNREAD, _marked_stale
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN
+from server.observability import degradations
 
 _MARKED_WHOLE = 5000
 
@@ -71,6 +72,8 @@ async def test_the_pack_line_stays_a_lower_bound_over_a_bounded_read() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_read_still_counts_as_a_mark() -> None:
+async def test_a_failed_read_still_counts_as_a_mark_and_is_named() -> None:
     ch = _CH(fail=True)
+    degradations.begin()
     assert await _marked_stale(CodeRepo(ch), "o", "n") == {MARKS_UNREAD}  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: stale_marks_unread (RuntimeError)"]

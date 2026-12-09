@@ -819,10 +819,10 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     source exported them in, only the newest stays active, and each result keeps its own
     entry's key."""
 
-    async def _policy(*_: Any, **__: Any) -> str:
-        return "newest_wins"
+    async def _row(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"default_conflict_policy": "newest_wins"}
 
-    monkeypatch.setattr("server.memory.app.conflicts.namespace_conflict_policy", _policy)
+    monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
     ch = _StoreCH()
     harness(ch)
     entries = [

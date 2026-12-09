@@ -11078,6 +11078,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_budget: Option<Integer>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -11100,6 +11106,7 @@ impl CodeEditContextInput {
             include_related_source: None,
             at_commit: None,
             diff: None,
+            token_budget: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -11155,6 +11162,10 @@ impl CodeEditContextInput {
     }
     pub fn diff(mut self, diff: impl Into<String>) -> Self {
         self.diff = Some(diff.into());
+        self
+    }
+    pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
+        self.token_budget = Some(token_budget.into());
         self
     }
     pub async fn send(
@@ -12946,6 +12957,8 @@ pub struct CodeIndexStatusOutput {
     pub provider: String,
     #[serde(default = "default_code_index_status_output_profile")]
     pub profile: String,
+    #[serde(default = "default_code_index_status_output_indexer")]
+    pub indexer: String,
     #[serde(default = "default_code_index_status_output_compiler_candidates")]
     pub compiler_candidates: Vec<String>,
     #[serde(default = "default_code_index_status_output_quality_warnings")]
@@ -15187,6 +15200,12 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub stage_detail: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub indexer: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -33561,6 +33580,12 @@ pub struct KnowledgeSourceSync {
     pub copies_expired_at: String,
     #[serde(default = "default_knowledge_source_sync_silent")]
     pub silent: bool,
+    #[serde(default = "default_knowledge_source_sync_copies_withheld_at")]
+    pub copies_withheld_at: String,
+    #[serde(default = "default_knowledge_source_sync_copies_delete_at")]
+    pub copies_delete_at: String,
+    #[serde(default = "default_knowledge_source_sync_copies_withheld")]
+    pub copies_withheld: Option<Integer>,
     #[serde(default = "default_knowledge_source_sync_next_due_at")]
     pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
@@ -33777,6 +33802,8 @@ pub struct KnowledgeSourceCopyCounts {
     pub expired_sources_week: Integer,
     #[serde(default = "default_knowledge_source_copy_counts_silent_sources")]
     pub silent_sources: Integer,
+    #[serde(default = "default_knowledge_source_copy_counts_withheld_sources")]
+    pub withheld_sources: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76962,6 +76989,9 @@ fn default_code_index_status_output_provider() -> String {
 fn default_code_index_status_output_profile() -> String {
     serde_json::from_str("\"generic\"").expect("schema default")
 }
+fn default_code_index_status_output_indexer() -> String {
+    serde_json::from_str("\"local\"").expect("schema default")
+}
 fn default_code_index_status_output_compiler_candidates() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -79604,6 +79634,15 @@ fn default_knowledge_source_sync_copies_expired_at() -> String {
 fn default_knowledge_source_sync_silent() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_sync_copies_withheld_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_copies_delete_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_copies_withheld() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_sync_next_due_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -79648,7 +79687,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -79738,7 +79777,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -79773,8 +79812,11 @@ fn default_knowledge_source_copy_counts_expired_sources_week() -> Integer {
 fn default_knowledge_source_copy_counts_silent_sources() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_copy_counts_withheld_sources() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_list_output_copy_counts() -> KnowledgeSourceCopyCounts {
-    serde_json::from_str("{\"expired_sources_week\":0,\"silent_sources\":0}")
+    serde_json::from_str("{\"expired_sources_week\":0,\"silent_sources\":0,\"withheld_sources\":0}")
         .expect("schema default")
 }
 fn default_knowledge_source_list_output_enabled() -> bool {

@@ -106,7 +106,7 @@ system's own files. The service holds it to `LOOM_EXTRACTOR_MEMORY_MB` by its
 physical footprint
 ([document extraction](../docs/architecture/document-extraction.md#the-service-boundary)).
 
-Run as a user with files of their own, as a supervisor outside a container runs
+Run as a user with files of their own, as Loom Lite runs
 it, `LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data and
 keeps each extraction to reading what Python loads it from and the system's own
 files: a Landlock ruleset on Linux, under which the service refuses to start on

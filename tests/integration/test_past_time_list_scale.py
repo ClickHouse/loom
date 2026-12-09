@@ -95,17 +95,19 @@ def _seed(ch: Any, me: dict[str, str], base: datetime) -> None:
 
 
 def _measure(ch: Any, sql: str, params: dict[str, Any]) -> tuple[list[Any], dict[str, int]]:
-    """The rows of one run of `sql` and what `system.query_log` recorded of it."""
-    query_id = f"past-scale-{uuid.uuid4().hex}"
-    rows = ch.query(sql, parameters=params, settings={"query_id": query_id}).result_rows
+    """The rows of one run of `sql` and what `system.query_log` recorded of it, found by
+    its `log_comment`: an embedded engine (Loom Lite) names each statement's query id
+    itself."""
+    tag = f"past-scale-{uuid.uuid4().hex}"
+    rows = ch.query(sql, parameters=params, settings={"log_comment": tag}).result_rows
     ch.command("SYSTEM FLUSH LOGS query_log")
     logged = ch.query(
         "SELECT read_rows, read_bytes, dateDiff('microsecond', query_start_time_microseconds,"
         " event_time_microseconds) FROM system.query_log"
-        " WHERE type = 'QueryFinish' AND query_id = {id:String}",
-        parameters={"id": query_id},
+        " WHERE type = 'QueryFinish' AND log_comment = {tag:String}",
+        parameters={"tag": tag},
     ).result_rows
-    assert len(logged) == 1, (query_id, logged)
+    assert len(logged) == 1, (tag, logged)
     read_rows, read_bytes, micros = (int(n) for n in logged[0])
     return rows, {"rows": read_rows, "bytes": read_bytes, "us": micros}
 

@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -141,6 +141,16 @@ test-unit:
 
 test-integration:
 	$(PYTHON) -m pytest tests/integration -v
+
+# The integration suite against Loom Lite (tests/integration/_lite_server.py): a Lite
+# process from source on a fresh directory, with its own extractor; needs chdb-core.
+# ARGS replaces the pytest arguments (default: what CI's auth-off parts run, on every
+# core).
+LITE_IT_ARGS = tests/integration -q -n auto \
+	--ignore=tests/integration/test_mirror_checked_search_http.py \
+	--ignore=tests/integration/test_mirror_checked_list_http.py
+test-integration-lite:
+	$(PYTHON) -m tests.integration._lite_server $(or $(ARGS),$(LITE_IT_ARGS))
 
 # The adapters whose framework is an SDK extra (tests in sdk/python/tests), each
 # with the framework its extra names, in a venv of its own: a framework's

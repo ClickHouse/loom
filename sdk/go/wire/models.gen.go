@@ -1350,6 +1350,7 @@ type CodeEditContextInput struct {
 	IncludeRelatedSource *bool     `json:"include_related_source,omitempty"`
 	AtCommit             *string   `json:"at_commit,omitempty"`
 	Diff                 *string   `json:"diff,omitempty"`
+	TokenBudget          *int64    `json:"token_budget,omitempty"`
 }
 
 // CodeEditContextOutput is the response from code.edit_context.
@@ -1735,6 +1736,7 @@ type CodeIndexStatusOutput struct {
 	Namespace          string                        `json:"namespace"`
 	Provider           *string                       `json:"provider,omitempty"`
 	Profile            *string                       `json:"profile,omitempty"`
+	Indexer            *string                       `json:"indexer,omitempty"`
 	CompilerCandidates *[]string                     `json:"compiler_candidates,omitempty"`
 	QualityWarnings    *[]string                     `json:"quality_warnings,omitempty"`
 	GitHead            *string                       `json:"git_head,omitempty"`
@@ -2273,6 +2275,7 @@ type CodeRepoSummary struct {
 	Source            *string            `json:"source,omitempty"`
 	Stage             *string            `json:"stage,omitempty"`
 	StageDetail       *string            `json:"stage_detail,omitempty"`
+	Indexer           *string            `json:"indexer,omitempty"`
 	ChunksTotal       *int64             `json:"chunks_total,omitempty"`
 	ChunksEmbedded    *int64             `json:"chunks_embedded,omitempty"`
 	EmbeddingCoverage *float64           `json:"embedding_coverage,omitempty"`
@@ -7040,6 +7043,7 @@ type KnowledgeSourceCheckOutput struct {
 type KnowledgeSourceCopyCounts struct {
 	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
 	SilentSources      *int64 `json:"silent_sources,omitempty"`
+	WithheldSources    *int64 `json:"withheld_sources,omitempty"`
 }
 
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
@@ -7281,6 +7285,9 @@ type KnowledgeSourceSync struct {
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
 	Silent             *bool             `json:"silent,omitempty"`
+	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
+	CopiesWithheld     Optional[int64]   `json:"copies_withheld,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`

@@ -22,7 +22,12 @@ from server.settings import settings
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_differs(
+        "chDB runs no asynchronous insert queue: each batched insert lands as its own part"
+    ),
+]
 
 
 @pytest.fixture
