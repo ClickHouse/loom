@@ -125,14 +125,14 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
 
 async def _creator_grants(org: str) -> GrantMap | None:
     """The live grants of the creator an inheriting service account reads through
-    (`service_accounts.inheriting_creator`); None for any other caller, a delegated token
-    (which reads as its creator already) or a failed read, which reads as no inheritance,
-    as the gate's own does."""
+    (`service_accounts.inheriting_creator`; a delegated token's own account row says it
+    inherits too); None for any other caller or a failed read, which reads as no
+    inheritance, as the gate's own does."""
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
 
     auth = current_auth()
-    if auth is None or auth.creator:
+    if auth is None:
         return None
     try:
         creator = await inheriting_creator(org, auth.subject)

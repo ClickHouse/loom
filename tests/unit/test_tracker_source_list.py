@@ -5,6 +5,7 @@ Org-level, viewer role, no secret on the wire."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -167,10 +168,11 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
 
 
 async def _listed_as_inheriting_account(
-    monkeypatch, own: list[dict[str, Any]], creator_map: Any
+    monkeypatch, own: list[dict[str, Any]], creator_map: Any, *, creator_claim: str = ""
 ) -> dict[str, dict[str, Any]]:
     """Each namespace's view as `sa:bot` sees it: an account that inherits `ann`'s grants,
-    holding `own` rows itself; `creator_map` is ann's grant map, or an exception it raises."""
+    holding `own` rows itself; `creator_map` is ann's grant map, or an exception it raises;
+    `creator_claim` the token's `creator`, as on a dashboard-minted (delegated) token."""
     from server.auth import service_accounts
     from server.core import grant_cache
 
@@ -187,7 +189,7 @@ async def _listed_as_inheriting_account(
     monkeypatch.setattr(qi, "query_rows", _upstream)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _creator)
     monkeypatch.setattr(grant_cache, "grant_map", _grants)
-    token = current_auth_var.set(_auth("sa:bot"))
+    token = current_auth_var.set(dataclasses.replace(_auth("sa:bot"), creator=creator_claim))
     try:
         out = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
     finally:
@@ -213,6 +215,11 @@ async def test_an_inheriting_account_reads_each_namespace_with_its_creators_role
     own = [{"namespace": PUB, "role": "viewer", "status": "active", "pending_role": ""}]
     ns = await _listed_as_inheriting_account(monkeypatch, own, creator)
     assert ns[PUB]["member_role"] == "viewer" and ns[PUB]["inherited_role"] == ""
+
+    # A dashboard-minted token carries its creator and its account row inherits: the gate
+    # reads it as ann (`authz._check_delegated`), so the listing names ann's role too.
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, creator_claim="ann")
+    assert ns[PUB]["inherited_role"] == "admin" and ns[PRIV]["inherited_role"] == ""
 
 
 @pytest.mark.asyncio
