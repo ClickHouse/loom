@@ -1,8 +1,10 @@
 // The Copy rules page, the Memories section's third tab: the rules that propose memories
 // from another namespace to this one, each with what it selects in words. A rule's owner
-// adds, revises, enables, pauses and deletes it here, and an admin of the namespace deletes
-// any rule. A writer previews a rule, its owner runs it from the preview, and Past runs
-// lists the records both left. Every name, owner, revision and count shown is the server's.
+// adds, revises, enables, pauses, schedules and deletes it here, and an admin of the
+// namespace deletes any rule. A writer previews a rule, its owner runs it from the preview,
+// and Past runs lists the records previews and runs left. Every viewer reads each rule's
+// schedule, what its last unattended run did and when the next is due. Every name, owner,
+// revision, count and time shown is the server's.
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -15,7 +17,7 @@ import { MemoryTabs } from "../components/MemoryTabs";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { TableSkeleton } from "../components/Skeleton";
 import { toast, toastError } from "../components/Toast";
-import { ListTime, Loading, PageHeader, SectionHeading, Unavailable } from "../components/ui";
+import { Alert, ListTime, Loading, PageHeader, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu } from "../components/ui/RowMenu";
@@ -24,15 +26,26 @@ import { CopyRulePreviewDialog } from "../flows/CopyRulePreviewDialog";
 import { PageContainer } from "../layout/PageContainer";
 import {
   COPY_RULES_ABSENT,
+  DAILY_HOURS,
+  RUNS_OFF,
+  SCHEDULE_HINT,
+  SCHEDULE_NEEDS_ENABLED,
+  SCHEDULE_SWITCH,
   UNREADABLE,
   WITHHELD,
+  lastRunCounts,
   noPastRuns,
+  pastBy,
   pastKind,
   pastProposed,
   pastRun,
   ruleWords,
+  runWords,
+  scheduleWords,
+  scheduled,
+  undecidedWords,
 } from "../lib/copyRules";
-import { fmtInt } from "../lib/format";
+import { fmtInt, parseChTime } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { useNamespaceRole } from "../lib/namespaceRole";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -53,6 +66,7 @@ const HEADERS = [
   { label: "Selects" },
   { label: "Owner", width: "180px" },
   { label: "Revision", width: "90px" },
+  { label: "Schedule", width: "230px" },
   { label: "Enabled", width: "100px" },
   { label: <span className="sr-only">Actions</span>, width: "56px" },
 ];
@@ -75,8 +89,19 @@ const PAST_HEADERS = [
 /** The list's answer, or its failure. */
 interface ListRead {
   rules: CopyRule[];
+  /** False only when the answer says the deployment makes no scheduled run. */
+  runsOn: boolean;
   error: unknown;
 }
+
+/** The rule whose preview is open, as its row listed it when the dialog opened; `consent`
+ *  when the Schedule switch opened it. */
+interface Previewing {
+  rule: CopyRule;
+  consent: boolean;
+}
+
+const STATE_LINE = "m-0 text-xs text-text-muted";
 
 /** The records read so far, the cursor of the next, older page, or the first read's failure. */
 interface PastRead {
@@ -108,8 +133,7 @@ function RuleList() {
   const [reload, setReload] = useState(0);
   const [read, setRead] = useState<ListRead | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
-  // The rule whose preview is open, as its row listed it when the dialog opened.
-  const [previewing, setPreviewing] = useState<CopyRule | null>(null);
+  const [previewing, setPreviewing] = useState<Previewing | null>(null);
   // The rules with a save or a delete in flight: a second press on one waits for the first.
   const busy = useRef(new Set<string>());
   // A save filled the empty list: the empty state's Add, which opened the dialog, left with it.
@@ -119,19 +143,24 @@ function RuleList() {
     async (signal, live) => {
       try {
         const answer = await listCopyRules(identity, { signal });
-        if (live()) setRead({ rules: answer.rules ?? [], error: null });
+        // An answer that leaves the switch out is one of a deployment that makes the runs.
+        if (live())
+          setRead({ rules: answer.rules ?? [], runsOn: answer.unattended_runs_enabled !== false, error: null });
       } catch (e) {
-        if (live()) setRead({ rules: [], error: e });
+        if (live()) setRead({ rules: [], runsOn: true, error: e });
       }
     },
     [identity.org, identity.namespace, reload],
   );
 
-  /** The listed rules with `rule` in its place by id. */
+  /** The listed rules with `rule` in its place by id. A save's answer carries no last
+   *  run, and a save makes none: the row keeps the one it listed. */
   const put = (rule: CopyRule) =>
     setRead((was) => {
       if (was === null || was.error != null) return was;
-      return { rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), rule].sort(byId), error: null };
+      const listed = was.rules.find((r) => r.rule_id === rule.rule_id);
+      const row = { ...rule, last_run: rule.last_run ?? listed?.last_run };
+      return { ...was, rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId) };
     });
 
   const toggle = async (rule: CopyRule, enabled: boolean) => {
@@ -151,6 +180,28 @@ function RuleList() {
     } catch (e) {
       put(rule);
       toastError(`Couldn't ${enabled ? "enable" : "pause"} ${rule.rule_id}`, e);
+    } finally {
+      busy.current.delete(rule.rule_id);
+    }
+  };
+
+  /** Turn the rule's schedule off. Turning one on is a consent, given in the preview. */
+  const unschedule = async (rule: CopyRule) => {
+    if (busy.current.has(rule.rule_id)) return;
+    busy.current.add(rule.rule_id);
+    put({ ...rule, schedule: null, next_due: null });
+    try {
+      const answer = await setCopyRule(identity, {
+        rule_id: rule.rule_id,
+        from_namespace: rule.from_namespace,
+        conditions: rule.conditions,
+        enabled: rule.enabled,
+        schedule_hours: 0,
+      });
+      put(answer.rule);
+    } catch (e) {
+      put(rule);
+      toastError(`Couldn't turn off the schedule of ${rule.rule_id}`, e);
     } finally {
       busy.current.delete(rule.rule_id);
     }
@@ -222,7 +273,8 @@ function RuleList() {
       {previewing && (
         <CopyRulePreviewDialog
           // The row as it is listed now: a preview asked for again reads the rule and puts it here.
-          rule={read?.rules.find((r) => r.rule_id === previewing.rule_id) ?? previewing}
+          rule={read?.rules.find((r) => r.rule_id === previewing.rule.rule_id) ?? previewing.rule}
+          consent={previewing.consent}
           onClose={() => setPreviewing(null)}
           onRule={put}
         />
@@ -253,6 +305,11 @@ function RuleList() {
             />
           ) : (
             <>
+              {read?.runsOn === false && (
+                <div className="mb-4">
+                  <Alert role="status" state="info" text={RUNS_OFF} />
+                </div>
+              )}
               <Table
                 aria-label={TAB}
                 aria-busy={read === null || undefined}
@@ -292,6 +349,20 @@ function RuleList() {
                       },
                       { label: <span className="tabular">{fmtInt(rule.revision)}</span> },
                       {
+                        label: (
+                          <ScheduleCell
+                            rule={rule}
+                            runsOn={read?.runsOn !== false}
+                            // The Enabled switch's test: the rule's owner, on a rule this
+                            // dashboard can save.
+                            switchable={changeReason === null && words !== null}
+                            // Turning it on is a consent to what the preview shows.
+                            onChange={(on) => (on ? setPreviewing({ rule, consent: true }) : void unschedule(rule))}
+                          />
+                        ),
+                        overflowMode: "wrap",
+                      },
+                      {
                         // A rule that cannot be read is never saved from here, so its state
                         // is read, not switched.
                         label:
@@ -315,7 +386,7 @@ function RuleList() {
                               {
                                 label: "Preview…",
                                 reason: previewReason,
-                                onSelect: () => setPreviewing(rule),
+                                onSelect: () => setPreviewing({ rule, consent: false }),
                               },
                               {
                                 label: "Revise…",
@@ -342,6 +413,103 @@ function RuleList() {
         </>
       )}
     </PageContainer>
+  );
+}
+
+/** A rule's Schedule cell: the owner's switch, or the schedule in words for anyone else,
+ *  then what the last unattended run did and when the next is due. */
+function ScheduleCell({
+  rule,
+  runsOn,
+  switchable,
+  onChange,
+}: {
+  rule: CopyRule;
+  /** False while the deployment makes no scheduled run: no due time is said. */
+  runsOn: boolean;
+  switchable: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const id = useId();
+  const held = scheduled(rule);
+  // What the switch does not say itself: a paused rule, or an interval set elsewhere.
+  const words = !rule.enabled
+    ? held
+      ? scheduleWords(rule)
+      : SCHEDULE_NEEDS_ENABLED
+    : held && rule.schedule?.every_hours !== DAILY_HOURS
+      ? scheduleWords(rule)
+      : null;
+  return (
+    <div className="space-y-1">
+      {switchable ? (
+        <>
+          <Switch
+            label={SCHEDULE_SWITCH}
+            aria-label={`${SCHEDULE_SWITCH}: ${rule.rule_id}`}
+            checked={held}
+            // A paused rule keeps its schedule; it is switched once the rule is enabled.
+            disabled={!rule.enabled}
+            onCheckedChange={(on) => onChange(on === true)}
+            aria-describedby={words === null ? `${id}hint` : `${id}words ${id}hint`}
+            orientation="horizontal"
+            dir="start"
+          />
+          {words !== null && (
+            <p id={`${id}words`} className="m-0 text-xs">
+              {words}
+            </p>
+          )}
+          <p id={`${id}hint`} className={STATE_LINE}>
+            {SCHEDULE_HINT}
+          </p>
+        </>
+      ) : (
+        <p className="m-0">{scheduleWords(rule)}</p>
+      )}
+      <ScheduleState rule={rule} runsOn={runsOn} />
+    </div>
+  );
+}
+
+/** What a rule's last unattended run did, in lines every viewer reads, and when the next
+ *  is due while its schedule is live on a deployment that makes the runs. */
+function ScheduleState({ rule, runsOn }: { rule: CopyRule; runsOn: boolean }) {
+  const run = rule.last_run ?? null;
+  const live = rule.enabled && rule.schedule?.live === true;
+  const due = live && runsOn ? parseChTime(rule.next_due) : null;
+  // A due time that is not in the future is due.
+  const dueNow = due !== null && due.getTime() <= Date.now();
+  if (run === null)
+    return live ? (
+      <p className={STATE_LINE}>
+        Not run yet
+        {due !== null && <>; due {dueNow ? "now" : <ListTime time={rule.next_due} quiet />}</>}
+      </p>
+    ) : null;
+  const said = runWords(run.outcome, run.reason);
+  // A run that stopped proposed nothing and counted nothing: its record holds zeros.
+  const counted = run.outcome === "ran" || run.outcome === "waiting";
+  return (
+    <>
+      <p className={STATE_LINE}>
+        Last run <ListTime time={run.finished_at} quiet />
+        {counted && `: ${lastRunCounts(run)}`}
+      </p>
+      {counted && <p className={STATE_LINE}>{undecidedWords(run)}</p>}
+      {said !== null && <p className={STATE_LINE}>{said}</p>}
+      {due !== null && (
+        <p className={STATE_LINE}>
+          {dueNow ? (
+            "Next run: due now"
+          ) : (
+            <>
+              Next run <ListTime time={rule.next_due} quiet />
+            </>
+          )}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -438,6 +606,7 @@ function PastRunsList({ toggle }: { toggle: () => HTMLElement | null }) {
         rows={read.rows.map((entry, i) => {
           // A record this dashboard cannot read shows when it was made and by whom.
           const past = pastRun(parseAuditSubject(entry.subject));
+          const by = pastBy(past, entry.actor ?? "");
           return {
             id: `${entry.ts}/${entry.request_id}/${i}`,
             items: [
@@ -454,10 +623,20 @@ function PastRunsList({ toggle }: { toggle: () => HTMLElement | null }) {
                 overflowMode: "wrap",
               },
               {
-                label: entry.actor ? (
-                  <div className="flex min-w-0">
-                    <NameBadge name={entry.actor} quiet />
-                  </div>
+                // The owner on whose authority a run was made, and beside them the service
+                // account that asked for one.
+                label: by.authorizer ? (
+                  <>
+                    <div className="flex min-w-0">
+                      <NameBadge name={by.authorizer} quiet />
+                    </div>
+                    {by.requester !== null && (
+                      <div className="mt-1 flex min-w-0 items-center text-text-muted">
+                        <span className="whitespace-pre">, requested by </span>
+                        <NameBadge name={by.requester} quiet />
+                      </div>
+                    )}
+                  </>
                 ) : (
                   ""
                 ),

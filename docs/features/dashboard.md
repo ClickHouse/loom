@@ -573,30 +573,33 @@ skills are not available, with no action.
 selects, one row a rule, and reads them once when it opens. A copy rule is the namespace's
 saved criteria for copying memories into it from another namespace of the org. A stored
 rule copies nothing, approves nothing and gives nobody access to the source. A rule is
-evaluated only when someone previews it or its owner runs it.
+evaluated when someone previews it, when its owner runs it, and on the schedule its owner
+turned on.
 
-| Column   | Shows                                                                                                               |
-| -------- | ------------------------------------------------------------------------------------------------------------------- |
-| Rule     | The rule's name. A rule keeps it.                                                                                   |
-| From     | The namespace the rule reads. A rule keeps it.                                                                      |
-| Selects  | The conditions in words, such as "key starts with runbooks/; pinned". A memory is selected when it meets every one. |
-| Owner    | The person who saved the rule.                                                                                      |
-| Revision | A number that rises by one each time the conditions change. Enabling or pausing a rule does not change it.          |
-| Enabled  | A switch for the rule's owner. Anyone else reads **On** or **Paused**.                                              |
+| Column   | Shows                                                                                                                                                            |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rule     | The rule's name. A rule keeps it.                                                                                                                                |
+| From     | The namespace the rule reads. A rule keeps it.                                                                                                                   |
+| Selects  | The conditions in words, such as "key starts with runbooks/; pinned". A memory is selected when it meets every one.                                              |
+| Owner    | The person who saved the rule.                                                                                                                                   |
+| Revision | A number that rises by one each time the conditions change. Enabling or pausing a rule does not change it.                                                       |
+| Schedule | A **Run daily** switch for the rule's owner. Anyone else reads the schedule in words. Under it, what the rule's last scheduled run did and when the next is due. |
+| Enabled  | A switch for the rule's owner. Anyone else reads **On** or **Paused**.                                                                                           |
 
 A rule whose conditions the server cannot read, such as one a later build saved with a
 condition this build does not know, says so in place of its conditions. It shows its state
-as text, and it can be deleted but not switched or revised.
+and its schedule as text, and it can be deleted but not switched or revised.
 
-| Action                    | Who                                                                 |
-| ------------------------- | ------------------------------------------------------------------- |
-| See the rules             | Every viewer of the namespace.                                      |
-| **Add copy rule**         | A writer of the namespace. The rule is theirs, and is saved paused. |
-| Enable, pause, **Revise** | The rule's owner, while a writer of the namespace.                  |
-| **Preview**               | A writer of the namespace who can read the rule's source.           |
-| Run a previewed rule      | The rule's owner, signed in as a person, while the rule is enabled. |
-| See the past runs         | Every viewer of the namespace.                                      |
-| **Delete**                | The rule's owner, while a writer, or an admin of the namespace.     |
+| Action                                    | Who                                                                 |
+| ----------------------------------------- | ------------------------------------------------------------------- |
+| See the rules, their schedules and runs   | Every viewer of the namespace.                                      |
+| **Add copy rule**                         | A writer of the namespace. The rule is theirs, and is saved paused. |
+| Enable, pause, **Revise**                 | The rule's owner, while a writer of the namespace.                  |
+| **Preview**                               | A writer of the namespace who can read the rule's source.           |
+| Run a previewed rule                      | The rule's owner, signed in as a person, while the rule is enabled. |
+| Schedule a rule, or turn its schedule off | The rule's owner, while a writer and while the rule is enabled.     |
+| See the past runs                         | Every viewer of the namespace.                                      |
+| **Delete**                                | The rule's owner, while a writer, or an admin of the namespace.     |
 
 An action you may not take stays in the row's menu, unavailable, with its reason. The
 server stores a rule only for a signed-in person, so a service account's save is refused
@@ -618,8 +621,9 @@ another person's rule holds under **Name**.
 
 **Revise** opens the same dialog with the name and the source fixed. Before a save that
 changes the conditions, the dialog names the revision the rule rises to. A save keeps the
-rule enabled or paused as it was. **Delete** asks once and deletes the rule alone: the
-memories it already copied stay.
+rule enabled or paused as it was. For a rule that holds a schedule the dialog says that
+editing the conditions turns the schedule off. **Delete** asks once and deletes the rule
+alone: the memories it already copied stay.
 
 **Preview** opens a dialog that evaluates the rule and writes no memory. It shows what a
 run would do, and a count of zero has no line:
@@ -680,12 +684,66 @@ dialog says nothing was proposed and to try again in a moment. The page has no c
 that accepts or rejects a proposal: the Review queue's Proposals tab does that
 ([the Review queue](#the-review-queue)).
 
+**Schedule** holds the owner's **Run daily** switch, over the line "Runs propose; someone
+other than you accepts". Turning it on opens the preview with one primary button,
+**Schedule daily**, in place of the run. The button stores a daily
+[schedule](../architecture/copy-rules.md#schedule) for the revision the preview answered
+and runs nothing. It is unavailable until the preview answers, after a refused preview and
+for a rule that selects more than 1,000 memories, and it is available when there is
+nothing new to propose: a schedule is for what matches later. A consent the server refuses
+stores nothing, the switch stays off and the dialog shows the server's reason: the rule
+changed since the preview, the owner's access to either namespace is not by a grant, a
+namespace is restricted, or the access check could not be made. A replica of the earlier
+build during a [rolling upgrade](../architecture/rolling-upgrades.md) stores no schedule:
+the dialog says nothing was scheduled and to try again in a moment. Turning the switch off
+saves at once, with no dialog.
+
+The page schedules daily and offers no other interval. An interval of 1 to 720 hours set
+through the API, an SDK or the CLI reads "Runs every 6 hours" with the switch on; turning
+it off and on again schedules daily. Enabling, pausing and **Revise** send no schedule. A
+paused rule keeps its schedule: it reads "Scheduled daily; paused", and its switch is
+unavailable until the rule is enabled. Anyone but the owner reads "Scheduled daily", the
+interval or "Not scheduled", with no switch.
+
+Under the schedule every viewer of the namespace reads what the rule's last scheduled or
+requested run did, and when the next is due:
+
+- "Not run yet; due" and a time, for a scheduled rule that never ran.
+- "Last run", a time and "proposed" with a count, then "Undecided" with the rule's
+  undecided proposals when that run ended. Writes that failed are counted on the same
+  line.
+- "Last run", a time and one of the lines below, for a run that waited, stopped or failed.
+- "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
+  rule with no schedule keep their last run line and show no due time.
+
+| Line                                                                                | The last run                                                                      |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
+| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
+| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
+| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
+| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
+| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
+| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
+
+When the deployment makes no scheduled run
+([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
+"Scheduled runs are turned off on this deployment. Schedules are kept.". The switch still
+stores a consent, which takes effect when runs are turned on, and no due time is shown.
+
 **Past runs**, under the rules, is closed when the page opens and reads nothing until it
 is opened. It lists the previews and runs of the namespace's rules in the last 90 days
 from the namespace's [audit log](observability/audit.md), newest first, 50 at a time with
-**Load more**: when, the rule and its revision, who asked, whether it was a preview or a
-run, and how many memories were proposed, held back and failed. A preview's count reads as
-what it would have proposed. The counts of a rule's source namespace go only to a reader
+**Load more**: when, the rule and its revision, by whom, the kind, and how many memories
+were proposed, held back and failed. Kind reads "Preview", "Run" for the owner's own run,
+"Scheduled" for a run the schedule started, or "Requested" for a run a service account
+asked for. By names who asked for a preview and the owner on whose authority a run was
+made; a requested run reads the owner, then "requested by" and the account. A preview's
+count reads as what it would have proposed. The counts of a rule's source namespace go only to a reader
 of that namespace: for anyone else the Held back cell reads "withheld", and so does the
 Proposed cell of a preview, while a run's Proposed and Failed cells keep their counts,
 which record what was written into this namespace. A record the dashboard cannot read
