@@ -36,6 +36,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
 from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
+from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -307,6 +308,35 @@ async def sources_in(
         params={"org": org, "names": namespaces},
     )
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def collection_sources(
+    org: str, *, hidden: list[str], limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """`(namespace, name, kind)` of at most `limit` active sources of the org's collections,
+    personal ones and the `hidden` names aside, in `(namespace, name)` order. The kind is
+    the one `knowledge.source.list` answers: `mcp` for a worker row."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, kind, source_kind, credential_mode FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND startsWith(namespace, {collection:String}) "
+        "AND NOT startsWith(namespace, {personal:String}) AND active "
+        "AND namespace NOT IN {hidden:Array(String)} "
+        "ORDER BY namespace, name LIMIT {lim:UInt32}",
+        params={
+            "org": org,
+            "collection": COLLECTION_PREFIX,
+            "personal": PERSONAL_PREFIX,
+            "hidden": hidden,
+            "lim": limit,
+        },
+    )
+    out = []
+    for row in rows:
+        legacy_kind, source_kind = str(row["kind"] or ""), str(row["source_kind"] or "")
+        worker = worker_source_marker(source_kind, legacy_kind, str(row["credential_mode"] or ""))
+        kind = "mcp" if worker else source_kind or legacy_kind
+        out.append((str(row["namespace"]), str(row["name"]), kind))
+    return out
 
 
 async def connected_sources(

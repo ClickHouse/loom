@@ -3376,6 +3376,12 @@ export interface ErasureStatusInput {
   erasure_id: string;
 }
 
+export interface SourceWithoutReader {
+  namespace: string;
+  name: string;
+  kind: string;
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -3393,6 +3399,8 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   purge?: boolean;
+  sources_without_reader?: SourceWithoutReader[] | null;
+  sources_without_reader_truncated?: boolean;
 }
 
 export interface ExtractionPolicyClearInput {

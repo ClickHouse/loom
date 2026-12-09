@@ -11636,6 +11636,14 @@ class ErasureStatusOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
     purge: NotRequired[bool]
+    sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
+    sources_without_reader_truncated: NotRequired[bool]
+
+
+class SourceWithoutReader(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
 
 
 class ExtractionPolicyClearInput(TypedDict, total=False):
