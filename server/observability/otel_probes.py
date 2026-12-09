@@ -421,9 +421,10 @@ _CODE_COUNTS_CACHE: dict[str, Any] = {"at": 0.0, "rows": []}
 
 
 # Retention census: what the store holds that nobody asks
-# for, per org, on the slow clock. One FINAL pass over loom.memory with the
-# narrow columns the census needs plus `value` for the length, its recall
-# counters raised to the usage totals (`usage_counters`). The stale
+# for, per org, on the slow clock. One FINAL pass over each org's loom.memory with
+# the narrow columns the census needs plus `value` for the length, its recall
+# counters raised to the org's usage totals (`usage_counters`): a statement per org
+# holds one org's totals at a time, not the deployment's. The stale
 # predicate is the age from when the fact entered the store (mentioned_at, else created_at),
 # never from valid_at — kept as a count of old, unpinned, non-durable rows
 # nobody recalled. Nothing retires them. Hourly (`otel_retention_census_s`)
@@ -446,13 +447,15 @@ _RETENTION_SQL = f"""
                             OR {LAST_RECALLED_AT} < now() - INTERVAL {{stale:UInt32}} DAY))
                    AS stale_candidates
         FROM loom.memory FINAL
-        {usage_join("all")}
-        WHERE tombstoned_at IS NULL AND status = 'active'
+        {usage_join("org")}
+        WHERE org = {{org:String}} AND tombstoned_at IS NULL AND status = 'active'
         GROUP BY org
         SETTINGS {_FINAL_SINGLE_PASS}
 """
 
 RETENTION_STALE_DAYS = 45  # the stale window of the retention census
+# The orgs the census runs `_RETENTION_SQL` for: the first column of loom.memory's key.
+_RETENTION_ORGS_SQL = "SELECT DISTINCT org FROM loom.memory"
 
 
 def _retention_series_from_rows(rows: list[Any]) -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -771,8 +774,11 @@ def _state_gauge_probes() -> dict[str, Any]:
 def _probe_retention() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """Per-org retention census; the caller caches it on the slow clock."""
     client = _probe_client()
-    rows = client.query(_RETENTION_SQL, parameters={"stale": RETENTION_STALE_DAYS}).result_rows
-    return _retention_series_from_rows(list(rows))
+    rows: list[Any] = []
+    for (org,) in client.query(_RETENTION_ORGS_SQL).result_rows:
+        params = {"org": org, "stale": RETENTION_STALE_DAYS}
+        rows += client.query(_RETENTION_SQL, parameters=params).result_rows
+    return _retention_series_from_rows(rows)
 
 
 def _probe_code_state() -> dict[str, list[tuple[float, dict[str, str]]]]:

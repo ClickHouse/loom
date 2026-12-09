@@ -136,6 +136,17 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
+async def _raise_to_usage_totals(
+    ch: Any, input: MemoryStackInput, rows: list[dict[str, Any]]
+) -> None:
+    """Raise the counters of the rows a section serves to their usage totals."""
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=ch
+    )
+    for r in rows:
+        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
+
+
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 2: pinned memories."""
     params: dict[str, Any] = {
@@ -170,11 +181,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         params=params,
     )
     # Neither the WHERE nor the ORDER BY reads the counters: raise only the rows served.
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in pinned_rows], ch=ch
-    )
-    for r in pinned_rows:
-        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
+    await _raise_to_usage_totals(ch, input, pinned_rows)
     pinned_rows = await current_file_rows(input.org, pinned_rows)
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
@@ -220,15 +227,16 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "medium_ok": 1 if medium_ok else 0,
     }
     scope = scope_and(request_scope(), params)
-    # The WHERE's and ORDER BY's counters are the select list's: raised to the usage totals
-    # of this writer's memories, the only rows the WHERE reads.
-    usage = usage_counters.usage_join(
-        "namespace",
-        "agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}",
-    )
+    # The WHERE and the ORDER BY read the counters as last folded, from this writer's
+    # rows of the fold's table; the rows served are raised to their usage totals.
+    usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
+    recall_count = usage_counters.RECALL_COUNT
+    evidence_count = usage_counters.EVIDENCE_COUNT
+    last_recalled_at = usage_counters.LAST_RECALLED_AT
     recent_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, {usage_counters.COUNTERS}, actor,
+        SELECT memory_key, memory_type, value, recall_count, evidence_count,
+               last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
@@ -244,14 +252,15 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND status IN ('active', 'conflicted')
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
-          AND recall_count > 0
+          AND {recall_count} > 0
           {scope}
-        ORDER BY (recall_count + evidence_count * 0.5) DESC,
-                 coalesce(last_recalled_at, created_at) DESC
+        ORDER BY ({recall_count} + {evidence_count} * 0.5) DESC,
+                 coalesce({last_recalled_at}, created_at) DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
+    await _raise_to_usage_totals(ch, input, recent_rows)
     most_recent_excerpt = ""
     recent_rows = await current_file_rows(input.org, recent_rows)
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served

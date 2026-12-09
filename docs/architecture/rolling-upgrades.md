@@ -2612,10 +2612,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rows still serve it. `memory.get`, `memory.list`, `memory.bulk_get` and
      `memory.outcome` on N take the greater of the head's counts and the totals too; on N-1
      they serve the totals' sums where those are not zero, one evidence fewer than N for a
-     memory with evidence events. While an N-1 replica leads, its writes only raise counts N
-     already serves, and both builds read the same cursor in `worker_status`. N-1's first
-     passes after N led, or after a rollback, find rows below their totals and raise them
-     again. The authority mover still lets N-1's counter `UPDATE` through without passing
+     memory with evidence events. A row N-1's fold raised keeps those counts as the floor N
+     serves: a retraction on N lowers the totals but not the row, so `memory.get` and
+     `memory.outcome` on N serve no less than the row's count, and under the Postgres
+     authority each revision built from a head carries the head's folded counts into its
+     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
+     only raise counts N already serves, and both builds read the same cursor in
+     `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
+     their totals and raise them again. N's fold also copies the totals it folds into the
+     memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
+     which N's `memory.list` by score and stack read for their order; a row N-1's fold
+     writes there names no memory, so N orders that memory by its `loom.memory` row, which
+     N-1's fold raised. The same migration stamps the totals' `bumped_at` with the time an
+     event arrived: N-1's fold takes that as a memory's last activity, seconds after the
+     event's own time and later for an event that lands late, where N's takes the event's
+     time. The authority mover still lets N-1's counter `UPDATE` through without passing
      its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
      has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
      settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the

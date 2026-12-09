@@ -146,7 +146,11 @@ again. The fingerprint leaves out `evidence_count`, `recall_count` and
 **The usage counters.** The usage fold does not write them to `loom.memory`; a read
 raises the row's to the usage totals (`server/core/usage_counters.py`). The copy does
 the same for each head it reads, so a Postgres head carries the counts ClickHouse served
-at the copy. Usage after a scope's last copy is not in them: a memory's counter row takes
+at the copy. It reads the scope's totals once, before the heads, and holds them by
+memory_id while it copies: about 450 bytes of the mover's memory per memory with usage,
+450 MB for a scope of a million such memories. A read per page of heads by their ids
+would read most of the namespace's totals for every page, since a page's ids spread over
+all of them. Usage after a scope's last copy is not in them: a memory's counter row takes
 it at the memory's next usage event under the Postgres authority, when the usage fold
 folds its totals. The answer check before the switch leaves the counters out.
 

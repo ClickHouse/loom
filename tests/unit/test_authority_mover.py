@@ -310,7 +310,7 @@ async def test_a_copied_head_carries_the_counters_a_read_serves() -> None:
     [page] = await _drain(
         mover._pages(ch, "memory", ("o", "n"), mover.HEAD_ORDER, 1, mover.ServerPin())
     )
-    heads = await mover._counted(ch, ("o", "n"), page, 1)
+    heads = mover._counted(page, await mover._scope_totals(ch, ("o", "n"), 1))
     # clickhouse-local answers a time as its text.
     assert {
         r["memory_key"]: (r["evidence_count"], r["recall_count"], r["last_recalled_at"])
@@ -1593,7 +1593,7 @@ class _EmptyCH:
         return {"n": 0, "id": "", "failed": "", "degraded": 0, "mover_host": "h"}
 
     async def query_all(self, sql: str, params: Any = None) -> list[Any]:
-        self.events.append(("ch", sql.split(" FINAL")[0].rsplit(" ", 1)[1]))
+        self.events.append(("ch", sql.split(" FROM ", 1)[1].split()[0]))
         return []
 
 
@@ -1630,7 +1630,11 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
         ("pg", mover._STAGE_HEADS[0], ()),
         ("pg", mover._STAGE_REVISIONS[0], ()),
     ]
-    assert [e[1] for e in events if e[0] == "ch"][1:] == ["loom.memory", "loom.memory_versions"]
+    assert [e[1] for e in events if e[0] == "ch"][1:] == [
+        "loom.memory_usage_totals",
+        "loom.memory",
+        "loom.memory_versions",
+    ]
     # The scope's mover rows are written pending, the partitions it left included, and
     # nothing promotes them until `_verified`.
     events.clear()

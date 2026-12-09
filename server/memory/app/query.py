@@ -495,19 +495,11 @@ async def _list_by_score(
         "ns": input.namespace,
         "lim": input.limit + 1,
     }
-    # The identity predicates, which also narrow the usage totals the score reads.
-    writer = scope_where(request_scope(), params)
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "tombstoned_at IS NULL",
-        "status != 'rejected'",
-        *writer,
-    ]
     # `*` on an identity axis drops that axis from WHERE, the rule the recency path
     # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     # 0 rows for every namespace-wide caller. The writer columns are selected so a wildcard
     # read can tell whose row each entry is, as the recency entries do.
+    writer = scope_where(request_scope(), params)
     for axis, col, pname in (
         ("agent", "agent", "agent"),
         ("user_id", "user_id", "uid"),
@@ -516,8 +508,16 @@ async def _list_by_score(
         val = getattr(input, axis)
         if val != "*":
             writer.append(f"{col} = {{{pname}:String}}")
-            where.append(writer[-1])
             params[pname] = val
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "tombstoned_at IS NULL",
+        "status != 'rejected'",
+        *writer,
+    ]
+    # The fold's table has no session column: its read is narrowed by the other axes.
+    folded = " AND ".join(p for p in writer if not p.startswith("session_id"))
     if not served["include_duplicates"]:
         where.append("status != 'duplicate'")
     if not served["include_superseded"]:
@@ -544,21 +544,23 @@ async def _list_by_score(
         params["lim"] = sum(input.quotas.values()) * 4 + 1
     # Cap value preview at 2 KB so long documents-as-memories don't bloat
     # the response; callers needing full value round-trip via memory.get.
-    # The ORDER BY's counters are the select list's: each raised to its usage totals.
+    # The ORDER BY reads the counters as last folded, from the writer's rows of the fold's
+    # table; the rows served are raised to their usage totals.
+    score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * 0.5"
     sql = f"""
         SELECT
-            memory_key, memory_type, confidence, version,
+            memory_id, memory_key, memory_type, confidence, version,
             created_at, expires_at, valid_at, pinned, status,
-            {usage_counters.COUNTERS},
+            evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
             verified_by, verified_sha256, content_sha256,
             agent, user_id, session_id, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
-        {usage_counters.usage_join("namespace", " AND ".join(writer))}
+        {usage_counters.folded_join(folded)}
         WHERE {" AND ".join(where)}
-        ORDER BY (evidence_count + recall_count * 0.5) DESC, created_at DESC
+        ORDER BY ({score}) DESC, created_at DESC
         LIMIT {{lim:UInt64}}
     """
     rows_dict = await get_client().query_all(sql, params=params)
@@ -566,8 +568,20 @@ async def _list_by_score(
         rows_dict = _within_quotas(rows_dict, input.quotas, input.limit + 1)
     truncated = len(rows_dict) > input.limit
     rows_read = min(len(rows_dict), input.limit)
+    rows_dict = rows_dict[: input.limit]
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in rows_dict], ch=get_client()
+    )
     rows_dict = await memory_repo.served_rows(
-        [{**r, "org": input.org, "namespace": input.namespace} for r in rows_dict[: input.limit]]
+        [
+            {
+                **r,
+                **usage_counters.raised(r, totals.get(str(r["memory_id"]))),
+                "org": input.org,
+                "namespace": input.namespace,
+            }
+            for r in rows_dict
+        ]
     )
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
     _total_row = await get_client().query_one(

@@ -509,8 +509,11 @@ reach. It leaves:
 
 - the `evidence_count` and `recall_count` kept on the memory row, the counts of its last
   write. A read serves the greater of the row's evidence count and one more than the usage
-  totals', so the evidence count that `memory.get` and the list score serve drops as labels
-  are retracted, down to the row's;
+  totals', so the evidence count that `memory.get` serves drops as labels are retracted,
+  and the list score's at the usage fold's next pass, down to the row's. A row written
+  with folded counts keeps them as that floor: a row an older server's usage fold raised,
+  and under the Postgres authority each revision built from a head, which carries the
+  head's folded counts into its row;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second, and

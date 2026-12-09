@@ -11,6 +11,13 @@ credit, and the last recall is the later time. A statement takes the rule as SQL
 (`COUNTERS` with `usage_join`), a read that has the rows already as Python (`raised`
 over `TOTALS_BY_ID`).
 
+`loom.memory_usage_totals` is keyed by memory_id, so one writer's memories spread over
+every granule of the namespace's totals. A statement that orders or filters one writer's
+rows by the counters (`memory.list` by score, the stack's recent section) joins
+`folded_join` instead, the totals as the usage fold last copied them into
+`loom.memory_reinforcement`, whose key leads with the writer, and raises the rows it
+serves to the totals by id.
+
 The statement reads `loom.memory` without a table alias and joins `usage_join(...)`; the
 expressions below name the row's own columns through the table (`memory.`), so a select
 list that renames a column, such as `toString(memory_id) AS memory_id`, cannot capture
@@ -36,6 +43,7 @@ COUNTER_COLUMNS = {
         f"ifNull(usage_last_recalled, {_EPOCH})), {_EPOCH})"
     ),
 }
+EVIDENCE_COUNT = COUNTER_COLUMNS["evidence_count"]
 RECALL_COUNT = COUNTER_COLUMNS["recall_count"]
 LAST_RECALLED_AT = COUNTER_COLUMNS["last_recalled_at"]
 # The three under their column names, for a select list.
@@ -49,18 +57,11 @@ _SCOPES = {
 }
 
 
-def usage_join(scope: Literal["namespace", "org", "all"], writer: str = "") -> str:
+def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
     """LEFT JOIN each `loom.memory` row to its memory's summed usage, reading the totals
     of the statement's namespace, its org, or every org. The totals' columns come out as
-    `usage_*`, so none shadows a `loom.memory` column.
-
-    `writer`, a predicate over `loom.memory`'s identity columns in the statement's own
-    parameters, keeps the totals to the memories of the rows it matches: a statement
-    that reads one writer's rows by the sort key's prefix then pays for that writer's
-    totals, not for every writer's in the namespace."""
+    `usage_*`, so none shadows a `loom.memory` column."""
     where = _SCOPES[scope]
-    if writer:
-        where += f" AND memory_id IN (SELECT memory_id FROM loom.memory WHERE {where} AND {writer})"
     return f"""
         LEFT JOIN (
             SELECT org AS usage_org, namespace AS usage_namespace, memory_id AS usage_mid,
@@ -75,18 +76,49 @@ def usage_join(scope: Literal["namespace", "org", "all"], writer: str = "") -> s
          AND usage.usage_mid = memory.memory_id"""
 
 
+def folded_join(writer: str = "") -> str:
+    """LEFT JOIN each `loom.memory` row of the statement's namespace to the usage totals
+    the fold last copied for its memory into `loom.memory_reinforcement`, as the same
+    `usage_*` columns `usage_join` gives. `writer`, a predicate over `agent` and
+    `user_id` in the statement's own parameters, keeps the read to that writer's rows of
+    the table, a prefix of its key.
+
+    The values are the totals at the memory's last fold, so they lag usage since then.
+    The table holds one row per (agent, user_id, memory_key): a key the writer holds in
+    two sessions takes the totals of the session's memory the fold wrote last, and the
+    other's row keeps its own counters here. A row an older build folded names no
+    memory and keeps them too, as that build wrote them to `loom.memory`."""
+    where = _SCOPES["namespace"] + (f" AND {writer}" if writer else "")
+    return f"""
+        LEFT JOIN (
+            SELECT agent AS usage_agent, user_id AS usage_user, memory_key AS usage_key,
+                   argMax(memory_id, version) AS usage_mid,
+                   argMax(evidence_total, version) AS usage_evidence,
+                   argMax(recall_total, version) AS usage_recalls,
+                   argMax(last_recalled_at, version) AS usage_last_recalled
+            FROM loom.memory_reinforcement
+            WHERE {where}
+            GROUP BY agent, user_id, memory_key
+        ) AS usage
+          ON usage.usage_agent = memory.agent AND usage.usage_user = memory.user_id
+         AND usage.usage_key = memory.memory_key AND usage.usage_mid = memory.memory_id"""
+
+
 # The summed usage of some memories of one namespace, a primary-key read: what `raised`
 # takes for rows read without the join.
-TOTALS_BY_ID = """
+_TOTALS = """
     SELECT memory_id,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
            -- Events other than recalls carry the epoch here.
            nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}{ids}
     GROUP BY memory_id
 """
+TOTALS_BY_ID = _TOTALS.format(ids=" AND memory_id IN {ids:Array(UUID)}")
+# The same for every memory of the namespace.
+SCOPE_TOTALS = _TOTALS.format(ids="")
 
 
 def raised(row: Mapping[str, Any], totals: Mapping[str, Any] | None) -> dict[str, Any]:

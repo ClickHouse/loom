@@ -216,6 +216,13 @@ async def test_fold_writes_absolute_reinforcement_base_plus_live() -> None:
     )
     assert row["reinforcement_count"] == 1 + 3 + 2  # base + recall + evidence
     assert row["last_reinforced_at"] == T0  # naive, as ClickHouse stores it
+    # The totals as folded, for the memory they are of (`usage_counters.folded_join`).
+    assert (
+        row["memory_id"],
+        row["evidence_total"],
+        row["recall_total"],
+        row["last_recalled_at"],
+    ) == (MID, 2, 3, T0)
     assert row["version"] > 0
     settings_used = [st for t, _, st in ch.insert_calls if t == REINF][0]
     assert settings_used == {"async_insert": 0, "wait_for_async_insert": 1}
@@ -262,19 +269,22 @@ async def test_import_seeded_base_preserved_above_live_total() -> None:
 async def test_evidence_only_activity_feeds_embeddings_reinforcement() -> None:
     """Positive-outcome (evidence) events fold onto the search-side
     reinforcement signal too — so memory.outcome drives ranking, not just the
-    promote gate. last_reinforced_at advances off bumped_at (the decay clock)."""
+    promote gate. last_reinforced_at advances off the newest credit (the decay
+    clock), not the totals' bumped_at, the time the events arrived."""
     ch = StubCH()
     _seed_active_pass(
         ch,
-        totals=[_totals_row(recall=0, evidence=2, last_recalled=None)],
-        idents=[_ident_row()],
+        totals=[
+            _totals_row(recall=0, evidence=2, last_recalled=None, bumped=T0 + timedelta(hours=1))
+        ],
+        idents=[{**_ident_row(), "last_credited": T0}],
     )
     result = await run_pass(ch=ch)
     assert result.folded == 1
     rows = _reinf_rows(ch)
     assert len(rows) == 1
     assert rows[0]["reinforcement_count"] == 1 + 0 + 2  # base + recall + evidence
-    assert rows[0]["last_reinforced_at"] == T0  # bumped_at
+    assert rows[0]["last_reinforced_at"] == T0  # the credit's time
 
 
 async def test_used_events_reinforce_by_weight_not_by_exposure(monkeypatch) -> None:
@@ -429,7 +439,7 @@ async def test_batch_is_one_statement_per_table_not_per_identity_group() -> None
     assert result.statements == 1
 
 
-async def test_update_chunk_bounds_the_arrays() -> None:
+async def test_write_chunk_bounds_each_reinforcement_insert() -> None:
     ch = StubCH()
     _seed_active_pass(
         ch,
@@ -527,7 +537,7 @@ async def test_failed_fold_leaves_watermark_for_idempotent_retry() -> None:
     assert status["consecutive_failures"] == 1
 
 
-# ---- mutation storm guards ----------------------------------
+# ---- one write statement per chunk ---------------------------
 
 
 @pytest.mark.asyncio

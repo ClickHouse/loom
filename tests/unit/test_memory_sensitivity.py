@@ -251,7 +251,7 @@ async def test_memory_stack_recent_recall_sql_carries_the_medium_guard(monkeypat
         procedure_limit=0,
     )
     await stack_mod.handle_memory_stack(inp)
-    recent = [(sql, p) for sql, p in seen if "recall_count > 0" in sql]
+    recent = [(sql, p) for sql, p in seen if "pinned = 0" in sql]
     assert recent, "recent_recall query not issued"
     sql, params = recent[0]
     assert "sensitivity != 'medium' OR {medium_ok:UInt8} = 1" in sql

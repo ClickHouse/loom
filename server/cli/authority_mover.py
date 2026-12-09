@@ -446,24 +446,22 @@ async def _pages(
         after = f" AND {_after(order)}"
 
 
-async def _counted(
-    ch: Any, scope: Scope, page: list[dict[str, Any]], threads: int
-) -> list[dict[str, Any]]:
-    """A page of heads with their usage counters as a read serves them, raised to the
-    usage totals (`usage_counters`): the usage fold does not write them to `loom.memory`.
-    The totals may be read on another server than the pass's: no fingerprint or
-    verification covers the counters."""
+async def _scope_totals(ch: Any, scope: Scope, threads: int) -> dict[str, dict[str, Any]]:
+    """The scope's usage totals by memory_id, read once: a read by the ids of each page
+    of heads would read most of the namespace's totals for every page, as one page's ids
+    spread over all of them. The totals may be read on another server than the pass's:
+    no fingerprint or verification covers the counters."""
     totals = await ch.query_all(
-        f"{usage_counters.TOTALS_BY_ID} SETTINGS max_threads = {{threads:UInt32}}",
-        params={
-            "org": scope[0],
-            "ns": scope[1],
-            "ids": [str(r["memory_id"]) for r in page],
-            "threads": threads,
-        },
+        f"{usage_counters.SCOPE_TOTALS} SETTINGS max_threads = {{threads:UInt32}}",
+        params={"org": scope[0], "ns": scope[1], "threads": threads},
     )
-    by_id = {str(t["memory_id"]): t for t in totals}
-    return [{**r, **usage_counters.raised(r, by_id.get(str(r["memory_id"])))} for r in page]
+    return {str(t["memory_id"]): t for t in totals}
+
+
+def _counted(page: list[dict[str, Any]], totals: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A page of heads with their usage counters as a read serves them, raised to the
+    usage totals (`usage_counters`): the usage fold does not write them to `loom.memory`."""
+    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in page]
 
 
 def _after(order: tuple[str, ...]) -> str:
@@ -911,8 +909,9 @@ async def copy_scope(
             )
         for create, _insert in (_STAGE_HEADS, _STAGE_REVISIONS):
             await conn.execute(create)
+        totals = await _scope_totals(ch, scope, threads)
         async for page in _pages(ch, "memory", scope, HEAD_ORDER, threads, pin):
-            batch = [head(_convert(scope, raw)) for raw in await _counted(ch, scope, page, threads)]
+            batch = [head(_convert(scope, raw)) for raw in _counted(page, totals)]
             await _stage(conn, _STAGE_HEADS[1], batch, HEAD_COLUMNS)
         async for page in _pages(ch, "memory_versions", scope, REVISION_ORDER, threads, pin):
             batch = [revision(_convert(scope, raw)) for raw in page]

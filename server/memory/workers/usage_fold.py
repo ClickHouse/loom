@@ -5,7 +5,10 @@ the denormalized counters ranking reads:
 `loom.memory_reinforcement.reinforcement_count` / `last_reinforced_at`
 (search boost; a keyed side table the fact leg reads after
 its fetch, so the vector table takes no lightweight UPDATE and keeps its
-codes-first lazy read), and under the Postgres authority a memory's
+codes-first lazy read), with the totals it folded for the memory named by
+`memory_id` (`evidence_total`, `recall_total`, `last_recalled_at`), which the
+reads that order one writer's rows by the counters join; and under the
+Postgres authority a memory's
 `evidence_count` / `recall_count` / `last_recalled_at` in
 `loom.memory_usage_counters`, beside the heads. Nothing here writes
 `loom.memory`: its readers take those three from the totals themselves
@@ -33,10 +36,9 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     is weighted by LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT and subtracts; the
     floor at base means harm can cancel earned reinforcement but never
     pushes a row below its cosine rank.
-  - last_reinforced_at := the later of the last recall and the newest usage
-    event; for a memory with a compensation, the later of the last recall, the
-    newest credit that still counts, and the memory's own last write. An
-    absolute value, so a retraction moves it back.
+  - last_reinforced_at := the later of the last recall and the newest credit
+    that still counts; for a memory with a compensation, its own last write
+    too. An absolute value, so a retraction moves it back.
   - the Postgres counters := evidence 1 + evidence_total, recall
     recall_total, the last recall's time (`_counters`); `pg_memory.fold_usage`
     only ever raises a counter row.
@@ -60,13 +62,10 @@ a retraction included (every usage event, a compensation too, bumps its
 memory's totals). Digests keep supported identity sizes within its cursor
 limit.
 
-A usage event carries the time it was recorded as `ts`. One that lands after
-the watermark passed that time (a flush requeued while ClickHouse refused
-inserts) moves its memory's totals but leaves their `bumped_at` at or below
-the watermark, so no pass reads the memory for it: the memory's
-reinforcement and, under the Postgres authority, its counter row take the
-event at the memory's next usage event. ClickHouse's reads of the three
-counters sum the totals at query time and never lag.
+The totals' `bumped_at` is the time a usage event reached ClickHouse, not the
+`ts` it was recorded at, so an event that lands late (a flush requeued while
+ClickHouse refused inserts) still moves its memory past the watermark and is
+folded on the next pass.
 """
 
 from __future__ import annotations
@@ -230,6 +229,11 @@ class _Target:
     memory_key: str
     reinforcement: int | None  # None: no reinforcing activity, embeddings untouched
     last_activity: datetime
+    # The totals as read, which the reinforcement row carries for `memory.list` by score
+    # and the stack's recent section (`usage_counters.folded_join`).
+    evidence_total: int
+    recall_total: int
+    last_recalled: datetime
 
 
 # A row's _fold_key in SQL.
@@ -311,15 +315,14 @@ def _targets(
                 or harm_total > 0
                 or retracted
             )
-            # Neither a compensation nor the label it cancelled is activity: a retracted
-            # memory's clock is the later of its newest credit that still counts and its
-            # own last write (each memory.set restamps it), so a retraction never lifts
-            # the boost it lowers.
-            bumped = (
-                max(_utc(ident.get("last_credited")), _utc(ident.get("written_at")))
-                if retracted
-                else _utc(row.get("bumped"))
-            )
+            # A memory's clock is its newest credit that still counts: neither a
+            # compensation nor the label it cancelled is activity. A retracted memory's
+            # clock is at least its own last write (each memory.set restamps it), so a
+            # retraction never lifts the boost it lowers. The totals' `bumped_at` is when
+            # the events arrived, not when they were recorded, so it is not a clock.
+            credited = _utc(ident.get("last_credited"))
+            if retracted:
+                credited = max(credited, _utc(ident.get("written_at")))
             base_rc = int(ident.get("reinforcement_count") or 1)
             out.append(
                 _Target(
@@ -350,10 +353,11 @@ def _targets(
                     # Both recall AND positive-outcome (evidence) feed the
                     # search-side reinforcement signal; last_reinforced_at, which
                     # the rank's efficacy-decay term reads, is the later of the
-                    # last recall and `bumped`: for a retracted memory, the
-                    # later of the last recall, the newest credit that still
-                    # counts, and the memory's own last write.
-                    last_activity=max(last_recalled, bumped),
+                    # last recall and the memory's clock above.
+                    last_activity=max(last_recalled, credited),
+                    evidence_total=_u32(evidence_total),
+                    recall_total=_u32(recall_total),
+                    last_recalled=last_recalled,
                 )
             )
     return out
@@ -398,9 +402,11 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
                 user_id=t.user_id,
                 memory_key=t.memory_key,
                 reinforcement_count=int(t.reinforcement or 1),
-                last_reinforced_at=t.last_activity.replace(tzinfo=None)
-                if t.last_activity.tzinfo is not None
-                else t.last_activity,
+                last_reinforced_at=t.last_activity.replace(tzinfo=None),
+                memory_id=t.memory_id,
+                evidence_total=t.evidence_total,
+                recall_total=t.recall_total,
+                last_recalled_at=t.last_recalled.replace(tzinfo=None),
             )
             for t in part
         ]
@@ -412,8 +418,8 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
 # and write-time base. The totals view maps only `used` into used_count, so memory.ask's
 # `used_cited` credit is summed here, beside run.retract_credit's compensations: their
-# count, and the newest `credited_at` of a credit that still counts, which stands for the
-# totals' `bumped_at` (a compensation's own time) as the memory's last activity.
+# count, and the newest `credited_at` of a credit other than a recall that still counts,
+# the memory's last activity beside its last recall.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -826,16 +832,19 @@ async def run_pass(
             log.warning("usage fold: acted pass failed (non-fatal): %s", e)
             pass_context.note_failure(e, "acted")
 
+        # A new leader starts where the last pass's saved cursor left off, and a saved
+        # cursor behind this process's watermark (another leader's that stopped short of
+        # it) takes the watermark back to it; a later one is skipped. A cursor at the
+        # epoch (none saved, or N-1's over empty totals) saves no watermark, so it keeps
+        # the one this process has.
         saved = _saved_cursor()
-        if not _watermark_resumed:
-            # A new leader starts where the last pass's saved cursor left off.
-            _watermark = max(UNIX_EPOCH, saved[0] - timedelta(seconds=1))
-            _watermark_resumed = True
-        # A saved cursor behind this process's watermark (another leader's that stopped
-        # short of it) takes the watermark back to it; a later one is skipped.
-        after = saved if saved[0] - timedelta(seconds=1) <= _watermark else _START
-        if after[0] > UNIX_EPOCH:
-            _watermark = min(_watermark, after[0] - timedelta(seconds=1))
+        if not _watermark_resumed or saved[0] - timedelta(seconds=1) <= _watermark:
+            after = saved
+            if saved[0] > UNIX_EPOCH:
+                _watermark = saved[0] - timedelta(seconds=1)
+        else:
+            after = _START
+        _watermark_resumed = True
         pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))
         while True:
             pass_context.check_stop()

@@ -4,14 +4,15 @@ longer writes `loom.memory`."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import usage_counters
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -22,6 +23,7 @@ UNUSED = "6b47c9b7-0000-0000-0000-000000000003"
 RECALLED = datetime(2026, 3, 1, 12, 0, 0)
 EARLIER = datetime(2026, 2, 1, 12, 0, 0)
 OLD = datetime(2025, 1, 1)
+NEWER = datetime(2025, 1, 2)
 # (evidence_count, recall_count, last_recalled_at) each key serves.
 SERVED = {
     # Three recalls and two evidence events, never folded: 1 + 2 evidence, 3 recalls.
@@ -32,9 +34,32 @@ SERVED = {
 }
 
 
+async def _folded(kept: KeptCH, *rows: tuple[str, str, str, int, int, datetime]) -> None:
+    """The fold's reinforcement rows: (agent, memory_key, memory_id, evidence_total,
+    recall_total, last_recalled_at)."""
+    from server.memory.app.reinforcement import build_reinforcement_row
+
+    await kept.insert(
+        "loom.memory_reinforcement",
+        [
+            build_reinforcement_row(
+                org=ORG,
+                namespace=NS,
+                agent=agent,
+                memory_key=key,
+                memory_id=mid,
+                evidence_total=evidence,
+                recall_total=recall,
+                last_recalled_at=at,
+            )
+            for agent, key, mid, evidence, recall, at in rows
+        ],
+    )
+
+
 @pytest.fixture
 async def kept(tmp_path: Path) -> KeptCH:
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_reinforcement"))
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
@@ -42,7 +67,8 @@ async def kept(tmp_path: Path) -> KeptCH:
         f"('{ORG}', '{NS}', 'x', '-', '-', 'used', '{USED}', '\"v\"', 1, 1, 0, NULL, '{OLD}'), "
         f"('{ORG}', '{NS}', 'x', '-', '-', 'seeded', '{SEEDED}', '\"v\"', 1, 7, 9, "
         f"'{EARLIER}', '{OLD}'), "
-        f"('{ORG}', '{NS}', 'x', '-', '-', 'unused', '{UNUSED}', '\"v\"', 1, 1, 0, NULL, '{OLD}')"
+        f"('{ORG}', '{NS}', 'x', '-', '-', 'unused', '{UNUSED}', '\"v\"', 1, 1, 0, NULL, "
+        f"'{NEWER}')"
     )
     totals = [
         (ORG, NS, USED, 0, 3, RECALLED),
@@ -66,6 +92,12 @@ async def kept(tmp_path: Path) -> KeptCH:
             }
             for o, ns, mid, evidence, recall, at in totals
         ],
+    )
+    # The last fold ran before `used`'s last recall.
+    await _folded(
+        kept,
+        ("x", "used", USED, 2, 2, EARLIER),
+        ("x", "seeded", SEEDED, 1, 2, RECALLED),
     )
     return kept
 
@@ -101,9 +133,11 @@ async def test_the_counters_are_the_row_raised_to_its_own_usage_totals(kept: Kep
     assert _served(rows) == SERVED
 
 
-async def test_a_writer_predicate_joins_only_that_writers_totals(kept: KeptCH) -> None:
-    """Another writer's memory in the namespace takes none of its totals through a join
-    narrowed to writer x, and x's rows serve the same counters as the namespace's join."""
+async def test_the_folded_join_takes_the_writers_rows_of_its_own_memories(
+    kept: KeptCH,
+) -> None:
+    """Fails when the folded join reads another writer's rows, or a row folded for another
+    memory of the key: one N-1 wrote names the zero id, and keeps the row's counters."""
     other = "6b47c9b7-0000-0000-0000-000000000004"
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
@@ -111,27 +145,23 @@ async def test_a_writer_predicate_joins_only_that_writers_totals(kept: KeptCH) -
         f"created_at) VALUES ('{ORG}', '{NS}', 'y', '-', '-', 'other', '{other}', '\"v\"', "
         f"1, 1, 0, NULL, '{OLD}')"
     )
-    await kept.insert(
-        "loom.memory_usage_totals",
-        [
-            {
-                "org": ORG,
-                "namespace": NS,
-                "memory_id": other,
-                "evidence_count": 5,
-                "recall_count": 5,
-                "last_recalled_at": RECALLED,
-                "bumped_at": RECALLED,
-            }
-        ],
+    await _folded(
+        kept,
+        ("y", "other", other, 5, 5, RECALLED),
+        ("x", "unused", "00000000-0000-0000-0000-000000000000", 50, 50, RECALLED),
     )
     rows = await kept.query_all(
         f"SELECT memory_key, {usage_counters.COUNTERS} FROM loom.memory FINAL "
-        f"{usage_counters.usage_join('namespace', 'agent = {agent:String}')} "
+        f"{usage_counters.folded_join('agent = {agent:String}')} "
         "WHERE org = {org:String} AND namespace = {ns:String}",
         {"org": ORG, "ns": NS, "agent": "x"},
     )
-    assert _served(rows) == {**SERVED, "other": (1, 0, None)}
+    assert _served(rows) == {
+        "used": (3, 2, EARLIER),  # as last folded, before its last recall
+        "seeded": (7, 9, RECALLED),
+        "unused": (1, 0, None),
+        "other": (1, 0, None),
+    }
 
 
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
@@ -154,6 +184,8 @@ async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: Kep
 async def test_the_score_list_orders_and_serves_the_raised_counters(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Ordered by the folded counters (`unused`, written later, would come before `used`
+    by its row alone) and served at the totals (`used` was recalled since its fold)."""
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import query
 
@@ -172,7 +204,8 @@ async def test_the_score_list_orders_and_serves_the_raised_counters(
 async def test_the_stacks_recent_recall_finds_rows_by_their_raised_counters(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A memory recalled only since its write is a recent recall, ranked by the totals."""
+    """A memory recalled since its write is a recent recall once folded, served at its
+    totals."""
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
@@ -212,12 +245,64 @@ async def test_a_snapshot_keeps_the_raised_counters(kept: KeptCH) -> None:
     assert _served(rows) == SERVED
 
 
-async def test_the_retention_census_counts_rows_recalled_since_their_write(kept: KeptCH) -> None:
+class _ProbeClient:
+    """The census's synchronous client, over the kept clickhouse-local database."""
+
+    def __init__(self, kept: KeptCH) -> None:
+        self.kept = kept
+        self.statements: list[str] = []
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        self.statements.append(sql)
+        rows = run([], sql, parameters, path=self.kept.path)
+        return SimpleNamespace(result_rows=[tuple(r.values()) for r in rows])
+
+
+async def test_the_retention_census_counts_rows_recalled_since_their_write(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per org, each with its own totals: o2's row of the id `unused` was recalled in o2,
+    and `fresh`, recalled lately through the totals alone, is not stale."""
     from server.observability import otel_probes
 
-    [row] = await kept.query_all(otel_probes._RETENTION_SQL, {"stale": 45})
-    # Only `unused` was never recalled; `used` was, after its write.
-    assert (row["org"], int(row["never_recalled_7d"])) == (ORG, 1)
+    fresh = "6b47c9b7-0000-0000-0000-000000000005"
+    recent = (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None, microsecond=0)
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
+        f"created_at) VALUES ('{ORG}', '{NS}', 'x', '-', '-', 'fresh', '{fresh}', '\"v\"', "
+        f"1, 1, 0, NULL, '{OLD}'), "
+        f"('o2', '{NS}', 'x', '-', '-', 'unused', '{UNUSED}', '\"v\"', 1, 1, 0, NULL, '{OLD}')"
+    )
+    await kept.insert(
+        "loom.memory_usage_totals",
+        [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "memory_id": fresh,
+                "evidence_count": 0,
+                "recall_count": 1,
+                "last_recalled_at": recent,
+                "bumped_at": recent,
+            }
+        ],
+    )
+    client = _ProbeClient(kept)
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
+    series = otel_probes._probe_retention()
+    by_org = {
+        name: {attrs["loom.org"]: value for value, attrs in series[name]}
+        for name in ("retention_never_recalled_ratio", "retention_stale_candidates")
+    }
+    # o: of four rows older than a week only `unused` was never recalled; `used` and
+    # `seeded` were last recalled before the 45 days, `unused` never, `fresh` within them.
+    # o2's one row was recalled, before the 45 days too.
+    assert by_org == {
+        "retention_never_recalled_ratio": {ORG: 1 / 4, "o2": 0.0},
+        "retention_stale_candidates": {ORG: 3.0, "o2": 1.0},
+    }
+    assert len(client.statements) == 3  # the orgs, then one statement per org
 
 
 async def test_namespace_gc_counts_rows_recalled_since_their_write(kept: KeptCH) -> None:
@@ -232,3 +317,45 @@ async def test_namespace_gc_counts_rows_recalled_since_their_write(kept: KeptCH)
         explicit=(NS,),
     )
     assert int(row["recalled_rows"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "memory_id", "row_count", "after"),
+    [
+        ("used", USED, 1, 3),
+        ("seeded", SEEDED, 7, 7),
+    ],
+)
+async def test_an_outcome_answers_the_evidence_count_a_read_serves(
+    kept: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    memory_id: str,
+    row_count: int,
+    after: int,
+) -> None:
+    """Fails when `memory.outcome`'s count misses the memory's totals, whose id the store
+    answers as a UUID: `used`'s two evidence events make 1 + 2, and `seeded`'s count of 7
+    stays above its one."""
+    from uuid import UUID
+
+    import server.core.ch as ch_mod
+    from server.memory import store as memory_repo
+    from server.memory.api.models_temporal import MemoryOutcomeInput
+    from server.memory.app.ops import handle_memory_outcome
+
+    async def get_by_id(_memory_id: str, **_: Any) -> Any:
+        return SimpleNamespace(
+            memory_id=UUID(memory_id), memory_key=key, namespace=NS, evidence_count=row_count
+        )
+
+    async def record(**_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(memory_repo, "record_usage_event", record)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: kept)
+    out = await handle_memory_outcome(
+        MemoryOutcomeInput(org=ORG, namespace=NS, memory_id=memory_id, outcome="used")
+    )
+    assert (out.recorded, out.evidence_count_after) == (True, after)

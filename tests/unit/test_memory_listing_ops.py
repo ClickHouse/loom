@@ -167,12 +167,13 @@ async def test_memory_stack_orders_pinned_before_recent_and_skips_repeats(
         if "pinned = 1" in sql:
             reads.append("pinned")
             return [pinned]
-        if "recall_count > 0" in sql:
+        if "pinned = 0" in sql:
             reads.append("recent")
             return [
                 {**pinned, "recall_count": 4},  # already served as pinned
                 {
                     "memory_key": "r1",
+                    "memory_id": "00000000-0000-0000-0000-000000000002",
                     "memory_type": "semantic",
                     "value": "recent",
                     "recall_count": 2,
