@@ -1511,6 +1511,34 @@ async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
     assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
 
 
+async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(
+    ch: _CH,
+) -> None:
+    """A write that an erasure overtook leaves its index row in a namespace whose
+    method was turned off and whose partitions the build has still to drop, and writes
+    a reset. Turned on again before that drop, the namespace holds a `ready` row that
+    names an older reset than the newest: the pass vouches for nothing and begins a
+    build, whose drop removes the row."""
+    erased = ("doc://erased", 0, 1)
+    ch.add(1, 2)
+    ch.ready()
+    ch.index[SCOPE].append(erased)  # the overtaken write's row; its chunk is gone
+    ch.method(vi.BRUTE_FORCE, age_s=0)
+    ch.reset(7)  # the overtaken write's
+
+    assert await build.run_once() == {"waiting": 1, "swept": 0}
+    assert ch.builds == [] and _drops(ch) == 0  # a search may still read the index
+    ch.elapse(60)
+    ch.method(vi.HNSW, age_s=0)
+    await build.run_once()
+
+    assert ch.written() == [vi.BUILDING] and not _vouched(ch.state())
+    assert ch.builds[0][1]["reset"] == 7 and ch.builds[0][1]["phase"] == vi.PHASE_DROP
+    await _until(ch, vi.READY, step_s=120)
+    assert _drops(ch) == 1 and erased not in ch.index[SCOPE]
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
+
+
 async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:
     """Hourly: index rows of a namespace with no `method` row are dropped, and a
     `build` row with no `method` row beside it is deleted."""

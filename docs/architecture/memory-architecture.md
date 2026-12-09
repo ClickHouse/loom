@@ -1741,6 +1741,8 @@ when it has none, as after the erasure of the namespace itself. After such a dro
 reads the state once more, and writes the `reset` when the namespace has an index by
 then. A namespace whose method was turned off and whose index the build has still to
 drop keeps its partitions for that drop, which waits until no search reads the index.
+The write drops nothing there and writes a `reset`, so an index whose method is turned
+on again before that drop is built again from an empty partition.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another

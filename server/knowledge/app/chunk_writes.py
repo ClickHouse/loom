@@ -167,13 +167,13 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
     which is then asked to be built again. A namespace whose method was turned off and
     whose index the build has still to drop keeps its rows for that drop: a search
     that read the method as `hnsw` may still read the index, and the build drops it
-    once none does. Never raises: the write it follows has its own answer, and the
-    erasure's step resets the index too."""
+    once none does. It is asked to be built again all the same: a method turned on
+    again before that drop would leave the build a `ready` row to vouch for, and the
+    reset makes it begin from an empty partition. Never raises: the write it follows
+    has its own answer, and the erasure's step resets the index too."""
     try:
         rows = await _state_without_index(org, namespace)
-        if rows is not None:
-            if vector_index.drop_to_come(rows, namespace):
-                return
+        if rows is not None and not vector_index.drop_to_come(rows, namespace):
             await saga_steps.drop_chunk_vectors_without_index(org, namespace)
             if await _state_without_index(org, namespace) is not None:
                 return

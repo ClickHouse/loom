@@ -7,7 +7,8 @@ its graph inside the write, an index row for a vector the index cannot hold, an 
 row that drops a chunk's identity columns, an index turned on by a state nobody could
 read, the index rows of a write that an erasure overtook left in a namespace with no
 index, a drop that emptied an index turned on meanwhile with no reset after it, a drop
-of an index turned off that a search may still read, and a
+of an index turned off that a search may still read, an erased write that asks for no
+rebuild of an index turned off that may be turned on again before its drop, and a
 reset or an erased write's state read that misses a row another replica wrote. CH-free;
 the statements run on a real ClickHouse in tests/integration/test_vector_index_writes.py.
 """
@@ -412,12 +413,17 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     assert any("_partition_id" in c[1] for c in ch.calls)
 
     # a method turned off whose index the build has still to drop: a search that read
-    # the method as `hnsw` may still read the index, so its rows stay for that drop
+    # the method as `hnsw` may still read the index, so its rows stay for that drop.
+    # The reset is written: turned on again before that drop, the index is built again
     for build_row in ([], [{**turned_off, "slot": "build", "value": vector_index.READY}]):
         ch = install(_CH([turned_off, *build_row]))
         ch.partitions = ["0af3"]
         await chunk_writes.reset_after_erasure("o", "docs")
-        assert ch.writes() == [] and not any("_partition_id" in c[1] for c in ch.calls)
+        assert ch.writes() == ["loom.chunk_vector_state"]
+        assert not any("_partition_id" in c[1] for c in ch.calls)
+        kind, sql, params, _ = ch.calls[-1]
+        assert sql == vector_index_repo.WRITE_RESET
+        assert params["ns"] == ["docs"] and params["detail"] == '{"reason": "erasure"}'
 
     # the other way: a method the cache has not seen yet takes the reset, and no drop
     ch = install(_CH([]))

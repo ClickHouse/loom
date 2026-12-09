@@ -377,10 +377,11 @@ class VectorIndexSkip(BaseModel):
     # A searched namespace whose document vector search method is `hnsw`.
     namespace: str
     # Why this search ranked it by brute force: `building` (the index is not ready),
-    # `merging` (its parts hold too many rows outside a graph), `filtered` (the request
-    # carries a filter), `page_size` (the request asks for too many rows), `requested`
-    # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
-    # minutes) or `failed` (a read of the index failed, timed out or came back short).
+    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
+    # (the request carries a filter), `page_size` (the request asks for too many rows),
+    # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
+    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
+    # short).
     reason: str
 
 

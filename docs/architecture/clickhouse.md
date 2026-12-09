@@ -834,7 +834,9 @@ reads the state once more and writes a `reset` when the method was turned on whi
 drop ran, or when the state cannot be read: the drop removed rows of that index. Where
 the method was turned off and the build has not written `off` yet, it drops nothing: a
 search that read the method as `hnsw` may still read the index, and the build's pass
-drops the partitions once none does. A reset
+drops the partitions once none does. It writes a `reset` there, so an index whose
+method is turned on again before that drop is built again from an empty partition. A
+reset
 removes nothing `chunks` does not still hold. The
 publication of an embedding rebuild writes a `reset` for every namespace whose method is
 `hnsw`, after it empties the table.

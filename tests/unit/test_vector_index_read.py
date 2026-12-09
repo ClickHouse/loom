@@ -567,8 +567,10 @@ async def test_an_index_that_lost_rows_runs_the_scan_and_says_failed(
     assert report.vector_index_skipped() == [("docs", "failed")]
     assert degradations.current() == [NOTE.format("failed")]
 
-    # both namespaces of a request: fewer rows than the two builds counted together
+    # both namespaces of a request: fewer rows than the two builds counted together,
+    # and with 59 returned more than either build counted alone
     vector_index_read.reset_skips()
+    _hold(_state(detail={"rows": 40}), _state("notes", detail={"rows": 30}))
     ch = _CH(candidates=[_candidate("doc://n", 0.1, namespace="notes")] * 30 + near[:29], scan=scan)
     _hits, report = await _search(_q(top_k=3, namespaces=("docs", "notes")), ch)
     assert ch.kinds() == ["candidates", "scan"]
