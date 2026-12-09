@@ -356,7 +356,8 @@ def test_a_files_lines_are_placed_as_each_line_alone_is(seed: int) -> None:
 def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -> None:
     """Runs outside every definition take none of the definitions' bound: the first eight
     are answered `not_found` with the definitions near their line, from the one read of
-    their file, and each run past them is listed."""
+    their file, and the runs past them, which sent back would answer only as these do, are
+    counted in `names_not_listed`."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     outside = list(range(100, 140))  # past every definition below
     inside = [10 * n + 1 for n in range(1, 9)]
@@ -366,7 +367,7 @@ def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -
     assert [by_name[f"pkg/a/x.py:{n}"].status for n in inside] == ["resolved"] * 8
     assert [by_name[f"pkg/a/x.py:{n}"].status for n in outside[:8]] == ["not_found"] * 8
     assert by_name["pkg/a/x.py:100"].candidates[0]["qualified_name"] == "pkg.a.x::f8"
-    assert out.names_not_read == [f"pkg/a/x.py:{n}" for n in outside[8:]]
+    assert not out.names_not_read and out.names_not_listed == len(outside) - 8
     # one read places every run, and each definition reads its test links once
     assert repo.file_reads.count("pkg/a/x.py") == 1 + 8 and len(out.definitions) == 8
 

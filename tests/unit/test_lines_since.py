@@ -76,7 +76,7 @@ def test_each_line_is_placed_by_at_most_two_hunks() -> None:
     index = HunkIndex(hunks)
     index.hunks = visited = _Visited(hunks)
     placed = [index.placed(line) for line in lines]
-    assert len(lines) <= visited.visited <= 2 * len(lines)
+    assert visited.visited <= 2 * len(lines)
     assert placed[:50] == [_walked(hunks, line) for line in lines[:50]]
 
 

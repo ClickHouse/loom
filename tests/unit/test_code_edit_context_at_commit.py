@@ -284,6 +284,7 @@ def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
     assert all(t.status == "resolved" for t in out.edit_targets)
     assert out.names_not_read == ["lib/old.cc:12"]
     assert [row["name"] for row in out.at_commit["names"]] == [*read, "lib/old.cc:12"]
+    assert out.at_commit["names"][-1]["last"] == "lib/old.cc:14"
 
 
 def test_a_diff_diffs_only_the_files_it_takes(tmp_path, monkeypatch) -> None:
@@ -365,8 +366,49 @@ def test_thousands_of_moved_runs_answer_each_definition_and_gone_file_once(
         ("gone.cc:1", "not_found"),
     ]
     assert [row["name"] for row in out.at_commit["names"]] == [*firsts, "gone.cc:1"]
+    lasts = [f"big.cc:{max(line for line in big if line <= 2000 * (n + 1))}" for n in range(3)]
+    assert [row["last"] for row in out.at_commit["names"]] == [*lasts, "gone.cc:2998"]
     assert not out.names_not_read and not out.names_not_listed
     assert len(out.model_dump_json()) < 5_000
+
+
+def test_a_run_that_stands_for_later_runs_names_the_last_of_them(tmp_path, monkeypatch) -> None:
+    """The head holds `same.cc` as the commit does. Runs at lines 3 and 9 of `f` and 5 of
+    `h`, nested in it, are answered by 3 and 5; 3's entry, added though the head did not
+    move it, gives 9 as `last`, and 5, which stands for no later run, has no entry."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "same.cc").write_text(_lines(20, "s"))
+    (wt / "other.cc").write_text("o\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "other.cc").write_text("p\n")
+    _git(wt, "commit", "-q", "-am", "later work")
+    mirror = _serve(tmp_path, wt, old, monkeypatch)
+    rows = [
+        edit_row("f", "same::f", "same.cc", start_line=2, end_line=10),
+        edit_row("h", "same::h", "same.cc", start_line=5, end_line=6),
+    ]
+    hunks = "".join(f"@@ -{n} +{n} @@\n-s{n}\n+t\n" for n in (3, 5, 9))
+    out = run_edit_context(
+        _HeadRepo(rows, mirror["head"]),
+        org="o",
+        namespace="n",
+        diff=f"--- a/same.cc\n+++ b/same.cc\n{hunks}",
+        at_commit=old,
+    )
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("same.cc:3", "resolved"),
+        ("same.cc:5", "resolved"),
+    ]
+    assert out.at_commit["names"] == [
+        {
+            "name": "same.cc:3",
+            "at_head": "same.cc:3",
+            "line_changed_since_at": False,
+            "last": "same.cc:9",
+        }
+    ]
 
 
 def test_runs_the_head_moved_onto_one_line_are_read_and_priced_once(tmp_path, monkeypatch) -> None:

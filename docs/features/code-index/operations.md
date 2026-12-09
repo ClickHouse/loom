@@ -296,16 +296,17 @@ the 256 names a response lists.
   function around it, a read apart from that function's own. Under `at_commit`, a file
   the head no longer holds is answered once too, `not_found`, by its first run; only the
   runs the answer reads or lists keep an `at_commit.names` entry. The definitions carry
-  head spans, so under `at_commit` a later run of a definition has no entry that places
-  it: send it as a `names` item with the same `at_commit` to read where the head holds it.
+  head spans, so under `at_commit` a run that stands for later runs has an entry whose
+  `last` is the last of them, which places them without another read.
 - Answered without a read: the first runs taken in no definition, up to the bound, such
   as an include or a top-level registration. Each is `not_found` with the definitions
   near its line as `candidates`, as a `names` item is, from the read of its file.
 - Listed: `names_not_read` holds, in the diff's order, one name for each definition past
-  the bound (its first changed line, which stands for all of its runs), each run in no
-  definition past the bound, and each run of a file past the ones taken, at most 256
-  names. Send them as `names`, eight per call, with the same `at_commit`.
-  `names_not_listed` counts the names past them.
+  the bound (its first changed line, which stands for all of its runs) and each run of a
+  file past the ones taken, at most 256 names. Send them as `names`, eight per call,
+  with the same `at_commit`. `names_not_listed` counts the names past them and the runs
+  taken in no definition past the bound, which a `names` item would only answer with
+  candidates.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's

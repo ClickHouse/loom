@@ -808,7 +808,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     `code_edit_context_diff_reads` files (`_runs_in_files`) are read as one batch, which
     answers the first `code_edit_context_diff_reads` definitions, each by its first run
     (`_cut_to_reads`). The rest are listed in `names_not_read` (at most
-    `DIFF_NAMES_LISTED`) and counted in `names_not_listed`."""
+    `DIFF_NAMES_LISTED`) and counted in `names_not_listed`, as are the runs in no
+    definition past the bound."""
     from server.code.app.symbol.diff import changed_line_names
 
     if input.name or input.names or input.clues:
@@ -846,7 +847,7 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     # the runs of the files past the ones taken are listed each by its own name
     listed = out.names_not_read + names[len(taken) :]
     out.names_not_read = listed[:DIFF_NAMES_LISTED]
-    out.names_not_listed = len(listed) - len(out.names_not_read)
+    out.names_not_listed += len(listed) - len(out.names_not_read)
     if out.at_commit:
         # only the runs this answer reads or lists keep an entry
         shown = {target.name for target in out.edit_targets} | set(out.names_not_read)
@@ -857,8 +858,10 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
 async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeSymbolOutput:
     """A diff's batch read at `at_commit`: the head names answered as `_cut_to_reads`
-    says, under the diff's names. Only the first run of each head name, and of each file
-    gone at the head, gets a target, and an unread head name is listed by its first run."""
+    says, under the diff's names. Only the first run of each read, and of each file gone
+    at the head, gets a target, and an unread head name is listed by its first run. The
+    definitions carry head spans, so the `at_commit` row of a first run that stands for
+    later runs gives the last of them as `last`."""
     at, at_head, differs = await _names_at_head(input)
     heads = list(dict.fromkeys(head for head in at_head if head))
     out = CodeSymbolOutput(definitions=[])
@@ -867,22 +870,33 @@ async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeS
             input.model_copy(update={"names": heads}), diff_reads=diff_reads
         )
     by_head = {target.name: target for target in out.edit_targets}
-    # the first run of each head name, and of each gone file (keyed by its path)
+    shares = out._shares_read_of
+    # each head name, and each gone file (keyed by its path), to the first run of its read
     first_run: dict[str, str] = {}
+    last_run: dict[str, str] = {}
     targets: list[CodeEditContextTarget] = []
     for name, head in zip(input.names, at_head, strict=True):
         once = head or _name_path(name)
-        if once in first_run:
-            continue
-        first_run[once] = name
-        if not head:
-            targets.append(CodeEditContextTarget(name=name, status="not_found"))
-        elif head in by_head:
-            targets.append(by_head[head].model_copy(update={"name": name}))
+        if once not in first_run:
+            first_run[once] = first_run[shares[once]] if once in shares else name
+            if not head:
+                targets.append(CodeEditContextTarget(name=name, status="not_found"))
+            elif head in by_head:
+                targets.append(by_head[head].model_copy(update={"name": name}))
+        last_run[first_run[once]] = name
     out.edit_targets = targets
     out.names_not_read = [first_run[head] for head in out.names_not_read]
-    if differs:
-        out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
+    differ = {row["name"]: row for row in differs}
+    rows = []
+    for name, head in zip(input.names, at_head, strict=True):
+        row = differ.get(name)
+        if last_run.get(name, name) != name:
+            unmoved = {"name": name, "at_head": head, "line_changed_since_at": False}
+            row = {**(row or unmoved), "last": last_run[name]}
+        if row:
+            rows.append(row)
+    if at.past and rows:
+        out.at_commit = {"sha": at.sha, "head": at.head, "names": rows}
     return out
 
 
@@ -985,7 +999,7 @@ def _caller_targets(
     for name, head in zip(asked, at_head, strict=True):
         if not head:
             targets.append(CodeEditContextTarget(name=name, status="not_found"))
-        elif head in by_head:
+        else:
             targets.append(by_head[head].model_copy(update={"name": name}))
     return targets
 
@@ -1080,12 +1094,12 @@ def _batch_near_paths(resolved: dict[str, list[dict[str, Any]]], spelled: set[st
 
 
 # a `path:line` in no definition: its file's rows and its line, for `line_candidates`
-_Spot = tuple[list[dict[str, Any]], int]
+_OutsideLine = tuple[list[dict[str, Any]], int]
 
 
 async def _named_edit_targets(
     input: CodeEditContextInput, names: list[str]
-) -> tuple[dict[str, EditTarget], dict[str, _Spot]]:
+) -> tuple[dict[str, EditTarget], dict[str, _OutsideLine]]:
     """Every name of a batch resolved once, before any body is read, and for each
     `path:line` in no definition its file's rows and line, which give its candidates. A
     bare name several files define keeps the one definition that shares a file or a
@@ -1113,7 +1127,6 @@ async def _named_edit_targets(
     # `path:line` and `path:symbol` name their file; every other name is bare.
     spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
-    # a `path:line` in no definition: its file's rows and line give its candidates
     outside = {
         name: (at_lines[loc].file_rows, loc[1])
         for name, loc in lines.items()
@@ -1157,7 +1170,7 @@ async def _batched_edit_context(
     declarations = {target.name: target for target in located.declarations} if located else {}
     requested = list(declarations) if declarations else input.names
     names = list(dict.fromkeys(requested))
-    outside: dict[str, _Spot] = {}
+    outside: dict[str, _OutsideLine] = {}
     if declarations:
         lookups = declarations
     else:
@@ -1165,9 +1178,9 @@ async def _batched_edit_context(
     keys = {name: _shared_read_key(lookups[name]) for name in names}
     read: list[str] = names
     unread: list[str] = []
+    outside_left = 0
     if diff_reads is not None:
-        read, unread = _cut_to_reads(names, keys, outside, diff_reads)
-    # a `path:line` in no definition is answered from the definitions near its line
+        read, unread, outside_left = _cut_to_reads(names, keys, outside, diff_reads)
     near = {
         name: CodeSymbolOutput(definitions=[], candidates=line_candidates(*outside[name]))
         for name in read
@@ -1199,7 +1212,11 @@ async def _batched_edit_context(
     )
     tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
     # only a diff's batch reads fewer names than it holds
-    cut = {"read_n": len(read), "unread_n": len(unread)} if diff_reads is not None else {}
+    cut = (
+        {"read_n": len(read), "unread_n": len(unread) + outside_left}
+        if diff_reads is not None
+        else {}
+    )
     route = f"edit_context_{shape}"
     trace_id = _symbol_trace(
         input,
@@ -1225,16 +1242,24 @@ async def _batched_edit_context(
         abstain=not definitions,
         consumer=input.consumer,
     )
-    return CodeSymbolOutput(
+    out = CodeSymbolOutput(
         definitions=definitions,
         edit_targets=targets,
         read_sources=read_sources or None,
         ambiguous=located is not None,
         candidates=candidates,
         names_not_read=unread,
+        names_not_listed=outside_left,
         tokens_returned=tokens,
         trace_run_id=trace_id,
     )
+    if diff_reads is not None:
+        first_by_key: dict[str, str] = {}
+        for name in names:
+            first = first_by_key.setdefault(keys[name], name)
+            if first != name:
+                out._shares_read_of[name] = first
+    return out
 
 
 def _placed_definitions(
@@ -1301,12 +1326,13 @@ def _edit_target_entry(
 
 
 def _cut_to_reads(
-    names: list[str], keys: dict[str, str], outside: dict[str, _Spot], limit: int
-) -> tuple[list[str], list[str]]:
-    """The names answered and the names left unread, in diff order. Names with one read
-    key (`_shared_read_key`) share a read, and only the first of them is kept. The first
-    `limit` reads are answered and the rest are unread. A run in no definition (`outside`)
-    takes no read: the first `limit` of them are answered and the rest are unread."""
+    names: list[str], keys: dict[str, str], outside: dict[str, _OutsideLine], limit: int
+) -> tuple[list[str], list[str], int]:
+    """The names answered, the names left unread in diff order, and how many runs in no
+    definition (`outside`) are left. Names with one read key (`_shared_read_key`) share a
+    read, and only the first of them is kept. The first `limit` reads are answered and the
+    rest are unread. A run in no definition takes no read, and sent back it would answer
+    as here: the first `limit` of them are answered and the rest are only counted."""
     reads: set[str] = set()
     outside_answered = 0
     read: list[str] = []
@@ -1314,11 +1340,12 @@ def _cut_to_reads(
     for name in names:
         if name in outside:
             outside_answered += 1
-            (read if outside_answered <= limit else unread).append(name)
+            if outside_answered <= limit:
+                read.append(name)
         elif keys[name] not in reads:
             reads.add(keys[name])
             (read if len(reads) <= limit else unread).append(name)
-    return read, unread
+    return read, unread, max(outside_answered - limit, 0)
 
 
 async def _read_edit_targets(

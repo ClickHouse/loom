@@ -85,8 +85,8 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     )
     # A unified diff (at most 200,000 chars) in place of `names`: the call answers the
     # first `code_edit_context_diff_reads` (64) definitions its runs of changed lines reach
-    # and lists what it did not answer in `names_not_read`, up to 256. An unread
-    # definition is listed by its first run. Each run is named `path:line` by the file's
+    # and lists the definitions it did not read in `names_not_read`, up to 256, each by its
+    # first run. Each run is named `path:line` by the file's
     # old path and line, on the revision the index holds or at `at_commit` (for a merged
     # PR's diff, its merge base); docs/features/code-index/operations.md gives the bounds
     # and the files that name no line. Not with `name`, `names` or `clues`.
@@ -402,20 +402,25 @@ class CodeSymbolOutput(BaseModel):
     # before the removal. `at_head` is '' when the head no longer holds the file, or
     # holds it as a submodule or with its type changed between regular file and symlink,
     # whose name is answered not found; in a range with more added and removed files
-    # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
-    # otherwise.
+    # than git's rename limit pairs, a file renamed and edited reads so too. With a `diff`,
+    # a run that stands for later runs, of its definition or of a gone file, has a row whose
+    # `last` is the last of them. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # code.edit_context with a `diff`: up to 256 names it did not answer, to send as
-    # `names`, eight per call, with the same `at_commit`: one per unread definition, each
-    # run in no definition past the bound, and each run of a file past the ones it took.
-    # They keep the diff's order, and an unread definition is named by its first changed
-    # line (docs/features/code-index/operations.md). Off the wire otherwise.
+    # `names`, eight per call, with the same `at_commit`: one per unread definition and
+    # each run of a file past the ones it took. They keep the diff's order, and an unread
+    # definition is named by its first changed line
+    # (docs/features/code-index/operations.md). Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
-    # code.edit_context with a `diff`: how many names past `names_not_read` the answer
-    # does not list; send a smaller diff for them. Off the wire when 0.
+    # code.edit_context with a `diff`: how many names it neither answered nor lists, the
+    # runs in no definition past the bound among them; send a smaller diff for them. Off the
+    # wire when 0.
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
+    # A diff's batch: each name that shares the read of an earlier name, mapped to that
+    # name, which the batch answers or lists for both.
+    _shares_read_of: dict[str, str] = PrivateAttr(default_factory=dict)
 
 
 # ============================================================
