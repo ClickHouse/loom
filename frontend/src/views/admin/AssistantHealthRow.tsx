@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert } from "../../components/ui";
 import { healthProblems } from "../../components/ProblemsBanner";
+import { settingUp } from "../../lib/assistantDock";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { sharedHealth } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
@@ -46,7 +47,7 @@ export function AssistantHealthRow() {
   }, []);
   if (check === "reading") return <span data-focus-pending="health-assistant" hidden />;
   if (check === null) return null;
-  const shown = platform || check === "failing" || check === "token_state";
+  const shown = platform || settingUp(check);
   if (!shown) return null;
   return (
     <section data-focus-key="health-assistant" tabIndex={-1} className="mb-5" aria-label="Assistant">
