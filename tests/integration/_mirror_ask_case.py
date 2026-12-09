@@ -25,7 +25,6 @@ class _Scenario:
         self.armed = self.fired = False
         self.calls = []
         self.row = {}
-        self.as_of = ""
 
     def token(self, subject, *, service=False):
         from server.auth.jwt import mint_token
@@ -65,7 +64,6 @@ class _Scenario:
                 "personalization": "none",
                 "personalize": False,
                 "world_knowledge": "forbid",
-                "as_of": self.as_of,
             },
         )
 
@@ -159,7 +157,6 @@ class _Scenario:
             to_json(AccessList()),
             ["source-id:" + self.source],
         )
-        self.as_of = datetime.now(UTC).isoformat()
 
     async def permission(self, access):
         from server.core import pg
