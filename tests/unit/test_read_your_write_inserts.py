@@ -304,23 +304,21 @@ COMMITTED_TABLES = [
     ("server", "loom.working_memory"),
     # One worker writes it twice a pass, in sequence: batching would save no parts.
     ("server/memory/store/webhooks.py", "loom.memory_webhook_attempts"),
-    # Written after the request with memory content, where no erasure waits for it.
+    # Quotes memory content: a batch wait would widen the window in which a precedent
+    # lands after an erasure removed its sources.
     ("server/memory/store/ask_precedents.py", "loom.memory_ask_precedents"),
 ]
 
 
 @pytest.mark.parametrize("rel_path,table", COMMITTED_TABLES)
-def test_tables_that_fail_a_whole_flush_stay_committed(rel_path: str, table: str) -> None:
-    """These tables stay committed. For most, a block-level error in a shared flush
-    fails every insert waiting on it, so one tenant's bad row or org count would fail
-    another tenant's write."""
+def test_listed_tables_stay_committed(rel_path: str, table: str) -> None:
+    """These tables stay committed; the comment above each entry says why."""
     settings_seen = _insert_settings(ROOT / rel_path, table)
     assert settings_seen, f"no insert of {table} in {rel_path}"
     for s in settings_seen:
         assert s == {"async_insert": 0, "wait_for_async_insert": 1}, (
-            f"{table} in {rel_path} is written with {s}. Keep it committed: a "
-            "block-level error in a shared flush fails every insert waiting on it, "
-            "including other tenants' inserts."
+            f"{table} in {rel_path} is written with {s}. Keep it committed; "
+            "the comment above its entry in COMMITTED_TABLES says why."
         )
 
 
