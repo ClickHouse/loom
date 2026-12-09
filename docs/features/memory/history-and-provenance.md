@@ -510,9 +510,10 @@ versions, so it can be undone the same way.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.
-- A key whose history the
-  [retention window](./retention-and-erasure.md#configured-retention) removed is left as
-  it is.
+- A key older than the [retention window](./retention-and-erasure.md#configured-retention)
+  in force, with no version at or before `as_of`, is left as it is. A window that was
+  lengthened or cleared no longer covers the keys whose history it removed: the plan lists
+  such a key under `remove`, so read the dry run first.
 - Where a [regression suite is required](../regression-suites.md#require-passing-results),
   the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
   order, each with its suite, revision, state and the `content_sha256` to record results

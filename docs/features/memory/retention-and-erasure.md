@@ -208,7 +208,8 @@ has no warm tier.
   operator runs `ALTER TABLE loom.memory_versions MATERIALIZE TTL`.
 - **Removing the window removes the TTL** at the next `retention_reconcile` pass.
   Versions no merge had removed are served again, and the coverage of a read at another
-  time names no window.
+  time names no window. A `namespace.rollback` then plans the removal of a head whose
+  history the window had removed.
 - **A rollback keeps the TTL.** A build that does not manage the history's TTL neither
   sets nor removes it, and serves by the same read rule. After a rollback to such a build
   the table keeps its TTL until an operator runs
