@@ -1575,56 +1575,36 @@ async def parked_audits_count() -> int:
     )
 
 
-# Every audit row Postgres owes ClickHouse and will publish, on alias `owed`: those
-# waiting in the outbox, and those of a delivery owing AUDIT_ROW that is leased, held by
-# `loom reconcile` ($1) or parked while its last send may still land ($2: the insert
-# bound). A migrated revision's audit has no `ts` and is no row.
-_OWED_AUDITS = (
-    "WITH owed AS ("
-    "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "
-    "  UNION ALL "
-    "  SELECT r.audit FROM loom.memory_deliveries d "
-    "  JOIN loom.memory_revisions r USING (org, namespace, seq) "
-    f"  WHERE NOT d.settled AND d.targets & {AUDIT_ROW} <> 0 AND r.audit ? 'ts' "
-    "    AND (d.lease_until < 'infinity' OR d.last_error = $1 "
-    "      OR d.fenced_until > now() - make_interval(secs => $2))) "
-)
-
-
 async def oldest_owed_audit_ts() -> datetime | None:
     """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish, or
-    None. One statement, so a row `defer_audits` moves from a delivery to the outbox is
-    read in one place or the other."""
+    None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that is
+    leased, held by `loom reconcile` or parked while its last send may still land (the
+    insert bound). One statement, so a row `defer_audits` moves from a delivery to the
+    outbox is read in one place or the other. A migrated revision's audit has no `ts`
+    and is no row."""
     value = await pg.fetchval(
-        _OWED_AUDITS + "SELECT min((audit->>'ts')::timestamptz) FROM owed",
+        "SELECT min((audit->>'ts')::timestamptz) FROM ("
+        "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "
+        "  UNION ALL "
+        "  SELECT r.audit FROM loom.memory_deliveries d "
+        "  JOIN loom.memory_revisions r USING (org, namespace, seq) "
+        f"  WHERE NOT d.settled AND d.targets & {AUDIT_ROW} <> 0 AND r.audit ? 'ts' "
+        "    AND (d.lease_until < 'infinity' OR d.last_error = $1 "
+        "      OR d.fenced_until > now() - make_interval(secs => $2))) owed",
         pg_lease.HELD_BY_RECONCILE,
         pg.insert_bound_s(),
     )
     return value if isinstance(value, datetime) else None
 
 
-async def owed_audit_windows(window_seconds: int) -> list[int]:
-    """The distinct starts (epoch seconds, multiples of `window_seconds`) of the audit
-    windows that hold a row Postgres owes ClickHouse and will publish, oldest first."""
-    rows = await pg.fetch(
-        _OWED_AUDITS
-        + "SELECT DISTINCT (floor(extract(epoch FROM (audit->>'ts')::timestamptz) / $3) "
-        "* $3)::bigint AS start FROM owed ORDER BY start",
-        pg_lease.HELD_BY_RECONCILE,
-        pg.insert_bound_s(),
-        int(window_seconds),
-    )
-    return [int(r["start"]) for r in rows]
-
-
-async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], float]:
+async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
     """Take up to `limit` audit rows of the outbox past their `due_at`, of the namespace
     whose unclaimed row is due first, each pushed out by the claim's bound: its dedup read, then
-    an insert that lands within the insert bound. Returns them with the monotonic time
-    their read and insert must start by, so no later claimer finds them unpublished.
-    A row refused LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked here (`due_at`
-    infinity) instead, once its last claim's bound passed: until then its last send may
-    still land, and the audit verifier waits for it."""
+    an insert that lands within the insert bound. Returns them, how many rows it parked
+    (below), and the monotonic time their read and insert must start by, so no later
+    claimer finds them unpublished. A row refused LOOM_PG_DELIVERY_MAX_ATTEMPTS times is
+    parked here (`due_at` infinity) instead, once its last claim's bound passed: until
+    then its last send may still land, and the audit verifier waits for it."""
     started = time.monotonic()
     # 0 is no bound on a read: the claim allows it the insert bound.
     read_s = float(settings.ch_timeout_read_s) or pg.insert_bound_s()
@@ -1652,7 +1632,8 @@ async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], float]:
                 audit.get("namespace"),
                 settings.pg_delivery_max_attempts,
             )
-    return [decode_audit(r["audit"]) for r in rows if not r["parks"]], started + read_s
+    claimed = [decode_audit(r["audit"]) for r in rows if not r["parks"]]
+    return claimed, len(rows) - len(claimed), started + read_s
 
 
 def _outbox_keys(audits: Sequence[Mapping[str, Any]]) -> list[list[str]]:

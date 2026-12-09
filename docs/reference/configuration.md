@@ -1788,9 +1788,9 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OPS_INCIDENTS_MIN_REQUESTS` | `int` | `20` |  | Requests of one SLO class in the window, other than ops.incidents' own, before ops.incidents judges its share. |
 | `LOOM_AUDIT_VERIFIER_ENABLED` | `bool` | `True` |  | Periodic re-hash of audit rows; a mismatch writes `audit.tamper_detected`. Per-row detection, not a hash chain (see server/observability/audit.py). |
 | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between audit verifier passes (row re-hash and checkpoint sealing). |
-| `LOOM_AUDIT_CHECKPOINT_WINDOW_SECONDS` | `int` | `3600` |  | Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a deletion, which per-row hashes cannot see. |
+| `LOOM_AUDIT_CHECKPOINT_WINDOW_SECONDS` | `int` | `3600` |  | Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see. |
 | `LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` | `int` | `600` |  | Seconds after a window closes before it is sealed. |
-| `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` | `int` | `24` |  | Most recent sealed windows recounted every pass (at least 1). |
+| `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` | `int` | `24` |  | Most recent sealed windows recounted, at most once per `audit_verifier_interval_seconds` (at least 1). |
 | `LOOM_AUDIT_CHECKPOINT_MAX_SEAL_PER_PASS` | `int` | `48` |  | Most windows one pass seals; a backlog is sealed over later passes. |
 | `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` | `int` | `24` |  | Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1). |
 | `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`. |

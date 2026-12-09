@@ -86,10 +86,12 @@ async def publish_audit_outbox(limit: int) -> int:
     rows wait for their claim to end. Returns how many were published."""
     published = claimed = 0
     while claimed < limit:
-        rows, start_by = await pg_memory.claim_outbox(limit - claimed)
-        if not rows:
+        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed)
+        if not rows and not parked:
             break
-        claimed += len(rows)
+        claimed += len(rows) + parked
+        if not rows:
+            continue  # the claim only parked rows: others may be due
         error = await _publish_audits(rows, start_by)
         if error is None:
             published += len(rows)
@@ -114,12 +116,6 @@ async def oldest_owed_audit_ts() -> datetime | None:
     """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish (None:
     none): the audit verifier closes no window at or after it."""
     return await pg_memory.oldest_owed_audit_ts()
-
-
-async def owed_audit_windows(window_seconds: int) -> list[int]:
-    """The starts of the audit windows that hold a row Postgres owes ClickHouse and will
-    publish: what `loom reconcile` queues for the audit verifier to verify again."""
-    return await pg_memory.owed_audit_windows(window_seconds)
 
 
 async def _stops_pass(error: Exception) -> bool:

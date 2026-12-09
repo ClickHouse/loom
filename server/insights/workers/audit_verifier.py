@@ -26,6 +26,7 @@ the walk verified in that window queues it to be verified again.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -45,7 +46,8 @@ log = logging.getLogger(__name__)
 
 # Rows read per page of a span walk.
 VERIFY_PAGE_ROWS = 10_000
-# Break keys one tamper row lists; a break past it is reported next pass.
+# Row breaks one pass reports: the walk stops at the row of the last one, so a break
+# past it is found and reported by the next pass.
 MAX_BREAK_KEYS = 1000
 
 
@@ -70,9 +72,12 @@ class AuditVerifierResult:
     windows_closed: int = 0
     # Closed windows are left for the next pass.
     behind: bool = False
-    # Seconds from the oldest window still to verify to now.
+    # Seconds from the oldest window still to verify to now, and the windows queued
+    # for a re-scan, as the progress row this pass wrote says.
     lag_seconds: int = 0
     pending_windows: int = 0
+    # The progress row was written.
+    saved: bool = False
     # Breaks this pass found that no earlier tamper row reported.
     new_breaks: int = 0
     # Checkpoint findings: {"window_start", "kind", ...}. 'deletion' and
@@ -86,15 +91,13 @@ class AuditVerifierResult:
 
 
 def _config_from_settings() -> AuditVerifierConfig:
-    from server.settings import settings as s
-
     return AuditVerifierConfig(
-        window_seconds=int(s.audit_checkpoint_window_seconds),
-        grace_seconds=int(s.audit_checkpoint_grace_seconds),
-        verify_windows=int(s.audit_checkpoint_verify_windows),
-        max_seal_per_pass=int(s.audit_checkpoint_max_seal_per_pass),
-        span_windows=int(s.audit_verify_span_windows),
-        checkpoint_interval_seconds=int(s.audit_verifier_interval_seconds),
+        window_seconds=int(settings.audit_checkpoint_window_seconds),
+        grace_seconds=int(settings.audit_checkpoint_grace_seconds),
+        verify_windows=int(settings.audit_checkpoint_verify_windows),
+        max_seal_per_pass=int(settings.audit_checkpoint_max_seal_per_pass),
+        span_windows=int(settings.audit_verify_span_windows),
+        checkpoint_interval_seconds=int(settings.audit_verifier_interval_seconds),
     )
 
 
@@ -182,16 +185,22 @@ def _row_key(r: dict[str, Any]) -> list[Any]:
 
 
 def _check_page(
-    page: list[dict[str, Any]], window_seconds: int
-) -> tuple[list[dict[str, Any]], dict[int, int]]:
-    """The breaks of one page and its rows per window. CPU-bound: run off the loop."""
+    page: list[dict[str, Any]], window_seconds: int, room: int
+) -> tuple[list[dict[str, Any]], dict[int, int], int]:
+    """The breaks of one page, its rows per window and how many rows it checked: it stops
+    after the row of the `room`th break and the rows identical to it, so the walk can
+    resume after that row. CPU-bound: run off the loop."""
     breaks: list[dict[str, Any]] = []
     per_window: dict[int, int] = {}
+    used = 0
     for r in page:
+        if len(breaks) >= room and _row_key(r) != _row_key(page[used - 1]):
+            break
+        used += 1
         epoch = int(_epoch(r["ts"]))
         start = epoch - epoch % window_seconds
         per_window[start] = per_window.get(start, 0) + 1
-        if row_matches_hash(r):
+        if row_matches_hash(r) or len(breaks) >= room:
             continue
         breaks.append(
             {
@@ -203,7 +212,7 @@ def _check_page(
                 "reason": "row_hash mismatch",
             }
         )
-    return breaks, per_window
+    return breaks, per_window, used
 
 
 async def _walk(
@@ -228,14 +237,19 @@ async def _walk(
             limit = min(VERIFY_PAGE_ROWS, budget - result.rows_checked)
             page = await audit_repo.verify_page(p.span, after=p.at, limit=limit)
             if page:
-                breaks, per_window = await asyncio.to_thread(_check_page, page, cfg.window_seconds)
-                result.rows_checked += len(page)
+                room = MAX_BREAK_KEYS - len(result.breaks)
+                breaks, per_window, used = await asyncio.to_thread(
+                    _check_page, page, cfg.window_seconds, room
+                )
+                result.rows_checked += used
                 result.breaks += breaks
                 for w, n in per_window.items():
                     p.span_counts[w] = p.span_counts.get(w, 0) + n
-                p.at = _row_key(page[-1])
+                p.at = _row_key(page[used - 1])
                 if result.oldest_verified is None or a < result.oldest_verified:
                     result.oldest_verified = a
+                if len(result.breaks) >= MAX_BREAK_KEYS:
+                    return
             if len(page) < limit:
                 break
         result.windows_closed += verify.finish_span(p, cfg.window_seconds, cfg.verify_windows)
@@ -263,7 +277,7 @@ async def _report_new_breaks(
     except Exception as e:  # noqa: BLE001 — unknown history reports every break (fail loud)
         log.warning("audit verifier: reported-break read failed; reporting all: %s", e)
         reported = set()
-    new = [b for b in found if break_key(b) not in reported][:MAX_BREAK_KEYS]
+    new = [b for b in found if break_key(b) not in reported]
     result.new_breaks = len(new)
     if not new:
         return
@@ -289,8 +303,6 @@ async def _read_progress(cfg: AuditVerifierConfig) -> tuple[verify.Progress | No
     """The newest progress row (None: none, or one that does not decode, which is
     logged and noted) and the requeue rows newer than its last merge; raises when
     either cannot be read."""
-    import json
-
     from server.insights.store import audit as audit_repo
 
     p = None
@@ -349,7 +361,8 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
         if closed_end is None:
             return
         p = verify.first_progress(closed_end, window)
-        log.info("audit verifier: no progress row; starting at %s", _dt(p.through).isoformat())
+        start = datetime.fromtimestamp(p.through, tz=UTC).isoformat()
+        log.info("audit verifier: no progress row; starting at %s", start)
     verify.merge(p, verify.requeue_starts(p, requeued, cfg.grace_seconds), window)
 
     if p.checkpoints_at is None or now - p.checkpoints_at >= cfg.checkpoint_interval_seconds:
@@ -364,7 +377,7 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
     if closed_end is not None:
         await _walk(cfg, p, closed_end, result, stop_at)
         # Work left that this pass could have done: the next pass comes soon.
-        result.behind = verify.start_span(p, closed_end, window, cfg.span_windows)
+        result.behind = verify.has_work(p, closed_end)
 
     try:
         await _report_new_breaks(cfg, result, now)
@@ -384,12 +397,10 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
     except Exception as e:  # noqa: BLE001 — the next pass repeats this one's work
         log.warning("audit verifier: the progress row was not written: %s", e)
         pass_context.note_failure(e, "audit progress write")
+        return
+    result.saved = True
     result.lag_seconds = max(int(now - verify.oldest_open(p)), 0)
     result.pending_windows = len(p.pending)
-
-
-def _dt(epoch: float) -> datetime:
-    return datetime.fromtimestamp(epoch, tz=UTC)
 
 
 async def run_pass(
@@ -403,11 +414,13 @@ async def run_pass(
         await _run(cfg, result, time.time() if now is None else now)
         if result.behind:
             pass_context.mark_behind()
-        pass_context.public_counts(
-            lag_seconds=result.lag_seconds,
-            pending_windows=result.pending_windows,
-            windows_closed=result.windows_closed,
-        )
+        # Only a pass that saved its progress: the counts describe that row.
+        if result.saved:
+            pass_context.public_counts(
+                lag_seconds=result.lag_seconds,
+                pending_windows=result.pending_windows,
+                windows_closed=result.windows_closed,
+            )
         rec.outcome = {
             "rows_checked": result.rows_checked,
             "breaks": len(result.breaks),

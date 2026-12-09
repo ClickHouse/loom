@@ -320,9 +320,42 @@ async def test_a_failed_tamper_write_keeps_the_watermark_and_the_break(log: _Log
     log.fail_writes = {"audit.tamper_detected"}
     _, ctx = await _pass()
     assert ctx.first()[0] == "audit tamper write" and log.progress().through == LAST  # type: ignore[union-attr]
+    assert ctx.public_counts == {}  # no lag a progress row does not record
     log.fail_writes = set()
-    res, _ = await _pass()
+    res, ctx = await _pass()
     assert res.new_breaks == 1 and log.progress().through == LAST + L  # type: ignore[union-attr]
+    assert ctx.public_counts["windows_closed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_breaks_past_one_tamper_row_are_reported_by_the_next_pass(log: _Log) -> None:
+    # An org that sorts first holds more breaks than one tamper row names.
+    n = mod.MAX_BREAK_KEYS + 5
+    log.rows = [_row(i, org="a-decoy", bad=True) for i in range(n)]
+    log.rows.append(_row(1, org="z-victim", bad=True, rid="victim"))
+    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    first, ctx = await _pass()
+    assert first.new_breaks == mod.MAX_BREAK_KEYS and ctx.behind
+    second, ctx = await _pass()
+    assert second.new_breaks == 6 and not ctx.behind
+    keys = [k for t in log.tamper() for k in t["break_keys"]]
+    assert len(set(keys)) == len(keys) == n + 1
+    assert any(":victim:" in k for k in log.tamper()[1]["break_keys"])
+    assert log.progress().counts == {LAST: n + 1}  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_a_walk_cut_at_the_break_cap_keeps_the_rows_identical_to_its_last(
+    log: _Log, monkeypatch
+) -> None:
+    monkeypatch.setattr(mod, "MAX_BREAK_KEYS", 2)
+    same = _row(5, rid="dup", row_hash="d" * 64, bad=True)
+    log.rows = [_row(1, bad=True), *[dict(same) for _ in range(3)], _row(9)]
+    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    first, _ = await _pass()
+    assert first.rows_checked == 4 and log.progress().at[4] == "dup"  # type: ignore[union-attr]
+    second, _ = await _pass()
+    assert second.rows_checked == 1 and log.progress().counts == {LAST: 5}  # type: ignore[union-attr]
 
 
 @pytest.mark.asyncio

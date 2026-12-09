@@ -290,15 +290,18 @@ ClickHouse) are in [failure and recovery](../architecture/failure-and-recovery.m
 
 `loom.audit.verify_lag_seconds` counts from the start of the oldest audit window the
 verifier has yet to verify, read from its progress row, so every process reports it. A
-healthy deployment stays below the window, its grace and an interval (under two hours by
-default). Above four hours:
+healthy deployment stays below the window, its grace and an interval (2 hours 10 minutes
+by default). Above four hours:
 
 1. In `/v1/admin/workers.status`, `audit_verifier`'s last pass. No recent pass: the
    worker is off, failing or not holding the lease
    ([troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)). A partial pass
-   names its failed step: `audit hold read` (Postgres), `audit progress read` or
-   `audit progress write` (ClickHouse).
-2. `pending_windows` and `lag_seconds` on the pass: a pass that verifies
+   names its failed step: `audit hold read` (Postgres); `audit progress read`,
+   `audit progress write` or `audit tamper write` (ClickHouse); `audit progress decode`
+   (the progress row does not decode, and the walk started again at the last closed
+   window); `checkpoints` (the checkpoint leg, which never stops the walk).
+2. `pending_windows` and `lag_seconds` on the pass, which only a pass that wrote its
+   progress reports: a pass that verifies
    `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` rows and reports `behind` is catching up, a
    pass a minute; raise the setting if it never closes the gap.
 3. Under the Postgres authority, a lag that stays at one row's age is a delivery or an

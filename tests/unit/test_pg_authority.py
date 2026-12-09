@@ -317,8 +317,8 @@ def _outbox_pass(
     dropped: list[str] = []
     failed: list[str] = []
 
-    async def _claim(limit: int) -> tuple[list[dict[str, str]], float]:
-        return (claims.pop(0) if claims else []), 0.0
+    async def _claim(limit: int) -> tuple[list[dict[str, str]], int, float]:
+        return (claims.pop(0) if claims else []), 0, 0.0
 
     async def _insert(batch: Any, **_: Any) -> None:
         for r in batch:
@@ -537,7 +537,7 @@ async def test_a_retried_audit_row_clickhouse_already_holds_is_not_written_again
         async def insert(self, table: str, rows: Any, **_: Any) -> None:
             _CH.inserted.extend(r["row_hash"] for r in rows)
 
-    ts = datetime(2026, 1, 1, tzinfo=UTC)
+    ts = datetime.now(UTC)
     audits = [{"org": "o", "namespace": "n", "ts": ts, "row_hash": h} for h in ("h1", "h2")]
     await pg_publish.insert_audit_rows(audits, ch=_CH(), retried=True)
     assert _CH.inserted == ["h2"]
@@ -1284,9 +1284,9 @@ async def test_the_delivery_worker_claims_its_batch_and_idles_without_postgres(
 
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
 
-    async def _claim_outbox(limit: int) -> tuple[list[object], float]:
+    async def _claim_outbox(limit: int) -> tuple[list[object], int, float]:
         asked.append(limit)
-        return [], 0.0
+        return [], 0, 0.0
 
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
     assert (await worker.run_pass()).claimed == 0
@@ -5010,10 +5010,9 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
             sent_under.append(rmt_carry._lease_end.get())
 
     start_by = time.monotonic() + 30
-    await pg_publish.insert_audit_rows([{"row_hash": "h"}], ch=_CH(), retried=False)
-    await pg_publish.insert_audit_rows(
-        [{"row_hash": "h"}], ch=_CH(), retried=False, start_by=start_by
-    )
+    row = {"row_hash": "h", "ts": datetime.now(UTC)}
+    await pg_publish.insert_audit_rows([row], ch=_CH(), retried=False)
+    await pg_publish.insert_audit_rows([row], ch=_CH(), retried=False, start_by=start_by)
     assert sent_under == [None, start_by]
 
 

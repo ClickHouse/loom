@@ -168,13 +168,16 @@ Each pass:
    pass resumes where it stopped.
 4. Writes **one** `audit.tamper_detected` row for breaks not reported before
    (`subject.break_keys`, each row break naming its org), so a break is reported once.
-   Then it writes its progress. When the tamper row cannot be written, it writes no
+   The walk stops at the row of the 1,000th row break, and the next pass goes on from
+   there. Then it writes its progress. When the tamper row cannot be written, it writes no
    progress, and the next pass finds the break again.
 
 Every read of a pass runs with `select_sequential_consistency = 1`, so a replica that has
-not fetched an acknowledged part does not answer it. After a ClickHouse restore,
-`loom reconcile` queues the windows of the audit rows it publishes again
-(`audit.verify_requeue`), so they are verified although the watermark passed them.
+not fetched an acknowledged part does not answer it. A row Postgres publishes after its
+window closed, such as a parked row retried by hand or a row `loom reconcile` publishes
+again after a ClickHouse restore, keeps the time of its first commit: before inserting
+it, the publisher queues its window (`audit.verify_requeue`), so it is verified although
+the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
 `windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`) is recorded in
@@ -319,9 +322,9 @@ All settings are in the [configuration reference](../../reference/configuration.
   alter it. The verifier shows the change; it cannot undo it.
 - **Each row is hashed once.** The per-row check verifies each row once its window has
   closed, and again only when its window is queued (a recount above the rows it hashed, a
-  restore's reconcile); the checkpoint recount covers the last 24 sealed windows. An edit
-  made after both is not re-examined by the worker. Run `dev/verify_audit_chain.py` over
-  the older partitions.
+  row Postgres published late); the checkpoint recount covers the last 24 sealed windows.
+  An edit made after both is not re-examined by the worker. Run
+  `dev/verify_audit_chain.py` over the older partitions.
 - **A late insert is not tampering.** A backfill into an old window is reported as
   `late_insert`.
 - **No TTL by default.** Audit rows expire only under a retention window:

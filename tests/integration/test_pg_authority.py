@@ -6800,7 +6800,7 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
 ) -> None:
     """An audit row ClickHouse refuses LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked
     by the claim after its last one's bound, counted in /v1/health, and published once
-    the documented reset makes it due."""
+    the documented reset makes it due, its window queued for the audit verifier first."""
     from server.core import pg
     from server.core.ch import get_client
     from server.memory.app.pg_delivery import publish_audit_outbox
@@ -6855,10 +6855,16 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
             "UPDATE loom.audit_outbox SET attempts = 0, due_at = now() WHERE org = $1", org
         )
         await publish_audit_outbox(100)
+        await _until(pg_conn, "SELECT count(*) = 0 FROM loom.audit_outbox WHERE org = $1", org)
+        # Its 2026-01-01 window, which the verifier may have passed, was queued.
+        queued = await ch.query_all(
+            "SELECT subject FROM loom.audit_log WHERE org = '-' AND namespace = '-' "
+            "AND event_type = 'audit.verify_requeue' AND ts >= now() - INTERVAL 1 HOUR"
+        )
+        assert any(1767225600 in json.loads(r["subject"])["starts"] for r in queued)
     finally:
         await ch.disconnect()
         await pg.close_pool()
-    await _until(pg_conn, "SELECT count(*) = 0 FROM loom.audit_outbox WHERE org = $1", org)
 
 
 async def _until(pg_conn: Any, sql: str, *args: Any) -> None:

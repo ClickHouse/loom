@@ -4761,13 +4761,14 @@ class ObservabilitySettings(BaseModel):
     audit_verifier_interval_seconds: int = 3600
     # Length, seconds, of one audit window. Each closed window is sealed as a
     # chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last
-    # `audit_checkpoint_verify_windows`
-    # are recounted every pass: a short recount is a deletion, which per-row
+    # `audit_checkpoint_verify_windows` are recounted at most once per
+    # `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row
     # hashes cannot see.
     audit_checkpoint_window_seconds: int = 3600
     # Seconds after a window closes before it is sealed.
     audit_checkpoint_grace_seconds: int = 600
-    # Most recent sealed windows recounted every pass (at least 1).
+    # Most recent sealed windows recounted, at most once per
+    # `audit_verifier_interval_seconds` (at least 1).
     audit_checkpoint_verify_windows: int = Field(default=24, ge=1)
     # Most windows one pass seals; a backlog is sealed over later passes.
     audit_checkpoint_max_seal_per_pass: int = 48

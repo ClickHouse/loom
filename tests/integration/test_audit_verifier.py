@@ -170,7 +170,7 @@ async def test_a_late_pass_walks_the_missed_windows_in_one_span() -> None:
 
 
 async def test_a_tampered_row_is_reported_for_its_org_once(ch_client: Any) -> None:
-    from server.insights.app import audit_verify
+    from server.observability import audit
 
     x = _hour()
     org_a, org_b = unique_org("avta"), unique_org("avtb")
@@ -185,7 +185,9 @@ async def test_a_tampered_row_is_reported_for_its_org_once(ch_client: Any) -> No
     (brk,) = [b for b in res.breaks if b["org"] in (org_a, org_b)]
     assert brk["org"] == org_b and res.new_breaks == 1
     # Verified again (a requeue): the same break is not reported twice.
-    await audit_verify.requeue([x])
+    await audit.emit_strict(
+        v.REQUEUE_EVENT, org="-", namespace="-", actor="t", subject={"starts": [x]}
+    )
     again = await run_pass(now=_now_after(x + L))
     assert again.rows_checked == 2 and again.new_breaks == 0
     rows = ch_client.query(
@@ -196,16 +198,17 @@ async def test_a_tampered_row_is_reported_for_its_org_once(ch_client: Any) -> No
     assert len(rows) == 1
 
 
-async def test_a_requeued_window_hashes_a_row_republished_behind_the_watermark() -> None:
-    from server.insights.app import audit_verify
+async def test_a_row_postgres_publishes_behind_the_watermark_is_hashed() -> None:
+    from server.core.ch import get_client
+    from server.memory.store import pg_publish
 
     x, org = _hour(), unique_org("avrq")
     await _insert([_row(org, x + 1, 1)])
     await _seed(x)
     await run_pass(now=_now_after(x + L))
-    # A restore's reconcile publishes a row with its first commit's ts, long behind W.
-    await _insert([_row(org, x + 2, 2)])
-    await audit_verify.requeue([x])
+    # A parked row retried by hand lands with its first commit's ts, long behind W: its
+    # publisher queues the window.
+    await pg_publish.insert_audit_rows([_row(org, x + 2, 2)], ch=get_client(), retried=True)
     res = await run_pass(now=_now_after(x + L))
     assert res.rows_checked == 2
     p = await _progress()
@@ -331,7 +334,6 @@ async def test_the_hold_counts_only_rows_postgres_will_still_publish(own_pg: Any
         _encoded(_row(org, x + 12, 12)),
     )
     assert await pg_delivery.oldest_owed_audit_ts() is None
-    assert await pg_delivery.owed_audit_windows(L) == []
     # Each of these holds: an outbox row due later, a leased delivery, one held by
     # reconcile, one parked while its last send may still land.
     await pg.execute(
@@ -345,7 +347,6 @@ async def test_the_hold_counts_only_rows_postgres_will_still_publish(own_pg: Any
     await _owe(pg, org, 6, x + 2 * L + 7, lease="'infinity'", fence="now()")
     owed = await pg_delivery.oldest_owed_audit_ts()
     assert owed is not None and owed.timestamp() == x + 2 * L + 7
-    assert await pg_delivery.owed_audit_windows(L) == [x + k * L for k in (2, 3, 4, 5)]
 
 
 async def test_a_window_waits_for_the_row_postgres_owes(own_pg: Any) -> None:

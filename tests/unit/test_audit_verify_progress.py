@@ -153,11 +153,11 @@ def test_the_oldest_open_window() -> None:
     assert v.oldest_open(v.Progress(through=S, span=(S - L, S + L))) == S - L
 
 
-# ---- the hold and the requeue ------------------------------------------------
+# ---- the hold, the outbox and the late rows ------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_the_owed_audit_reads_are_one_statement_over_both_queues(
+async def test_the_hold_read_is_one_statement_over_both_queues(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.core import pg, pg_lease
@@ -168,23 +168,16 @@ async def test_the_owed_audit_reads_are_one_statement_over_both_queues(
     async def _fetchval(sql: str, *args: object) -> None:
         sent.append((sql, args))
 
-    async def _fetch(sql: str, *args: object) -> list[dict[str, int]]:
-        sent.append((sql, args))
-        return [{"start": S}]
-
     monkeypatch.setattr(pg, "fetchval", _fetchval)
-    monkeypatch.setattr(pg, "fetch", _fetch)
     assert await pg_memory.oldest_owed_audit_ts() is None
-    assert await pg_memory.owed_audit_windows(L) == [S]
-    for sql, args in sent:
-        assert "loom.audit_outbox" in sql and "loom.memory_deliveries" in sql
-        assert "loom.memory_revisions" in sql and sql.count("audit ? 'ts'") == 2
-        # Owed: leased, held by reconcile, or parked while its last send can still land.
-        assert "d.lease_until < 'infinity' OR d.last_error = $1" in sql
-        assert "d.fenced_until > now() - make_interval(secs => $2)" in sql
-        assert "o.due_at < 'infinity'" in sql
-        assert args[0] == pg_lease.HELD_BY_RECONCILE
-    assert "/ $3) * $3)::bigint" in sent[1][0] and sent[1][1][2] == L
+    ((sql, args),) = sent
+    assert "loom.audit_outbox" in sql and "loom.memory_deliveries" in sql
+    assert "loom.memory_revisions" in sql and sql.count("audit ? 'ts'") == 2
+    # Owed: leased, held by reconcile, or parked while its last send can still land.
+    assert "d.lease_until < 'infinity' OR d.last_error = $1" in sql
+    assert "d.fenced_until > now() - make_interval(secs => $2)" in sql
+    assert "o.due_at < 'infinity'" in sql
+    assert args[0] == pg_lease.HELD_BY_RECONCILE
 
 
 @pytest.mark.asyncio
@@ -211,51 +204,72 @@ async def test_an_outbox_row_parks_at_the_claim_after_its_last_bound(
     monkeypatch.setattr(pg, "fetch", _fetch)
     await pg_memory.fail_outbox([{"org": "o", "namespace": "n", "row_hash": "a"}], OSError())
     assert "due_at" not in sent[0]  # a refused row keeps its claim's bound
-    rows, _ = await pg_memory.claim_outbox(10)
-    assert [r["row_hash"] for r in rows] == ["b"]
+    rows, parked, _ = await pg_memory.claim_outbox(10)
+    assert [r["row_hash"] for r in rows] == ["b"] and parked == 1
     assert "o.attempts >= $3 AS parks" in sent[1] and "WHEN due.parks" in sent[1]
 
 
 @pytest.mark.asyncio
-async def test_a_requeue_is_one_row_and_no_progress(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.insights.app import audit_verify
-    from server.observability import audit
+async def test_a_claim_that_only_parks_rows_does_not_end_the_outbox_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_memory, pg_publish
 
-    rows: list[tuple[str, dict]] = []
+    claims = [([], 3, 0.0), ([{"row_hash": "b"}], 0, 0.0), ([], 0, 0.0)]
+    published: list[str] = []
 
-    async def _emit_strict(event_type: str, **kw: object) -> str:
-        rows.append((event_type, kw))
-        return "h"
+    async def _claim(limit: int) -> tuple[list[dict[str, str]], int, float]:
+        return claims.pop(0)
 
-    monkeypatch.setattr(audit, "emit_strict", _emit_strict)
-    await audit_verify.requeue([S + L, S, S])
-    ((event_type, kw),) = rows
-    assert event_type == v.REQUEUE_EVENT and kw["subject"] == {"starts": [S, S + L]}
-    assert (kw["org"], kw["namespace"]) == ("-", "-")
+    async def _insert(rows: list[dict[str, str]], **_: object) -> None:
+        published.extend(r["row_hash"] for r in rows)
+
+    async def _drop(rows: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg_memory, "claim_outbox", _claim)
+    monkeypatch.setattr(pg_memory, "drop_outbox", _drop)
+    monkeypatch.setattr(pg_publish, "insert_audit_rows", _insert)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    assert await pg_delivery.publish_audit_outbox(100) == 1
+    assert published == ["b"] and claims == []
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.inserts: list[list[dict]] = []
+
+    async def insert(self, table: str, rows: list[dict], **_: object) -> None:
+        assert table == "loom.audit_log"
+        self.inserts.append(rows)
+
+    async def query_all(self, sql: str, **_: object) -> list[dict]:
+        return []
 
 
 @pytest.mark.asyncio
-async def test_reconcile_queues_the_owed_windows_and_a_failed_queue_publishes_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.cli import restore
-    from server.insights.app import audit_verify
-    from server.memory.app import pg_delivery
+async def test_a_row_published_after_its_window_closed_queues_the_window_first() -> None:
+    """A parked row retried by hand, or a restore's row published again, lands with the
+    ts of its first commit, in a window the verifier may have passed."""
+    import json
+    import time
+    from datetime import UTC, datetime
 
-    async def _windows(window_seconds: int) -> list[int]:
-        return [S]
+    from server.memory.store import pg_publish
+    from server.observability.audit import audit_row
 
-    queued: list[list[int]] = []
-
-    async def _requeue(starts: list[int], *, ch: object = None) -> None:
-        queued.append(starts)
-
-    monkeypatch.setattr(pg_delivery, "owed_audit_windows", _windows)
-    monkeypatch.setattr(audit_verify, "requeue", _requeue)
-    assert await restore._requeue_owed_audits(None) == 1 and queued == [[S]]
-
-    async def _refused(starts: list[int], *, ch: object = None) -> None:
-        raise RuntimeError("insert refused")
-
-    monkeypatch.setattr(audit_verify, "requeue", _refused)
-    assert await restore._step(restore._requeue_owed_audits(None)) == "failed"
+    start = int(time.time()) // L * L - 30 * L
+    old = audit_row("memory.revision", "o", "n", "a", {}, ts=datetime.fromtimestamp(start, tz=UTC))
+    fresh = audit_row("memory.revision", "o", "n", "a", {"i": 1})
+    ch = _Client()
+    await pg_publish.insert_audit_rows([fresh], ch=ch, retried=True)
+    assert len(ch.inserts) == 1  # a row of a window still open queues nothing
+    ch.inserts.clear()
+    await pg_publish.insert_audit_rows(
+        [old, fresh], ch=ch, retried=True, start_by=time.monotonic() + 60
+    )
+    (requeue,), rows = ch.inserts
+    assert requeue["event_type"] == v.REQUEUE_EVENT and requeue["org"] == "-"
+    assert json.loads(requeue["subject"]) == {"starts": [start]}
+    assert [r["row_hash"] for r in rows] == [old["row_hash"], fresh["row_hash"]]

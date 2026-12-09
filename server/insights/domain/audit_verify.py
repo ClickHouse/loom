@@ -72,7 +72,7 @@ def decode(subject: str) -> Progress:
             requeue_seen=[str(h) for h in d.get("requeue_seen") or []],
         )
     except (TypeError, KeyError, IndexError, AttributeError) as e:
-        raise ValueError(f"not an audit verify progress row: {e}") from e
+        raise ValueError("not an audit verify progress row") from e
 
 
 def _float_or_none(v: Any) -> float | None:
@@ -80,8 +80,8 @@ def _float_or_none(v: Any) -> float | None:
 
 
 def first_progress(closed_end: int, window_seconds: int) -> Progress:
-    """The progress of a deployment with none: the last closed window is the first to
-    verify, the hour the per-hour walk before it read."""
+    """The progress of a deployment with none: the last closed window is the first one
+    verified."""
     return Progress(through=closed_end - window_seconds)
 
 
@@ -107,16 +107,26 @@ def merge(p: Progress, starts: list[int], window_seconds: int) -> None:
     p.pending.sort()
 
 
+def _first_to_work(p: Progress, closed_end: int) -> int | None:
+    """The start of the oldest closed window left to work, or None."""
+    return min(
+        [s for s in p.pending[:1] if s < closed_end]
+        + ([p.through] if p.through < closed_end else []),
+        default=None,
+    )
+
+
+def has_work(p: Progress, closed_end: int) -> bool:
+    """A closed window is left to work."""
+    return _first_to_work(p, closed_end) is not None
+
+
 def start_span(p: Progress, closed_end: int, window_seconds: int, max_windows: int) -> bool:
     """Set `p.span` to the span to walk now, keeping a recorded span (and its position)
     while it still starts at the oldest window to work; False when no closed window is
     left to work. Every span ends at `closed_end` or before: a window that is not closed
     may still gain a row a re-scan would miss."""
-    first = min(
-        [s for s in p.pending[:1] if s < closed_end]
-        + ([p.through] if p.through < closed_end else []),
-        default=None,
-    )
+    first = _first_to_work(p, closed_end)
     if p.span and p.span[0] != first:
         # A pending window is older now, or C fell back below the span's start.
         p.span, p.at, p.span_counts = None, None, {}

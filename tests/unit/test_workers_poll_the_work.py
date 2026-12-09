@@ -135,6 +135,7 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
     monkeypatch.setattr(settings, "embedding_worker_enabled", True)
     monkeypatch.setattr(settings, "entity_extract_enabled", True)
     monkeypatch.setattr(settings, "code_embed_recovery_enabled", True)
+    monkeypatch.setattr(settings, "audit_verifier_enabled", True)
     by_name = {s.name: s for s in enabled_workers()}
     assert (
         by_name["embedding_worker"].idle_interval_seconds
@@ -152,13 +153,12 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
     for name in ("embedding_worker", "entity_extractor", "code_embed_recovery"):
         assert by_name[name].idle_interval_seconds > by_name[name].interval_seconds
     # a worker without an idle interval keeps the interval
-    assert by_name.get("audit_verifier", WorkerSpec("x", 1, None)).idle_interval_seconds is None  # type: ignore[arg-type]
+    assert by_name["audit_verifier"].idle_interval_seconds is None
     # the audit verifier catches up at its behind interval
-    if "audit_verifier" in by_name:
-        assert (
-            by_name["audit_verifier"].behind_interval_seconds
-            == settings.audit_verifier_behind_interval_seconds
-        )
+    assert (
+        by_name["audit_verifier"].behind_interval_seconds
+        == settings.audit_verifier_behind_interval_seconds
+    )
 
 
 # ------------------------------------------------------- code_embed_recovery
