@@ -619,7 +619,7 @@ async def test_ops_capabilities_lists_every_served_op_with_fields_role_budget_an
         by["memory.search"].required_role == "VIEWER"
         and "query" in by["memory.search"].request_fields
     )
-    assert by["memory.set"].budget_p99_ms == 200 and by["memory.set"].required_role == "WRITER"
+    assert by["memory.set"].budget_p99_ms == 250 and by["memory.set"].required_role == "WRITER"
     assert (
         by["code.search"].mcp_tier == "code" and by["memory.pin"].mcp_tier == "core"
     )  # pin is core
