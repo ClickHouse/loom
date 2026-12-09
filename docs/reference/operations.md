@@ -813,7 +813,7 @@ Fields for every `skill` op: [operations/skill.md](operations/skill.md).
 | [`skill.check`](operations/skill.md#skillcheck) | Report whether a skill folder passes the package rules (not whether its text is safe to follow) and which operations it names. | viewer | read | no |  |
 | [`skill.decide`](operations/skill.md#skilldecide) | Publish or reject a revision of a namespace's skill, or archive the skill. | admin | idempotent | hidden |  |
 | [`skill.delete`](operations/skill.md#skilldelete) | Delete one revision of a namespace's skill, or the whole skill. | admin | idempotent | hidden |  |
-| [`skill.fork`](operations/skill.md#skillfork) | Copy the published revision of another namespace's skill into this namespace, as the next draft revision of the skill of the same name. | writer | idempotent | no | yes |
+| [`skill.fork`](operations/skill.md#skillfork) | Copy another namespace's published skill into this namespace as its next draft. | writer | idempotent | no | yes |
 | [`skill.get`](operations/skill.md#skillget) | Read one skill: its `SKILL.md`, its frontmatter and the files beside it. | viewer | read | no |  |
 | [`skill.list`](operations/skill.md#skilllist) | List skills: the ones the caller's namespaces hold, then the ones built into the server image. | viewer | read | no |  |
 | [`skill.save`](operations/skill.md#skillsave) | Save a skill folder as the next draft revision of the namespace's skill. | writer | idempotent | no | yes |

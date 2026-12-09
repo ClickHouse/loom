@@ -81,7 +81,7 @@ Delete one revision of a namespace's skill, or the whole skill.
 
 ## `skill.fork`
 
-Copy the published revision of another namespace's skill into this namespace, as the next draft revision of the skill of the same name.
+Copy another namespace's published skill into this namespace as its next draft.
 
 `POST /v1/skill.fork` · MCP `loom_skill_fork` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -97,7 +97,7 @@ Copy the published revision of another namespace's skill into this namespace, as
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `bool` | True when this call stored a new revision. |
-| `conflict` | `bool` | True when the skill moved past `expected_revision` and the files differ from its latest revision: nothing was stored, and `current` names that revision. |
+| `conflict` | `bool` | True when the skill moved past `expected_revision` and the fork would store a revision, also over files equal to a latest revision that records no original: nothing was stored, and `current` names that revision. |
 | `namespace` | `str` | The namespace that holds the skill. |
 | `name` | `str` | The frontmatter's `name`; empty when the frontmatter did not load. |
 | `revision` | `int` | The revision stored, or the skill's latest when nothing was stored; 0 for a refused folder. |

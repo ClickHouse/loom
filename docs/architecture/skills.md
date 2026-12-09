@@ -224,19 +224,19 @@ A memory namespace holds skills of its own beside the built-in ones. `skill.save
 
 `loom.skills` holds one row per act on a skill (`schemas/migrations/128_skills.sql`). It is a MergeTree sorted by `(org, namespace, name, seq)`: a row is never replaced, so no read needs `FINAL`, and the rows of one skill are one range of the key.
 
-| Column                           | Holds                                                                                           |
-| -------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `seq`                            | The act's place among the acts of its name, from 1                                              |
-| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                              |
-| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files              |
-| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true            |
-| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                             |
-| `op_names`                       | The names of the [operations report](#the-operations-report), in its order                      |
-| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                             |
-| `note`, `origin`                 | The saver's note, and as JSON the `source` a save declared or the `forked_from` a fork recorded |
-| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                           |
-| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared                  |
-| `build_commit`, `at`             | The build that wrote the row, and when                                                          |
+| Column                           | Holds                                                                                                    |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `seq`                            | The act's place among the acts of its name, from 1                                                       |
+| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                                       |
+| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files                       |
+| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true                     |
+| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                                      |
+| `op_names`                       | The names of the [operations report](#the-operations-report), in its order                               |
+| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                                      |
+| `note`, `origin`                 | The saver's note, and as JSON the `source` a save declared or the `forked_from` a fork recorded          |
+| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                                    |
+| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared, or `imported` for a fork |
+| `build_commit`, `at`             | The build that wrote the row, and when                                                                   |
 
 `skill.save` and `skill.fork` write `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. `skill.decide` writes `publish`, `reject` and `archive` rows. The fold reads all five.
 
@@ -359,7 +359,7 @@ Only the latest revision is published. To serve an earlier text again, a writer 
 1. **A person who administers the namespace.** `server.identity.app.reviewers.reviewer_subjects` refuses with 403 a call with no sign-in, a service account's token, an actor that is not the token's own and a caller below `admin`. A deployment with sign-in off has no person, so it publishes nothing.
 2. **Independence.** No entry of the revision's `contributors` is the caller's subject or one of its aliases, compared in any case. A match answers 403 and names the matching entries. A revision with no contributor, which only a deployment with sign-in off saves, is never independent. The aliases are read with sequential consistency, and a failed read refuses.
 3. **The approved hash.** `approved_sha256` is the revision's `content_sha256`, so the caller approves the text it read. Another hash answers 409, and the answer never holds the stored hash: the caller reads the revision again.
-4. **A known origin.** The revision's stored `origin` holds only the keys this build knows, which is `source`. Another key was stored by a newer build whose check this build does not have: 409, retry.
+4. **A known origin.** The revision's stored `origin` holds only the keys this build knows, which are `source` and `forked_from`. A publish makes no check of `forked_from`: it records the skill a fork copied. Another key was stored by a newer build whose check this build does not have: 409, retry.
 
 A repeat of a publish that landed writes nothing and skips the rule when `approved_sha256` is the served revision's hash. With another hash the rule applies and refuses the call.
 

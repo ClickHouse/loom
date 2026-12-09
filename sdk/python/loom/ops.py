@@ -24823,7 +24823,7 @@ class SkillDeleteOutput(TypedDict, total=False):
 
 
 class SkillForkInput(TypedDict, total=False):
-    "Copy the published revision of another namespace's skill into this namespace,"
+    "Copy another namespace's published skill into this namespace as its next draft."
 
     org: Required[str]
     namespace: Required[str]
@@ -24834,7 +24834,7 @@ class SkillForkInput(TypedDict, total=False):
 
 
 class SkillForkBody(TypedDict, total=False):
-    "Copy the published revision of another namespace's skill into this namespace,"
+    "Copy another namespace's published skill into this namespace as its next draft."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

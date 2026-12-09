@@ -3201,7 +3201,7 @@ module ClickHouse
         end
 
         # `skill.fork` (writer, writes, Idempotency-Key, experimental).
-        # Copy the published revision of another namespace's skill into this namespace,
+        # Copy another namespace's published skill into this namespace as its next draft.
         # Required: org, namespace, from_namespace, name.
         def fork(body = nil, request_options: nil, **fields)
           call_op("skill.fork", body, fields, request_options)

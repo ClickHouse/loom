@@ -459,9 +459,9 @@ class SkillSaveOutput(BaseModel):
 
 
 class SkillForkInput(BaseModel):
-    """Copy the published revision of another namespace's skill into this namespace,
-    as the next draft revision of the skill of the same name.
+    """Copy another namespace's published skill into this namespace as its next draft.
 
+    The copy is the next draft revision of this namespace's skill of the same name.
     The server reads the files: the copy holds the original's bytes and records where
     they came from. The caller needs to read `from_namespace` and to write to
     `namespace`. Every original that cannot be forked answers one 404: a name that
@@ -486,6 +486,10 @@ class SkillForkInput(BaseModel):
 
 
 class SkillForkOutput(SkillSaveOutput):
+    # True when the skill moved past `expected_revision` and the fork would store a
+    # revision, also over files equal to a latest revision that records no original:
+    # nothing was stored, and `current` names that revision.
+    conflict: bool = False
     # The hash of the files the server read from the original, as `skill.check`
     # computes it.
     content_sha256: str = ""

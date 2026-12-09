@@ -126,8 +126,7 @@ async def test_fork_answers_missing_for_each_unreadable_original(store: Skills) 
     sha = store.original(folder())
     store.add(NAME, 3, "archive", 1, sha, namespace=ORIGINAL)
     await refused(ALICE)
-    # A namespace of another kind holds no skill.
-    store.kinds = {ORIGINAL: "code"}
+    # A namespace of another kind holds no skill row: the answer of an absent name.
     await refused(ALICE)
 
     assert len(answers) == 5 and len(set(answers)) == 1
@@ -177,6 +176,11 @@ async def test_fork_over_equal_bytes_records_the_original(store: Skills) -> None
     with acting_as(ALICE):
         by_hand = await handle_skill_save(save_input(folder()))
     assert by_hand.content_sha256 == sha
+    # A stale number over equal text that records no original is a conflict, not a
+    # repeat: the fork would write a revision.
+    stale = await _fork(ALICE, 0)
+    assert (stale.written, stale.conflict) == (False, True)
+    assert stale.current is not None and stale.current.content_sha256 == sha
     out = await _fork(ALICE, 1)
     assert (out.written, out.revision, out.content_sha256) == (True, 2, sha)
     rows = _target(store)
