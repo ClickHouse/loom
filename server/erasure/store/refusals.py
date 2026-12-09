@@ -175,7 +175,9 @@ async def _drain(org: str, kind: str, value: str) -> None:
         pass
 
 
-async def _read(org: str, kind: str, value: str, sources: list[tuple[str, str]], tag: str) -> int:
+async def _record_sources(
+    org: str, kind: str, value: str, sources: list[tuple[str, str]], tag: str
+) -> int:
     """Record refusals from the scope's rows in each of `sources`."""
     ch = _default_client()
     count = 0
@@ -187,14 +189,14 @@ async def _read(org: str, kind: str, value: str, sources: list[tuple[str, str]],
 
 async def _capture(org: str, kind: str, value: str) -> int:
     await _drain(org, kind, value)
-    return await _read(org, kind, value, _sources(), "erasure.memory_refusals")
+    return await _record_sources(org, kind, value, _sources(), "erasure.memory_refusals")
 
 
 async def _capture_delivered(org: str, kind: str, value: str) -> int:
     """Run once nothing the removed deliveries sent can still land: no drain, and only
     the tables a delivery writes."""
     sources = [s for s in _sources() if s[0] in _DELIVERED]
-    return await _read(org, kind, value, sources, "erasure.memory_refusals_delivered")
+    return await _record_sources(org, kind, value, sources, "erasure.memory_refusals_delivered")
 
 
 async def _capture_source(

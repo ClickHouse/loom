@@ -58,7 +58,6 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
     ErasureStepError,
     erased_scope,
-    skippable,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 from server.erasure.domain.scopes import shown_scope
@@ -90,6 +89,11 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
 # The steps with a Postgres side: the authority's own, and the replay answers' (a cache
 # with a Postgres copy), which a Postgres restore undoes.
 PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
+
+# The refusal captures. Under the Postgres authority their rows are Postgres rows, one
+# transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
+# still lists the step.
+_CAPTURES = frozenset({"memory.refusals", "memory.refusals.delivered"})
 
 
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
@@ -254,9 +258,9 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
         # checkpoint names it), so the resume leaves later writes alone.
         kept = await pg_ledger.pg_steps(input.org, str(entry["id"]))
         done = set(entry.get("steps_completed") or [])
-        # The resume applies `skippable` too; applying it here keeps the checkpoint that
-        # `erasure.status` shows from listing the capture as done.
-        steps = sorted(skippable((done - PG_STEPS) | kept))
+        # The captures run again: the scope's intake is still blocked, so a rerun refuses
+        # no later write, and it records the refusals the restore undid.
+        steps = sorted((done - PG_STEPS - _CAPTURES) | kept)
         row["attempts"] = int(entry.get("attempts") or 1)
     else:
         # The erasure ended before the point, but its Postgres ledger row missed it (a

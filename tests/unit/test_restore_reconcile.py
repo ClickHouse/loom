@@ -483,11 +483,12 @@ def test_a_requeued_erasure_reopens_what_the_restore_undid(
 
 
 @pytest.mark.parametrize("kept", [set(), {"pg_memory.delete"}])
-def test_a_requeue_that_reruns_the_authoritys_step_reruns_the_capture_after_its_wait(
+def test_a_postgres_restore_requeue_reruns_both_captures(
     monkeypatch: pytest.MonkeyPatch, kept: set[str]
 ) -> None:
-    """A rerun of `pg_memory.delete` waits out the restored deliveries again, and only the
-    capture after it finds what they land meanwhile."""
+    """The restore may have undone refusal rows a capture recorded after its point while
+    ClickHouse's checkpoint still lists the capture, so both captures run again, whether
+    or not `pg_memory.delete` does."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
@@ -509,10 +510,7 @@ def test_a_requeue_that_reruns_the_authoritys_step_reruns_the_capture_after_its_
     done = ["memory.refusals", "pg_memory.delete", "memory.refusals.delivered"]
     asyncio.run(replay.requeue(_open(done), "postgres", _now()))
     (ck,) = written
-    if kept:
-        assert ck["steps_completed"] == sorted(done)
-    else:  # the restore undid `pg_memory.delete`: it and the capture run again
-        assert ck["steps_completed"] == ["memory.refusals"]
+    assert ck["steps_completed"] == sorted(kept)
 
 
 def _steps(monkeypatch: pytest.MonkeyPatch, order: list[str], fail: bool = False) -> None:
