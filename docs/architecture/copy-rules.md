@@ -49,7 +49,7 @@ All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_ru
 `memory.copy_rule.set` checks, in this order:
 
 1. The body: `rule_id` is 1 to 64 characters of lowercase letters, digits, `_` and `-`, starting with a letter or a digit; the conditions and the two namespace names pass the rules above. Otherwise 422 `VALIDATION_FAILED`.
-2. The caller is a signed-in person: a token with a subject that is not a service account. Otherwise 403 `AUTH_INSUFFICIENT`. A deployment with sign-in off has no person, so it stores no rule.
+2. The caller is a signed-in person: a token with a subject that is not a service account. Otherwise 403 `AUTH_INSUFFICIENT`. On a deployment with sign-in off, a call that sends no token has no person, so it stores no rule.
 3. Every live replica runs a build that knows the table (see [rolling upgrades](#rolling-upgrades)). Otherwise 503 `OVERLOADED` with a 30-second retry.
 4. The caller can read the source namespace. Otherwise 403 `AUTH_INSUFFICIENT`, with the same answer whether the source exists or not.
 
@@ -124,16 +124,16 @@ It answers the first of these that holds:
 | 4     | The owner's grants, read past every cache: viewer on the source and writer on the destination.                                                                                                                          | `owner_lost_access` |
 | 5     | Nothing more.                                                                                                                                                                                                           | `ok`                |
 
-Step 4 is the check every request goes through, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Only a grant admits such claims, under any spelling of the owner that the directory verifies. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
+Step 4 is the check every request goes through, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
 
 A save asks for the owner's standing when it stores a new consent time, whatever `enabled` says: a `schedule_hours` of 1 to 720 whose interval or revision differs from the stored schedule. The consent time is the time of the save, to the second, so a revocation cutoff before it does not refuse an owner who signed in again since. Any answer but `ok` stores nothing, the rest of the body included, and the refusal carries the answer as `reason` in its detail:
 
-| `reason`            | Refusal                                                                                                                                               |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace.                                                                          |
-| `owner_lost_access` | 403 `AUTH_INSUFFICIENT`, naming the viewer grant on the source and the writer grant on the destination that the owner needs.                          |
-| `owner_revoked`     | 403 `AUTH_INSUFFICIENT`: the owner's sign-in is revoked or deactivated.                                                                               |
-| `unverified`        | 503 `BACKEND_UNAVAILABLE` with a retry time: the owner's access could not be checked. A deployment with sign-in off answers it to every such consent. |
+| `reason`            | Refusal                                                                                                                                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace.                                                                                                                                     |
+| `owner_lost_access` | 403 `AUTH_INSUFFICIENT`, naming the viewer grant on the source and the writer grant on the destination that the owner needs.                                                                                     |
+| `owner_revoked`     | 403 `AUTH_INSUFFICIENT`: the owner's sign-in is revoked or deactivated.                                                                                                                                          |
+| `unverified`        | 503 `BACKEND_UNAVAILABLE` with a retry time: the owner's access could not be checked. On a deployment with sign-in off, 409 `PRECONDITION_FAILED` with the same `reason` and no retry time: no retry changes it. |
 
 An owner whose access to either namespace comes from a token's claims or from a role is told so at the consent: `owner_lost_access`. A save that stores no new consent makes no check: a pause, a resume, `schedule_hours: 0` and the same consent sent again. So an owner whose access comes from a token can still pause, turn off and delete the rule.
 

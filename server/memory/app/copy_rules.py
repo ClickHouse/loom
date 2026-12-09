@@ -86,6 +86,7 @@ from server.memory.domain.trust import hash_is_set
 from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -140,7 +141,8 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         )
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
-    # the namespace's live rules; the TTL is margin for a slow insert.
+    # the namespace's live rules; a consent adds the reads of the owner's standing. The
+    # TTL is margin for a slow insert.
     async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(_BUSY)
@@ -200,6 +202,13 @@ async def _refuse_without_standing(
     """Refuse a consent stored at `now` unless `owner` may leave the rule to run with
     nobody present (`standing`). Each refusal names its cause as `reason`."""
     org, source, destination = input.org, input.from_namespace, input.namespace
+    if not settings.auth_actually_required():
+        # `standing` answers `unverified` here too, but no retry changes this one.
+        raise PreconditionFailedError(
+            "a schedule needs a deployment that requires sign-in: nothing vouches for its "
+            "owner here",
+            reason="unverified",
+        )
     reason = await standing(org, owner, source, destination, now)
     if reason == "ok":
         return

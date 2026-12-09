@@ -18,7 +18,6 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from server.auth import aliases, authz, login, revocation
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthorizationClaims
-from server.core import grant_cache
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import LoomServerError
@@ -69,7 +68,7 @@ async def _decided(
         if await directory().is_restricted(org, namespace):
             return "restricted"
     issued_at = int(as_aware_utc(consented_at).timestamp())
-    # No namespace and no role: only a grant admits these claims.
+    # No namespace and no role: nothing a token carries admits these claims.
     claims = AuthorizationClaims(
         subject=owner,
         org=org,
@@ -85,8 +84,7 @@ async def _decided(
         await authz.check_acted_for(claims, org)
     except authz.ActedForRefused:
         return "owner_revoked"
-    # Past this process's caches: the grant read asks for the owner's spellings again.
-    grant_cache.invalidate(org, spellings)
+    # Past this process's cache: the grant read asks for the owner's spellings again.
     aliases.invalidate(org, spellings)
     with own_write_reads():
         for namespace, role in ((source, Role.VIEWER), (destination, Role.WRITER)):

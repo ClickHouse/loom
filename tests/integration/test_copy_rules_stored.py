@@ -4,9 +4,10 @@ read back, and two people saving one new id at once leave one owner. A rule's ow
 consents to a schedule for the revision the rule is at: the consent is stored, kept by
 a pause, and ended by a change of the conditions, a delete, and a row written without
 the schedule columns. A consent is stored only for an owner who reaches both namespaces
-through grants, on a server that requires sign-in: those tests skip elsewhere. The list
-answers each rule's stored last unattended run and when the rule is next due, and the
-run's reason only to the rule's owner and to a reader of its source.
+through grants, on a server that requires sign-in: those tests skip elsewhere, where a
+consent is refused with no retry time. The list answers each rule's stored last
+unattended run and when the rule is next due, and the run's reason only to the rule's
+owner and to a reader of its source.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -704,6 +705,29 @@ def test_a_consent_by_an_owner_whose_access_is_a_token_claim_is_refused_with_the
         "from a token's claims or a role is not enough"
     )
     assert rule.stored() == stored and rule.listed()["schedule"] is None
+
+
+def test_a_consent_where_sign_in_is_off_is_refused_with_no_retry_time(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Nothing vouches for the owner there, whatever her token says, and no retry
+    changes it: the refusal is the caller's and carries no retry time."""
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.post("/v1/memory.copy_rule.list", json={}).status_code == 401:
+            pytest.skip("needs a server with sign-in off (LOOM_AUTH_REQUIRED=false)")
+    rule = _Rule(control_plane_url, ch_client)
+    stored = rule.stored()
+    r = rule.save(schedule_hours=24, schedule_revision=1)
+    message = rule.refused(r, 409, "PRECONDITION_FAILED")
+    assert message == (
+        "a schedule needs a deployment that requires sign-in: nothing vouches for its owner here"
+    )
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["retryable"]) == ("unverified", False)
+    assert "retry_after_s" not in detail and "retry-after" not in r.headers
+    assert rule.stored() == stored and rule.listed()["schedule"] is None
+    # A save that stores no consent still lands there.
+    assert rule.saved(enabled=False)["rule"]["enabled"] is False
 
 
 def _restricted_is_refused(base: str, ch_client: Any, restricted: str) -> None:

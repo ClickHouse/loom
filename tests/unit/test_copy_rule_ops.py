@@ -38,6 +38,7 @@ from server.memory.app import copy_rules
 from server.memory.domain.copy_rules import MAX_RULES
 from server.memory.store.copy_rule_runs import run_row
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
 
 TEAM, SOURCE = "team", "alice-notes"
@@ -628,16 +629,18 @@ CONSENT = {"enabled": True, "schedule_hours": 24, "schedule_revision": 1}
 
 
 @pytest.mark.parametrize(
-    ("answer", "error", "status", "message"),
+    ("answer", "sign_in", "error", "status", "message"),
     [
         (
             "restricted",
+            True,
             ValidationError,
             422,
             "a scheduled run never reads a restricted namespace",
         ),
         (
             "owner_lost_access",
+            True,
             AuthInsufficientError,
             403,
             "a scheduled run reads with its owner's grants: alice needs a viewer grant on "
@@ -646,31 +649,56 @@ CONSENT = {"enabled": True, "schedule_hours": 24, "schedule_revision": 1}
         ),
         (
             "owner_revoked",
+            True,
             AuthInsufficientError,
             403,
             "the owner's sign-in is revoked or deactivated: a schedule cannot be consented to",
         ),
         (
             "unverified",
+            True,
             BackendUnavailableError,
             503,
             "the owner's access could not be checked: nothing was stored",
         ),
+        (
+            "unverified",
+            False,
+            PreconditionFailedError,
+            409,
+            "a schedule needs a deployment that requires sign-in: nothing vouches for its "
+            "owner here",
+        ),
     ],
 )
 async def test_each_standing_refusal_stores_nothing_and_names_its_reason(
-    rules: Any, answer: str, error: type[LoomServerError], status: int, message: str
+    rules: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    sign_in: bool,
+    error: type[LoomServerError],
+    status: int,
+    message: str,
 ) -> None:
     await save(ALICE, enabled=True)
     stored = dict(rules.rows[(ORG, TEAM, "runbooks")])
     rules.standing = answer
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: sign_in)
     # The refused body also pauses the rule: nothing of it is stored.
     refusal = await refused(rules, error, ALICE, "runbooks", **{**CONSENT, "enabled": False})
     assert (refusal.status_code, str(refusal)) == (status, message)
     detail = refusal.to_detail()
     assert detail["reason"] == answer and detail["code"] == error.code
-    assert (detail.get("retry_after_s") == 1) == (answer == "unverified")
+    # Only a check that could not be made is worth a retry.
+    assert (detail.get("retry_after_s") == 1) == (status == 503)
+    assert (refusal.headers() is None) == (status != 503)
     assert rules.rows[(ORG, TEAM, "runbooks")] == stored
+    if not sign_in:
+        # No retry changes it, so it is refused before the owner's standing is asked,
+        # and a save that stores no consent still lands.
+        assert rules.standing_asked == []
+        assert not (await save(ALICE, enabled=False)).rule.enabled
+        return
     [(org, owner, source, destination, at)] = rules.standing_asked
     assert (org, owner, source, destination) == (ORG, "alice", SOURCE, TEAM)
     # The consent the same save stores once the owner has standing carries its own time.

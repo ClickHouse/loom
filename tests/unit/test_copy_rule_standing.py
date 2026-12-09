@@ -19,7 +19,6 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server.auth import aliases, authz, fail_closed, login, revocation, scim
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthorizationClaims
-from server.core import grant_cache
 from server.core.errors import BackendUnavailableError, IdentityIncompleteError
 from server.memory.app import copy_rule_standing
 from server.memory.app.copy_rule_standing import standing
@@ -54,8 +53,8 @@ class _Directory:
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A deployment with sign-in on where `alice`, also known by her verified email,
     holds `grants` (namespace to role, each stored under `granted_as`). `ch.calls` holds
-    every statement, `asked` each namespace the directory was asked about, `invalidated`
-    each grant cache invalidation, and `claims` the claims each provisioning check got."""
+    every statement, `asked` each namespace the directory was asked about, and `claims`
+    the claims each provisioning check got."""
     state = SimpleNamespace(
         grants={SOURCE: "viewer", TEAM: "writer"},
         granted_as=OWNER,
@@ -66,7 +65,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         directory_down=False,
         grants_down=False,
         asked=[],
-        invalidated=[],
         claims=[],
         ch=RecordingCH(strict=False),
     )
@@ -98,9 +96,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def held(org: str | None, auth: Any) -> None:
         return None
 
-    def invalidate(org: str, subjects: Any = None, **kw: Any) -> None:
-        state.invalidated.append((org, list(subjects), kw))
-
     directory = _Directory(state)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(copy_rule_standing, "directory", lambda: directory)
@@ -110,7 +105,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)
     monkeypatch.setattr(scim, "refuses_auth", refuses_auth)
     monkeypatch.setattr("server.auth.tenancy.ensure_held", held)
-    monkeypatch.setattr(grant_cache, "invalidate", invalidate)
     # The spellings the gate keeps for a subject start and end empty.
     aliases.invalidate_org(ORG)
     yield state
@@ -141,8 +135,6 @@ async def test_the_claims_carry_no_namespace_no_role_and_the_consent_time(world:
         )
         for claims in world.claims
     )
-    # The grants are read past the cache, under every verified spelling of the owner.
-    assert world.invalidated == [(ORG, [OWNER, EMAIL], {})]
     assert grant_reads(world) == [SOURCE, TEAM]
 
 
@@ -183,7 +175,7 @@ async def test_restricted_is_decided_before_any_grant_is_read(world: Any, restri
     world.restricted = {restricted}
     world.grants = {}
     assert await answer() == "restricted"
-    assert grant_reads(world) == [] and world.invalidated == [] and world.claims == []
+    assert grant_reads(world) == [] and world.claims == []
     assert world.ch.calls == []
     # The same owner on standard namespaces is decided by her grants.
     world.restricted = set()
