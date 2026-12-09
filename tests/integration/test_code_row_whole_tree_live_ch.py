@@ -1,11 +1,10 @@
 """A registry row with no path prefixes is the whole tree, and its commits are ingested.
 
-An operator entry without prefixes is `("",)`; a registry row holds none (`[]`), and read
-back through `row_to_config` it was `()`. `str.startswith(())` is false for every path, so the
-per-commit pass (`pass_commit._ingest_commit`) planned no file of any commit of such a row:
-the watermark moved with 0 files and only the hourly reconcile healed it. Every `code.repo.add`
-without prefixes is that row. Against the live ClickHouse and a real two-commit git repository
-through the real pass; skips without LOOM_CH_HOST.
+`code.repo.add` stores an empty `path_prefixes`, and `row_to_config` reads it as `("",)`, the
+spelling an operator entry without prefixes uses. `str.startswith(())` is false for every path, so
+`()` would plan no file of any commit; the whole tree is what keeps the per-commit pass of
+`pass_commit._ingest_commit` planning files. Against the live ClickHouse and a real two-commit git
+repository through the real pass; skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
