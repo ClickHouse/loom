@@ -26,9 +26,11 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
 
 ## Python environment
 
-Every make target that runs Python, except `make server`, runs `.venv/bin/python` by default
-(`PYTHON ?= .venv/bin/python` in the [`Makefile`](../../Makefile)); CI overrides it with
-`PYTHON=python`.
+The make targets that run `$(PYTHON)` (tests, lint, format, type checks, migrations, the
+schema dump) use `.venv/bin/python` by default (`PYTHON ?= .venv/bin/python` in the
+[`Makefile`](../../Makefile)); CI overrides it with `PYTHON=python`. `make server` and
+`make install` run the `python`, `uvicorn` and `pip` on `PATH`, `make bootstrap` the system
+`python3`, and the SDK adapter targets their own venvs.
 
 ```bash
 git clone https://github.com/ClickHouse/loom.git && cd loom
