@@ -59,6 +59,7 @@ const GAP_WORDS: Record<string, string> = {
   // search (candidates ran out, or the query could not be embedded).
   cut: "The answer stopped at a bound of one read, so more may exist.",
   date_not_stated: "The answer rests on a date the writer did not state.",
+  below_precision: "A change is recorded in the very instant asked: it is counted, and may have come just after.",
 };
 
 function gapLine(gap: CoverageGap): string {
@@ -77,6 +78,7 @@ const TODAYS_WORDS: Record<string, string> = {
   ranking: "the ranking",
   vectors: "the vectors",
   access: "the access check",
+  state: "the state",
 };
 
 /** What in the answer is today's, in one sentence. */
@@ -123,12 +125,15 @@ function useStatedCoverage(scope: { org: string; namespace: string } | null, tim
  * the gaps and the kinds of content in a popover. With `scope`, the control asks what the
  * namespace can answer for at the chosen time before the page reads any content, and
  * shows that sentence and mark until the content answer's own block replaces them.
+ * With `recordOnly` (a skill, a guide: content with a record time alone) the control
+ * shows "As recorded at" by itself and leaves the date chosen elsewhere as it is.
  */
 export function PastTimeControl({
   time,
   onChange,
   coverage,
   scope = null,
+  recordOnly = false,
 }: {
   time: PastTime;
   onChange: (next: PastTime) => void;
@@ -136,6 +141,8 @@ export function PastTimeControl({
   coverage?: Coverage | null;
   /** The namespace the page reads, for the statement of what it can answer for. */
   scope?: { org: string; namespace: string } | null;
+  /** Show the record time alone. */
+  recordOnly?: boolean;
 }) {
   const id = useId();
   const stated = useStatedCoverage(scope, time);
@@ -152,15 +159,19 @@ export function PastTimeControl({
   const kinds = stated?.kinds ?? [];
   // A search says what in its answer is today's.
   const todays = coverage?.todays ?? [];
-  const earliest = (stated?.kinds ?? shown?.kinds ?? []).find((kind) => kind.kind === "memory")?.retained_from ?? null;
-  const beforeHistory = gaps.some((gap) => gap.reason === "before_retained_history");
+  // The gap names the kind whose history starts after the time asked: memory on a page
+  // of memory, the one kind read on a page of a skill or a guide.
+  const early = gaps.filter((gap) => gap.reason === "before_retained_history").map((gap) => gap.kind);
+  const beforeHistory = early.length > 0;
+  const earliest =
+    (stated?.kinds ?? shown?.kinds ?? []).find((kind) => early.includes(kind.kind))?.retained_from ?? null;
   return (
     <div className="space-y-2">
       <form
-        className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] items-end"
+        className={`grid gap-2 items-end ${recordOnly ? "sm:grid-cols-[1fr_auto]" : "sm:grid-cols-[1fr_1fr_auto]"}`}
         onSubmit={(event) => {
           event.preventDefault();
-          onChange({ knownAsOf: knownAsOf.trim() || null, asOf: asOf.trim() || null });
+          onChange({ knownAsOf: knownAsOf.trim() || null, asOf: recordOnly ? time.asOf : asOf.trim() || null });
         }}
       >
         <TextField
@@ -170,13 +181,25 @@ export function PastTimeControl({
           value={knownAsOf}
           onChange={setKnownAsOf}
         />
-        <TextField id={`${id}-about`} label="About the date" placeholder="2030-01-31" value={asOf} onChange={setAsOf} />
+        {!recordOnly && (
+          <TextField
+            id={`${id}-about`}
+            label="About the date"
+            placeholder="2030-01-31"
+            value={asOf}
+            onChange={setAsOf}
+          />
+        )}
         <div className="flex gap-2">
           <Button type="secondary" htmlType="submit">
             Show
           </Button>
-          {timeChosen(time) && (
-            <Button type="empty" htmlType="button" onClick={() => onChange({ knownAsOf: null, asOf: null })}>
+          {(recordOnly ? time.knownAsOf !== null : timeChosen(time)) && (
+            <Button
+              type="empty"
+              htmlType="button"
+              onClick={() => onChange({ knownAsOf: null, asOf: recordOnly ? time.asOf : null })}
+            >
               Today
             </Button>
           )}

@@ -7608,6 +7608,21 @@ fn namespace_guide_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.guide_get:updated_at"
     );
+    assert_eq!(
+        encoded["since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.guide_get:since"
+    );
+    assert_eq!(
+        encoded["superseded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.guide_get:superseded_at"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.guide_get:coverage"
+    );
 }
 #[test]
 fn namespace_guide_set() {
@@ -14717,6 +14732,26 @@ fn skill_get() {
         encoded["history"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.get:history"
+    );
+    assert_eq!(
+        encoded["recorded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.get:recorded_at"
+    );
+    assert_eq!(
+        encoded["since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:since"
+    );
+    assert_eq!(
+        encoded["superseded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.get:superseded_at"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.get:coverage"
     );
 }
 #[test]

@@ -2356,12 +2356,14 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ("memory.get_by_id", &["known_as_of", "as_of"], "coverage"),
     ("memory.list", &["known_as_of", "as_of"], "coverage"),
     ("memory.search", &["known_as_of", "as_of"], "coverage"),
+    ("namespace.guide_get", &["known_as_of"], "coverage"),
     (
         "namespace.history_coverage",
         &["known_as_of", "as_of"],
         "coverage",
     ),
     ("search.query", &["known_as_of", "as_of"], "coverage"),
+    ("skill.get", &["known_as_of"], "coverage"),
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
@@ -55881,6 +55883,17 @@ impl NamespaceGetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGuideGetOutputSince {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceGuideGetOutput {
@@ -55897,6 +55910,12 @@ pub struct NamespaceGuideGetOutput {
     pub updated_by: String,
     #[serde(default = "default_namespace_guide_get_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_namespace_guide_get_output_since")]
+    pub since: NamespaceGuideGetOutputSince,
+    #[serde(default = "default_namespace_guide_get_output_superseded_at")]
+    pub superseded_at: Option<String>,
+    #[serde(default = "default_namespace_guide_get_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55920,6 +55939,12 @@ pub struct NamespaceGuideGetInput {
         deserialize_with = "present_value"
     )]
     pub revision: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
 }
 impl Default for NamespaceGuideGetInput {
     fn default() -> Self {
@@ -55932,6 +55957,7 @@ impl NamespaceGuideGetInput {
             org: None,
             namespace: None,
             revision: None,
+            known_as_of: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -55944,6 +55970,14 @@ impl NamespaceGuideGetInput {
     }
     pub fn revision(mut self, revision: impl Into<Integer>) -> Self {
         self.revision = Some(revision.into());
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
         self
     }
     pub async fn send(
@@ -56028,6 +56062,17 @@ impl NamespaceGuideHistoryInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGuideSetOutputNamespaceGuideGetOutputSince {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceGuideSetOutputNamespaceGuideGetOutput {
@@ -56044,6 +56089,14 @@ pub struct NamespaceGuideSetOutputNamespaceGuideGetOutput {
     pub updated_by: String,
     #[serde(default = "default_namespace_guide_set_output_namespace_guide_get_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_namespace_guide_set_output_namespace_guide_get_output_since")]
+    pub since: NamespaceGuideSetOutputNamespaceGuideGetOutputSince,
+    #[serde(
+        default = "default_namespace_guide_set_output_namespace_guide_get_output_superseded_at"
+    )]
+    pub superseded_at: Option<String>,
+    #[serde(default = "default_namespace_guide_set_output_namespace_guide_get_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67554,6 +67607,19 @@ pub struct SkillHistoryEntry {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillGetOutputSince {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillGetOutput {
@@ -67609,6 +67675,14 @@ pub struct SkillGetOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_get_output_history")]
     pub history: Vec<SkillHistoryEntry>,
+    #[serde(default = "default_skill_get_output_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_skill_get_output_since")]
+    pub since: SkillGetOutputSince,
+    #[serde(default = "default_skill_get_output_superseded_at")]
+    pub superseded_at: Option<String>,
+    #[serde(default = "default_skill_get_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67666,6 +67740,12 @@ pub struct SkillGetInput {
         deserialize_with = "present_value"
     )]
     pub history: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
 }
 impl SkillGetInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -67678,6 +67758,7 @@ impl SkillGetInput {
             path: None,
             revision: None,
             history: None,
+            known_as_of: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -67706,6 +67787,14 @@ impl SkillGetInput {
     }
     pub fn history(mut self, history: bool) -> Self {
         self.history = Some(history);
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
         self
     }
     pub async fn send(
@@ -81731,6 +81820,15 @@ fn default_namespace_guide_get_output_updated_by() -> String {
 fn default_namespace_guide_get_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_guide_get_output_since() -> NamespaceGuideGetOutputSince {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_guide_get_output_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_guide_get_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_guide_set_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -81750,6 +81848,16 @@ fn default_namespace_guide_set_output_namespace_guide_get_output_updated_by() ->
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_guide_set_output_namespace_guide_get_output_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_guide_set_output_namespace_guide_get_output_since(
+) -> NamespaceGuideSetOutputNamespaceGuideGetOutputSince {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_guide_set_output_namespace_guide_get_output_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_guide_set_output_namespace_guide_get_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_guide_set_output_current(
@@ -83078,6 +83186,18 @@ fn default_skill_history_entry_note() -> String {
 }
 fn default_skill_get_output_history() -> Vec<SkillHistoryEntry> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_get_output_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_get_output_since() -> SkillGetOutputSince {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_get_output_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_get_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_row_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")

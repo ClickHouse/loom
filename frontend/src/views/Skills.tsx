@@ -4,7 +4,7 @@
 // changed, what the checks found, and the decision. Every name, description, count and
 // state shown is the server's: the page keeps no record of its own.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
+import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -27,6 +27,7 @@ import {
   type SkillRow,
   type SkillState,
 } from "../api";
+import { NOT_ANSWERED, PastTimeControl, SINCE, usePastTime } from "../components/PastTimeControl";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {
@@ -686,8 +687,12 @@ function SkillPage({ address }: { address: string }) {
   // Set by a press in the Decision section, until the focus was moved for it.
   const [toDecision, setToDecision] = useState(false);
   const saveReason = useOpReason("skill.save", namespace);
+  // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
+  // has no recorded history.
+  const [time, setTime] = usePastTime();
+  const at = team ? time.knownAsOf : null;
 
-  const key = `${identity.org}/${namespace}/${asked}/${reads}`;
+  const key = `${identity.org}/${namespace}/${asked}/${reads}/${at ?? ""}`;
   useAbortableEffect(
     async (signal, live) => {
       // An address that names no skill is the not-found state, with no read.
@@ -697,15 +702,20 @@ function SkillPage({ address }: { address: string }) {
         const detail =
           skill.kind === "builtin"
             ? await getSkill(id, { name: skill.name, kind: skill.kind }, { signal })
-            : await readTeamSkill(id, skill.name, asked, signal);
+            : at
+              ? await readSkillAt(id, skill.name, at, signal)
+              : await readTeamSkill(id, skill.name, asked, signal);
         if (live()) setRead({ key, detail, error: null });
       } catch (e) {
         if (live()) setRead({ key, detail: null, error: e });
       }
     },
-    [identity.org, namespace, skill?.kind, skill?.name, asked, reads],
+    [identity.org, namespace, skill?.kind, skill?.name, asked, reads, at],
   );
   const now = read?.key === key ? read : null;
+  // The answer of a read at a time, found or not: its coverage and what happened since.
+  const then = at ? (now?.detail ?? null) : null;
+  const since = then?.since ? SKILL_SINCE[then.since] : undefined;
   // What the request ledger holds of a namespace's skill: the header's stale labels and
   // the Fetches tab are drawn from this one read. A decision changes what is stale, so
   // it is made again with each read of the skill.
@@ -810,7 +820,14 @@ function SkillPage({ address }: { address: string }) {
         title={detail ? detail.name : "Skills"}
         tab={detail ? TAB_LABEL[shown] : undefined}
         actions={
-          detail && team ? (
+          detail && team && at ? (
+            // The skill of then is read, not written: Edit stays in view with the reason.
+            <Unavailable reason={PAST_READ_ONLY}>
+              <Button type="primary" htmlType="button" iconLeft="pencil">
+                Edit
+              </Button>
+            </Unavailable>
+          ) : detail && team ? (
             <>
               <ArchiveSkillButton
                 target={{ namespace, name: detail.name }}
@@ -839,9 +856,31 @@ function SkillPage({ address }: { address: string }) {
         <StaleBadges codes={staleCodes} />
       </PageHeader>
       <StaleMeanings codes={staleCodes} className="mb-3" />
+      {team && (
+        <div className="mb-4 space-y-2">
+          <PastTimeControl recordOnly time={time} onChange={setTime} coverage={then?.coverage ?? null} />
+          {since && (
+            <div data-testid="skill-since">
+              <Badge size="sm" state={since.state} text={since.text} />
+            </div>
+          )}
+        </div>
+      )}
       {/* One state for a skill that is not there and one the caller may not read, and
-          nothing of the address in it. */}
-      {missing && <Alert role="status" state="info" text="No skill with this name on this server." />}
+          nothing of the address in it. At a time, the same for one that served nothing then. */}
+      {missing && (
+        <Alert
+          role="status"
+          state="info"
+          text={
+            !at
+              ? "No skill with this name on this server."
+              : then?.since === "deleted"
+                ? "The revision published at that time was deleted since. Its text is not kept."
+                : "Nothing was published under this name at that time."
+          }
+        />
+      )}
       {now?.error != null &&
         (isOpAbsent(now.error) ? (
           <NotServed />
@@ -889,19 +928,21 @@ function SkillPage({ address }: { address: string }) {
                     {state && ` · ${state.label}`}
                   </span>
                   {state?.means && <span className="text-xs text-text-muted">{state.means}</span>}
-                  <DeleteSkillButton
-                    target={{
-                      namespace,
-                      name: detail.name,
-                      revision,
-                      served: detail.revision_state === "published",
-                    }}
-                    label="Delete this revision"
-                    // The last revision's delete leaves no skill: back to the list.
-                    onDeleted={() =>
-                      heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
-                    }
-                  />
+                  {!at && (
+                    <DeleteSkillButton
+                      target={{
+                        namespace,
+                        name: detail.name,
+                        revision,
+                        served: detail.revision_state === "published",
+                      }}
+                      label="Delete this revision"
+                      // The last revision's delete leaves no skill: back to the list.
+                      onDeleted={() =>
+                        heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
+                      }
+                    />
+                  )}
                 </span>
               </MetaRow>
               <MetaRow label="Author">{detail.author ? authorName(detail.author) : "—"}</MetaRow>
@@ -1103,6 +1144,29 @@ async function readTeamSkill(
     ? await getSkill(id, named, { revision, history: true, includeFiles: true, signal })
     : await getLatestSkill(id, name, { includeFiles: true, signal });
   return full.found ? full : getSkill(id, named, { revision, signal });
+}
+
+/** Why a skill read at a record time takes no edit, delete or decision. */
+const PAST_READ_ONLY = "This is the skill as recorded at a past time. Choose Today to edit it.";
+
+/** What happened since to the revision that was published at the time asked. */
+const SKILL_SINCE: Record<string, { text: string; state: BadgeState }> = {
+  ...SINCE,
+  deleted: { text: "removed since", state: "danger" },
+};
+
+/** The revision of a namespace's skill that was published at `knownAsOf`. An answer with
+ *  no coverage is today's skill from a server that did not read the time: it is an error,
+ *  never shown as the skill of then. */
+async function readSkillAt(
+  id: { org: string; namespace: string },
+  name: string,
+  knownAsOf: string,
+  signal: AbortSignal,
+): Promise<SkillDetail> {
+  const answer = await getSkill(id, { name, kind: "team" }, { knownAsOf, signal });
+  if (!answer.coverage) throw new Error(NOT_ANSWERED);
+  return answer;
 }
 
 /** The revision the address names (`?revision=`): a whole number from 1, else 0. */
