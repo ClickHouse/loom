@@ -70,10 +70,8 @@ def is_whole(command: str, formatted: str) -> bool:
     statement is issued again. The server may store one command without parentheses."""
     if formatted.upper().startswith("DELETE FROM "):
         return matches(command, formatted)
-    parts = formatted.split(" ", 3)
-    if len(parts) < 4 or [w.upper() for w in parts[:2]] != ["ALTER", "TABLE"]:
-        return False
-    return _squeezed(parts[3]) in (_squeezed(command), f"({_squeezed(command)})")
+    after_head = _squeezed(formatted.split(" ", 3)[3])
+    return after_head in (_squeezed(command), f"({_squeezed(command)})")
 
 
 def _no_answer(e: BaseException) -> bool:

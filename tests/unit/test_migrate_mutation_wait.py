@@ -163,6 +163,13 @@ def test_a_command_matches_its_formatted_statement(command, formatted, want) -> 
             "ALTER TABLE loom.t (MATERIALIZE INDEX a), (MATERIALIZE INDEX b)",
             False,
         ),
+        # The server leaves the metadata command out, so the statement is issued again.
+        (
+            "(MATERIALIZE INDEX i)",
+            "ALTER TABLE loom.t (ADD INDEX IF NOT EXISTS i v TYPE minmax GRANULARITY 1), "
+            "(MATERIALIZE INDEX i)",
+            False,
+        ),
         ("(UPDATE _row_exists = 0 WHERE c = 0)", "DELETE FROM loom.t WHERE c = 0", True),
         ("(UPDATE _row_exists = 0 WHERE c = 1)", "DELETE FROM loom.t WHERE c = 0", False),
     ],
