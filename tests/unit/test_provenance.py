@@ -77,6 +77,48 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value(
     set_current_auth(None)
 
 
+def test_capture_credential_marker_is_rejected_as_a_role_by_the_preceding_verifier() -> None:
+    import jwt
+
+    from server.auth.authz import Role
+    from server.auth.jwt import mint_token, verify_token
+
+    secret = "s3" * 16
+    token = mint_token("sa:codex", "o", ["n"], ["writer"], capture_origin="codex", secret=secret)
+    claims = jwt.decode(token, options={"verify_signature": False})
+
+    # The preceding build indexes every claim against Role by name and refuses
+    # the whole token when an entry is unknown.
+    with pytest.raises(KeyError):
+        [Role[name.upper()] for name in claims["roles"]]
+    auth = verify_token(token, secret=secret)
+    assert auth.roles == (Role.WRITER,)
+    assert auth.capture_origin == "codex"
+
+
+@pytest.mark.parametrize("change", ["no-marker", "two-markers", "no-origin", "user-token"])
+def test_capture_credential_refuses_inconsistent_signed_claims(change: str) -> None:
+    import jwt
+
+    from server.auth.jwt import TokenError, mint_token, verify_token
+
+    secret = "s3" * 16
+    token = mint_token("sa:codex", "o", ["n"], ["writer"], capture_origin="codex", secret=secret)
+    claims = jwt.decode(token, options={"verify_signature": False})
+    if change == "no-marker":
+        claims["roles"] = ["writer"]
+    elif change == "two-markers":
+        claims["roles"].append(claims["roles"][-1])
+    elif change == "no-origin":
+        del claims["capture_origin"]
+    else:
+        claims["sa"] = False
+
+    inconsistent = jwt.encode(claims, secret, algorithm="HS256")
+    with pytest.raises(TokenError, match="invalid capture credential"):
+        verify_token(inconsistent, secret=secret)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("instance_ids", "blocked"),

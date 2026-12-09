@@ -504,7 +504,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
 
     _check_not_revoked(decoded)
 
-    roles = _roles_claim(decoded)
+    capture_origin = _capture_origin_claim(decoded.get("capture_origin"))
+    roles = _roles_claim(decoded, capture_origin=capture_origin)
 
     ns_roles_claim, org = _identity_claims(decoded)
     exp = decoded.get("exp")
@@ -522,7 +523,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         token_id=token_id_of(token, decoded.get("jti")),
         traffic_class=_traffic_class_claim(decoded.get("traffic_class")),
         consumer=_consumer_claim(decoded.get("consumer")),
-        capture_origin=_capture_origin_claim(decoded.get("capture_origin")),
+        capture_origin=capture_origin,
         parents=tuple(_str_list(decoded, "parents")),
         parent_subjects=tuple(_str_list(decoded, "parent_subjects")),
         parent_iats=tuple(_parent_iats(decoded)),
@@ -784,9 +785,19 @@ def _str_list(decoded: dict[str, Any], claim: str) -> list[str]:
     return value
 
 
-def _roles_claim(decoded: dict[str, Any]) -> list[Role]:
+_CAPTURE_CREDENTIAL_MARKER = "capture_credential_v1"
+
+
+def _roles_claim(decoded: dict[str, Any], *, capture_origin: str = "") -> list[Role]:
+    names = _str_list(decoded, "roles")
+    markers = names.count(_CAPTURE_CREDENTIAL_MARKER)
+    if "capture_origin" in decoded or markers:
+        if not capture_origin or markers != 1 or not _bool_claim(decoded, "sa"):
+            raise TokenError("invalid capture credential")
     roles: list[Role] = []
-    for name in _str_list(decoded, "roles"):
+    for name in names:
+        if name == _CAPTURE_CREDENTIAL_MARKER:
+            continue
         try:
             roles.append(Role[name.upper()])
         except KeyError as e:
@@ -870,6 +881,9 @@ def _add_capture_origin_claim(payload: dict[str, Any], raw: str | None) -> None:
     if origin not in {"claude-code", "codex"}:
         raise TokenError("capture_origin must be claude-code or codex")
     payload["capture_origin"] = origin
+    # Older verifiers reject unknown role entries before authorizing any operation.
+    # The marker selects the credential format and never grants a role.
+    payload["roles"] = [*payload["roles"], _CAPTURE_CREDENTIAL_MARKER]
 
 
 def _traffic_class_claim(raw: Any) -> str:
