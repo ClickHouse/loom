@@ -62,7 +62,8 @@ const GAP_WORDS: Record<string, string> = {
   below_precision: "A change is recorded in the very instant asked: it is counted, and may have come just after.",
 };
 
-// A gap of the shared copies counts the copies it leaves out; `cut` carries no count.
+// The words of a gap of the shared copies. A count, when a gap carries one, is the
+// number of copies it leaves out.
 const SHARED_GAP_WORDS: Record<string, string> = {
   before_retained_history: "Shared copies promoted before their history was kept are not shown.",
   pending: "Shared copies still arriving in the history are not shown.",
@@ -168,8 +169,11 @@ export function PastTimeControl({
   // A search says what in its answer is today's.
   const todays = coverage?.todays ?? [];
   // The gap names the kind whose history starts after the time asked: memory on a page
-  // of memory, the one kind read on a page of a skill or a guide.
-  const early = gaps.filter((gap) => gap.reason === "before_retained_history").map((gap) => gap.kind);
+  // of memory, the one kind read on a page of a skill or a guide. With a count it is of
+  // a time inside the history kept, and counts the shared copies promoted before it.
+  const early = gaps
+    .filter((gap) => gap.reason === "before_retained_history" && gap.count == null)
+    .map((gap) => gap.kind);
   const beforeHistory = early.length > 0;
   const earliest =
     (stated?.kinds ?? shown?.kinds ?? []).find((kind) => early.includes(kind.kind))?.retained_from ?? null;
