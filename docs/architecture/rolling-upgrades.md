@@ -2899,7 +2899,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      replicas of one build, and a refusal writes nothing: a client previews and applies
      against one build, or sends the call again until a replica of its own build
      answers. A preview N-1 serves carries no `version_text`; the Python SDK's
-     `MemoryClient.rows_of`, `loom memory apply --apply` and the dashboard's **Expire by
+     `MemoryClient.rows_of`, `loom memory apply --out` and the dashboard's **Expire by
      filter** build no rows from it and write nothing. N stores the answer of an
      enforcing call under its idempotency key and N-1 does not read it: a repeat that
      reaches N-1 is refused there for its `rows`, so no row is written twice. No gate

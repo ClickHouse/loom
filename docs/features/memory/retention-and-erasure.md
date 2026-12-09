@@ -115,12 +115,15 @@ the filter leaves pinned and verified rows out of the change:
 
 ```bash
 loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
-  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+  --action expire --expire-ttl-seconds 86400 --reason "old notes" --out plan.jsonl
+loom memory apply --namespace team --from plan.jsonl --apply
 ```
 
-The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
-without the two flags), then a line a row, and writes nothing until it is given `--apply`.
-It sends this `memory.apply` body with the session's org:
+The first command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file
+rules` without the two flags), then a line a row, and writes no memory. `--out` saves the
+rows that would expire as a plan file, one line a row with its key and its version
+([the plan file](../../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)). It sends this
+`memory.apply` body with the session's org:
 
 ```json
 {
@@ -137,8 +140,9 @@ It sends this `memory.apply` body with the session's org:
 }
 ```
 
-Under `--apply` the command sends the same dry run and then one write that names the
-rows the dry run answered as `would_apply`, each with its `version_text`:
+The second command sends one write that names the rows of the plan file, each with the
+version the file holds, which is the row's `version_text` from the dry run. A line
+deleted from the file leaves that memory as it is:
 
 ```json
 {

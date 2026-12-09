@@ -1,24 +1,29 @@
-"""`loom memory apply` (the Python SDK's command): a preview by default that prints how
-many of the selected rows are pinned, verified or carry file rules, the three narrowing
-flags, and the write with `--apply`.
+"""`loom memory apply` (the Python SDK's command): a preview that prints how many of
+the selected rows are pinned, verified or carry file rules and, with `--out`, saves the
+rows that would apply as a plan file; and the apply form, which sends exactly the rows of
+a plan file with `--from FILE --apply`.
 
 These tests fail when the totals are not the first line, a narrowing flag is sent as
-anything but its boolean or sent when it was not given, `--apply` writes by anything
-but the rows its dry run showed at their versions, a command with no selecting flag
-sends a request, a server that does not mark rows is printed as one whose rows carry no
-mark, a failed row or a refusal exits 0, a dry run without versions is written from,
-and `--help` says the dry run sends nothing.
+anything but its boolean or sent when it was not given, a preview sends `dry_run: false`,
+`--apply` sends anything it did not read from a plan file, the plan holds a refused row,
+a memory's text or a version as a number, a plan of another org or namespace or a
+malformed one sends a request, the same file sends another idempotency key, and a
+refused or failed row or an unanswered call exits 0.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from loom import cli
+from loom.cli_apply import APPLY_HINT
 
 from server.cli.login import SDK_COMMANDS
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
@@ -48,23 +53,29 @@ ANSWER: dict[str, Any] = MemoryApplyOutput(
     protected={"pinned": 2, "verified": 1, "has_files": 1},
     rows=_ROWS,
 ).model_dump()
-HINT = "dry run: nothing was written; re-run with --apply to write it"
+HINT = "dry run: nothing was written; add --out <file> to save the plan"
 
 
 class _Wire:
-    """A server that answers every `memory.apply` with one reply, or a dry run with
-    `reply` and a writing call with `write`, and keeps the bodies it was sent, each one
-    a body the op's input model accepts."""
+    """A server that answers a dry run of `memory.apply` with `reply` and an enforcing
+    call with `write`, and keeps the bodies and the idempotency keys it was sent, each
+    body one the op's input model accepts. While `lost` is set a send is recorded and
+    then fails as a connection that could not be made."""
 
     def __init__(self, reply: Any, status: int = 200, write: Any = None) -> None:
         self.reply, self.status, self.write = reply, status, write
         self.bodies: list[dict[str, Any]] = []
+        self.keys: list[str] = []
+        self.lost = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/memory.apply"
         body = json.loads(request.content)
         MemoryApplyInput.model_validate(body)
         self.bodies.append(body)
+        self.keys.append(request.headers.get("Idempotency-Key", ""))
+        if self.lost:
+            raise httpx.ConnectError("connection refused", request=request)
         writing = self.write is not None and body["dry_run"] is False
         return httpx.Response(self.status, json=self.write if writing else self.reply)
 
@@ -72,11 +83,16 @@ class _Wire:
 _EXPIRE = ("--action", "expire", "--expire-ttl-seconds", "86400", "--reason", "cleanup")
 
 
-def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
-    argv = ["memory", "apply", "--namespace", "team", "--org", "acme", "--agent", "bot", *args]
-    code = cli.main(argv)
+def _cli(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    """`loom memory apply` on `acme/team` with `args`: the exit code and what it printed."""
+    code = cli.main(["memory", "apply", "--namespace", "team", "--org", "acme", *args])
     printed = capsys.readouterr()
     return code, printed.out, printed.err
+
+
+def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    """The preview form for the agent `bot`."""
+    return _cli(capsys, "--agent", "bot", *args)
 
 
 def test_the_command_is_in_both_command_lists() -> None:
@@ -199,134 +215,6 @@ def test_no_flag_sends_no_predicate(
     assert (body["user_id"], body["session_id"]) == ("u1", "s1")
 
 
-def _write_answer(rows: list[dict[str, Any]], **counts: int) -> dict[str, Any]:
-    """A writing call's answer over `rows`."""
-    return MemoryApplyOutput(
-        action="expire", dry_run=False, target="rows", matched=len(rows), rows=rows, **counts
-    ).model_dump()
-
-
-def test_apply_previews_and_sends_the_previewed_rows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """`--apply` sends the dry run, then one writing call that names the rows the dry run
-    answered as `would_apply`, each with its version as text, with no `limit`. A write
-    sent by filter, a refused row sent, or a version sent as a rounded number fails."""
-    write = _write_answer(
-        [
-            {**_ROWS[0], "status": "applied", "version": _BIG + 5},
-            {**_ROWS[1], "status": "noop"},
-        ],
-        applied=1,
-        noop=1,
-    )
-    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=write))
-    flags = ("--tag", "old", "--pinned", "no", *_EXPIRE)
-    assert _run(capsys, *flags)[0] == 0
-    code, out, err = _run(capsys, *flags, "--apply")
-    assert (code, err) == (0, "")
-    dry_run, preview, sent = wire.bodies
-    # The dry run of `--apply` is the request a plain dry run sends.
-    assert preview == dry_run and preview["dry_run"] is True
-    assert sent == {
-        **{name: value for name, value in preview.items() if name != "limit"},
-        "target": {
-            "rows": [
-                {"memory_key": "note/a", "version": str(_BIG)},
-                {"memory_key": "note/pinned", "version": "12"},
-            ]
-        },
-        "dry_run": False,
-    }
-    # Each row once, with what the write did; the row the dry run refused was not sent.
-    assert out.split("\n") == [
-        "3 match: 2 pinned, 1 verified, 1 with file rules",
-        "  applied note/a",
-        "  noop note/pinned [pinned]",
-        "  refused note/every\\nmark [pinned, verified, files]: locked no_delete: audit",
-        "applied 1, refused 1, unchanged 1, failed 0",
-        "",
-    ]
-    assert HINT not in out
-
-
-def test_apply_prints_a_row_that_changed_since_the_dry_run_as_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    changed = "PRECONDITION_FAILED: the row changed since the preview"
-    write = _write_answer(
-        [
-            {**_ROWS[0], "status": "refused", "detail": changed},
-            {**_ROWS[1], "status": "applied", "version": 14},
-        ],
-        applied=1,
-        refused=1,
-    )
-    _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=write))
-    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--apply", "--json")
-    assert code == 0
-    answer = json.loads(out)
-    assert [(r["memory_key"], r["status"]) for r in answer["rows"]] == [
-        ("note/a", "refused"),
-        ("note/pinned", "applied"),
-        ("note/every\nmark", "refused"),
-    ]
-    assert answer["rows"][0]["detail"] == changed
-    counts = {name: answer[name] for name in ("applied", "would_apply", "refused", "noop")}
-    assert counts == {"applied": 1, "would_apply": 0, "refused": 2, "noop": 0}
-    assert (answer["dry_run"], answer["matched"], answer["protected"]["pinned"]) == (False, 3, 2)
-
-
-def test_apply_with_nothing_to_change_sends_no_second_call(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    refused = {**ANSWER, "matched": 1, "would_apply": 0, "rows": [ANSWER["rows"][2]]}
-    wire = _wired(monkeypatch, tmp_path, _Wire(refused))
-    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--apply")
-    assert code == 0 and [body["dry_run"] for body in wire.bodies] == [True]
-    assert out.split("\n")[-2] == "applied 0, refused 1, unchanged 0, failed 0"
-
-
-def test_apply_refuses_a_preview_without_versions(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A server one release behind answers a dry run with no `version_text`: `--apply`
-    says so and exits 1 after the dry run alone, so nothing is written."""
-    versionless = {
-        **ANSWER,
-        "rows": [
-            {name: value for name, value in row.items() if name != "version_text"}
-            for row in ANSWER["rows"]
-        ],
-    }
-    wire = _wired(monkeypatch, tmp_path, _Wire(versionless))
-    code, out, err = _run(capsys, "--tag", "old", *_EXPIRE, "--apply")
-    assert (code, out) == (1, "")
-    assert "this server cannot apply a reviewed preview" in err
-    assert [body["dry_run"] for body in wire.bodies] == [True]
-
-
-def test_a_failed_row_exits_1_after_printing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    plain = {"pinned": 0, "verified": 0, "has_files": 0}
-    preview = {**ANSWER, "matched": 1, "would_apply": 1, "refused": 0, "protected": plain}
-    preview["rows"] = [ANSWER["rows"][0]]
-    failed = _write_answer(
-        [{"memory_key": "note/a", "status": "failed", "detail": "TimeoutError: see log"}],
-        failed=1,
-    )
-    _wired(monkeypatch, tmp_path, _Wire(preview, write=failed))
-    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--apply")
-    assert code == 1
-    assert out.split("\n") == [
-        "1 match: 0 pinned, 0 verified, 0 with file rules",
-        "  failed note/a: TimeoutError: see log",
-        "applied 0, refused 0, unchanged 0, failed 1",
-        "",
-    ]
-
-
 def test_json_prints_the_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -339,11 +227,6 @@ def test_json_prints_the_answer(
 @pytest.mark.parametrize(
     ("flags", "message"),
     [
-        (
-            ("--pinned", "no", *_EXPIRE),
-            "name at least one of --tag, --any-tag, --type, --key-prefix, --created-before, "
-            "--created-after, --confidence-lte, --source-trace",
-        ),
         (("--tag", "old", "--action", "expire", "--reason", "r"), "--action expire needs"),
         (("--tag", "old", "--action", "lock", "--reason", "r"), "--action lock needs --spec"),
         (("--tag", "old", "--action", "label", "--reason", "r"), "--action label needs --spec"),
@@ -374,20 +257,17 @@ def test_json_prints_the_answer(
         ),
     ],
 )
-def test_no_selecting_flag_sends_nothing(
+def test_an_action_without_a_usable_block_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     flags: tuple[str, ...],
     message: str,
 ) -> None:
-    """A command that selects nothing, or whose action has no usable block, is refused
-    before a request: with `--apply` too."""
     wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
-    for more in ((), ("--apply",)):
-        code, out, err = _run(capsys, *flags, *more)
-        assert (code, out) == (1, "")
-        assert message in err
+    code, out, err = _run(capsys, *flags)
+    assert (code, out) == (1, "")
+    assert message in err
     assert wire.bodies == []
 
 
@@ -491,12 +371,629 @@ def test_a_limit_outside_the_ops_bounds_is_a_usage_error(
     assert "--limit" in capsys.readouterr().err
 
 
-def test_the_help_says_the_dry_run_asks_the_server(capsys: pytest.CaptureFixture[str]) -> None:
-    """This command's dry run is a request, so `--dry-run` is not described as sending
-    nothing."""
+def test_the_help_says_the_two_forms_with_one_example_each(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The preview's dry run is a request, so `--dry-run` says it asks the server; only
+    `--from` without `--apply` sends nothing."""
     with pytest.raises(SystemExit) as ei:
         cli.main(["memory", "apply", "--help"])
     printed = " ".join(capsys.readouterr().out.split())
     assert ei.value.code == 0
-    assert "ask the server which rows the filter selects, write nothing (the default)" in printed
-    assert "send nothing" not in printed
+    assert '--reason "old notes" --out plan.jsonl' in printed
+    assert "loom memory apply --namespace team --from plan.jsonl --apply" in printed
+    assert "ask the server which rows the target selects and write nothing" in printed
+    assert "with --from, print what --apply would send and send nothing (the default)" in printed
+
+
+# --- the preview form and its plan file ---
+
+_VERSION = 1765000000000000000  # a nanosecond version, above 2^53
+_HEAD: dict[str, Any] = {
+    "plan": "memory.apply",
+    "org": "acme",
+    "namespace": "team",
+    "agent": "bot",
+    "user_id": "-",
+    "session_id": "-",
+    "action": "expire",
+    "reason": "cleanup",
+    "expire": {"ttl_seconds": 86400},
+}
+_PLAN_ROWS = [
+    {"memory_key": "note/a", "version": str(_BIG)},
+    {"memory_key": "note/pinned", "version": "12"},
+]
+
+
+def _preview_of(count: int, refused: int | None = None) -> dict[str, Any]:
+    """A dry run's answer over `count` rows `note/<i>`, each at its own version, the row
+    at index `refused` refused by a lock; every row carries a `value` no answer of the
+    op has, which a plan must not copy."""
+    rows = [
+        {
+            "memory_key": f"note/{i}",
+            "status": "refused" if i == refused else "would_apply",
+            "version": _VERSION + i,
+            "detail": "locked no_delete: audit" if i == refused else "",
+            "pinned": i == 1,
+        }
+        for i in range(count)
+    ]
+    answer = MemoryApplyOutput(
+        action="expire", dry_run=True, target="filter", matched=count, rows=rows
+    ).model_dump()
+    for row in answer["rows"]:
+        row["value"] = f"the text of {row['memory_key']}"
+    return answer
+
+
+def _plan_file(tmp_path: Path, *rows: dict[str, Any] | str, **head: Any) -> Path:
+    """A plan file: the head with `head` over it (a field set to None is left out), then
+    `rows`, the two usual ones unless given; a row given as text is written as it is."""
+    first = {name: value for name, value in {**_HEAD, **head}.items() if value is not None}
+    lines = [first, *(rows or _PLAN_ROWS)]
+    text = "".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in lines)
+    path = tmp_path / "plan.jsonl"
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _written(rows: list[dict[str, Any]], **counts: int) -> dict[str, Any]:
+    """An enforcing call's answer over `rows`."""
+    return MemoryApplyOutput(
+        action="expire", dry_run=False, target="rows", matched=len(rows), rows=rows, **counts
+    ).model_dump()
+
+
+_APPLIED = _written(
+    [
+        {"memory_key": "note/a", "status": "applied", "version": _BIG + 5},
+        {"memory_key": "note/pinned", "status": "noop", "version": 12, "pinned": True},
+    ],
+    applied=1,
+    noop=1,
+)
+
+
+def test_a_preview_writes_the_rows_that_would_apply_with_their_versions_as_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Five rows, one refused by a lock: the file holds the head with the action's block
+    and the four rows that would apply, in the answer's order, each with its version as
+    decimal text and its marks. The refused row, a version as a number, a memory's text
+    or a head without the block fails."""
+    _wired(monkeypatch, tmp_path, _Wire(_preview_of(5, refused=2)))
+    out_file = tmp_path / "plan.jsonl"
+    out_file.write_text("an older plan\n", encoding="utf-8")
+    code, out, err = _run(
+        capsys, "--tag", "old", "--user-id", "u1", *_EXPIRE, "--out", str(out_file)
+    )
+    assert (code, err) == (0, "")
+    lines = [json.loads(line) for line in out_file.read_bytes().decode("utf-8").splitlines()]
+    assert lines == [
+        {**_HEAD, "user_id": "u1"},
+        *(
+            {
+                "memory_key": f"note/{i}",
+                "version": str(_VERSION + i),
+                "pinned": i == 1,
+                "verified": False,
+                "has_files": False,
+            }
+            for i in (0, 1, 3, 4)
+        ),
+    ]
+    assert "the text of" not in out_file.read_text(encoding="utf-8")
+    assert out.split("\n")[-4:] == [
+        "  would_apply note/4",
+        f"wrote 4 rows to {out_file}",
+        "dry run: nothing was written; apply this plan with `loom memory apply "
+        f"--namespace team --from {out_file} --apply`",
+        "",
+    ]
+    assert "  refused note/2: locked no_delete: audit" in out
+
+
+def test_a_delete_plan_has_no_block_in_its_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire(_preview_of(1)))
+    out_file = tmp_path / "plan.jsonl"
+    flags = ("--key", "note/0", "--action", "delete", "--reason", "cleanup")
+    assert _run(capsys, *flags, "--out", str(out_file))[0] == 0
+    head = json.loads(out_file.read_text(encoding="utf-8").split("\n")[0])
+    assert head == {k: v for k, v in {**_HEAD, "action": "delete"}.items() if k != "expire"}
+
+
+def test_a_preview_is_always_a_dry_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    assert _run(capsys, "--tag", "old", *_EXPIRE)[0] == 0
+    assert _run(capsys, "--tag", "old", *_EXPIRE, "--out", str(tmp_path / "plan.jsonl"))[0] == 0
+    assert _run(capsys, "--tag", "old", *_EXPIRE, "--dry-run")[0] == 0
+    assert [body["dry_run"] for body in wire.bodies] == [True, True, True]
+
+
+def test_apply_without_from_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    out_file = tmp_path / "plan.jsonl"
+    for more in ((), ("--out", str(out_file))):
+        code, out, err = _run(capsys, "--tag", "old", *_EXPIRE, "--apply", *more)
+        assert (code, out) == (1, "")
+        assert "--apply sends a plan file: preview with --out <file>, then run --from" in err
+    assert wire.bodies == [] and not out_file.exists()
+
+
+def test_key_and_query_targets_are_sent_as_keys_and_search(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    assert _run(capsys, "--key", "note/a", "--key", "note/b", *_EXPIRE)[0] == 0
+    assert _run(capsys, "--query", "stale notes", "--min-score", "0.6", *_EXPIRE)[0] == 0
+    assert _run(capsys, "--query", "stale notes", "--limit", "7", *_EXPIRE)[0] == 0
+    by_keys, scored, plain = wire.bodies
+    assert by_keys["target"] == {"keys": ["note/a", "note/b"]} and "limit" not in by_keys
+    assert scored["target"] == {"search": {"query": "stale notes", "min_score": 0.6}}
+    assert (scored["limit"], plain["limit"]) == (100, 7)
+    assert plain["target"] == {"search": {"query": "stale notes"}}
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ((), "name one target: --key, the filter flags, or --query"),
+        (("--pinned", "no"), "name one target: --key, the filter flags, or --query"),
+        (("--key", "k", "--tag", "old"), "name one target"),
+        (("--key", "k", "--pinned", "no"), "name one target"),
+        (("--key", "k", "--query", "q"), "name one target"),
+        (("--query", "q", "--source-trace", "import:7"), "name one target"),
+        (("--tag", "old", "--min-score", "0.5"), "--min-score applies to --query"),
+        (("--key", "k", "--limit", "5"), "--limit applies to the filter flags and --query"),
+        (
+            tuple(part for i in range(501) for part in ("--key", f"k{i}")),
+            "--key names at most 500 memories",
+        ),
+    ],
+)
+def test_two_kinds_of_target_are_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, ...],
+    message: str,
+) -> None:
+    """No target, two kinds, a narrowing flag with no selecting flag, and a flag of
+    another kind of target send nothing."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    code, out, err = _run(capsys, *flags, *_EXPIRE)
+    assert (code, out) == (1, "")
+    assert message in err and wire.bodies == []
+
+
+@pytest.mark.parametrize("flag", ["--agent", "--action", "--reason"])
+def test_a_preview_without_agent_action_or_reason_is_refused_with_the_flags_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    given = {"--agent": "bot", "--action": "delete", "--reason": "cleanup"}
+    flags = [part for name, value in given.items() if name != flag for part in (name, value)]
+    code, out, err = _cli(capsys, "--tag", "old", *flags)
+    assert (code, out) == (1, "")
+    assert f"a preview needs {flag}" in err and wire.bodies == []
+
+
+def test_a_preview_without_versions_writes_no_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind answers a dry run with no `version_text`: `--out`
+    says so, exits 1 and leaves no file; without `--out` the preview is printed."""
+    versionless = {
+        **ANSWER,
+        "rows": [
+            {name: value for name, value in row.items() if name != "version_text"}
+            for row in ANSWER["rows"]
+        ],
+    }
+    _wired(monkeypatch, tmp_path, _Wire(versionless))
+    out_file = tmp_path / "plan.jsonl"
+    code, out, err = _run(capsys, "--tag", "old", *_EXPIRE, "--out", str(out_file))
+    assert (code, out) == (1, "")
+    assert "this server's preview carries no versions: a plan cannot be written" in err
+    assert not out_file.exists()
+    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE)
+    assert code == 0 and out.split("\n")[-2] == HINT
+
+
+def test_json_prints_the_answer_alone_and_out_still_writes_the_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    out_file = tmp_path / "plan.jsonl"
+    code, out, err = _run(capsys, "--tag", "old", *_EXPIRE, "--json", "--out", str(out_file))
+    assert (code, err) == (0, "") and json.loads(out) == ANSWER
+    assert len(out_file.read_text(encoding="utf-8").splitlines()) == 3
+    code, out, err = _cli(capsys, "--from", str(out_file), "--apply", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == _APPLIED
+
+
+# --- the apply form ---
+
+
+def test_from_without_apply_prints_what_would_be_sent_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    # The file's text is its writer's: a line break in it stays on its line.
+    plan = _plan_file(
+        tmp_path,
+        {"memory_key": "note/a\nb", "version": str(_BIG), "pinned": True},
+        _PLAN_ROWS[1],
+        reason="clean\tup",
+        user_id="u1",
+    )
+    for more in ((), ("--dry-run",)):
+        code, out, err = _cli(capsys, "--from", str(plan), *more)
+        assert (code, err) == (0, "")
+        assert out.split("\n") == [
+            "would send: expire of 2 rows in acme/team as agent bot (user u1, session -); "
+            "reason: clean\\tup",
+            f"  note/a\\nb @ {_BIG}",
+            "  note/pinned @ 12",
+            APPLY_HINT,
+            "",
+        ]
+    assert wire.bodies == []
+
+
+def test_apply_sends_the_rows_of_the_plan_file_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One enforcing call: the head's identity, action, block and reason over the file's
+    rows at their versions. A filter, a `limit`, a row not in the file, a mark or
+    another identity than the head's in the body fails."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(
+        tmp_path,
+        {**_PLAN_ROWS[0], "pinned": False, "verified": True, "has_files": False},
+        _PLAN_ROWS[1],
+        agent="other-bot",
+        user_id="u1",
+        session_id="s1",
+    )
+    code, out, err = _cli(capsys, "--from", str(plan), "--apply")
+    assert (code, err) == (0, "")
+    assert wire.bodies == [
+        {
+            "org": "acme",
+            "namespace": "team",
+            "agent": "other-bot",
+            "user_id": "u1",
+            "session_id": "s1",
+            "run_id": "-",
+            "target": {"rows": _PLAN_ROWS},
+            "action": "expire",
+            "expire": {"ttl_seconds": 86400},
+            "reason": "cleanup",
+            "dry_run": False,
+        }
+    ]
+    assert out.split("\n") == [
+        "  applied note/a",
+        "  noop note/pinned [pinned]",
+        "applied 1, refused 0, unchanged 1, failed 0",
+        "",
+    ]
+
+
+def test_from_dash_reads_the_plan_from_standard_input(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    data = _plan_file(tmp_path).read_bytes()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+    code, _, err = _cli(capsys, "--from", "-", "--apply")
+    assert (code, err) == (0, "")
+    assert wire.bodies[0]["target"] == {"rows": _PLAN_ROWS}
+    assert wire.keys == [f"plan-{hashlib.sha256(data).hexdigest()}"]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--agent", "bot"),
+        ("--action", "expire"),
+        ("--reason", "cleanup"),
+        ("--expire-ttl-seconds", "60"),
+        ("--expire-until", "2031-01-01"),
+        ("--spec", "{}"),
+        ("--user-id", "u1"),
+        ("--session-id", "s1"),
+        ("--key", "note/a"),
+        ("--query", "notes"),
+        ("--min-score", "0.5"),
+        ("--tag", "old"),
+        ("--any-tag", "old"),
+        ("--type", "semantic"),
+        ("--key-prefix", "note/"),
+        ("--created-before", "2030-01-01"),
+        ("--created-after", "2029-01-01"),
+        ("--confidence-lte", "0.4"),
+        ("--source-trace", "import:7"),
+        ("--pinned", "no"),
+        ("--verified", "no"),
+        ("--has-files", "yes"),
+        ("--limit", "100"),
+        ("--out", "other.jsonl"),
+    ],
+)
+def test_a_flag_beside_from_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, str],
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(tmp_path)
+    for more in ((), ("--apply",)):
+        code, out, err = _cli(capsys, "--from", str(plan), *flags, *more)
+        assert (code, out) == (1, "")
+        assert (
+            "--from takes the action, the identity, the reason and the rows from the file: "
+            "name no other" in err
+        )
+    assert wire.bodies == []
+
+
+@pytest.mark.parametrize(
+    ("head", "org", "message"),
+    [
+        ({"namespace": "other"}, ("--org", "acme"), "this plan is for acme/other, not acme/team"),
+        ({"org": "globex"}, ("--org", "acme"), "this plan is for globex/team, not acme/team"),
+        # With no --org the org is the token's; the test's token names none, which the
+        # command reads as `dev`.
+        ({}, (), "this plan is for acme/team, not dev/team"),
+    ],
+)
+def test_a_plan_file_of_another_namespace_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    head: dict[str, str],
+    org: tuple[str, ...],
+    message: str,
+) -> None:
+    """A plan of another namespace, of another org than `--org`, and of another org than
+    the token's send nothing, with rows or without."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(tmp_path, **head)
+    for more in ((), ("--apply",)):
+        code = cli.main(
+            ["memory", "apply", "--namespace", "team", *org, "--from", str(plan), *more]
+        )
+        printed = capsys.readouterr()
+        assert (code, printed.out) == (1, "")
+        assert message in printed.err
+    assert wire.bodies == []
+
+
+def test_the_tokens_org_applies_a_plan_of_that_org(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(tmp_path, org="dev")
+    code = cli.main(["memory", "apply", "--namespace", "team", "--from", str(plan), "--apply"])
+    assert code == 0 and wire.bodies[0]["org"] == "dev"
+
+
+_ROW = json.dumps(_PLAN_ROWS[0])
+
+
+@pytest.mark.parametrize(
+    ("head", "rows", "message"),
+    [
+        ({}, ("not json",), "line 2: not a JSON object"),
+        ({}, ('["note/a", "12"]',), "line 2: not a JSON object"),
+        (
+            {"plan": "memory.clear"},
+            (),
+            'line 1: not a plan\'s head: it has no "plan": "memory.apply"',
+        ),
+        ({"plan": None}, (), "line 1: not a plan's head"),
+        ({"org": None}, (), "line 1: the head has no `org`"),
+        ({"namespace": None}, (), "line 1: the head has no `namespace`"),
+        ({"agent": ""}, (), "line 1: the head has no `agent`"),
+        ({"action": None}, (), "line 1: the head has no `action`"),
+        ({"reason": None}, (), "line 1: the head has no `reason`"),
+        ({"user_id": 7}, (), "line 1: the head's `user_id` is not text"),
+        ({"action": "purge"}, (), "line 1: the head's action is not one of delete, expire"),
+        ({"expire": None}, (), "line 1: the head has no `expire` block"),
+        ({"action": "lock"}, (), "line 1: the head has no `lock` block"),
+        ({}, ('{"version": "12"}',), "line 2: a row needs a `memory_key` as text"),
+        ({}, ('{"memory_key": 7, "version": "12"}',), "line 2: a row needs a `memory_key`"),
+        ({}, (_ROW, '{"memory_key": "b"}'), "line 3: a row's `version` is decimal digits"),
+        ({}, ('{"memory_key": "b", "version": 12}',), "line 2: a row's `version` is decimal"),
+        ({}, ('{"memory_key": "b", "version": "1e3"}',), "line 2: a row's `version` is decimal"),
+        ({}, ('{"memory_key": "b", "version": "-1"}',), "line 2: a row's `version` is decimal"),
+        ({}, (_ROW, "", _ROW), "line 4: its key is on an earlier line"),
+        (
+            {},
+            tuple(json.dumps({"memory_key": f"k{i}", "version": "1"}) for i in range(1001)),
+            "holds 1001 rows: a plan holds at most 1000",
+        ),
+    ],
+)
+def test_a_malformed_or_oversized_plan_file_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    head: dict[str, Any],
+    rows: tuple[str, ...],
+    message: str,
+) -> None:
+    """Each way a file is not a plan, and 1,001 rows: the refusal names the file and,
+    where one is at fault, its line, with `--apply` and without, and nothing is sent."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(tmp_path, *(rows or (_ROW,)), **head)
+    for more in ((), ("--apply",)):
+        code, out, err = _cli(capsys, "--from", str(plan), *more)
+        assert (code, out) == (1, "")
+        assert str(plan) in err and message in err
+    assert wire.bodies == []
+
+
+def test_a_file_that_is_not_a_plan_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty file, bytes that are not UTF-8 and a file that does not exist."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = tmp_path / "plan.jsonl"
+    for data, message in ((b"\n\n", "has no head line"), (b"\xff\xfe{", "is not UTF-8 text")):
+        plan.write_bytes(data)
+        code, out, err = _cli(capsys, "--from", str(plan), "--apply")
+        assert (code, out) == (1, "")
+        assert f"{plan} {message}" in err
+    code, out, err = _cli(capsys, "--from", str(tmp_path / "absent.jsonl"), "--apply")
+    assert (code, out) == (1, "") and "absent.jsonl" in err
+    assert wire.bodies == []
+
+
+def test_an_empty_plan_sends_nothing_and_exits_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A preview with no row to change writes a plan of its head alone, and applying it
+    sends nothing."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(_preview_of(1, refused=0), write=_APPLIED))
+    plan = tmp_path / "plan.jsonl"
+    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--out", str(plan))
+    assert code == 0 and f"wrote 0 rows to {plan}" in out
+    for more in ((), ("--apply",)):
+        code, out, err = _cli(capsys, "--from", str(plan), *more)
+        assert (code, out, err) == (0, "the plan holds no row: nothing to send\n", "")
+    assert [body["dry_run"] for body in wire.bodies] == [True]
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "counts", "code"),
+    [
+        ("refused", "PRECONDITION_FAILED: the row changed since the preview", {"refused": 1}, 1),
+        ("refused", "NOT_FOUND: no live row", {"refused": 1}, 1),
+        ("failed", "TimeoutError: see the server log", {"failed": 1}, 1),
+        ("noop", "", {"noop": 1}, 0),
+    ],
+)
+def test_the_exit_code_is_non_zero_when_a_row_was_refused_or_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    detail: str,
+    counts: dict[str, int],
+    code: int,
+) -> None:
+    """One row applied and one refused, failed or unchanged: each is printed with its
+    status and why, and only an answer of applied and unchanged rows exits 0."""
+    rows = [
+        {"memory_key": "note/a", "status": "applied", "version": _BIG + 5},
+        {"memory_key": "note/pinned", "status": status, "version": 12, "detail": detail},
+    ]
+    _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_written(rows, applied=1, **counts)))
+    got, out, err = _cli(capsys, "--from", str(_plan_file(tmp_path)), "--apply")
+    assert (got, err) == (code, "")
+    count = {"refused": 0, "noop": 0, "failed": 0, **counts}
+    assert out.split("\n") == [
+        "  applied note/a",
+        f"  {status} note/pinned" + (f": {detail}" if detail else ""),
+        f"applied 1, refused {count['refused']}, unchanged {count['noop']}, "
+        f"failed {count['failed']}",
+        "",
+    ]
+
+
+def test_a_refused_call_is_printed_as_the_server_words_it_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind refuses `target.rows`."""
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": "request body failed validation",
+            "errors": [
+                {
+                    "type": "extra_forbidden",
+                    "loc": ["target", "rows"],
+                    "msg": "Extra inputs are not permitted",
+                }
+            ],
+        }
+    }
+    _wired(monkeypatch, tmp_path, _Wire(refusal, status=422))
+    code, out, err = _cli(capsys, "--from", str(_plan_file(tmp_path)), "--apply")
+    assert (code, out) == (1, "")
+    assert "target.rows: Extra inputs are not permitted" in err
+
+
+def test_the_same_file_sends_the_same_idempotency_key_and_an_edited_file_another(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(tmp_path)
+    data = plan.read_bytes()
+    for _ in range(2):
+        assert _cli(capsys, "--from", str(plan), "--apply")[0] == 0
+    # One row's line deleted: another file, so another request.
+    plan.write_bytes(b"".join(data.splitlines(keepends=True)[:2]))
+    assert _cli(capsys, "--from", str(plan), "--apply")[0] == 0
+    first, second, edited = wire.keys
+    assert first == second == f"plan-{hashlib.sha256(data).hexdigest()}"
+    assert edited == f"plan-{hashlib.sha256(plan.read_bytes()).hexdigest()}" != first
+    assert wire.bodies[0] == wire.bodies[1]
+    assert wire.bodies[2]["target"] == {"rows": _PLAN_ROWS[:1]}
+
+
+def test_a_connection_lost_during_the_apply_exits_non_zero_and_a_rerun_finishes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every send of the first run fails before an answer: the run exits 1 and says to
+    run the same command again. The rerun sends the same key and body and prints each
+    row's status."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    plan = _plan_file(tmp_path)
+    wire.lost = True
+    code, out, err = _cli(capsys, "--from", str(plan), "--apply")
+    assert (code, out) == (1, "")
+    assert (
+        "the call did not answer; run the same command again: it sends the same request, "
+        "and rows already changed are reported, not changed twice" in err
+    )
+    lost = len(wire.bodies)
+    assert lost >= 1
+    wire.lost = False
+    code, out, err = _cli(capsys, "--from", str(plan), "--apply")
+    assert (code, err) == (0, "")
+    assert len(wire.bodies) == lost + 1
+    assert set(wire.keys) == {f"plan-{hashlib.sha256(plan.read_bytes()).hexdigest()}"}
+    assert all(body == wire.bodies[-1] for body in wire.bodies)
+    assert out.split("\n")[:2] == ["  applied note/a", "  noop note/pinned [pinned]"]
+
+
+def test_a_plan_of_a_thousand_rows_round_trips(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """1,000 rows written by a preview and sent back from its file: a row lost or
+    reordered, or a version off by one digit, fails."""
+    rows = [{"memory_key": f"note/{i}", "version": str(_VERSION + i)} for i in range(1000)]
+    done = _written([{**row, "status": "applied"} for row in rows], applied=1000)
+    wire = _wired(monkeypatch, tmp_path, _Wire(_preview_of(1000), write=done))
+    plan = tmp_path / "plan.jsonl"
+    code, out, _ = _run(capsys, "--tag", "old", "--limit", "1000", *_EXPIRE, "--out", str(plan))
+    assert code == 0 and f"wrote 1000 rows to {plan}" in out
+    code, out, err = _cli(capsys, "--from", str(plan), "--apply")
+    assert (code, err) == (0, "")
+    preview, sent = wire.bodies
+    assert preview["dry_run"] is True and sent["dry_run"] is False
+    assert sent["target"] == {"rows": rows}
+    assert out.split("\n")[-2] == "applied 1000, refused 0, unchanged 0, failed 0"

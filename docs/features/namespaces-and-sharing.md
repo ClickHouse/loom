@@ -404,20 +404,19 @@ Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` i
 `memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
 stores other text. Such a copy, and a row restored from a snapshot, are the destination's
 own and carry no origin. To remove the copies one revision made, an administrator previews
-a delete by that origin and then applies the previewed rows. The command previews by
-default; with `--apply` it sends the preview and then deletes the rows the preview listed,
-each at the version it showed:
+a delete by that origin and then applies the previewed rows. The first command is a dry
+run that saves the rows it lists as a plan file; the second deletes the rows of that file,
+each at the version the preview showed
+([the plan file](../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)):
 
 ```console
 $ loom memory apply --namespace team-support --agent - --action delete \
     --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1
-$ loom memory apply --namespace team-support --agent - --action delete \
-    --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1 --apply
+    --source-trace copy_rule:runbooks@1 --out copies.jsonl
+$ loom memory apply --namespace team-support --from copies.jsonl --apply
 ```
 
-A copy a member changed between the two calls is refused, not deleted.
+A copy a member changed between the two commands is refused, not deleted.
 
 Removing a copy does not undo what an agent read while it was served. An erasure of the
 source namespace deletes the rule and leaves the copies: a copy is the destination's
