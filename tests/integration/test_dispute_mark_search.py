@@ -42,8 +42,14 @@ AT_ONCE = (1, 2, 5, SEARCHES)
 # rest of the bound is neighbouring rows in the granules.
 NAMES_BYTES = 3 * 1024 * 1024
 # The located heads are key columns and each one's redaction mark, about 38 KiB here;
-# the head read is bounded by the stored text of the definitions that share a name.
+# the same bound holds the allowed-pair read.
 HEADS_BYTES = 512 * 1024
+# The head read fetches the rows of the definitions that share a name by their
+# (memory_id, version), and ClickHouse reads the whole granule that holds a row:
+# loom.memory keeps 128 rows a granule, so once the namespace's parts are merged that is
+# 128 definitions of this size, and their other columns, for each granule the shared
+# rows sit in. Two such granules bound it; one granule read 455 to 550 KiB here.
+HEAD_ROWS_BYTES = 2 * 128 * (BODY_CHARS + 1024)
 STAGES = ("located", "names", "heads", "exceptions")
 # The names are read once by each server process, before its first mark.
 NAMES_READS = 8
@@ -475,7 +481,7 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             ran = _mark_statements(ch_client, f"{tag}-at{n}-")
             print("\n" + _measured(label, took, marks, ran))
             for stage, kind, read, _ in ran:
-                bound = NAMES_BYTES if stage == "names" else HEADS_BYTES
+                bound = {"names": NAMES_BYTES, "heads": HEAD_ROWS_BYTES}.get(stage, HEADS_BYTES)
                 assert read <= bound, (label, stage, kind, read)
             names_reads += sum(1 for stage, *_ in ran if stage == "names")
         assert served, "a search served the governed definition"
