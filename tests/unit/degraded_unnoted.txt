@@ -428,6 +428,7 @@ server/memory/app/restore.py::_restore_landed::1                                
 server/memory/app/restore.py::handle_memory_restore::1                                 write
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/run_retention.py::apply::1                                           write
+server/memory/app/scan_ceiling.py::refresh::1                                          logged_only_nonanswer  # the deferred count beside a write
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry
