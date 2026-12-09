@@ -31,6 +31,9 @@ from server.erasure.domain.scopes import may_cover
 
 # Why the block of a read of one kind names every other kind at `none`.
 _ONE_KIND = "this read answers one kind"
+# The user whose erasures the fence reads: none. The ledger holds no erasure of a user
+# with an empty id, so its statement answers no user's row.
+_NO_USER = ""
 
 
 def record_instants(known_as_of: datetime, revision: int) -> Instants:
@@ -61,19 +64,17 @@ def millisecond(instants: Instants) -> datetime:
 async def fenced(org: str, namespace: str, oldest: datetime) -> bool:
     """Whether an erasure of the namespace may be removing the rows an answer was read
     from, the oldest of them recorded at `oldest`. A skill and a guide are removed only
-    by an erasure of their namespace, so a user's erasure fences neither. A ledger
-    that cannot be read fails the request."""
+    by an erasure of their namespace, so a user's erasure fences neither and the read
+    leaves them out. A ledger that cannot be read fails the request."""
     rows = await ledger_reads.unfinished_reaching(
         org,
         namespace,
-        None,
+        _NO_USER,
         int(as_aware_utc(oldest).timestamp()),
         ledger_reads.LEDGER_CLOCK_MARGIN_S,
     )
     return any(
-        row["scope_type"] != "user_id"
-        and may_cover(str(row["scope_type"]), str(row["scope_value"]), namespace)
-        for row in rows
+        may_cover(str(row["scope_type"]), str(row["scope_value"]), namespace) for row in rows
     )
 
 

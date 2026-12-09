@@ -813,7 +813,8 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
     """A namespace's skill as it was served at a record time. The caller's access is
     today's, by the rules of a read by number: every read `_team_get` answers the empty
     body for answers one here, with the block of a skill that holds no history. The
-    text of a revision that is no longer the published one comes as unserved text. An
+    text of a revision that is no longer the published one comes as unserved text. A
+    time before the skill's newest `delete` is before its retained history. An
     erasure of the namespace that may be removing the rows answers the same empty
     body, and only a fetch of the text served now notes a receipt."""
     instants = past_reads.record_instants(known_as_of, input.revision)
@@ -842,11 +843,14 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
     if answer.revision_state == PUBLISHED:
         _note_fetch(input.namespace, input.name, now.revisions[answer.revision])
     times = _times_readable(rows, now, writer=writer)
+    # A `delete` removes the rows of its revision, so the rows left are the skill's
+    # whole record only from its newest `delete` on, whether or not the removal ran.
+    deleted = [as_aware_utc(row["at"]) for row in rows if row["act"] == DELETE]
     block = past_reads.coverage(
         instants,
         input.namespace,
         "skills",
-        retained_from=min(times, default=None),
+        retained_from=max(deleted, default=min(times, default=None)),
         same_instant=k_s in times,
         todays=_TODAYS,
     )

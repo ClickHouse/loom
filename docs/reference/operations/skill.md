@@ -99,7 +99,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | Whether the skill exists and the caller may read it; when false, every other field is empty, but `coverage`, `since` and `superseded_at` with `known_as_of`. |
+| `found` | `bool` | Whether the skill exists and the caller may read it; when false, every other field is empty, except `coverage`, `since` and `superseded_at` on a read with `known_as_of`. |
 | `namespace` | `str` | The namespace that holds the skill; empty for a built-in. |
 | `name` | `str` | The frontmatter's `name`. |
 | `kind` | `Literal['', 'team', 'builtin']` | `builtin` for a skill the server image holds, `team` for one a namespace holds. |

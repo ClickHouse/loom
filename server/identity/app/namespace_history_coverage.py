@@ -27,6 +27,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import past_reads
 from server.identity.app.skills import reach
+from server.identity.domain.skill_state import PUBLISH
 from server.identity.store import namespace_guides as guides_repo
 from server.identity.store import skills as skills_repo
 from server.memory.app import past_time
@@ -85,7 +86,7 @@ async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
     if not readable:
         return {}
     with sequential_reads():
-        first_act, first_publish = await skills_repo.first_acts(org, namespace)
+        first_act, first_publish = await skills_repo.first_acts(org, namespace, PUBLISH)
         guide = await guides_repo.first_written(org, namespace)
     found: dict[Kind, datetime | None] = {
         "skills": first_act if writable else first_publish,

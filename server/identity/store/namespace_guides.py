@@ -67,15 +67,14 @@ async def span(
     org: str, namespace: str, k_ms: datetime, *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """Where the guide's revisions lie around the millisecond `k_ms`, with no text:
-    `first` (when the oldest was written), `newest` (the highest number, 0 for a
-    namespace with none), `later` (how many were written after `k_ms`), `next_after`
-    (when the first of those was written, which means nothing when `later` is 0) and
-    `same_ms` (how many are stamped in `k_ms` itself)."""
+    `first` (when the oldest was written, None for a namespace with none), `newest`
+    (the highest number, 0 with none), `next_after` (when the first one after `k_ms`
+    was written, None when none was) and `same_ms` (how many are stamped in `k_ms`
+    itself)."""
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
-        "SELECT min(updated_at) AS first, max(revision) AS newest, "
-        "countIf(updated_at > {k:DateTime64(3)}) AS later, "
-        "minIf(updated_at, updated_at > {k:DateTime64(3)}) AS next_after, "
+        "SELECT minOrNull(updated_at) AS first, max(revision) AS newest, "
+        "minIfOrNull(updated_at, updated_at > {k:DateTime64(3)}) AS next_after, "
         "countIf(updated_at = {k:DateTime64(3)}) AS same_ms "
         "FROM loom.namespace_guides "
         "WHERE org = {org:String} AND namespace = {ns:String}",
@@ -92,13 +91,11 @@ async def first_written(
     """When the namespace's oldest stored revision was written; None with none."""
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
-        "SELECT min(updated_at) AS first, count() AS revisions FROM loom.namespace_guides "
+        "SELECT minOrNull(updated_at) AS first FROM loom.namespace_guides "
         "WHERE org = {org:String} AND namespace = {ns:String}",
         params={"org": org, "ns": namespace},
     )
-    if row is None or not int(row["revisions"]):
-        return None
-    first: datetime = row["first"]
+    first: datetime | None = row["first"] if row is not None else None
     return first
 
 

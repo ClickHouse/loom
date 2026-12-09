@@ -96,7 +96,7 @@ def test_a_revision_landing_between_the_two_reads_at_a_time_is_no_later_revision
     A revision stamped by the time asked that lands between the two statements raises
     the newest number and is no revision after the time: the one read is answered as
     the guide still, with no time it stopped at. Fails when `since` is decided by the
-    newest number alone, which answers `changed` at the empty aggregate's time."""
+    newest number alone, which answers `changed` with no time it changed at."""
     _set("Deploy on Tuesdays.", 0)
     [row] = guides.rows
 
@@ -105,13 +105,7 @@ def test_a_revision_landing_between_the_two_reads_at_a_time_is_no_later_revision
 
     async def span(org: str, namespace: str, k_ms: datetime) -> dict[str, Any]:
         # What the aggregate answers once revision 2 is stored: none is after the time.
-        return {
-            "first": AT,
-            "newest": 2,
-            "later": 0,
-            "next_after": datetime(1970, 1, 1),
-            "same_ms": 0,
-        }
+        return {"first": AT, "newest": 2, "next_after": None, "same_ms": 0}
 
     async def fenced(org: str, namespace: str, oldest: datetime) -> bool:
         return False
@@ -123,6 +117,43 @@ def test_a_revision_landing_between_the_two_reads_at_a_time_is_no_later_revision
     body = NamespaceGuideGetInput(org="o", namespace="ns", known_as_of=asked)
     out = asyncio.run(guide_app.handle_namespace_guide_get(body))
     assert (out.found, out.revision, out.since, out.superseded_at) == (True, 1, "current", None)
+
+
+def test_a_guide_erased_between_the_two_reads_at_a_time_is_fenced_on_the_row_read(
+    guides: _Guides, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure of the namespace removes the revisions between the two statements of a
+    read at a time: the first answered a row and the second counts none. The fence is
+    asked from the row that was read, and the answer holds no guide. Fails when the
+    fence is asked only while the count finds a revision, which returns the text of a
+    guide the erasure removed."""
+    _set("Deploy on Tuesdays.", 0)
+    [row] = guides.rows
+    asked_from: list[datetime] = []
+
+    async def at_time(org: str, namespace: str, k_ms: datetime) -> dict[str, Any]:
+        return row
+
+    async def span(org: str, namespace: str, k_ms: datetime) -> dict[str, Any]:
+        # What the aggregate answers over no row.
+        return {"first": None, "newest": 0, "next_after": None, "same_ms": 0}
+
+    async def fenced(org: str, namespace: str, oldest: datetime) -> bool:
+        asked_from.append(oldest)
+        return True
+
+    monkeypatch.setattr(guide_app.repo, "at_time", at_time)
+    monkeypatch.setattr(guide_app.repo, "span", span)
+    monkeypatch.setattr(guide_app.past_reads, "fenced", fenced)
+    asked = AT.replace(tzinfo=UTC) + timedelta(minutes=1)
+    body = NamespaceGuideGetInput(org="o", namespace="ns", known_as_of=asked)
+    out = asyncio.run(guide_app.handle_namespace_guide_get(body))
+    assert (out.found, out.revision, out.content, out.since) == (False, 0, "", "")
+    assert asked_from == [row["updated_at"]]
+    assert out.coverage is not None and out.coverage.kinds[0].retained_from is None
+    assert [(g.kind, g.reason) for g in out.coverage.gaps] == [
+        ("guides", "before_retained_history")
+    ]
 
 
 def test_each_save_from_the_current_revision_writes_the_next(guides: _Guides) -> None:

@@ -72,8 +72,10 @@ async def _guide_at(
         row = await repo.at_time(input.org, input.namespace, k_ms)
         span = await repo.span(input.org, input.namespace, k_ms)
     newest = int(span["newest"])
-    # After the rows were read: an erasure registered meanwhile is seen.
-    if newest and await past_reads.fenced(input.org, input.namespace, span["first"]):
+    # After the rows were read, and from the oldest of them: an erasure registered
+    # meanwhile is seen, also when it emptied the table between the two statements.
+    oldest = span["first"] if newest else row["updated_at"] if row is not None else None
+    if oldest is not None and await past_reads.fenced(input.org, input.namespace, oldest):
         row, newest = None, 0
     block = past_reads.coverage(
         instants,
@@ -87,7 +89,7 @@ async def _guide_at(
     # No revision after the time asked: the one read is the guide still. A revision
     # stamped by that time may land between the two statements, so the newest number
     # alone does not say a later one exists.
-    current = int(row["revision"]) == newest or not int(span["later"])
+    current = span["next_after"] is None
     return _output(row).model_copy(
         update={
             "since": "current" if current else "changed",

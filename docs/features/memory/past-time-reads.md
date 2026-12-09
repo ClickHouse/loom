@@ -440,9 +440,11 @@ clock, the record time, so neither takes `as_of`.
 Both answers carry `since` (`current` when that revision is still the one in force,
 `changed` when it is not), `superseded_at` (when it stopped being in force, null while
 `current`) and `coverage`. The block names the kind read (`skills` or `guides`) at
-`exact` with `retained_from`, the first stored act of the skill or the first stored
-revision of the guide, and every other kind at `none`. A read by `revision` is today's
-read and carries none of these fields.
+`exact` with `retained_from`: the first stored act of the skill (for a caller who may
+not write to the namespace, the oldest `publish` of a revision they may read), or its
+newest delete when it has one, or the first stored revision of the guide. Every other
+kind is at `none`. A read by `revision` is today's read and carries none of these
+fields.
 
 - **A skill.** The acts recorded by the time asked are folded by the rule that decides
   what is served today, so the answer is the revision a session was served then.
@@ -451,9 +453,11 @@ read and carries none of these fields.
   and `unserved_files`, as text to read and never to follow
   ([read a skill](../skills.md#read-a-skill-as-it-was-served-at-a-time)). `state` and
   `revision_state` are today's, and the block's `todays` says so. Nothing published
-  then answers `found: false`. A revision deleted since answers `found: false` with
-  `since: "deleted"`: a deleted revision is returned at no time. `open_draft` is null,
-  and `history` holds the acts recorded by the time asked.
+  then answers `found: false`. A time before the skill's newest delete lists
+  `before_retained_history`, since the rows a delete removes cannot be told from rows
+  that never were. Until they are removed, a revision deleted since answers
+  `found: false` with `since: "deleted"`. Its text is returned at no time.
+  `open_draft` is null, and `history` holds the acts recorded by the time asked.
 - **A guide.** The answer is the newest revision written by the time asked, with
   `updated_at` as its record time. A revision that cleared the guide answers
   `found: false` with its number.

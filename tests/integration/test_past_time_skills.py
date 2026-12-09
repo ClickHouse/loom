@@ -267,6 +267,53 @@ def test_skill_removed_since_marked(space: Space, skill: _Skill) -> None:
     assert (gone["revision"], gone["content"], gone["unserved_content"]) == (0, "", "")
     assert _at(gone["superseded_at"]) == _hours_ago(4)
     assert gone["coverage"]["kinds"][0]["level"] == "exact"
+    # A time before the delete is not answered as complete, whether or not the removal
+    # has run: the answer does not change with its progress.
+    assert _gaps(gone) == [("skills", "before_retained_history", None)]
+    assert _at(gone["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
+
+
+def test_skill_removed_since_reads_as_incomplete_once_its_rows_are_gone(
+    space: Space, skill: _Skill
+) -> None:
+    """A delete's removal has run: the `save` and `publish` rows of the deleted revision
+    are not in the table. A read at a time before the delete folds the rows that are
+    left, so its block says the time is before the retained history, dated from the
+    delete. Fails when such a read answers another revision, or nothing published, as
+    the complete record of that time."""
+    writer = space.token("sa:writer")
+    # Revision 2 was published 4 hours ago and deleted 2 hours ago, which also stopped
+    # the skill being served. What is left: revision 1, the `delete` row, the `archive`.
+    skill.published(1, _hours_ago(9), _hours_ago(8), "Deploy with the old runbook.")
+    skill.seq += 2
+    skill.sha[2] = manifest_sha(folder(skill.name, "Deploy with the withdrawn runbook."))
+    skill.act("delete", 2, _hours_ago(2))
+    skill.act("archive", 2, _hours_ago(2))
+
+    then = skill.get(writer, known_as_of=_hours_ago(3))
+    assert (then["found"], then["revision"], then["since"]) == (True, 1, "changed")
+    assert _gaps(then) == [("skills", "before_retained_history", None)]
+    assert then["coverage"]["complete"] is False
+    assert _at(then["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
+    # From the delete on, the rows left are the whole record.
+    after = skill.get(writer, known_as_of=_hours_ago(1))
+    assert after["found"] is False and after["coverage"]["complete"] is True
+    assert _at(after["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
+
+    # Revision 1 was published 8 hours ago and deleted 2 hours ago; revision 2 was
+    # saved meanwhile and published 4 hours ago. What is left: revision 2 and the
+    # `delete` row.
+    other = _Skill(space, skill.ch)
+    other.seq = 2
+    other.published(2, _hours_ago(5), _hours_ago(4), "Deploy with the new runbook.")
+    other.sha[1] = manifest_sha(folder(other.name, "Deploy with the withdrawn runbook."))
+    other.act("delete", 1, _hours_ago(2))
+
+    empty = other.get(writer, known_as_of=_hours_ago(4.5))
+    assert (empty["found"], empty["since"]) == (False, "")
+    assert _gaps(empty) == [("skills", "before_retained_history", None)]
+    assert empty["coverage"]["complete"] is False
+    assert _at(empty["coverage"]["kinds"][0]["retained_from"]) == _hours_ago(2)
 
 
 def test_nothing_published_at_k_is_empty(space: Space, skill: _Skill) -> None:
