@@ -68,7 +68,7 @@ def window_tokens(memories: list[Any]) -> list[int]:
 def trim_to_token_budget(
     memories: list[Any], token_budget: int | None
 ) -> tuple[list[Any], int, int]:
-    """Keep the ranked prefix of `memories` whose rendered lines fit the budget.
+    """Keep the longest ranked prefix of `memories` whose rendered lines fit the budget.
 
     Returns ``(kept, estimated_tokens_of_kept, dropped_count)``. A ``None`` or
     non-positive budget keeps everything. The first memory is always kept, so
@@ -82,14 +82,14 @@ def trim_to_token_budget(
     if token_budget is None or int(token_budget) <= 0:
         return list(memories), sum(costs), 0
     budget = int(token_budget)
-    kept: list[Any] = []
-    spent = 0
-    for m, cost in zip(memories, costs, strict=True):
-        if kept and spent + cost > budget:
-            break
-        kept.append(m)
-        spent += cost
-    return kept, spent, len(memories) - len(kept)
+    # A definition that joins the window as a row takes back the lines printed for it,
+    # so a longer prefix can cost less than a shorter one: every prefix is sized.
+    keep, spent, total = 1, costs[0], 0
+    for n, cost in enumerate(costs, start=1):
+        total += cost
+        if total <= budget:
+            keep, spent = n, total
+    return list(memories[:keep]), spent, len(memories) - keep
 
 
 __all__ = ["CHARS_PER_TOKEN_PROSE", "estimate_memory_tokens", "trim_to_token_budget"]

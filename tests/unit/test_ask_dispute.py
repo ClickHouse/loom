@@ -280,6 +280,30 @@ async def test_the_claims_are_counted_with_their_definitions_row(
     assert (len(kept), sized, dropped) == (1, alone, 1)
 
 
+async def test_the_budget_keeps_the_longest_window_that_fits(namespace: dict[str, Any]) -> None:
+    """Three definitions of one name. The first two print the third under them, and the
+    third as a row takes both lines back, so the window of three is smaller than the
+    window of two. Fails when a budget the three rows fit cuts the window at the
+    second."""
+    from server.memory.domain.ask_budget import trim_to_token_budget, window_tokens
+
+    third = "definition/c"
+    sixty = {"term": "Active User", "body": "Signed in during the last 60 days."}
+    _put(namespace, (A, THIRTY), (B, NINETY), (third, sixty))
+    window = await _attach(
+        _definition(A, THIRTY), _definition(B, NINETY), _definition(third, sixty)
+    )
+    unmarked = [_definition(A, THIRTY), _definition(B, NINETY), _definition(third, sixty)]
+    rows = trim_to_token_budget(unmarked, None)[1]
+    costs = window_tokens(window)
+    assert sum(costs) == rows and sum(costs[:2]) > rows, "the third row shrinks the window"
+    kept, sized, dropped = trim_to_token_budget(window, rows)
+    assert (len(kept), sized, dropped) == (3, rows, 0)
+    # A budget under the three rows keeps the first alone: no longer window fits.
+    kept, sized, dropped = trim_to_token_budget(window, rows - 1)
+    assert (len(kept), sized, dropped) == (1, costs[0], 2)
+
+
 # ---- citations and the evidence check
 
 
