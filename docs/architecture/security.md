@@ -319,32 +319,39 @@ and the repository read authority adds a repository's read.
 No refusal tells what a namespace is to a caller that cannot read it, except the
 restricted gate's note (below). The gate's other refusals decide the note on the kind,
 which their join hint tells anyway on any but a closed repository (`_access_hint`, after
-the note where both apply). A closed repository gets no join hint, and a token whose
-claim does not cover it is refused in a missing name's words, since `namespace.join` and
-`code.repos` answer it as absent to a caller with no grant or request there; only the
-note, for a token holding `platform_admin` without wielding it, still tells the two
-apart, as the restricted gate's does. A scoped token's grant hint stays where its claim
-names the repository, since a grant admits there. The gate reads the rule from the org's
-classification snapshot, read before the refusal, which notes each closed row
-(`directory().may_be_closed`); with no snapshot held, no repository's refusal has the
-join hint. The MCP namespace screen keeps a closed repository from such a caller as it
-keeps a restricted one (`namespace_resolve.kept_from`), and a missing name's suggestions
-leave it out unless the claim names it (`namespace_resolve.suggestable`). A handler that
-takes a yes or no from `authz.row_in_scope` and refuses in its own words
-(`authz.scope_refusal`), and the MCP refusal of a code or tracker index, which replaces
-the gate's message, decide it on the kind only where the caller reads the namespace
-(`authz.wielding_admits_read`); over MCP that is the gate's own note
-(`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a read's refusal has the note
-from the token and the name alone, the same for a restricted namespace and a missing one,
-and a refusal above a read has none; the MCP namespace screen, which refuses any call on
-a namespace the caller cannot read, follows the call's role the same way.
+the note where both apply). A handler that takes a yes or no from `authz.row_in_scope`
+and refuses in its own words (`authz.scope_refusal`), and the MCP refusal of a code or
+tracker index, which replaces the gate's message, decide it on the kind only where the
+caller reads the namespace (`authz.wielding_admits_read`); over MCP that is the gate's
+own note (`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a read's refusal has the
+note from the token and the name alone, the same for a restricted namespace and a missing
+one, and a refusal above a read has none; the MCP namespace screen, which refuses any
+call on a namespace the caller cannot read, follows the call's role the same way.
 
-So no refusal offers a remedy that would not admit the call, with one window: the note
+A closed namespace takes no join, and to a caller with no grant or request there
+`namespace.join` answers it as a name that does not exist; `code.repos` and
+`namespace.browse` leave it out, but for a flat admin (the adopt path). So a closed
+repository's refusals carry no join hint, and a token whose claim does not cover it is
+refused in a missing name's words; only the note, for a token holding `platform_admin`
+without wielding it, still tells the two apart, as the restricted gate's does. A scoped
+token's grant hint stays where its claim names the repository, since a grant admits
+there. The gate reads the rule from the org's classification snapshot, read before the
+refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
+held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
+namespace from such a caller as it keeps a restricted one
+(`namespace_resolve.kept_from`), so a near name or a branch spelling resolves past it,
+and a missing name's suggestions leave it out unless the claim names it
+(`namespace_resolve.suggestable`).
+
+So no refusal offers a remedy that would not admit the call, with two windows. The note
 and the join hint read a namespace's kind from this process's snapshot
 (`_is_code_namespace`), while the gate reads a repository from the registry
-(`directory().is_repository`). A repository registered since the snapshot last
-refreshed is refused as a repository at writer or above, and that refusal can carry the
-note and no join hint until the snapshot holds it.
+(`directory().is_repository`). A repository registered since the snapshot last refreshed
+is refused as a repository at writer or above, and that refusal can carry the note and no
+join hint until the snapshot holds it. And the join hint reads the closed rule from the
+classification snapshot, which refreshes on its TTL while reads succeed and stays the
+last good one while they fail: a repository closed since it was read can still get the
+hint, though the join answers it as a missing name, and one opened since then gets none.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim
@@ -645,18 +652,18 @@ exist:
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
-  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near name
-  resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
+  name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
   spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
   `code.repos` keeps it: unless its directory row is active and its rule resolves to
-  approval or the caller holds a grant or a request there. The screen reads the
-  directory row and the caller's rows only for a configured name the gate refused and
-  the classification restricts, and for every such name while the classification
-  cannot be read. A namespace is passed over only on reads that all ran, and a branch
-  spelling reads for it only where another repository could take the name. So while
-  the gate's check or one of these reads fails, a name or branch spelling that another
-  configured repository could take, readable or not, is refused and counted as the
-  server's, instead of answered as it would be without the hidden namespace.
+  approval or the caller holds a grant or a request there. The screen reads the directory
+  row and the caller's rows only for a configured name the gate refused and the
+  classification restricts or the snapshot lists as closed, and for every such name while
+  the classification cannot be read. A namespace is passed over only on reads that all
+  ran, and a branch spelling reads for it only where another repository could take the
+  name. So while the gate's check or one of these reads fails, a name or branch spelling
+  that another configured repository could take, readable or not, is refused and counted
+  as the server's, instead of answered as it would be without the hidden namespace.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a

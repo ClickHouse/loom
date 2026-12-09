@@ -18,13 +18,13 @@ elsewhere, so:
 - Any other unknown name gets "no namespace 'X'" and the nearest namespaces
   the caller can read, never the claim text.
 - The claim text stays for a real refusal on a namespace that exists, except a
-  restricted one the listings keep from the caller (`kept_from`): it is answered as a
-  name that does not exist, and no near name resolves to it.
+  restricted or closed one the listings and the join keep from the caller (`kept_from`):
+  it is answered as a name that does not exist, and no near name resolves to it.
 
 The resolvers read the process's configured repositories and tracker namespaces (no
-ClickHouse read); `kept_from` reads a refused restricted namespace's directory row and
-the caller's live rows there (grants and pending requests) under each of their
-spellings.
+ClickHouse read); `kept_from` reads the directory row of a refused namespace that is
+restricted or that the classification snapshot lists as closed, and the caller's live
+rows there (grants and pending requests) under each of their spellings.
 """
 
 from __future__ import annotations
@@ -251,11 +251,11 @@ def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
 
 def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
     """The namespaces a refusal may name to this caller: the configured code and tracker
-    namespaces, a restricted one, or a repository that may be closed (`may_be_closed`),
-    only where `names(org, namespace)` says the token's claim names it literally
+    namespaces, a restricted one, or one that may be closed (`may_be_closed`), only where
+    `names(org, namespace)` says the token's claim names it literally
     (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads it),
-    and the checkout's own code scope first when it is one of them. The
-    scope is the client's header, so it counts only as any other name does."""
+    and the checkout's own code scope first when it is one of them. The scope is the
+    client's header, so it counts only as any other name does."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
     from server.identity.app.namespace_classification import is_restricted_cached, may_be_closed
@@ -268,7 +268,7 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             if org and r.org != org:
                 continue
             # The directory row may say restricted where the configuration does not yet. A
-            # closed repository is kept as `code.repos` and the join keep it.
+            # closed namespace is kept as `code.repos` and the join keep it.
             restricted = r.classification == "restricted" or is_restricted_cached(
                 r.org, r.namespace
             )
@@ -279,7 +279,8 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
                 continue
             # `restricted` is the source's credential flag; the row's classification
             # outlives it.
-            if names(org, ns) or not (t.restricted or is_restricted_cached(t.org, ns)):
+            restricted = t.restricted or is_restricted_cached(t.org, ns)
+            if names(org, ns) or not (restricted or may_be_closed(t.org, ns)):
                 out.append(ns)
     scope = current_code_scope()
     if scope and (not org or scope[0] == org) and scope[1] in out:
@@ -328,13 +329,12 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     row = row or {}
     restricted = is_restricted_cached(org, namespace) or row.get("classification") == RESTRICTED
     active = bool(row.get("active"))
-    if not (restricted or (active and effective_join_policy(row) == CLOSED)):
+    policy = effective_join_policy(row)
+    if not (restricted or (active and policy == CLOSED)):
         return False, False
     if not active:
         return True, False  # the join takes nothing there, and `code.repos` lists nothing
-    if restricted and listed_when_restricted(
-        str(row.get("kind") or "memory"), effective_join_policy(row)
-    ):
+    if restricted and listed_when_restricted(str(row.get("kind") or "memory"), policy):
         return False, False
     subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
     try:

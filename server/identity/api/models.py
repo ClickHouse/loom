@@ -394,9 +394,10 @@ class NamespaceBrowseInput(BaseModel):
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
     query: str = ""
-    # At most this many rows, most members first; `closed` rows are dropped after the limit.
+    # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
-    # `closed` rows (bench/scratch) are omitted unless asked for;
+    # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
+    # where the caller holds a grant or request, or to a flat admin;
     # `kinds` narrows the directory (e.g. ["code"] for the Code view).
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`); empty lists every kind.

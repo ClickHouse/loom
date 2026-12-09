@@ -92,6 +92,27 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
     assert "code-secret" in nr.suggestable("clickhouse", lambda org, ns: ns == "code-secret")
 
 
+def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`namespace.join` answers a closed namespace as an absent name to a caller with no
+    grant or request there, a tracker namespace as a repository, so no suggestion names
+    one unless the claim does."""
+    trackers = {
+        "tracker-ops": SimpleNamespace(org="clickhouse", restricted=False),
+        "tracker-docs": SimpleNamespace(org="clickhouse", restricted=False),
+    }
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [])
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: trackers)
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed",
+        {"clickhouse": frozenset({"tracker-ops"})},
+    )
+    assert nr.suggestable("clickhouse", lambda org, ns: False) == ["tracker-docs"]
+    named = nr.suggestable("clickhouse", lambda org, ns: ns == "tracker-ops")
+    assert sorted(named) == ["tracker-docs", "tracker-ops"]
+
+
 # ---- the MCP gate ------------------------------------------------------------------
 
 

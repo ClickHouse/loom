@@ -207,7 +207,7 @@ async def _plane_namespace(
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
     exists (the caller refuses as before). A repository's name the caller
     cannot read is refused on the real namespace; a commit-hash near miss
-    resolves only to a namespace the caller reads. A restricted namespace the
+    resolves only to a namespace the caller reads. A restricted or closed namespace the
     listings keep from the caller (`nr.kept_from`) counts as no name: given or
     matched, the call is answered as if it were not configured, but only on reads that
     all ran: where the gate's check or `kept_from`'s read on such a name failed, no other

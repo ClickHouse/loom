@@ -328,7 +328,8 @@ What a client gets with and without a plugin is in
   caller cannot read counts as no name unless its directory row is active and either
   it is a repository whose rule resolves to approval or the caller holds a grant or a
   request there, so a grant holder on one with no active directory row is told of no
-  name. Named, or reached by a near name or a branch spelling, it answers as if it
+  name. A closed namespace the caller cannot read counts as no name unless the caller
+  holds a grant or a request there, as `namespace.join` answers it. Named, or reached by a near name or a branch spelling, it answers as if it
   were not configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
   resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
   That is the answer a name that does not exist gets, except for a token whose claim

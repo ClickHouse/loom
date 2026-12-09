@@ -830,7 +830,9 @@ async def handle_namespace_browse(
 
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
-    row private). A `closed` row is omitted unless `include_closed`; a restricted namespace
+    row private). A `closed` row is listed only with `include_closed`, and then only to a
+    caller with a grant or request there or a flat admin, as `code.repos` lists one; a
+    restricted namespace
     (by its directory row or its repository config) is not listed (its existence is part of
     what is kept), except a restricted repository (a `code` directory row) whose rule
     resolves to approval, which a person may find and ask for. Each row carries the resolved
@@ -859,9 +861,21 @@ async def handle_namespace_browse(
         "lim": input.limit,
         "col_prefix": COLLECTION_PREFIX,
     }
+    from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
+    caller = resolve_subject(None)
+    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, caller) if caller else {}
+    # To a caller with no grant or request there, `namespace.join` answers a closed row as
+    # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
+    # page's length must not tell one is there either. A flat admin sees them all (adopt).
+    auth = current_auth()
+    if not (input.include_closed and auth is not None and auth.has_role(Role.ADMIN)):
+        where.append(
+            "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
+        )
+        params["closed_shown"] = sorted(mine) if input.include_closed else []
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
@@ -913,16 +927,10 @@ async def handle_namespace_browse(
             params=params,
         )
         guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
-        caller = resolve_subject(None)
-        mine: dict[str, tuple[_Standing, str]] = (
-            await _my_standing(input.org, caller) if caller else {}
-        )
 
         out: list[_BrowseEntry] = []
         for r in rows:
             policy = _jp.effective_join_policy(r)
-            if policy == _jp.CLOSED and not input.include_closed:
-                continue
             standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
             is_code = str(r.get("kind") or "memory") == "code"
             try:  # a label: none until the registry is read and skipped entries are known

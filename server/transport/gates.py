@@ -227,8 +227,8 @@ async def with_branch_name(
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
-    restricted repository the caller is kept from (`namespace_resolve.kept_from`) counts
-    as none.
+    restricted or closed repository the caller is kept from (`namespace_resolve.kept_from`)
+    counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     name = args.get("namespace")
