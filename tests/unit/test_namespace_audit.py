@@ -192,6 +192,23 @@ async def test_exact_key_store_fires_on_the_measured_namespace(
 
 
 @pytest.mark.asyncio
+async def test_a_search_query_call_counts_as_a_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`loom_search` calls `search.query`, so a namespace read through it is searched by
+    meaning: the ledger read counts that op beside `memory.search` and `memory.ask`."""
+    _, ch = await _run(monkeypatch, {M_LEDGER: {"gets": 1220, "searches": 142, "sets": 1}})
+    ledger = next(sql for sql in ch.sqls if M_LEDGER in sql)
+    assert "operation IN ('memory.search', 'memory.ask', 'search.query')" in ledger
+
+
+def test_the_audit_and_the_mentor_count_the_same_searches() -> None:
+    """Two readers of one ledger define "a search by meaning"; they must not drift."""
+    from server.insights.app import mentor_rules
+
+    ops = {op.strip(" '") for op in na._LEDGER_SEARCHES.strip("()").split(",")}
+    assert ops == set(mentor_rules.RECALLS)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("gets", "searches", "severity"),
     [
@@ -1152,13 +1169,14 @@ async def test_hot_key_completeness_compares_counts_of_one_statement(
 # code: (rule version, its built-in thresholds now, the thresholds at that version)
 _THRESHOLDS = {
     "exact_key_store": (
-        4,
+        5,
         (
             na.EXACT_KEY_STORE_RATIO,
             na.EXACT_KEY_STORE_MIN_GETS,
             na.HOT_KEY_READS,
             tuple(sorted(na.STRUCTURED_TYPES)),
             na.HOOK_READ_KEYS,
+            na._LEDGER_SEARCHES,
         ),
         (
             20.0,
@@ -1166,6 +1184,7 @@ _THRESHOLDS = {
             20,
             ("procedural",),
             r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$",
+            "('memory.search', 'memory.ask', 'search.query')",
         ),
     ),
     "intentional_exact_key_reads": (

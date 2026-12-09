@@ -705,6 +705,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "knowledge.vector_search_set": ("sdk_method",),
+    "knowledge.vector_search_status": ("sdk_method",),
     "learnings.list": (
         "sdk_method",
         "dashboard",
@@ -1052,6 +1054,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.guide_get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.guide_history": (
@@ -1290,6 +1293,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "skill.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "skill.list": (

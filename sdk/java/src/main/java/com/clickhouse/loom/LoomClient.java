@@ -64,7 +64,9 @@ public final class LoomClient {
           "memory.search", List.of("known_as_of", "as_of"),
           "memory.ask", List.of("known_as_of", "as_of"),
           "search.query", List.of("known_as_of", "as_of"),
-          "namespace.history_coverage", List.of("known_as_of", "as_of"));
+          "namespace.history_coverage", List.of("known_as_of", "as_of"),
+          "namespace.guide_get", List.of("known_as_of"),
+          "skill.get", List.of("known_as_of"));
 
   private final URI baseUrl;
   private final String token;

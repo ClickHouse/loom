@@ -298,7 +298,9 @@ class AuthSettings(BaseModel):
     oidc_client_id: str = ""
     # Client secret sent to the IdP token endpoint when exchanging the sign-in code.
     oidc_client_secret: str = ""
-    # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
+    # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its
+    # scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and
+    # X-Forwarded-Host.
     # Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged.
     oidc_backchannel_base_url: str = ""
     # JIT provisioning: a first OIDC sign-in with no account creates a personal
@@ -2487,6 +2489,14 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns
+    # the HNSW index off for the deployment: no search uses an index and the index
+    # worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty
+    # before a rollback to a build without the index.
+    knowledge_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=4, ge=0)
+    # Live chunks a namespace must hold before knowledge.vector_search_set accepts
+    # `hnsw`: below it brute force is as fast.
+    knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
 
     # ---- knowledge gaps ----
     # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -6859,6 +6869,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.schema_checks.get": 300,
     # One aggregate over the namespace's rows and the heads of up to 500 targets.
     "knowledge.schema_checks.list": 1500,
+    # server/knowledge/app/vector_search_option.py: the namespace's state, its live
+    # chunk count, the declared index, the fleet, the replicas' versions, the org's
+    # state rows, the other graphs and the index cache; for an indexed namespace also
+    # its parts and the search's own plan. A set that changes the method reads them
+    # twice, around two waited state inserts.
+    "knowledge.vector_search_status": 1500,
+    "knowledge.vector_search_set": 3500,
     "knowledge.gaps.list": 300,
     # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
     # reads it with FINAL and inserts synchronously; submit and get add the target's read

@@ -614,6 +614,39 @@ inspect both tables by hand.
 
 Start Loom again after cleanup; each process reads the codec settings when it starts.
 
+### Document vector index
+
+A namespace whose document vector search method is `hnsw`
+([document vector search](../features/document-vector-search.md)) keeps an HNSW index
+in `loom.chunk_vectors`. No namespace has one until its administrator sets the method,
+so a deployment that never does needs none of this. ClickHouse loads an index's whole
+graph to search it, and builds graphs on its own thread pool. Both are server settings
+of ClickHouse (`config.xml`), not of Loom:
+
+| ClickHouse server setting                            | Default | What to give it                                                                                                                                                              |
+| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. Loom fills at most 80% of it, refuses `hnsw` for a namespace whose graph would not fit, and stops serving an index that no longer fits. |
+| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                           |
+
+`knowledge.vector_search_status` answers the bytes one namespace's graph takes
+(`memory_bytes`, and `estimate.memory_bytes` before it is built). The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
+
+```sql
+SELECT name, value FROM system.server_settings
+WHERE name IN ('vector_similarity_index_cache_size',
+               'max_build_vector_similarity_index_thread_pool_size')
+```
+
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4) caps the indexed namespaces of
+one org, and `0` turns the index off for the deployment: no server writes or reads an
+index and the index build drops every index's storage.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
+its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
+and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
+oldest release Loom runs on.
+
 ### Log retention
 
 ClickHouse records each statement in `system.query_log` and its server log in

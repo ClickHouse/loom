@@ -126,6 +126,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.suites.get",
         "knowledge.suites.list",
         "knowledge.suites.results",
+        "knowledge.vector_search_status",
     }
 )
 
