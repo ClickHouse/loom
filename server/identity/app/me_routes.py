@@ -52,7 +52,8 @@ async def me_set_default_namespace(
     # The row carries every column anything reads. `extraction_paused` is left to its
     # default: the column stays in the table (migrations only add), and nothing reads it.
     # Committed, not batched: the table is partitioned by org, so a shared flush still
-    # makes a part per org, and one over 100 orgs fails whole.
+    # makes a part per org, and a flush that spans more than 100 orgs fails for every
+    # insert in it.
     await get_client().insert(
         "loom.user_state",
         [

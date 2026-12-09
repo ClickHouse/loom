@@ -11,7 +11,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -133,7 +132,10 @@ async def store(
     # namespace write marks against it. Absent = never fast.
     if retrieved_at is not None:
         row["retrieved_at"] = retrieved_at.astimezone(UTC).replace(tzinfo=None)
-    await ch.insert(TABLE, [row], settings=batched_insert_settings())
+    # Committed, not batched: the answer quotes memory content, and this write runs
+    # after the request, where no erasure waits for it. A batch wait would widen the
+    # window in which a precedent lands after an erasure removed its sources.
+    await ch.insert(TABLE, [row])
 
 
 async def touch(
@@ -173,4 +175,5 @@ async def touch(
     fresh_at = retrieved_at or prec.retrieved_at
     if fresh_at is not None:
         row["retrieved_at"] = fresh_at.astimezone(UTC).replace(tzinfo=None)
-    await ch.insert(TABLE, [row], settings=batched_insert_settings())
+    # Committed, as in `store`.
+    await ch.insert(TABLE, [row])

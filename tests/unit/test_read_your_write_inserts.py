@@ -155,7 +155,6 @@ BATCHED_TABLES = [
     ("server/memory/store/refusals.py", "loom.memory_evidence", "switched"),
     ("server/memory/app/evidence.py", "loom.memory_belief_sources", "switched"),
     ("server/identity/store/policy.py", "loom.policy_decisions", "switched"),
-    ("server/memory/store/ask_precedents.py", "loom.memory_ask_precedents", "switched"),
     ("server/memory/store/session_briefs.py", "loom.session_briefs", "switched"),
     ("server/memory/app/ops.py", "loom.operator_edges", "switched"),
     ("server/memory/app/digest_chain.py", "loom.operator_edges", "switched"),
@@ -297,15 +296,16 @@ COMMITTED_TABLES = [
     # A Quantized-coded vector: the codec refuses a row of another width (code 190).
     ("server", "loom.memory_chunks"),
     ("server", "loom.entity_vectors"),
-    # PARTITION BY org: a flush across too many orgs exceeds max_partitions_per_insert_block.
+    # PARTITION BY org (working_memory: org, namespace): a flush across too many partitions
+    # exceeds max_partitions_per_insert_block.
     ("server", "loom.entity_canonical_map"),
-    # One worker writes it twice a pass, in sequence: batching would save no parts.
-    ("server/memory/store/webhooks.py", "loom.memory_webhook_attempts"),
-    # PARTITION BY (org, namespace) or org: a part per partition either way, and a
-    # flush across more than 100 of them is refused as a whole.
-    ("server", "loom.working_memory"),
     ("server", "loom.user_state"),
     ("server", "loom.namespace_visits"),
+    ("server", "loom.working_memory"),
+    # One worker writes it twice a pass, in sequence: batching would save no parts.
+    ("server/memory/store/webhooks.py", "loom.memory_webhook_attempts"),
+    # Written after the request with memory content, where no erasure waits for it.
+    ("server/memory/store/ask_precedents.py", "loom.memory_ask_precedents"),
 ]
 
 
