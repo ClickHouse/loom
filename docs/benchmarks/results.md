@@ -1259,6 +1259,10 @@ of one setup, not absolute times. Every figure below is in
 [`bench/results/scale_memory.json`](../../bench/results/scale_memory.json), each run with
 its setup and, where the harness recorded it, its build.
 
+The publication runs (`fleet` and `parts`, below) differ, as their setup says: ClickHouse
+26.11 at its default memory limit, keys written or sent during the run with no spread of
+`created_at`, and `parts` with no server.
+
 **Bytes per key**, with the row shape these runs wrote (a commit's full `loom.memory` row
 as JSON in Postgres), from the main runs (single 250k and 500k, zipf 200k), each
 the first size its run recorded; later snapshots in the artifact and the 20,000-key runs
@@ -1523,7 +1527,8 @@ WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'loom.memor
 GROUP BY log_comment;
 -- the writes published in the window, one queued row each, the run's org against the rest
 SELECT org = '<org>' AS this_run, count() FROM loom.memory_code_link_queue
-WHERE queued_at BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1 GROUP BY this_run;
+WHERE queued_at >= toDateTime(<first>) AND queued_at < toDateTime(<last>) + 2
+GROUP BY this_run;
 -- a parts run's insert latencies: the finished inserts that name its org
 SELECT count(), quantile(0.5)(query_duration_ms), quantile(0.9)(query_duration_ms),
        max(query_duration_ms), avg(query_duration_ms)
