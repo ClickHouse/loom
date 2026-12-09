@@ -313,6 +313,27 @@ describe("the Schema checks tab", () => {
     await waitFor(() => expect(chip("drift", 1)).toHaveFocus());
   });
 
+  // Fails when the detach of the namespace's only check leaves the focus on the page: the
+  // empty state has no control, so the page's heading takes it.
+  it("a detach that leaves no check hands the focus to the page's heading", async () => {
+    vi.mocked(listSchemaChecks).mockResolvedValueOnce({
+      items: [ITEMS[2]],
+      counts: { total: 1, by_state: { missing: 1 } },
+    });
+    vi.mocked(listSchemaChecks).mockResolvedValue({ items: [], counts: { total: 0, by_state: {} } });
+    seed("admin");
+    render(
+      <main>
+        <h1>Review queue</h1>
+        <SchemaChecksPanel />
+      </main>,
+    );
+    await table();
+    await userEvent.click(detachButton("old-recipe"));
+    expect(await screen.findByText("No schema check is attached in this namespace.")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Review queue" })).toHaveFocus());
+  });
+
   // Fails when a run that could not judge reads as a failure of the content, hides why, or
   // a result of earlier content reads as one of the content now.
   it("could not check shows its reason", async () => {

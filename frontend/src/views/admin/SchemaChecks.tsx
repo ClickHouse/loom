@@ -16,7 +16,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Chip, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { ListState } from "../../components/ui/ListState";
+import { focusInMain, ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -132,14 +132,14 @@ export function SchemaChecksPanel() {
   const nav = useRowNav({ enabled: !inspectedMemoryKey && shown.length > 0 });
   // A detach removes the row whose button held the focus: once the list is read again,
   // focus that fell to the page goes to the first row, or to the first state when the
-  // filter matches no row.
+  // filter matches no row, or to the page's heading when no check is left.
   const refocus = useRef(false);
   const chips = useRef<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
     if (!refocus.current || answered !== asked) return;
     refocus.current = false;
     if (document.activeElement === document.body)
-      (ROWS.rows(box.current)[0]?.[1] ?? chips.current?.querySelector<HTMLElement>("button"))?.focus();
+      focusInMain(ROWS.rows(box.current)[0]?.[1] ?? chips.current?.querySelector<HTMLElement>("button") ?? null);
   }, [answered, asked, box]);
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
