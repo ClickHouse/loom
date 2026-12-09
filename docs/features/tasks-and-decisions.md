@@ -728,10 +728,10 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   cached count only when it gets a gated call on that namespace at least once every two TTLs. A namespace's calls are
   spread over every process, so a namespace with fewer such calls than one per process per two TTLs waits for a count on
   each of them, one statement more than the leaf alone. A process runs one count at a time per namespace and counts it
-  at most once per TTL, so the reads grow with the number of processes times the counted namespaces' rows. A count that
-  keeps failing, such as one that hits its deadline on a large namespace, is retried by the next gated call, so the
-  process counts back to back until one succeeds. A count is aged from its start, so with a TTL under half of how long
-  the count takes, every gated call waits for a recount.
+  at most once per TTL while counts succeed, so the reads grow with the number of processes times the counted
+  namespaces' rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by
+  the next gated call, so the process counts back to back until one succeeds. A count is aged from its start, so with a
+  TTL under half of how long the count takes, every gated call waits for a recount.
 
 ## Related
 

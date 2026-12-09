@@ -129,7 +129,8 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
                 except Exception as e:  # reported on the decision, then raised
                     raise _leaf_failure(leaf, e, started, out) from e
                 value["namespace_rows"] = total
-                # A cached 0 can predate the rows the actor was shown: count them all.
+                # A cached 0 can predate the rows the actor was shown: treat them as the
+                # whole namespace.
                 frac = n / total if total else 1.0
             value["fraction"] = round(frac, 4)
             holds = _compare_float(frac, leaf.cmp, float(leaf.fraction or 0.0))
