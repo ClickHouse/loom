@@ -256,6 +256,42 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
 
 
 @pytest.mark.asyncio
+async def test_an_unfolded_rows_evidence_is_its_write_credit_plus_the_ledger(monkeypatch) -> None:
+    """A row still at its write's credit of 1 serves 1 + the ledger's evidence events, the
+    rule every read of loom.memory takes (`usage_counters`), not the greater of 1 and the
+    events alone."""
+    from server.memory.app.search import payload as mod
+
+    row = {
+        "namespace": "n",
+        "memory_key": "k1",
+        "mids": ["a"],
+        "pinned": 0,
+        "evidence_count": 1,
+        "reinforcement_base": 1,
+    }
+    counts = [
+        {
+            "namespace": "n",
+            "mid": "a",
+            "used_count": 0,
+            "used_cited_count": 0,
+            "harm_count": 0,
+            "evidence_count": 2,
+            "acted_count": 0,
+        }
+    ]
+    monkeypatch.setattr(mod, "get_client", lambda: _CH(rows=[row], counts=counts, folded=[]))
+    fact = _hit("k1")
+    await mod._fill_hit_usage(
+        [fact],
+        MemorySearchInput(org="o", namespace="n", query="q", include_usage=True),
+        ["n"],
+    )
+    assert fact.evidence_count == 3
+
+
+@pytest.mark.asyncio
 async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> None:
     """The counters of an own_user read come from that user's rows of the key, and the
     folded reinforcement from that user's credit, not the busiest user's."""

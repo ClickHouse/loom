@@ -191,9 +191,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         summed = counts_by_key.get(ident) or {}
         for name in _USAGE_COUNTERS:
             setattr(h, name, int(summed.get(name) or 0))
-        # The promote gate's counter carries a +1 write-time credit on the
-        # row; the ledger's sum is what the fold adds. Serve the larger.
-        h.evidence_count = max(int(row.get("evidence_count") or 0), int(h.evidence_count or 0))
+        # The row's counter (its write's +1 credit, or a seeded count) raised to that credit
+        # plus the ledger's sum, as every read of loom.memory takes it (`usage_counters`).
+        h.evidence_count = max(int(row.get("evidence_count") or 0), 1 + int(h.evidence_count or 0))
         h.reinforcement_count = max(
             int(row.get("reinforcement_base") or 1), folded_by_key.get(ident, 0)
         )
