@@ -312,7 +312,31 @@ def emit_agent_event(
         mirror_marked=mirror_marked(),
     )
     if _dispatch_event(event):
-        _record_cost_metrics(op_name, identity["namespace"], acc, success, error_code)
+        if sli.counts_toward_sli(event):
+            _record_request(event, error)
+        _record_cost_metrics(op_name, acc, success)
+
+
+def _record_request(event: AgentEvent, error: BaseException | str | None) -> None:
+    """Tick the request metrics for a row `sli_minute` counts, so the two agree. The
+    error code is the one the caller was answered under (`errors.wire_code`)."""
+    from server.core.errors import wire_code
+    from server.observability import otel
+
+    try:
+        # HTTP's row for a handler's HTTPException holds a note chained to it.
+        if event.error_code == "HANDLER_HTTP_ERROR" and isinstance(error, BaseException):
+            error = error.__cause__ or error
+        otel.record_op(
+            event.operation,
+            transport=event.transport,
+            slo_class=event.slo_class,
+            status_class=event.status_class,
+            duration_ms=event.latency_ms,
+            error_code="" if event.success else wire_code(error, event.error_code),
+        )
+    except Exception:  # noqa: BLE001 — request metrics must never fail a request
+        pass
 
 
 def _add_request_work(args: dict[str, str]) -> None:
@@ -336,9 +360,7 @@ def _add_request_work(args: dict[str, str]) -> None:
         pass
 
 
-def _record_cost_metrics(
-    op_name: str, namespace: str, acc: Any, success: bool, error_code: str
-) -> None:
+def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:
     """Same numbers as OTel counters, so spend trends live beside latency and retrieval
     quality instead of only in agent_events. Both transports reach here, so this covers
     HTTP and MCP in one place. Never raises."""
@@ -346,10 +368,9 @@ def _record_cost_metrics(
         from server.observability import metrics as _metrics
 
         if not success and acc is not None and acc.cost_usd > 0:
-            _metrics.record_paid_error(op_name, namespace=namespace, error_code=error_code)
+            _metrics.record_paid_error(op_name)
         _metrics.record_cost(
             op_name,
-            namespace=namespace,
             cost_usd=(acc.cost_usd if acc else 0.0),
             embed_tokens=(acc.embed_tokens if acc else 0),
             llm_input_tokens=(acc.llm_input_tokens if acc else 0),

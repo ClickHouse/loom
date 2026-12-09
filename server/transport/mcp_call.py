@@ -519,7 +519,7 @@ async def _call_tool(
             op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
         )
 
-        _record_success_telemetry(call, result, elapsed_ms)
+        _record_success_telemetry(call, result)
 
         return await _success_response(
             call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset

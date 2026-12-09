@@ -51,6 +51,7 @@ _search_plane_hits: Any = None
 _search_assist: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
+_process_refusals: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
@@ -359,21 +360,57 @@ def _init_worker_instruments(meter: Any) -> None:
 
 
 def _init_auth_instruments(meter: Any) -> None:
-    """The authentication instruments."""
-    global _auth_refusals, _agents_provisioned
+    """The authentication instruments, and the refusals made before any route runs."""
+    global _auth_refusals, _agents_provisioned, _process_refusals
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
-    # getting 503 while the revocation list is unloaded.
+    # getting 503 while the revocation list is unloaded. `loom.surface` is `op`
+    # where a verified twin of the request writes a counted row, so the server-fault
+    # SLO adds the `unavailable` ones to both of its terms (docs/operations/monitoring.md).
     _auth_refusals = meter.create_counter(
         name="loom.auth.refusals",
         description=(
             "Requests refused for their bearer token (none, one that failed"
-            " verification, or one that could not be checked yet), by reason and transport"
-            " (http, mcp, or scim for the SCIM provider's token)"
+            " verification, or one that could not be checked yet), by reason, transport"
+            " (http, mcp, or scim for the SCIM provider's token) and loom.surface (op|other)"
         ),
         unit="1",
     )
+    # A gated cell, a drifted configuration, a model change or a stopping process
+    # answers 503 before auth and the op route, so neither the ledger nor the counter
+    # above sees it.
+    _process_refusals = meter.create_counter(
+        name="loom.process.refusals",
+        description=(
+            "Requests this process refused before any route ran, by loom.error_code,"
+            " loom.transport (http, mcp, other) and loom.surface (op|other)"
+        ),
+        unit="1",
+    )
+    # A zero for every attribute set, so the first refusal after a start moves rate().
+    for transport in AUTH_REFUSAL_TRANSPORTS:
+        for reason in AUTH_REFUSAL_REASONS:
+            for surface in SURFACES:
+                _auth_refusals.add(
+                    0,
+                    attributes={
+                        "reason": reason,
+                        "loom.transport": transport,
+                        "loom.surface": surface,
+                    },
+                )
+    for transport in ("http", "mcp", "other"):
+        for code in PROCESS_REFUSAL_CODES:
+            for surface in SURFACES:
+                _process_refusals.add(
+                    0,
+                    attributes={
+                        "loom.error_code": code,
+                        "loom.transport": transport,
+                        "loom.surface": surface,
+                    },
+                )
     # A leaked issuer key or a runaway control plane names new agents without
     # end: each one costs a namespace, and the trust stops at --max-agents.
     # Trusts are registered by an operator, so `loom.trust` stays bounded.
@@ -389,6 +426,17 @@ def _init_auth_instruments(meter: Any) -> None:
 
 
 AUTH_REFUSAL_REASONS = ("missing", "malformed", "expired", "revoked", "invalid", "unavailable")
+AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
+# `op`: a request whose verified twin writes a ledger row the request metrics count.
+SURFACES = ("op", "other")
+# The 503s ModelMaintenanceMiddleware and RetirementMiddleware answer with.
+PROCESS_REFUSAL_CODES = (
+    "AUTH_UNAVAILABLE",
+    "CONFIG_DRIFT",
+    "MODEL_CHANGE_IN_PROGRESS",
+    "GATEWAY_REQUIRED",
+    "PROCESS_STOPPING",
+)
 
 
 def auth_refusal_reason(error: BaseException | None) -> str:
@@ -401,16 +449,36 @@ def auth_refusal_reason(error: BaseException | None) -> str:
 
 
 @public_only
-def record_auth_refusal(error: BaseException | None, *, transport: str) -> None:
-    """One tick of `loom.auth.refusals`. Never raises."""
+def record_auth_refusal(
+    error: BaseException | None, *, transport: str, surface: str = "other", n: int = 1
+) -> None:
+    """`n` ticks of `loom.auth.refusals`. Never raises."""
     if _auth_refusals is None:
         return
     try:
         _auth_refusals.add(
-            1,
+            n,
             attributes={
                 "reason": auth_refusal_reason(error),
                 "loom.transport": transport,
+                "loom.surface": surface if surface in SURFACES else "other",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
+    """One tick of `loom.process.refusals`. Never raises."""
+    if _process_refusals is None:
+        return
+    try:
+        _process_refusals.add(
+            1,
+            attributes={
+                "loom.error_code": code,
+                "loom.transport": transport,
+                "loom.surface": surface,
             },
         )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
@@ -674,7 +742,6 @@ def record_judged_relevance(
 def record_cost(
     op_name: str,
     *,
-    namespace: str,
     cost_usd: float,
     embed_tokens: int,
     llm_input_tokens: int,
@@ -694,7 +761,7 @@ def record_cost(
     if _op_cost is None:
         return
     try:
-        attrs = {"loom.operation": op_name, "loom.namespace": _clamp_ns(namespace)}
+        attrs = {"loom.operation": op_name}
         # Skip zero-cost ops entirely: most operations touch no upstream, and
         # emitting a 0 for each would triple the series count for no signal.
         if cost_usd > 0:
@@ -1005,19 +1072,13 @@ def record_extraction_build(
 
 
 @public_only
-def record_paid_error(op_name: str, *, namespace: str, error_code: str) -> None:
-    """Count a failed request that had already paid an upstream call."""
+def record_paid_error(op_name: str) -> None:
+    """Count a failed request that had already paid an upstream call. Its code and
+    tenant are on its ledger row (`loom.agent_events`)."""
     if _paid_errors is None:
         return
     try:
-        _paid_errors.add(
-            1,
-            attributes={
-                "loom.operation": str(op_name)[:64],
-                "loom.namespace": _clamp_ns(namespace),
-                "error_code": str(error_code or "")[:32],
-            },
-        )
+        _paid_errors.add(1, attributes={"loom.operation": str(op_name)[:64]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

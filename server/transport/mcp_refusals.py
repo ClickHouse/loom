@@ -36,6 +36,8 @@ def _status_and_detail(e: BaseException) -> tuple[int, Any, dict[str, str]] | No
 def refusal_body(e: BaseException) -> dict[str, Any] | None:
     """The structured refusal for a handler's 4xx, or None when `e` is not
     one (a bug, a 5xx, a 401)."""
+    from server.core.errors import default_code
+
     got = _status_and_detail(e)
     if got is None:
         return None
@@ -46,7 +48,7 @@ def refusal_body(e: BaseException) -> dict[str, Any] | None:
         body: dict[str, Any] = dict(detail)
     else:
         body = {"message": str(detail or "")}
-    body.setdefault("code", _default_code(status))
+    body.setdefault("code", default_code(status))
     body.setdefault("message", "")
     body["status"] = status
     return _with_retry_after(body, headers)
@@ -84,18 +86,6 @@ def refusal_text(body: dict[str, Any]) -> str:
     if isinstance(nxt, str) and nxt and nxt not in line:
         line += f" Next: {nxt}"
     return line
-
-
-def _default_code(status: int) -> str:
-    return {
-        400: "BAD_REQUEST",
-        403: "AUTH_INSUFFICIENT",
-        404: "RESOURCE_NOT_FOUND",
-        409: "CONFLICT",
-        422: "VALIDATION_FAILED",
-        423: "LOCKED",
-        429: "RATE_LIMITED",
-    }.get(status, f"HTTP_{status}")
 
 
 def _with_line(block: dict[str, Any], line: str) -> dict[str, Any]:

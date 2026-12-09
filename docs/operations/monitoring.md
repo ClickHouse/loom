@@ -285,6 +285,62 @@ value inside the healthy range rather than no rows.
 Signals that say what to scale (web replicas, provider quota, workers container, or
 ClickHouse) are in [failure and recovery](../architecture/failure-and-recovery.md).
 
+### Server-fault SLO
+
+`loom.requests` counts the ledger rows `loom_telemetry.sli_minute` counts, by
+`loom.operation`, `loom.transport`, `loom.slo_class` and `loom.status_class` (`ok`,
+`client`, `server`); a failure's code is on `loom.request.errors`. Two kinds of refusal
+write no ledger row and are added from their own counters: a bearer refused because the
+revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
+process answers before any route runs (`loom.process.refusals`). The share of requests
+that failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
+gives:
+
+```promql
+(
+  (sum(rate(loom_requests_total{loom_status_class="server"}[10m])) or vector(0))
+  + (sum(rate(loom_auth_refusals_total{
+        reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+  + (sum(rate(loom_process_refusals_total{
+        loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+)
+/
+(
+  (sum(rate(loom_requests_total{loom_status_class=~".+"}[10m])) or vector(0))
+  + (sum(rate(loom_auth_refusals_total{
+        reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+  + (sum(rate(loom_process_refusals_total{
+        loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+)
+```
+
+- Each term carries `or vector(0)`: a counter exports only the attribute sets it has
+  ticked, so with every request refused for its token there is no
+  `loom_status_class="server"` series, and without the fallback the ratio would be empty
+  exactly while every request fails. With no traffic at all the ratio is NaN, which no
+  `>` comparison fires on.
+- The refusal terms count only `loom.surface="op"`: a request whose verified twin writes
+  a counted row. A refused MCP POST counts once per `tools/call` it carries. A refused
+  `tools/call` naming no registered tool, or one that would have run in a mirror
+  namespace, counts though a verified one writes no counted row; and a process refusal
+  counts every MCP POST, initialize and `tools/list` included, since the body is not read.
+  Both biases read toward a fault, and only while the revocation list is unloaded or the
+  process refuses everything. The other refusal reasons (`missing`, `malformed`,
+  `expired`, `revoked`, `invalid`) are the caller's and stay out of both terms.
+- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a
+  process its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and
+  `GATEWAY_REQUIRED` are server faults; silence the alert for a planned model change.
+  `PROCESS_STOPPING` is the drain of every rolling restart and is left out by name, so a
+  code added later counts as a fault until this page says otherwise.
+- Refusals without a ledger row have no SLO class, so per-class panels leave them out.
+- Latency panels read `loom_request_duration` at `loom_status_class="ok"`: refusals are
+  recorded too, at their real latency.
+- During a rolling upgrade, the build before this one exports `loom.requests` with
+  `success` and no `loom.status_class`, refusals without `loom.surface`, and no
+  `loom.process.refusals`. The selectors above match none of its series, so the ratio
+  reads the upgraded replicas alone; total-traffic panels that sum without a status class
+  add both builds.
+
 ### Pipeline SLOs
 
 Under the Postgres authority a write answers at its commit and becomes searchable once its
@@ -293,13 +349,13 @@ memory row and search document are in ClickHouse
 finds earlier writes not yet there waits for them, up to `LOOM_PG_PROJECTION_WAIT_MS`
 (default 2000 ms), and answers 503 `PROJECTION_BEHIND` past it.
 
-| Objective                                   | Target                                                                                                            | Signal                                                                        |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                         |
-| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}`                                     |
-| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                               |
-| No lag errors outside an outage             | 0                                                                                                                 | `loom.requests{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}` |
-| Nothing ClickHouse keeps refusing           | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                             |
+| Objective                                   | Target                                                                                                            | Signal                                                                              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                               |
+| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}`                                           |
+| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                                     |
+| No lag errors outside an outage             | 0                                                                                                                 | `loom.request.errors{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}` |
+| Nothing ClickHouse keeps refusing           | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                                   |
 
 A search's worst wait under a writer that stopped before publishing is its lease
 (`LOOM_PG_REQUEST_LEASE_SECONDS`): a waiting search publishes an expired delivery itself.

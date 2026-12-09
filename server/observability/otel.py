@@ -53,6 +53,7 @@ _log_handler: Any = None
 _meter_provider: Any = None
 _request_counter: Any = None
 _request_duration: Any = None
+_request_errors: Any = None
 _langfuse_processor: Any = None
 
 
@@ -277,7 +278,7 @@ def _make_metric_exporter(exporter_mode: str, endpoint: str) -> Any:
 def _init_metrics(resource: Any, exporter_mode: str, endpoint: str) -> None:
     """The MeterProvider, the per-op request instruments, the domain metrics and
     the state gauges. Never raises: metrics must not stop startup."""
-    global _meter_provider, _request_counter, _request_duration
+    global _meter_provider
     try:
         from opentelemetry import metrics
         from opentelemetry.sdk.metrics import MeterProvider
@@ -296,16 +297,7 @@ def _init_metrics(resource: Any, exporter_mode: str, endpoint: str) -> None:
         metrics.set_meter_provider(_meter_provider)
         # The scope name stays "loom.handlers": dashboards and alerts filter on it.
         meter = metrics.get_meter("loom.handlers")
-        _request_counter = meter.create_counter(
-            name="loom.requests",
-            description="Count of Loom operations processed",
-            unit="1",
-        )
-        _request_duration = meter.create_histogram(
-            name="loom.request.duration",
-            description="Wall-clock duration of Loom operations",
-            unit="ms",
-        )
+        init_request_instruments(meter)
         # Domain metrics (retrieval quality, lifecycle) + state gauges.
         # Kept in separate modules so cardinality rules live in one place;
         # see server/observability/metrics.py for why.
@@ -445,38 +437,70 @@ def langfuse_processor_status() -> dict[str, Any]:
     }
 
 
+def init_request_instruments(meter: Any) -> None:
+    """The request instruments, ticked from the ledger row of every request
+    `loom_telemetry.sli_minute` counts (`ledger._record_request`)."""
+    global _request_counter, _request_duration, _request_errors
+    _request_counter = meter.create_counter(
+        name="loom.requests",
+        description="Requests, by operation, transport, SLO class and status class",
+        unit="1",
+    )
+    _request_duration = meter.create_histogram(
+        name="loom.request.duration",
+        description="Wall-clock duration of requests (refusals too: filter status class ok)",
+        unit="ms",
+    )
+    _request_errors = meter.create_counter(
+        name="loom.request.errors",
+        description="Requests that did not end ok, by error code, transport and status class",
+        unit="1",
+    )
+
+
 @public_only
 def record_op(
     op_name: str,
     *,
-    namespace: str,
-    success: bool,
+    transport: str,
+    slo_class: str,
+    status_class: str,
     duration_ms: float,
-    transport: str = "http",
     error_code: str = "",
 ) -> None:
-    """Emit one metric tick per Loom op. No-op when OTel metrics disabled.
+    """One request on `loom.requests` and `loom.request.duration`, and on
+    `loom.request.errors` when its status class is not ok. No-op when OTel metrics are
+    disabled.
 
-    `transport` is a bounded enum (http|mcp). Without it the HTTP dashboard and
-    agent traffic land in the same series and become impossible to tell apart —
-    which defeats the point of instrumenting both, since the question worth
-    asking is whether agents see different retrieval quality than the UI.
-    `error_code` names a failure's code ("" on success) on `loom.requests`, so a
-    503 PROJECTION_BEHIND or PUBLICATION_PENDING rate reads as callers saw it.
+    Every attribute is closed, so the series are bounded by the registry: ops x 3
+    transports x 3 status classes (the SLO class is a function of the op). The error code
+    sits on its own instrument, without the op, so however many codes the server raises an
+    overflow can never reach the status-class counts the server-fault SLO reads. A name no
+    op has is counted as `unregistered`.
     """
     try:
+        from server.operations.registry import OPERATIONS_BY_NAME
+
+        transport = transport if transport in ("http", "mcp") else "other"
         attrs = {
-            "loom.operation": op_name,
-            "loom.namespace": namespace,
-            "loom.transport": transport if transport in ("http", "mcp") else "other",
-            "success": "true" if success else "false",
+            "loom.operation": op_name if op_name in OPERATIONS_BY_NAME else "unregistered",
+            "loom.transport": transport,
+            "loom.slo_class": slo_class,
+            "loom.status_class": status_class,
         }
         if _request_counter is not None:
-            # The error code on the counter only: a closed set, the codes Loom's errors carry,
-            # which would multiply the duration histogram's series for no reader.
-            _request_counter.add(1, attributes={**attrs, "loom.error_code": error_code})
+            _request_counter.add(1, attributes=attrs)
         if _request_duration is not None:
             _request_duration.record(duration_ms, attributes=attrs)
+        if _request_errors is not None and status_class != "ok":
+            _request_errors.add(
+                1,
+                attributes={
+                    "loom.error_code": error_code,
+                    "loom.transport": transport,
+                    "loom.status_class": status_class,
+                },
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail a request
         pass
 
@@ -749,6 +773,7 @@ def set_search_attributes(
 
 __all__ = [
     "init_otel",
+    "init_request_instruments",
     "record_op",
     "langfuse_processor_status",
     "set_loom_attributes",

@@ -1016,6 +1016,34 @@ def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     }
 
 
+def default_code(status: int) -> str:
+    """The code a 4xx raised with no code of its own is answered under on MCP."""
+    return {
+        400: "BAD_REQUEST",
+        403: "AUTH_INSUFFICIENT",
+        404: "RESOURCE_NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_FAILED",
+        423: "LOCKED",
+        429: "RATE_LIMITED",
+    }.get(status, f"HTTP_{status}")
+
+
+def wire_code(error: BaseException | str | None, row_code: str) -> str:
+    """The code a caller is answered under for `error`, as MCP records it: a LoomServerError's
+    detail code (a `code=` extra overrides the class's), an HTTPException's detail code, else
+    the default code of its 4xx or INTERNAL_ERROR for its 5xx; `row_code` for anything else."""
+    if isinstance(error, LoomServerError):
+        return str(error.to_detail().get("code") or error.code)
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int) or not hasattr(error, "detail"):
+        return row_code
+    detail = getattr(error, "detail", None)
+    if isinstance(detail, dict) and detail.get("code"):
+        return str(detail["code"])
+    return default_code(status) if 400 <= status < 500 else "INTERNAL_ERROR"
+
+
 def handler_failure_detail(detail: Any, status: int, idempotent: bool) -> Any:
     """A handler's 5xx on an op that is not idempotent may follow a write the call
     made, so resending it unchanged is not safe: `retryable` false. A 4xx, an idempotent

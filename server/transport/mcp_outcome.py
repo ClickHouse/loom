@@ -1,4 +1,4 @@
-"""The outcome of an MCP `tools/call` once the handler ran: OTel and
+"""The outcome of an MCP `tools/call` once the handler ran: span scope and
 retrieval-quality telemetry, the success response and its
 post-handler rows, the failure answer, and the mentor's hint.
 """
@@ -26,30 +26,19 @@ if TYPE_CHECKING:
 log = logging.getLogger("server.transport.mcp")
 
 
-def _record_success_telemetry(call: _AdmittedCall, result: Any, elapsed_ms: int) -> None:
-    """Phase 8 of `_call_tool` (success path): the OTel op tick, span scope
-    and retrieval-quality metrics. Never raises — telemetry must not break a
-    tool call."""
+def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
+    """Phase 8 of `_call_tool` (success path): span scope and retrieval-quality
+    metrics (the request tick is the ledger row's). Never raises — telemetry must
+    not break a tool call."""
     op, input_obj, auth, request_id = call.op, call.input_obj, call.auth, call.request_id
     mcp_session_id, rl_ns, rl_org = call.mcp_session_id, call.rl_ns, call.rl_org
-    # OTel metrics + retrieval quality, at parity with the HTTP transport.
-    # This path is how agents reach Loom through MCP clients, and it calls
-    # `op.handler` directly rather than
-    # going through `transport/http.py`, so without this block every `loom.*`
-    # metric and Langfuse trace would describe only the dashboard's HTTP
-    # traffic. Emitting the same signals here makes a namespace's retrieval
-    # health mean the same thing regardless of how it was called.
+    # Retrieval quality, at parity with the HTTP transport: MCP calls `op.handler`
+    # directly, so without this block every `loom.search.*` metric and Langfuse trace
+    # would describe only the dashboard's HTTP traffic.
     try:
         from server.observability import metrics as _metrics
         from server.observability import otel as _otel
 
-        _otel.record_op(
-            op.name,
-            namespace=rl_ns or "-",
-            success=True,
-            duration_ms=elapsed_ms,
-            transport="mcp",
-        )
         # Scope the span before anything stamps loom.search.* onto it, so MCP
         # search spans carry loom.namespace and loom.operation and the
         # documented click-through (namespace + abstain) finds them.
@@ -212,7 +201,7 @@ def _handler_failed(
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
     HTTP's body and is recorded under its code. An unexpected exception is
     logged with its traceback and returns guidance tied to the request id."""
-    from server.core.errors import classified, handler_failure_detail
+    from server.core.errors import classified, handler_failure_detail, wire_code
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
 
@@ -229,7 +218,7 @@ def _handler_failed(
     else:
         # The exception can include SQL or credentials. Keep it in the server log.
         log.exception("mcp.internal_error %s request_id=%s: %s", op.name, request_id, e)
-    error_code = str((refused or failure or {}).get("code") or "INTERNAL_ERROR")
+    error_code = wire_code(e, "INTERNAL_ERROR")
     _emit_mcp_event(
         op.name,
         arguments,
@@ -239,20 +228,9 @@ def _handler_failed(
         request_id=request_id,
         error=e,
     )
-    # Failures must reach the same counter as successes, or the
-    # `success=false` series is permanently empty for MCP and every error
-    # dashboard reads clean while agents are failing.
     try:
         from server.observability import otel as _otel
 
-        _otel.record_op(
-            op.name,
-            namespace=rl_ns or "-",
-            success=False,
-            duration_ms=elapsed_ms,
-            transport="mcp",
-            error_code=error_code,
-        )
         # Scope the FAILING span too, so MCP errors filter by tenant.
         _otel.set_loom_attributes(
             **_span_identity(
