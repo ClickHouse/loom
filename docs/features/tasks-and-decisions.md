@@ -345,8 +345,8 @@ writer's decision row retires it; an expired row still counts as live. Another i
 superseded in the record plane and does not keep the record.
 
 - **Retires the record**: `memory.delete` or `memory.delete_version` of the writer's decision row, including
-  `memory.move` with `keep_redirect=false`, which deletes through `memory.delete`, and `memory.apply` with
-  `action="delete"`, which deletes through `memory.delete_version`; `conflicts.resolve` and
+  `memory.apply` with `action="delete"`, which deletes through `memory.delete_version`; `memory.move` with
+  `keep_redirect=false`, which tombstones the source row itself; `conflicts.resolve` and
   `memory.dedup_resolve` for the side they tombstone; `blacklist.add`
   with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop
   serving it, and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that
