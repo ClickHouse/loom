@@ -12,7 +12,7 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   each Postgres step's own transaction. After a ClickHouse restore the steps are every
   one but the Postgres authority's own (they hold, and running them again would delete
   what the user wrote after the erasure) and `memory.refusals.delivered`, which
-  rolling-upgrade rule 151 explains; its ClickHouse row reads `failed` with
+  rolling-upgrade rule 152 explains; its ClickHouse row reads `failed` with
   REPLAY_PENDING_REASON while they run, a row the recovery worker never resumes, and
   the saga's `completed` row and `erasure.completed` audit row (actor REPLAY_ACTOR)
   once all ran. After a Postgres restore only the Postgres steps run, on the restored
@@ -260,7 +260,7 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
         done = set(entry.get("steps_completed") or [])
         # The captures run again: the scope's intake is still blocked, so a rerun refuses
         # no later write. It reads only what ClickHouse still holds, so a refusal the
-        # restore undid whose rows a later step removed stays lost (rule 151).
+        # restore undid whose rows a later step removed stays lost (rule 152).
         steps = sorted((done - PG_STEPS - _CAPTURES) | kept)
         row["attempts"] = int(entry.get("attempts") or 1)
     else:

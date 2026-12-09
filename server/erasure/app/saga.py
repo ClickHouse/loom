@@ -337,7 +337,7 @@ async def _reopen_checkpointed_steps(
         if pg.enabled() and reopened & PG_ONLY_STEPS:
             await erasure_pg_ledger.unmark_steps(org, erasure_id, sorted(reopened & PG_ONLY_STEPS))
     if "pg_memory.delete" not in completed:
-        # Its rerun waits out the restored deliveries again, and only the capture after it
+        # Its rerun waits out the deliveries it removes again, and only the capture after it
         # finds what lands during that wait.
         completed.discard("memory.refusals.delivered")
     return completed

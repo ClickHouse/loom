@@ -977,15 +977,15 @@ records refusals again from the scope's memory rows and search documents in Clic
 which a send that started before the refusal step's read may have landed after it. A
 replay after a restore does not run it; a resumed saga that runs `pg_memory.delete`
 again runs it again too, and an erasure requeued after a Postgres restore runs both
-captures again, which record only what ClickHouse still holds, so a refusal the
-restore undid whose source rows the saga already removed stays lost
-([rolling-upgrade rule 151](rolling-upgrades.md#the-rules) says why, and names the
-replay that loses refusals the same way).
-Each removed id's evidence in `loom.erased_memories` keeps `quiet_at`, when no publisher
-of what that run removed can still land a row: a run that finds the rows already gone
-(an earlier one deleted them and stopped before its wait) waits until then: for a
-namespace scope, that namespace's evidence; for a user's, the org's, which names no
-user, so another erasure's wait in the org is waited out too.
+captures again, which record only what ClickHouse still holds, so a refusal the restore
+undid whose source rows the saga already removed stays lost
+([rolling-upgrade rule 152](rolling-upgrades.md#the-rules) says why, and names the
+replay that loses refusals the same way). Each removed id's evidence in
+`loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
+still land a row: a run that finds the rows already gone (an earlier one deleted them
+and stopped before its wait) waits until then: for a namespace scope, that namespace's
+evidence; for a user's, the org's, which names no user, so another erasure's wait in
+the org is waited out too.
 The idempotency step fences the org's claims in flight (a new token: none of them
 stores an answer) and records when in `loom.idempotency_fences`, holding the org's claim
 lock for those two statements only; a request that meets the lock answers
