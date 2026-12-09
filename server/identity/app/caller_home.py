@@ -15,7 +15,9 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.auth.answer_tokens import is_answer_token
 from server.auth.context import delegated_reach, named_claims, readable_named_claims
+from server.auth.gateway import is_end_user
 from server.auth.personal_namespace import derive_personal_slug
 from server.auth.sharing import is_collection
 from server.core.errors import BACKEND_NOT_NOW, WrongCellError
@@ -312,8 +314,12 @@ async def _provisioned(auth: Any, org: str) -> str:
     (`personal_candidates`; a person who owns one, their grant there revoked, is
     given nothing), and only while this process has not already resolved the person,
     which it does once (`provisioning_pending`); "" otherwise. A delegated token
-    counts it only when its creator is that person, whose grants the gate reads."""
+    counts it only when its creator is that person, whose grants the gate reads. An
+    answer token, the single user's included, and an end user (`is_end_user`) count
+    nothing: `gates.authorize` provisions nothing for either."""
     if auth.is_service_account or auth.org != org:
+        return ""
+    if is_answer_token(auth) or is_end_user(auth):
         return ""
     if auth.creator and auth.creator.lower() != auth.subject.lower():
         return ""

@@ -240,11 +240,13 @@ docker exec loom-workers loom code compact --table all --apply # OPTIMIZE … FI
 ```
 
 It runs `OPTIMIZE … FINAL` on a code vector table (`code_chunks_prefix` by default,
-`code_chunks`, `all`, or a table in `LOOM_CODE_VECTOR_TABLES`) once its physical copies
-per key reach `--min-ratio` (default `LOOM_CODE_COMPACT_MIN_RATIO`, 1.5), and waits for
-the merge (`--timeout-s`). `code_chunks` is the largest table in a code-heavy deployment;
-compact it in an announced window. Bulk passes compact on their own after
-`LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
+`code_chunks`, `all`, or a table in `LOOM_CODE_VECTOR_TABLES`) once its physical copies per
+key reach `--min-ratio` (default `LOOM_CODE_COMPACT_MIN_RATIO`, 1.5), and waits for the
+merge (`--timeout-s`). `code_chunks` is the largest table in a code-heavy deployment and has
+no partition key, so its `OPTIMIZE … FINAL` is one merge of the whole table: it runs long
+and needs free disk about the size of the table, and where there is less the server refuses
+it and the command reports the error. Compact it in an announced window. Bulk passes compact
+on their own after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
 
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy

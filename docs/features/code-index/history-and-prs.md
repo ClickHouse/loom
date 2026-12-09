@@ -199,6 +199,20 @@ a later PR renamed may be gone. The record is the PR ledger's; a test file is on
 `code.test_gate` counts as a test (a test directory, or a test file name in the languages it
 lists).
 
+With `before` (ISO-8601, or a relative time such as `30 days ago`), `code.symbol_history`
+reads the record as it stood then: the PRs merged before it, the review comments left on
+them before it, a PR's tracker fixes, and the issues traced to a PR that the items sync
+records as opened before it. The tracker's own time on a link is when it recorded the
+link, which a backfill sets long after the event, so it is not read. A traced issue of
+another repository, or one the items sync does not hold, has no known time and is left
+out, as are the open issues that name the function, which are today's. When the read of
+the issues' opening times fails, every traced issue is left out and `causes` names
+`issue_times_unread`. When the issue was traced to the PR is not recorded, so a traced
+issue opened before the bound counts even if the tracing came later. The function is
+still the indexed head's definition, and a read sees no PR older than the ledger's first.
+The answer's `before` is the bound as the read applies it, in UTC to the second
+(`2024-05-01T12:00:00Z`).
+
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
 ledger's file lists in the window (a floor) with `git blame -w -M -L` on the mirror,
@@ -236,7 +250,17 @@ brief stored by an earlier build has the counts without it. When a tracker names
 record may rest on, the one bound to the code namespace or the one the record says it
 read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
 that tracker out of its `qa` section. When its classification cannot be read, the brief
-leaves them out too and is not stored, so the next read builds it again.
+leaves them out too and is not stored, so the next read builds it again. When a read the
+touched functions rest on fails, they may be short or wrong: the brief's `code.impact` read
+(raised, or held a read back: `new_side_failed`, `placement_pending`), the drift read (a
+line may land on another definition) or the PR's diff: `git_diff:<error>`,
+`git_rev_parse:<error>` when the merge's first parent is unread, or `git_diff:unread` when
+an open PR's diff is empty though it changed files. When a read they are ranked by fails
+(the function rows, the caller counts or the fan-in, `fan_in:<error>`), the section may read
+the records of other functions than a full read would. The section lists that read in
+`failed` beside the records it read, so the brief is not stored. With no touched function,
+the section is `failed`, where a PR that touches no function the index holds has an `empty`
+section with verdict `no_symbols`.
 
 The rows are ordered by what the PR changed. A regression PR that last touched lines this PR
 deletes or replaces in the row's file carries `lines_blamed`, the lines the `blame` section
@@ -278,9 +302,9 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_diff_since`, `git_ls_tree`,
-    `git_head:unread`, and `detect_lang` for a file read by its text whose language rule's
-    parse could not run);
+    `functions_for_paths`, `caller_counts`, `fan_in`, `git_diff`, `git_diff_since`,
+    `git_ls_tree`, `git_head:unread`, and `detect_lang` for a file read by its text whose
+    language rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function and placed on no
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
@@ -790,6 +814,66 @@ had something to check (`rows_not_read`).
 `code.conventions` states the repository's recurring maintainer checks as facts over one
 PR's diff (`pr_number`, `head_sha`, `files` or `diff`), never as opinions; `rules` narrows
 which checks run. The diff it reads is capped at `LOOM_CODE_CONVENTIONS_DIFF_MAX_BYTES`.
+
+### Scoring the regression record against confirmed bugs
+
+A client can measure whether a brief's `history` section predicts the bugs it confirmed:
+label each confirmed bug, and each PR known not to have caused one, with `run.grade`, then
+read each labelled PR's brief as it would have read at the merge.
+
+1. **Label the PRs.** A PR is a confirmed bug when a later PR reverts it or fixes a bug it
+   shipped, and a known non-introducer when a bug it was suspected of is proven to come
+   from elsewhere. Keep the label runs in a namespace of their own, so that they stay off
+   the Runs page and the run counts of a working namespace. For each such PR, open a run
+   with `run.begin`: a `goal` such as `bug label for PR <number>`, an agent such as
+   `bug-labels` and `metadata` `{"pr_number": <number>}`. Close it with `run.complete`,
+   `status` `completed` and an empty `memories_used`: `run.grade` skips a run that is
+   still active, and the empty list keeps the grade off every memory
+   ([graded runs](../runs.md#graded-runs)). Then grade the `run_id` that `run.begin`
+   returned, which differs from the one sent when another user holds it
+   ([ids the server reserves](../runs.md#ids-the-server-reserves)): `fail` for a bug, with
+   its reverting or fixing PRs as `ref`, or `pass` for a known non-introducer.
+2. **Read the labels back.** `run.list(agent="bug-labels", grade="fail")` in the label
+   namespace returns the bug labels, and `grade="pass"` the others, up to 200 a page. Page
+   with `limit` and `offset` until the first page's `total` is reached. Each run's
+   `metadata.pr_number` names its PR. A PR one run grades `fail` and another `pass` is a
+   bug: cleared of one bug, it can still have shipped another.
+3. **Read each PR's brief at its merge.** Call `code.review_brief` with the PR's number,
+   `history_at_merge: true` and `sections: ["paths", "history"]`. The server builds the
+   brief now and neither serves nor stores a stored one. Its `history` section reads each
+   function's record as `code.symbol_history`'s `before` reads it, at the PR's merge time
+   in the ledger, so the PR itself and every later fix are out of it, and the section
+   names that bound in `before`. The other sections read the index as it is. A PR the
+   ledger does not hold inside the indexed head is refused with `NOT_IN_LEDGER`; one that
+   merged after the indexed head reads once the index reaches it. A PR that touches no
+   function the index holds has a section with `status` `empty`, verdict `no_symbols` and
+   a `before`: its record is empty, so it scores as not flagged. An answer with `source`
+   `missing` is a build that failed: read the PR again.
+
+   Leave out, and count by label and reason, a PR whose `paths` section has the cause
+   `diff_empty`: git read its merge diff as empty, so the functions it touched are
+   unknown, not absent. Leave out and count, too, a PR whose `history` section:
+
+   - has no `before`: a server without `history_at_merge` read it up to its head;
+   - has a `status` other than `served`, unless it is the empty `no_symbols` record;
+   - lists `failed` reads: a record that failed may hold the flags.
+
+   A `not_read` cause stays in: it is the brief's cap on the functions it reads, the same
+   on every read.
+
+4. **Score per PR.** The brief flags a PR when its `history` verdict is `regressions`,
+   which a row with a named fix, a revert or a traced issue on record makes; that row's
+   `regression_prs` are the evidence behind the verdict. Precision is the share of flagged
+   PRs graded `fail`, recall the share of `fail` PRs the brief flags. Compare both with the
+   base rate and with a flag on PR size alone (`rows_total` of the `paths` section, the
+   changed-file count), since a larger PR is both more likely to break and more likely to
+   touch a function with a record.
+
+A PR merged soon after the ledger's first PR has a shorter record than one merged later.
+`bench/regression_record_grade.py` runs steps 3 and 4 on a labels file or on the pages of
+step 2 ([results page](../../benchmarks/results.md#regression-record-against-confirmed-bugs)).
+Read `regression_prs` for what it lists: the earlier fixes, reverts and culprit PRs of a
+function, and the tests they changed (`test_gate`), which say where to look and what to run.
 
 ## Pre-PR duplicate check: `code.pr_check`
 

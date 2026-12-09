@@ -18,6 +18,7 @@ from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.core import pg
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import COLLECTION_PREFIX, personal_name
@@ -527,17 +528,26 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
     namespaces otherwise."""
+    cursor_scope = ("erasure.list", input.org, input.status or "")
+    after = decode_bound_cursor(input.cursor, cursor_scope) if input.cursor else None
     scope = await _list_scope(input.org)
     if scope is None:
         return ErasureListOutput(rows=[])
     auth = auth_context.current_auth()
-    rows = await erasure_ledger.list_requests(
+    read = await erasure_ledger.list_requests(
         input.org,
         status=input.status or None,
-        limit=int(input.limit),
+        limit=input.limit + 1,
         scope_where=scope[0],
         scope_params=scope[1],
+        after=after,
     )
+    rows = read[: input.limit]
+    next_cursor = None
+    if len(read) > input.limit:
+        next_cursor = encode_bound_cursor(
+            cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
+        )
     if not _is_platform_admin(auth):
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     return ErasureListOutput(
@@ -557,5 +567,7 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
                 verified_at=r.get("verified_at"),
             )
             for r in rows
-        ]
+        ],
+        next_cursor=next_cursor,
+        truncated=next_cursor is not None,
     )

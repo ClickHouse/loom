@@ -26,7 +26,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission
+from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -162,7 +162,8 @@ def _pinned_dry_run_output(
 async def handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
-    """Count the write outcome for every terminal shape, then delegate.
+    """Count the write outcome for every terminal shape, then delegate; a write that stored
+    a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
 
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
@@ -202,6 +203,8 @@ async def handle_memory_set(
     advisories = value_shape_advisories(input.value, input.memory_type)
     if advisories:
         out.advisories = [*out.advisories, *advisories]
+    if not out.noop:  # a merge or a dry run stores nothing
+        scan_ceiling.flag_write(input.org, input.namespace)
     return out
 
 

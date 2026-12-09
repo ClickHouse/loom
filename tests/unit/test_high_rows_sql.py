@@ -102,7 +102,8 @@ async def test_the_usage_overlay_reads_the_epoch_as_no_recall() -> None:
         expires_at=None,
     )
     [got] = await memory_repo.overlay_usage_totals_many([row], ch=ch)
-    assert got.evidence_count == 2 and got.last_recalled_at is None
+    # The write's own credit and two evidence events; no recall.
+    assert got.evidence_count == 3 and got.last_recalled_at is None
 
 
 @pytest.mark.asyncio

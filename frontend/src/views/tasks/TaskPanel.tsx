@@ -44,7 +44,7 @@ import {
 } from "../../lib/tasks";
 import { humanizeError } from "../../lib/errorWords";
 import { displaySubject, fmtInt } from "../../lib/format";
-import { useStore } from "../../lib/state";
+import { navigationHref, useStore } from "../../lib/state";
 import { IconButton } from "../../components/IconButton";
 import { Alert, ExternalLink, Loading, Stat, Unavailable } from "../../components/ui";
 import { GatedItem, menuReasons } from "../../components/ui/GatedItem";
@@ -195,7 +195,8 @@ function Section({ title, aside, children }: { title: string; aside?: ReactNode;
  *  posted, the accounts that should act and the way to the Stewardship tab that lists the
  *  items. Every number is one the brief holds. `namespace` is the one the page is on: a
  *  reminder about it links in the app, one about another links to the address the server
- *  wrote when that is absolute. */
+ *  wrote when that is absolute. Sources with withheld copies are one sentence under the
+ *  counts, with the way to the Library's Sources section of the reminder's namespace. */
 function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
   const navigate = useStore((s) => s.navigate);
   const said = reminderBrief(task.brief);
@@ -222,7 +223,38 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
             ))}
           </dl>
         ) : (
-          <p className="m-0 text-text-muted">The reminder names no count.</p>
+          !said.sources && <p className="m-0 text-text-muted">The reminder names no count.</p>
+        )}
+        {said.sources && (
+          <p className={`m-0 text-text-muted ${said.counts.length > 0 ? "mt-1.5" : ""}`}>
+            {/* The words of the Library's Sources toggle (`withheldSourcesWords`). */}
+            {said.sources.withheld === 1
+              ? "1 source has withheld copies"
+              : `${fmtInt(said.sources.withheld)} sources have withheld copies`}
+            {said.sources.deleteAt && (
+              <>
+                ; the first deletion is due <ListTime time={said.sources.deleteAt} />
+              </>
+            )}
+            .{" "}
+            {said.namespace === namespace ? (
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => navigate("knowledge", { query: { sources: "open" } })}
+              >
+                Open Sources
+              </Link>
+            ) : (
+              said.namespace && (
+                // This dashboard's own address: it opens the Library on that namespace.
+                <Link href={navigationHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
+                  Open Sources of {said.namespace}
+                </Link>
+              )
+            )}
+          </p>
         )}
       </Section>
       {said.accounts.length > 0 && (

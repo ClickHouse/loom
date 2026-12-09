@@ -210,6 +210,8 @@ def test_the_journal_files() -> None:
         "161_memory_copy_rule_runs.sql",
         "162_authority_copy.sql",
         "163_conflict_allowlist_confirmed.sql",
+        "164_reinforcement_usage_counters.sql",
+        "165_code_chunks_unpartitioned.sql",
     ]
 
 
@@ -276,14 +278,33 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
     )
 
 
-def test_code_chunks_is_partitioned_by_repository_index() -> None:
-    """Each repository index has its own parts, so a retired index leaves by
-    DROP PARTITION. A partition key is CREATE-only, so the baseline declares it."""
-    key = "\nPARTITION BY (org, namespace)\nORDER BY (org, namespace, embedding_model, path, chunk_id)"
-    assert key in ddl("code_chunks")
-    baseline = BASELINE.read_text()
-    create = baseline.split("CREATE TABLE IF NOT EXISTS loom.code_chunks\n", 1)[1].split(";", 1)[0]
-    assert key in create
+# Tables partitioned per tenant, one partition per org or namespace. At thousands of
+# tenants each holds parts no merge joins, every mutation walks them all, and one insert
+# block spans at most 100 partitions. Each is rebuilt without the tenant key or moved to
+# Postgres by its storage-layout wave, and leaves this map; no table joins it.
+TENANT_PARTITIONED = {
+    "chunk_vectors": "(org, namespace, embedding_model)",
+    "entity_canonical_map": "org",
+    "namespace_grants": "org",
+    "namespace_ontology": "org",
+    "namespace_snapshots": "org",
+    "namespace_types": "org",
+    "namespace_visits": "org",
+    "namespaces": "org",
+    "service_accounts": "org",
+    "shared": "(org, namespace)",
+    "user_state": "org",
+    "working_memory": "(org, namespace)",
+}
+
+
+def test_no_table_gains_a_partition_per_tenant() -> None:
+    partitioned = {}
+    for name in tables():
+        m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
+        if m and re.search(r"\b(org|namespace)\b", m.group(1)):
+            partitioned[name] = m.group(1)
+    assert partitioned == TENANT_PARTITIONED
 
 
 def test_a_vector_index_is_declared_only_on_chunk_vectors() -> None:

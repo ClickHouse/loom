@@ -315,6 +315,26 @@ waiting: when nothing else waits it cancels an open reminder (reason `nothing wa
 the week's key then holds that task, and the following week's reminder counts the check
 again. The objective words the key as "1 schema check failed or went out of date".
 
+Two keys count the namespace's sources assigned to a worker subject whose
+[copies are withheld](document-sources.md#copies-of-a-connection-nobody-verified):
+
+| Key                 | Holds                                                                                     | Posts a reminder | Absent when            |
+| ------------------- | ----------------------------------------------------------------------------------------- | ---------------- | ---------------------- |
+| `sources_withheld`  | The assigned sources whose copies are withheld now and whose deletion is still ahead.     | At one or more.  | No source is withheld. |
+| `sources_delete_at` | The earliest time the copies of one of those sources are deleted, in whole epoch seconds. | Never by itself. | No source is withheld. |
+
+The count follows the rule of `copy_counts.withheld_sources` in `knowledge.source.list`:
+a source past its withhold time and not past its deletion time, paused or not. A source
+past its deletion time is not counted, so a source whose copies are gone posts no task.
+A present `sources_withheld` is one or more, never 0. The pass reads the stamps the
+withhold check keeps, at most once in 30 s for a namespace on a process, and stamps that
+cannot be read end the namespace's turn as any unread count does: they are never read as
+zero or as every source. The objective words the two as one clause, "2 sources with
+withheld copies (first deletion due 2026-12-14)", the time as a UTC date. A worker that
+verifies after the post leaves the posted brief as it is: the next pass counts no
+withheld source, and cancels the open reminder (reason `nothing waits`) when nothing
+else waits.
+
 The reads are made side by side, each for the one `(org, namespace)`. A count that
 cannot be read ends the namespace's turn: nothing is posted from a partial read, and a
 later pass reads the namespace again.
@@ -322,7 +342,8 @@ later pass reads the namespace again.
 A draft is listed only to the namespace's admins, and the pass counts every one that
 still holds its text: a draft a redaction blanked is not open for review. Only
 the number reaches the task: no key, term or text of a proposal, a report or a draft,
-and no key, source or finding of a schema check.
+no key, source or finding of a schema check, and no name of a source with withheld
+copies or title of a copy.
 Naming the inbox is the admin's choice to send these counts, drafts included, to
 everyone who reads that inbox.
 
@@ -483,7 +504,7 @@ removed.
 | ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                                                                                                                         |
 | ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)).                                                                                            |
 | The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                                                                                                                 |
-| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica or an unloaded revocation list holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count of proposals, reports, drafts or schema checks, an unreadable erasure ledger or a busy task writer skips the namespace. |
+| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica or an unloaded revocation list holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count, or source stamp, of the brief's `waiting` map, an unreadable erasure ledger or a busy task writer skips the namespace. |
 
 ## Rolling upgrades
 
@@ -506,7 +527,8 @@ user-erasure step for it, so the reminder pass posts nothing until every live re
 has the column's migration (rule 127). A build one release behind lists and serves a
 posted reminder as any task. A build without the `schema_checks_failing` key posts no
 reminder for a failing check alone and cancels, as `nothing waits`, one a replica that
-has the key posted for it; the following week's reminder carries the count.
+has the key posted for it; the following week's reminder carries the count. The same
+holds for a build without the `sources_withheld` key and a source with withheld copies.
 
 ## Source entry points
 

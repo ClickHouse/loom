@@ -28,7 +28,12 @@ from tests.integration._schema_checks import MeasuredSource
 from tests.integration.test_schema_checks import _Team
 from tests.unit.principals import acting_as, principal
 
-pytestmark = pytest.mark.slow
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.lite_differs(
+        "signs in as another ClickHouse account; chDB runs every statement as one user"
+    ),
+]
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "schema-checks.md"
 

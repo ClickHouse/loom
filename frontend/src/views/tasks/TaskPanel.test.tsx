@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Inbox, TaskEvent, TaskListRow, TaskRow, TaskStatus } from "../../api/tasks";
 import { TaskPanel } from "./TaskPanel";
-import { useStore } from "../../lib/state";
+import { listTime } from "../../lib/format";
+import { useStore, viewHref } from "../../lib/state";
 import { must } from "../../test/must";
 
 // The panel is a document, the footer is the verb. Sections come from the brief; the
@@ -531,6 +532,95 @@ describe("TaskPanel", () => {
     expect(await within(named).findByText("The items are in support.")).toBeInTheDocument();
     expect(within(named).queryByRole("link", { name: /Open Stewardship/ })).toBeNull();
     expect(within(named).queryByRole("button", { name: "Open Stewardship" })).toBeNull();
+  });
+
+  // The brief of a namespace with sources whose copies are withheld: a count and the epoch
+  // second the first deletion is due at.
+  const DUE = Math.floor(NOW / 1000) + 5 * 86_400;
+  const withSources = (waiting: Record<string, unknown> = { sources_withheld: 2, sources_delete_at: DUE }) => ({
+    ...REMINDER_BRIEF,
+    waiting: { ...REMINDER_BRIEF.waiting, ...waiting },
+  });
+  const postedSection = async () => {
+    const panel = await screen.findByRole("complementary", { name: "Task detail" });
+    await within(panel).findByText(REMINDER_BRIEF.objective);
+    const posted = within(panel).getByRole("heading", { name: "When posted" }).closest(".tq-sec");
+    return must(posted, "When posted section") as HTMLElement;
+  };
+
+  // Fails when the deletion time is a count row, the sentence or its link is missing, one
+  // source reads in the plural, or a brief without the keys draws a sentence.
+  it("the two keys render as one sentence with the link", async () => {
+    mount("blocked", reminder(withSources()));
+    const posted = await postedSection();
+    expect([...posted.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual([
+      "Overdue",
+      "Due soon",
+      "Nobody to act",
+      "Proposals waiting",
+      "Oldest proposal, days",
+      "Open reports",
+    ]);
+    const due = new Date(DUE * 1000).toISOString();
+    const line = must(
+      within(posted)
+        .getByText(/withheld copies/)
+        .closest("p"),
+      "the sentence",
+    );
+    expect(line).toHaveTextContent(
+      `2 sources have withheld copies; the first deletion is due ${listTime(due)}. Open Sources`,
+    );
+    expect(must(line.querySelector("time"), "the date")).toHaveAttribute("datetime", due);
+    expect(within(line).getByRole("button", { name: "Open Sources" })).toBeInTheDocument();
+    cleanup();
+
+    // One source, and a brief with no deletion time: the first half alone.
+    mount("blocked", reminder({ ...REMINDER_BRIEF, stewardship: {}, waiting: { sources_withheld: 1 } }));
+    const alone = await postedSection();
+    expect(alone).toHaveTextContent(/not refreshed\.1 source has withheld copies\. Open Sources$/);
+    // The one time left is the task's creation, beside the title.
+    expect(alone.querySelectorAll("time")).toHaveLength(1);
+    expect(within(alone).queryByText("The reminder names no count.")).toBeNull();
+    cleanup();
+
+    // Neither key, or a time with no count: no sentence.
+    for (const waiting of [{}, { sources_delete_at: DUE }]) {
+      mount("blocked", reminder(withSources(waiting)));
+      const none = await postedSection();
+      expect(within(none).queryByText(/withheld copies/)).toBeNull();
+      expect(within(none).queryByText(/Open Sources/)).toBeNull();
+      cleanup();
+    }
+  });
+
+  // Fails when the link of a reminder about the page's namespace leaves the app, or one
+  // about another namespace opens this namespace's sources or an address the brief wrote.
+  it("the link is in-app for the page's namespace and this dashboard's address for another", async () => {
+    window.history.replaceState(null, "", "/tasks?inbox=private-bot");
+    mount("blocked", reminder(withSources()));
+    const posted = await postedSection();
+    expect(within(posted).queryByRole("link", { name: /Open Sources/ })).toBeNull();
+    await userEvent.click(within(posted).getByRole("button", { name: "Open Sources" }));
+    expect(useStore.getState().view).toBe("knowledge");
+    expect(window.location.pathname).toBe(viewHref("knowledge"));
+    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
+    cleanup();
+
+    mount("blocked", reminder({ ...withSources(), namespace: "support", url: "https://loom.example/elsewhere" }));
+    const other = await postedSection();
+    expect(within(other).getByRole("link", { name: "Open Sources of support" })).toHaveAttribute(
+      "href",
+      `${viewHref("knowledge")}?namespace=support&sources=open`,
+    );
+    expect(within(other).queryByRole("button", { name: /Open Sources/ })).toBeNull();
+    cleanup();
+
+    // A brief that names no namespace has the sentence and no link.
+    mount("blocked", reminder({ ...withSources(), namespace: "" }));
+    const unnamed = await postedSection();
+    expect(unnamed).toHaveTextContent(/2 sources have withheld copies/);
+    expect(within(unnamed).queryByText(/Open Sources/)).toBeNull();
   });
 
   // Under 1280 px the page renders the panel as a modal sheet: a dialog named by the task's

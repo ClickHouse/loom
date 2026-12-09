@@ -581,6 +581,11 @@ next request. A request that cannot read them, or whose namespaces not yet kept 
 than 10,000 assigned sources, leaves out every address under `source-doc:` in the
 namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
 
+The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
+counts the sources whose copies are withheld and gives the earliest time a deletion is
+due (`sources_withheld` and `sources_delete_at` in the task's `waiting` map). One such
+source causes the week's task. The task names no source and no document.
+
 `knowledge.source.list` and `knowledge.source.inspect` say when each bound is reached and
 what is withheld now, in the `sync` block of an assigned source whose assignment decodes,
 paused or not and whatever its status:
@@ -1278,16 +1283,26 @@ same code for any cause. The exceptions are these:
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
-   owner, and its listing state, to its owner as a code, which
+   owner, and a source's listing state, as a code, which
    `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check
    holds a current listing for the source), `stale` (it holds none, so it admits nobody
    to the copies) or `unknown` (the state could not be read). `stale` is defined by its
    effect and is one code for any cause: no complete listing inside the stale bound, no
-   single live mirror, or the owner's connection not confirmed for the request.
+   single live mirror, the owner's connection not confirmed for the request, or a crawl
+   whose approval is not current or whose listing is of an earlier generation.
    `unknown` depends on no row of the mirror, since every failed read answers it alike.
    Without it a failed read would answer `stale`, which claims that a sync brings the
-   listing back, or `fresh`, which fails open. The code goes to the owner while their
-   standing on the source holds, and to no other reader.
+   listing back, or `fresh`, which fails open. The code has two readers. A connected
+   source's goes to its owner while their standing on the source holds, and to no other
+   reader, an administrator of the namespace included: it says whether that person's
+   account at the provider still lists the items, which is theirs to know. The state of
+   a source no person owns (one read with a shared credential, or by a crawl) whose
+   copies the provider's permissions decide goes to the administrators of its
+   namespace: it says whether the namespace's copies are current, and nothing about one
+   person's account at the provider. An administrator here is a caller whose admin
+   grant on the source's namespace is verified, on a deployment that requires sign-in
+   and on a request that can be marked; a grant that cannot be verified answers no
+   state, and a reader who is no administrator gets `""`.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
@@ -1982,7 +1997,8 @@ timing exclusion. A listing that does not finish goes on from its cursor in the 
 pass, and until it completes the source's listing row keeps its older start, so a large
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
-admin only (its connected owner reads the listing state as a code, exception 3). A
+admin only (a connected source's owner, and the administrators of the namespace of a
+source no person owns, read the listing state as a code, exception 3). A
 stopped sync hides every mirrored document once the stale bound passes.
 
 A crawl lists each eligible person's files with that person's access and publishes only
@@ -2118,13 +2134,20 @@ requests. That design has to answer what this page found:
   counts to nobody but a platform admin (exception 4), apart from what a checked leg
   lists to an admitted reader. A connected source's items and sync state go only to its
   verified owner; a namespace admin sees neither but can still check, sync and remove
-  it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
-  as "a connected account", not its items, `config` or `created_by`; its error text
+  it, and reads who connected it: `list` and `inspect` answer a connected source's
+  `owner_subject` to its owner and, on a deployment that requires sign-in, to an
+  administrator of its namespace. The name is a column of the registry row, derived
+  from no document, and is served on a marked request, so the request's stored
+  arguments stay masked. Any other viewer sees a mirrored source's kind and, for a
+  connected one, its owner as "a connected account", not its items, `config` or
+  `created_by`; its error text
   carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
-  the codes for who reads the source's copies. `inspect` answers a connected source's
-  owner its listing state in `permission_evidence` (exception 3), read from the plan the
-  request already prepared, after the titles; every other source and caller gets `""`,
-  which confirms nothing. `knowledge.source.worker_assign` assigns
+  the codes for who reads the source's copies. `inspect` answers the listing state in
+  `permission_evidence` (exception 3): a connected source's to its owner, and that of a
+  shared or crawl source whose rule is `source_permission_checked` to an administrator
+  of its namespace. It is read from the plan the request already prepared, after the
+  titles; every other source and caller gets `""`, which confirms nothing, and `list`
+  answers no state. `knowledge.source.worker_assign` assigns
   a source to a worker subject
   ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
   answer its `uri_prefix`, the start of its copies' addresses
@@ -2156,7 +2179,9 @@ requests. That design has to answer what this page found:
   `knowledge.source.add` only, and each is authorized on the place it names. Settings → Connected
   accounts: connect, see, disconnect. The repository card keeps its own sources. A
   connected source's details word its listing state in a Permissions row, to its owner
-  alone; any other reader is told the owner sees it. An assigned source whose copies are
+  alone; any other reader is told the owner sees it. An administrator of the place
+  reads who connected such a source on its card and in its details, and the Permissions
+  row of a source no person owns. An assigned source whose copies are
   withheld says so on its row, with how many, since when and when they are deleted; the
   Library's Sources button carries a warning mark while a source of the place is
   withheld, and `?sources=open` opens the section.
@@ -2658,6 +2683,11 @@ Each implementing pull request lists its own; these pin the model:
     - A connected source's listing state answered to its owner in standing and to no
       other reader, `unknown` and never `fresh` from a plan that was unread or failed,
       and read with no statement beyond the plan's.
+    - A connected source's owner named to that owner and to the administrators of its
+      namespace, and to no other reader, and the listing state of a source no person
+      owns answered to those administrators alone: neither to an administrator with
+      sign-in off, on a request that cannot be marked, or under a grant that cannot be
+      verified.
     - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
       not naming it, nor a namespace document's address read in the same marked
       request.

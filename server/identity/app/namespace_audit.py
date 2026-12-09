@@ -9,13 +9,13 @@ table consistent and recall useless. Each of those facts is derivable from `loom
 `loom.agent_events` with SQL; this op says it, so the namespace owner can run it and the
 optimize skill can act on it.
 
-Thirteen checks, each one read over existing tables scoped to (org, namespace).
-No mutation, no new storage. A check that fails to run is reported in
-`skipped` and the rest still return. Samples carry keys and counts only,
-never a value. Under Postgres the checks start once ClickHouse holds what the
-namespace committed (`pg_validation.published_reads`; as for a search, the wait
-may publish another writer's lapsed deliveries), and a sample is cited only while
-the authority serves its row at the version read.
+Fourteen checks (thirteen while `namespace_scan_ceiling_rows` is 0), each one read over
+existing tables scoped to (org, namespace). No mutation, no new storage. A check that fails
+to run is reported in `skipped` and the rest still return. Samples carry keys and counts
+only, never a value. Under Postgres the checks start once ClickHouse holds what the
+namespace committed (`pg_validation.published_reads`; as for a search, the wait may publish
+another writer's lapsed deliveries), and a sample is cited only while the authority serves
+its row at the version read.
 
 There is no query-shape check: the ledger keeps no query text
 (`server/observability/event_args.py` replaces every free-text argument with
@@ -46,6 +46,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app.namespace_summary import state_change_ops
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
+from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -277,6 +278,16 @@ _TEXT: dict[str, tuple[str, str]] = {
         "Rewrite less — revise the claim, not the blob; documents that change belong in "
         "`knowledge.upsert`, checkpoints in `context.offload`.",
     ),
+    "namespace_over_scan_ceiling": (
+        "Vector rows past the namespace's scan ceiling (`namespace_scan_ceiling_rows`): a "
+        "search scans up to all of them, so searches slow as the namespace grows; the "
+        "count is the rows past the ceiling.",
+        "Send new writes to narrower namespaces (one per project, team or user). A "
+        "`memory.delete` keeps its tombstone row, which the scan still reads, so deletes "
+        "do not shrink the count; an org admin's `erasure.request` over a `namespace_list` "
+        "with `purge: true` removes every row of the namespaces it names, for ones being "
+        "retired (one namespace's erasure only tombstones).",
+    ),
 }
 
 FINDING_CODES: tuple[str, ...] = tuple(_TEXT)
@@ -457,6 +468,21 @@ _CONTRACT: dict[str, RuleContract] = {
             "counted."
         ),
     ),
+    "namespace_over_scan_ceiling": RuleContract(
+        "usage_heuristic",
+        1,
+        exceptions=(
+            "Every memory vector row of the namespace counts, the most the fact leg's scan "
+            "reads: both scopes, tombstoned rows, versions not yet merged away and another "
+            "model's rows included. Chunk vectors, which the chunk leg scans beside it, "
+            "are not counted. 0 in the setting turns the check off."
+        ),
+        uncertainty=(
+            "A namespace searched only by agent scans mostly that agent's share of the "
+            "rows, which may be well under the ceiling; a search by user alone gets less "
+            "of that narrowing, as the index sorts by agent first."
+        ),
+    ),
 }
 
 
@@ -530,9 +556,10 @@ class _Audit:
     """One report in progress: the CH client, the bound parameters, the
     summary being filled, the findings and the rules that ran or were skipped."""
 
-    def __init__(self, ch: Any, inp: NamespaceAuditInput) -> None:
+    def __init__(self, ch: Any, inp: NamespaceAuditInput, ceiling_rows: int) -> None:
         self.ch = ch
         self.inp = inp
+        self.ceiling_rows = ceiling_rows
         self.params: dict[str, Any] = {
             "org": inp.org,
             "ns": inp.namespace,
@@ -569,6 +596,14 @@ class _Audit:
         self.rules = RuleLog()
         # Set by `telemetry_unavailable`: the window's writes left no ledger row.
         self.telemetry_gap = False
+
+    def codes(self) -> tuple[str, ...]:
+        """The checks a full report runs: the scan-ceiling check only while the report's
+        ceiling is set. One switched off is not run and not listed, as a report missing it
+        is not incomplete."""
+        if self.ceiling_rows > 0:
+            return FINDING_CODES
+        return tuple(c for c in FINDING_CODES if c != "namespace_over_scan_ceiling")
 
     def measured(self, step: str, population: int) -> int | None:
         """`population` when the summary read it comes from ran; None when it was never
@@ -1036,6 +1071,21 @@ class _Audit:
             samples_complete=self.listed_all(rows),
         )
 
+    async def namespace_over_scan_ceiling(self) -> None:
+        # `codes` runs this check only while the ceiling is above 0. The count is the one
+        # the write's flag takes: what the exact vector scan reads.
+        rows = await scan_ceiling.vector_rows(self.inp.org, self.inp.namespace, ch=self.ch)
+        past = max(0, rows - self.ceiling_rows)
+        self.add(
+            "namespace_over_scan_ceiling",
+            "warning" if past else "info",
+            past,
+            _share(past, rows),
+            [],
+            population=rows,
+            samples_complete=True,  # a count with no rows to list: nothing is left out
+        )
+
 
 # Rules of the report too: most findings' share and population come from one of these
 # reads; a skipped one leaves the population null.
@@ -1045,7 +1095,10 @@ _SUMMARY_STEPS: tuple[str, ...] = ("summary_live", "summary_embeddings", "summar
 def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     """One report in progress over `ch` (the per-call client when omitted);
     `run_checks` fills it."""
-    return _Audit(ch if ch is not None else get_client(), inp)
+    # The ceiling is read once: the setting is live, and the code list and the check judge
+    # one value.
+    ceiling = int(settings.namespace_scan_ceiling_rows)
+    return _Audit(ch if ch is not None else get_client(), inp, ceiling)
 
 
 async def run_checks(
@@ -1054,11 +1107,10 @@ async def run_checks(
     *,
     summary_steps: Iterable[str] = _SUMMARY_STEPS,
 ) -> None:
-    """Fill `audit` with the summary steps then the named checks, each one
-    guarded. Summary first: the checks' populations come from it. Checks
-    run sequentially on the per-call client, like namespace.validate. The
-    full op runs every code; the health summary runs the five cheap, decisive
-    ones over the two summary reads they need."""
+    """Fill `audit` with the summary steps then the named checks, each one guarded. Summary
+    first: the checks' populations come from it. Checks run sequentially on the per-call
+    client, like namespace.validate. The full op runs `_Audit.codes`; the health summary
+    runs the four cheap, decisive ones over the two summary reads they need."""
     for name in summary_steps:
         await audit.guarded(name, getattr(audit, name))
     for code in codes:
@@ -1076,7 +1128,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
     )
     async with published:
-        await run_checks(audit, FINDING_CODES)
+        await run_checks(audit, audit.codes())
         await attach_evidence(input.org, input.namespace, audit.findings, audit.rules, ch=audit.ch)
 
     criticals = sum(1 for f in audit.findings if f.severity == "critical")
