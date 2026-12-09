@@ -387,6 +387,15 @@ async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
     return records, False
 
 
+async def _retire_path(reads: Any, run: _Run, path: str) -> None:
+    """Tombstone every live row of `path`, which a delta deleted or a complete snapshot
+    no longer lists: what `tombstone_file` retires, then the path's facet rows, which
+    that leaves. The facet diff of the path against no record retires them all."""
+    await tombstone_file(reads, run.org, run.ns, path=path, embedding_model=run.model)
+    commit = run.header.commit_sha
+    await _reconcile_facets(reads, run.org, run.ns, path, [], commit, snapshot=True)
+
+
 async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
     """Apply one round: the deleted paths one after another, then the snapshots four at
     a time, over one `RoundReads`. Each path is in the round once (`_round_of`): the
@@ -412,9 +421,7 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
         await reads.prefetch_live([r.path for r in records], model)
         for record in records:
             if record.deleted:
-                await tombstone_file(
-                    reads, run.org, run.ns, path=record.path, embedding_model=model
-                )
+                await _retire_path(reads, run, record.path)
         # a held model call ends the round, its peers cancelled before the reads close
         await gather_or_cancel(*(one(reads, r) for r in live))
     # a provider that returned nothing opens the breaker: the next rounds store stubs
@@ -485,7 +492,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         async with RoundReads(run.repo, run.org, run.ns) as reads:
             await reads.prefetch_live(paths, run.model)
             for path in paths:
-                await tombstone_file(reads, run.org, run.ns, path=path, embedding_model=run.model)
+                await _retire_path(reads, run, path)
         run.counters["retired"] = run.counters.get("retired", 0) + len(paths)
     return None
 

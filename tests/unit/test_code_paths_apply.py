@@ -296,10 +296,32 @@ async def test_a_row_the_snapshot_lacks_is_tombstoned_and_a_deleted_path_is_reti
     assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/a.py"]
     for table in ("code_edges", "code_call_sites_unresolved", "code_caller_guards"):
         assert env.store.live(table, ORG, NS) == [], table
+    assert env.store.live("code_test_facets", ORG, NS) == []
     # the tombstones mirror the rows they retire
     gone = [r for r in env.store.written("code_chunks") if r["tombstoned_at"] is not None]
     assert sorted(r["scope"] for r in gone) == ["add", "g"]
     assert all(r["content"] and r["org"] == ORG for r in gone)
+
+
+@pytest.mark.parametrize("how", ["a delta deletes it", "a complete snapshot omits it"])
+async def test_a_path_that_leaves_the_index_keeps_no_facet_row(env: Any, how: str) -> None:
+    """`tombstone_file` retires a path's rows in six tables and leaves its facet rows. A
+    shipped index holds its indexer's rows and no other, so the apply retires the
+    facets of a deleted path, and of a path a complete snapshot no longer lists, too."""
+    first = [kit.store_record(), _file("src/a.py", "f", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    assert [r["name"] for r in env.store.live("code_test_facets", ORG, NS)] == ["no-fasttest"]
+
+    if how == "a delta deletes it":
+        batch_id = _ship(env, 2, [fmt.deleted_record(kit.PATH)], commit_sha=B, base_sha=A)
+    else:
+        batch_id = _ship(env, 2, [_file("src/a.py", "f", commit=A)], commit_sha=B)
+    assert await _apply(env, batch_id) == "applied"
+    for table in TABLES:
+        assert env.store.live(table, ORG, NS, path=kit.PATH) == [], table
+    (gone,) = [r for r in env.store.written("code_test_facets") if r["tombstoned_at"] is not None]
+    assert (gone["org"], gone["path"], gone["name"]) == (ORG, kit.PATH, "no-fasttest")
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/a.py"]
 
 
 async def test_replaying_a_batch_writes_no_row(env: Any) -> None:

@@ -654,7 +654,8 @@ takes that record's `indexed_commit`.
 
 A row the snapshot holds and the entry lacks is written, and a live row the snapshot
 lacks is tombstoned. A deleted path is tombstoned whole, as is every live path a
-complete snapshot's list lacks. A chunk that only moved is this deployment's own row
+complete snapshot's list lacks: its rows in all seven tables, the facet rows that
+`tombstone_file` leaves among them. A chunk that only moved is this deployment's own row
 with the shipped span, kind and commit: its vector, description and context text stay.
 A symbol's key names no path, so the file that lost a symbol does not tombstone it
 while another snapshot of the same round holds it. A batch applied twice writes nothing
