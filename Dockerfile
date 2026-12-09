@@ -10,7 +10,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
 COPY sdk ./sdk
 # [lemma] (lemmagen3) ships in the image: it is the lexical leg's English
@@ -203,8 +203,8 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
-# code.calibrate reads its probe corpus from bench/fixtures at a path
-# hard-coded relative to the handler — without this COPY the op 422s
+# code.calibrate reads its probe corpus from bench/fixtures
+# (server.core.paths.CODE_CALIBRATION_PROBES): without this COPY the op 422s
 # in-container ("probe corpus missing").
 COPY bench/fixtures ./bench/fixtures
 # mentor.guide serves the agent guide (SKILL.md, reference.md) from here.
