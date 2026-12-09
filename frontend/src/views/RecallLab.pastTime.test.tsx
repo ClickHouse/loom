@@ -184,6 +184,75 @@ describe("Recall at another time", () => {
     expect(screen.queryByText(/more versions than one read counts/)).not.toBeInTheDocument();
   });
 
+  it("says which kind a search cut short may miss, the private rows or the shared copies", async () => {
+    // A search lists `cut` for each kind whose candidates may be missing.
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: HITS,
+      embedding_model: "m",
+      coverage: {
+        ...COVERAGE,
+        complete: false,
+        gaps: [
+          { kind: "memory", reason: "cut" },
+          { kind: "shared", reason: "cut" },
+        ],
+      },
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<RecallLab />);
+    await score();
+    await userEvent.setup().click(screen.getByRole("button", { name: "2 gaps" }));
+    const gaps = within(await screen.findByRole("list", { name: "What the answer may leave out" }));
+    expect(gaps.getByText("The read did not take everything that may answer, so more may exist.")).toBeInTheDocument();
+    expect(
+      gaps.getByText("The read did not take every shared copy that may answer, so more may exist."),
+    ).toBeInTheDocument();
+  });
+
+  it("labels a shared copy, says what happened to it since, and counts the copies left out", async () => {
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [
+        hit("deploy/window"),
+        hit("team/runbook", { agent: "_shared", since: "current" }),
+        hit("team/oncall", { agent: "_shared", matched_on: "words", since: "changed" }),
+        hit("team/retired", { agent: "_shared", matched_on: "words", since: "deleted" }),
+      ],
+      embedding_model: "m",
+      coverage: {
+        ...COVERAGE,
+        complete: false,
+        kinds: [
+          { kind: "memory", level: "exact" },
+          { kind: "shared", level: "exact" },
+        ],
+        gaps: [
+          { kind: "shared", reason: "before_retained_history", count: 3 },
+          { kind: "shared", reason: "pending", count: 1 },
+        ],
+      },
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<RecallLab />);
+    const table = await score();
+    const [, own, current, changed, demoted] = within(table).getAllByRole("row");
+    // A row of the caller's own identity is no shared copy and keeps its own words.
+    expect(within(own).queryByText("Shared copy")).not.toBeInTheDocument();
+    expect(within(own).getByText("unchanged since")).toBeInTheDocument();
+    expect(within(current).getByText("Shared copy")).toBeInTheDocument();
+    expect(within(current).getByText("current")).toBeInTheDocument();
+    expect(within(changed).getByText("Shared copy")).toBeInTheDocument();
+    expect(within(changed).getByText("changed since")).toBeInTheDocument();
+    expect(within(demoted).getByText("Shared copy")).toBeInTheDocument();
+    expect(within(demoted).getByText("demoted since")).toBeInTheDocument();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "2 gaps" }));
+    const gaps = within(await screen.findByRole("list", { name: "What the answer may leave out" }));
+    expect(
+      gaps.getByText("Shared copies promoted before their history was kept are not shown. (3)"),
+    ).toBeInTheDocument();
+    expect(gaps.getByText("Shared copies still arriving in the history are not shown. (1)")).toBeInTheDocument();
+  });
+
   it("shows an error, and no hit, when the answer carries no coverage", async () => {
     vi.mocked(searchMemory).mockResolvedValue({ results: [hit("todays/row")], embedding_model: "m" });
     at("?known_as_of=2030-01-01T09:00:00Z");

@@ -48,6 +48,7 @@ from server.erasure.store.scope_reads import (
 )
 from server.erasure.store.steps_memory import (
     delete_memory_versions_by_user,
+    delete_shared_versions_by_user,
     tombstone_memory_chunks_by_user,
     tombstone_shared_by_user,
     tombstone_shared_embeddings_by_user,
@@ -449,6 +450,7 @@ async def tombstone_consolidated_dependents_by_user(
 _SUMMARY_DERIVED_STEPS = (
     tombstone_shared_embeddings_by_user,
     tombstone_shared_by_user,
+    delete_shared_versions_by_user,
     tombstone_memory_chunks_by_user,
     delete_entity_vectors_by_user,
     delete_graph_links_by_user,
@@ -469,6 +471,8 @@ async def retire_memory_by_user(org: str, user_id: str, *, ch: _CHClient | None 
     # a copy promoted since `shared.tombstone`: the user-scope census does not count loom.shared
     total += await tombstone_shared_embeddings_by_user(org, user_id, ch=ch)
     total += await tombstone_shared_by_user(org, user_id, ch=ch)
+    # ... and its history, which the user-scope census counts
+    total += await delete_shared_versions_by_user(org, user_id, ch=ch)
     # the rows written since memory.tombstone are stamped before the answers go, so no
     # new answer quotes them in between
     total += await tombstone_scoped(

@@ -152,10 +152,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes two things in each erasure's scope: orphan row links (rows of
+   deletes three things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-   written since the erasure's census) and read receipts that landed after that census
-   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   written since the erasure's census), read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)), and the rows of the
+   history of shared copies stamped before that census, which an old replica's erasure
+   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158). Without
+   `--resume` it
    counts them and exits 1 if any are left. Data written after the erasure stays. A run
    that stops on a store error has not checked the erasures after it
    ([maintenance](./maintenance.md#erasure)).
