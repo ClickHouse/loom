@@ -471,10 +471,11 @@ same 5-second terms; otherwise the request runs `ensure`.
   to a refused proof's cleanup of its own key).
 - `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
   request, the confirmed write for `ensure`), `unreadable` (the proof passed its
-  deadline or met a store too busy to run a statement) and `unavailable` (every other
-  refusal). A request answered `unreadable` or `unavailable` waits for one more proof
-  while it has time left, and answers 503 or 409 by the last proof it waited for. A
-  cancelled proof reached no decision and records nothing.
+  deadline or met a store too busy to run a statement), `unavailable` (every other
+  refusal), and `lost` and `timeout` (`kept` only, below). A request answered
+  `unreadable` or `unavailable` waits for one more proof while it has time left, and
+  answers 503 or 409 by the last proof it waited for. A cancelled proof reached no
+  decision and records nothing.
 - `proof`: `enabled` (the check requests wait for) or `ensure` (a process writing the
   latch and confirming it, which enters two sessions and adds them up).
 
