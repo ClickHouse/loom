@@ -199,12 +199,17 @@ class _Repo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+        return set()
+
 
 def _applied(delta: dict[str, Any], kinds: dict[str, str]) -> tuple[_Repo, sd.ScipApplyStats]:
     repo = _Repo(kinds)
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
         stats = asyncio.run(
-            sd.apply_delta(repo, "o", "n", sd.ScipDelta.model_validate(delta))  # type: ignore[arg-type]
+            sd.apply_delta(  # type: ignore[arg-type]
+                repo, "o", "n", sd.ScipDelta.model_validate(delta), tier="typescript"
+            )
         )
     return repo, stats
 

@@ -1578,9 +1578,10 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list; then an evaluation's three reads, the source memories a rule
-    selects (one condition, then all eight, then under a narrowed scope), the
-    destination's rows at their keys and the copies the rule's runs proposed."""
+    cap reads and the list; the schedule worker's read of the rules that are due; then an
+    evaluation's three reads, the source memories a rule selects (one condition, then all
+    eight, then under a narrowed scope), the destination's rows at their keys and the
+    copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
     from server.memory.store.reads import rows_at_keys
@@ -1588,6 +1589,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
+    await store.due(_DT, 51, ch=ch)
     every = {
         "memory_type": "semantic",
         "key_prefix": "runbook/",
