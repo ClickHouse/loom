@@ -86,17 +86,32 @@ def test_bulk_accept_is_admin_only_and_hidden_from_mcp() -> None:
     assert not mcp_reach("conflicts.bulk_accept")
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stale_first", [False, True])
-def test_bulk_duplicate_pair_selects_current_direction_in_either_order(stale_first: bool) -> None:
-    from server.memory.app.conflicts_ops import _bulk_item_selected
+async def test_stale_suggestion_does_not_consume_current_pair(
+    monkeypatch, stale_first: bool
+) -> None:
+    from server.memory.app import conflicts_ops
 
-    current, stale = object(), object()
-    selected = {("a", "z"): current}
-    seen: set[tuple[str, str]] = set()
-    ordered = [stale, current] if stale_first else [current, stale]
-    assert [_bulk_item_selected(("a", "z"), item, selected, seen) for item in ordered] == (
-        [False, True] if stale_first else [True, False]
+    current = _item({"row_hash": "c" * 64}, "winner", "loser", "a" * 64, "b" * 64)
+    stale = {**current, "suggestion_hash": "d" * 64}
+    ordered = [stale, current, current] if stale_first else [current, stale, current]
+    checked: list[str] = []
+
+    async def accept(_input, item):
+        checked.append(item.suggestion_hash)
+        return conflicts_ops._bulk_accept_result(
+            item, "resolved" if item.suggestion_hash == "c" * 64 else "stale"
+        )
+
+    monkeypatch.setattr(conflicts_ops, "_accept_bulk_item", accept)
+    output = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(org="o", namespace="n", items=ordered)
     )
+    assert [item.status for item in output.results] == (
+        ["stale", "resolved", "failed"] if stale_first else ["resolved", "failed", "failed"]
+    )
+    assert checked == (["d" * 64, "c" * 64] if stale_first else ["c" * 64])
 
 
 @pytest.mark.parametrize("mode", ["no_delete", "read_only"])
@@ -284,6 +299,8 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
             org="org",
             namespace="ns",
             items=[
+                {**_item(record, "winner", "loser", sha_a, sha_b), "suggestion_hash": "0" * 64},
+                _item(record, "winner", "loser", sha_a, sha_b),
                 _item(record, "winner", "loser", sha_a, sha_b),
                 _item(loser_record, "other", "peer", "d" * 64, "e" * 64),
                 _item(changed_record, "changed-winner", "changed-loser", "f" * 64, "e" * 64),
@@ -292,18 +309,20 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     )
 
     assert [r.status for r in out.results] == [
+        "stale",
         "resolved",
+        "failed",
         "failed" if lookup_fails else "stale",
         "stale",
     ]
     assert (out.requested, out.resolved, out.stale, out.failed) == (
-        3,
+        5,
         1,
-        1 if lookup_fails else 2,
-        int(lookup_fails),
+        2 if lookup_fails else 3,
+        1 + int(lookup_fails),
     )
     assert len(called) == 1
-    assert out.results[2].reason == "Resolver suggestion changed"
+    assert out.results[4].reason == "Resolver suggestion changed"
     assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"
     assert called[0][1] == {"winner": sha_a, "loser": sha_b}
 

@@ -6,7 +6,6 @@ import asyncio
 import itertools
 import logging
 import time
-from collections.abc import Mapping
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
 from typing import Any, Literal
@@ -487,35 +486,6 @@ async def handle_conflicts_bulk_accept(
     records before delegating the actual state change to the existing resolve handler.
     """
     results: list[_ConflictBulkResult] = []
-    grouped: dict[tuple[str, str], list[Any]] = {}
-    for item in input.items:
-        pair = (
-            (item.memory_id, item.peer_id)
-            if item.memory_id < item.peer_id
-            else (item.peer_id, item.memory_id)
-        )
-        grouped.setdefault(pair, []).append(item)
-    selected: dict[tuple[str, str], Any] = {}
-    failed_pairs: set[tuple[str, str]] = set()
-    from server.memory.store import conflicts as conflicts_repo
-
-    for pair, items in grouped.items():
-        try:
-            event = await conflicts_repo.latest_resolver_pair_audit(
-                input.org, input.namespace, pair[0], pair[1]
-            )
-            direction = ""
-            if event is not None:
-                import json
-
-                direction = str(
-                    json.loads(str(event.get("subject") or "{}")).get("memory_id") or ""
-                )
-        except Exception as e:  # noqa: BLE001 — other pairs can still be processed
-            log.warning("conflicts.bulk_accept: suggestion lookup failed for %s: %s", pair, e)
-            failed_pairs.add(pair)
-            continue
-        selected[pair] = next((item for item in items if item.memory_id == direction), items[0])
     seen: set[tuple[str, str]] = set()
     for item in input.items:
         pair = (
@@ -523,24 +493,24 @@ async def handle_conflicts_bulk_accept(
             if item.memory_id < item.peer_id
             else (item.peer_id, item.memory_id)
         )
-        if pair in failed_pairs:
-            results.append(_bulk_accept_result(item, "failed", "Suggestion lookup failed"))
-            continue
-        if not _bulk_item_selected(pair, item, selected, seen):
+        if pair in seen:
             results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
             continue
         try:
-            results.append(await _accept_bulk_item(input, item))
+            result = await _accept_bulk_item(input, item)
         except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
             from server.memory.store.pg_memory import AdmissionContendedError
 
             if isinstance(e, AdmissionContendedError):
-                results.append(
-                    _bulk_accept_result(item, "stale", "A memory changed during acceptance")
-                )
-                continue
-            log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
-            results.append(_bulk_accept_result(item, "failed", "Item could not be resolved"))
+                result = _bulk_accept_result(item, "stale", "A memory changed during acceptance")
+            else:
+                log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
+                result = _bulk_accept_result(item, "failed", "Item could not be resolved")
+        results.append(result)
+        # Only a candidate checked under the pair locks can consume the pair.
+        # A stale direction or hash must not hide a later current suggestion.
+        if result.status != "stale":
+            seen.add(pair)
     return ConflictsBulkAcceptOutput(
         results=results,
         requested=len(results),
@@ -725,19 +695,6 @@ def _bulk_pair_is_current(winner: Any, loser: Any, item: Any) -> bool:
 
 def _bulk_pair_is_protected(winner: Any, loser: Any) -> bool:
     return any(row.pinned or str(row.sensitivity or "") == "high" for row in (winner, loser))
-
-
-def _bulk_item_selected(
-    pair: tuple[str, str],
-    item: Any,
-    selected: Mapping[tuple[str, str], Any],
-    seen: set[tuple[str, str]],
-) -> bool:
-    """Consume a pair only when its latest resolver direction is selected."""
-    if pair in seen or selected[pair] is not item:
-        return False
-    seen.add(pair)
-    return True
 
 
 def _bulk_loser_is_locked(row: Any, winner_id: str) -> bool:
