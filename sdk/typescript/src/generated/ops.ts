@@ -13052,6 +13052,12 @@ export interface SkillListOutput {
   namespaces_not_listed?: string[];
 }
 
+export interface SkillEvidence {
+  kind: "run" | "memory";
+  namespace: string;
+  id: string;
+}
+
 export interface SkillSaveInput {
   org: string;
   namespace: string;
@@ -13060,6 +13066,7 @@ export interface SkillSaveInput {
   note?: string;
   source?: SkillSource;
   source_class?: string | null;
+  evidence?: SkillEvidence[];
 }
 
 export interface SkillSaveOutput {

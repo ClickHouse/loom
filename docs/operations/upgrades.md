@@ -157,7 +157,7 @@ upgrade does not make older writers participate in those fences
    written since the erasure's census), read receipts that landed after that census
    ([read receipts](../architecture/read-receipts.md#erasure)), and the rows of the
    history of shared copies stamped before that census, which an old replica's erasure
-   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 157). Without
+   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158). Without
    `--resume` it
    counts them and exits 1 if any are left. Data written after the erasure stays. A run
    that stops on a store error has not checked the erasures after it

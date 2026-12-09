@@ -251,7 +251,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     written since the saga's census (orphan row links). Of the saga's steps it runs two
     again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
     census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
-    bounded to the versions stamped before that census (rule 157). It touches nothing
+    bounded to the versions stamped before that census (rule 158). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
@@ -2921,7 +2921,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
      followed, and the mixed-version gate does not check this rule.
 
-157. **The history of shared copies** (`loom.shared_versions`, filled by
+157. **The evidence a skill revision names** (the key `evidence` of `origin` on a `save`
+     row of `loom.skills`; no migration, no column): N-1 does not read the `evidence`
+     field of `skill.save`. The key is no close match of a field of that save, so N-1
+     serves the call, stores no evidence and names the field in `ignored_args`;
+     `loom skill save` then says the evidence was not recorded and exits 1. N-1 does not
+     publish a revision N saved with evidence: its `origin` holds a key N-1 does not
+     know, which N-1 answers with 409 "saved by a newer build; retry", and a retry
+     reaches N, which reads the rows the revision names. N-1 rejects, archives, reads and
+     deletes such a revision as any other. N-1 answers files equal to the latest
+     revision's as unchanged, so a save that only drops or changes evidence writes
+     nothing there: during the rollout a retry reaches N, and after a rollback such a
+     revision is replaced only by a save with other files. A rollback needs no step: the
+     revisions stay, and N-1 publishes none of them.
+     `tests/unit/test_skill_evidence.py` checks that the key is no close match and
+     `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
+     the mixed-version gate does not check this rule.
+
+158. **The history of shared copies** (`loom.shared_versions`, filled by
      `shared_versions_mv`, migration `167_shared_versions.sql`): the view copies every
      row inserted into `loom.shared`, whichever build inserts it, so a promote or a
      demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
@@ -2975,7 +2992,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   current text (rule 149);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
-  the shared copies with a count (`shared_history_across`, rule 157);
+  the shared copies with a count (`shared_history_across`, rule 158);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
