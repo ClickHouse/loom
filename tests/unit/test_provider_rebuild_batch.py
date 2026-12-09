@@ -219,6 +219,24 @@ async def test_provider_failure_is_safe_and_does_not_modify_source(target, caplo
 
 
 @pytest.mark.asyncio
+async def test_a_raw_targets_failure_logs_the_providers_own_type(caplog):
+    import httpx
+
+    from server.insights.app.provider_rebuild_target import RebuildEmbedder
+
+    async def fetch(text):
+        response = httpx.Response(401, text="key sk-secret refused")
+        raise httpx.HTTPStatusError(
+            "401 with sk-secret", request=httpx.Request("POST", "http://p"), response=response
+        )
+
+    with pytest.raises(RebuildBatchError):
+        await rebuild_batch("chunks", [row_for("chunks")], RebuildEmbedder("model", 2, fetch))
+    assert "rebuild batch (httpx.HTTPStatusError)" in caplog.text
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_provider_requests_are_bounded(target):
     rows = [row_for("chunks") for _ in range(130)]
     result = (await rebuild_batch("chunks", rows, target)).rows

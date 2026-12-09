@@ -48,6 +48,13 @@ _CALL_BATCH = 64
 log = logging.getLogger(__name__)
 
 
+def _types(error: BaseException) -> str:
+    """The error's type, or a group's leaf types (a raw target's TaskGroup raises one)."""
+    if isinstance(error, BaseExceptionGroup):
+        return ", ".join(sorted({_types(child) for child in error.exceptions}))
+    return f"{type(error).__module__}.{type(error).__qualname__}"
+
+
 class RebuildBatchError(ValueError):
     """A safe status code, never source content or an upstream provider body."""
 
@@ -310,12 +317,8 @@ async def rebuild_batch(
             except customer.SwitchUnread:
                 raise  # not a provider failure: the step waits for the switch to be read
             except Exception as error:  # noqa: BLE001 — provider errors must not expose keys or source text in status
-                # The type alone: a message can quote a provider's response or stored text.
-                log.warning(
-                    "embedding provider failed in a rebuild batch (%s.%s)",
-                    type(error).__module__,
-                    type(error).__qualname__,
-                )
+                # The types alone: a message can quote a provider's response or stored text.
+                log.warning("embedding provider failed in a rebuild batch (%s)", _types(error))
                 raise RebuildBatchError("embedding_provider_failed") from None
             _validate_vectors(produced, len(part), target.dim)
             for i, vector in zip(part, produced, strict=True):
