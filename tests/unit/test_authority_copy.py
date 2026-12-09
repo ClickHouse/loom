@@ -200,9 +200,11 @@ async def test_a_process_without_the_copys_postgres_fails_the_step(
 class _MarkerCH:
     def __init__(self, n: int) -> None:
         self.n = n
+        self.asked = 0
         self.inserted: list[Any] = []
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        self.asked += 1
         assert "FROM loom.authority_copy" in sql
         # A replica sees a marker another one wrote.
         assert sql.endswith("SETTINGS select_sequential_consistency = 1")
@@ -312,6 +314,31 @@ def test_a_residue_in_the_copy_reopens_its_step() -> None:
     residue = {"copy:loom.memory_current": 2, "loom.memory": 0}
     assert census.steps_to_reopen(residue, "user_id") == {"authority_copy.forget"}
     assert census.steps_to_reopen({"copy:loom.memory_current": 0}, "user_id") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.authority_copy
+async def test_a_census_reads_the_marker_through_the_client_it_was_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a census reads the marker through the process's client: a caller with
+    its own client has not connected that one."""
+    from server.core import ch as ch_mod
+
+    def unconnected() -> Any:
+        raise RuntimeError("ClickHouse client not connected")
+
+    async def nothing(*_: Any, **__: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(ch_mod, "get_client", unconnected)
+    monkeypatch.setattr(census, "table_residue", nothing)
+    monkeypatch.setattr(census, "pg_residue", nothing)
+    given = _MarkerCH(0)
+    assert await census.residue_census("o", "user_id", "u", ch=given) == {}  # type: ignore[arg-type]
+    assert await census.evidence_census("o", "user_id", "u", ch=given) == ({}, {})  # type: ignore[arg-type]
+    assert given.asked == 2
 
 
 @pytest.mark.asyncio
