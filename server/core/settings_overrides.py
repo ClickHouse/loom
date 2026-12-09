@@ -215,8 +215,8 @@ async def change(
             wanted, current = coerce(Settings, name, expected), getattr(settings, name)
             # A caller sends back what a listing showed it, a URL at least up to its last `@`
             # as ***: no override holds an `@` after a `//`, so for a LIVE field the shown
-            # form hides only text from a started-with value. Any other field's change is
-            # refused below.
+            # form hides only text from a started-with value. Any other field takes no
+            # override, so its value in force cannot change here.
             matches = wanted == current or (
                 not is_secret_field(name)
                 and "***@" in str(expected)
