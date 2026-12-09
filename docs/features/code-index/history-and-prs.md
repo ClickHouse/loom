@@ -324,11 +324,14 @@ values are tried in this order:
 `complete` is true when a brief was served whole and the response has no `degraded`. A brief
 is whole when its build would store it, whichever sections a read serves: so a brief whose
 read failed or fell back, whose diff was not read, or an open PR's brief whose overlay was
-off or partial (`overlay:partial`), is not complete. Nor is a missing brief, or a stale
-brief served in place of a rebuild, whether or not the rebuild ran. A cap or a token cut
-leaves it true: a cap names what it left out in its section's causes, and a token cut marks
-the section `truncated`. The request ledger row records `out_complete` as `'true'` or
-`'false'`; a row an older build wrote has no `out_complete`.
+off or that a later read may complete (a changed file not reached, another head parsed), is
+not complete. An overlay file whose parse raised, ran past its limits or is over the ingest
+cap does so on every build: its brief is stored, `overlay:partial`, and can be complete. Nor
+is a missing brief, or a stale brief served in place of a rebuild, whether or not the
+rebuild ran. A cap or a token cut leaves it true: a cap names what it left out in its
+section's causes, and a token cut marks the section `truncated`. The request ledger row
+records `out_complete` as `'true'` or `'false'`; a row an older build wrote has no
+`out_complete`.
 
 The brief caps its fan-out: coverage claims for the first six touched definitions and
 four settings, regression records for the first six touched definitions (a name in two

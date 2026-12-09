@@ -34,6 +34,7 @@ def _build(
     changed: list[str],
     sections: dict[str, Any] | None = None,
     store: bool = True,
+    provenance: dict[str, Any] | None = None,
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
     """The repo it stored into, the payload served and the request's notes."""
 
@@ -70,6 +71,7 @@ def _build(
             changed_paths=changed,
             call=call,
             store=store,
+            provenance=provenance,
         )
         return payload, degradations.current()
 
@@ -179,16 +181,23 @@ def test_a_brief_one_of_whose_reads_raised_is_served_unstored(
 ) -> None:
     cause = "coverage_claim:TimeoutError"
     failed = {"tests": {"verdict": "no_subjects", "causes": [cause], "failed": [cause]}}
-    assert (
-        _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=failed)[0].inserted == []
-    )
+    repo, payload, _ = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=failed)
+    assert repo.inserted == [] and payload[rb.HELD_BACK]
     # an exception class of any spelling (`zlib.error`)
     lower = {"settings": {"verdict": "none", "causes": ["x:error"], "failed": ["x:error"]}}
-    assert _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=lower)[0].inserted == []
+    repo, payload, _ = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=lower)
+    assert repo.inserted == [] and payload[rb.HELD_BACK]
     # a cap is no failure: the next build cuts the same subjects
     capped = {"tests": {"verdict": "covered", "causes": ["not_claimed:2"]}}
-    stored = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=capped)[0].inserted
-    assert len(stored) == 1
+    repo, payload, _ = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=capped)
+    assert len(repo.inserted) == 1 and rb.HELD_BACK not in payload
+
+
+def test_a_brief_whose_tracker_failed_is_held_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, payload, _ = _build(
+        monkeypatch, git_ok=True, changed=["src/a.cpp"], provenance={"tracker": rb.FAILED}
+    )
+    assert repo.inserted == [] and payload["stored"] is False and payload[rb.HELD_BACK]
 
 
 def test_an_open_brief_whose_diff_failed_names_it_and_is_served_unstored(
@@ -221,7 +230,7 @@ def test_an_open_brief_whose_diff_failed_names_it_and_is_served_unstored(
         return payload, degradations.current()
 
     payload, notes = asyncio.run(build())
-    assert repo.inserted == [] and payload["stored"] is False
+    assert repo.inserted == [] and payload["stored"] is False and payload[rb.HELD_BACK]
     # the drift read, which git fails too, is named beside the diff
     assert notes == ["git_mirror: diff_unread (GitError)", "git_mirror: drift_unread (GitError)"]
 
@@ -279,6 +288,7 @@ def test_a_brief_whose_read_fell_back_is_served_unstored(monkeypatch: pytest.Mon
     merged, opened = asyncio.run(both())
     assert repo.inserted == []
     assert merged["stored"] is False and opened["stored"] is False
+    assert merged[rb.HELD_BACK] and opened[rb.HELD_BACK]
 
 
 def test_the_ingest_stores_each_brief_by_its_own_notes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -348,4 +358,5 @@ def test_a_brief_whose_head_read_failed_names_it_and_is_served_unstored(
     (merged, opened), notes = asyncio.run(both())
     assert repo.inserted == []
     assert merged["stored"] is False and opened["stored"] is False
+    assert merged[rb.HELD_BACK] and opened[rb.HELD_BACK]
     assert notes == ["code_index: head_unread (TimeoutError)"]  # one note per kind

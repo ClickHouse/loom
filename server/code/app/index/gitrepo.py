@@ -3,7 +3,8 @@
 All operations shell out to `git` with asyncio subprocesses — no GitPython
 dependency, no working tree. The bare clone is created by `loom code init`
 and fetched by the code_ingest worker each pass. Every helper is read-only
-except fetch().
+except fetch(). A failed read raises GitError, except where a helper answers empty for
+it: `merge_base` then notes the failure in `degraded`, as its callers do not.
 """
 
 from __future__ import annotations
@@ -834,12 +835,8 @@ async def fetch_pull_heads(
 async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
     `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
-    failed read answers {} and is noted (`git_mirror: refs_unread`)."""
-    try:
-        out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    except GitError as e:  # for-each-ref exits 0 for a missing ref: this read failed
-        degradations.partial("git_mirror", "refs_unread", e)
-        return {}
+    failed read raises GitError: for-each-ref exits 0 for a missing ref."""
+    out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
     tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
     return {ref: tips[ref] for ref in refs if ref in tips}
 

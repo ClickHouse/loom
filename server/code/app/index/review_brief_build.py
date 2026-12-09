@@ -1527,18 +1527,18 @@ async def build_for_merge(
         failed = failed_reads(payload.get("sections") or {})
         fell_back = not degradations.keepable()
         tracker_failed = (provenance or {}).get("tracker") == FAILED
-        if (changed_paths and not diff) or failed or fell_back or tracker_failed:
+        diff_unread = bool(changed_paths) and not diff
+        # A stored brief is served as it is: a read that raised would never be retried, and
+        # the stored copy would be served later without its `degraded`
+        held_back = diff_unread or bool(failed) or fell_back or tracker_failed
+        if held_back:
             payload[HELD_BACK] = True
-        if store and changed_paths and not diff:
-            logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
-            payload["stored"] = False
-        elif store and (failed or fell_back or tracker_failed):
-            # A stored brief is served as it is: a read that raised would never be retried,
-            # and the stored copy would be served later without its `degraded`
+        if store and held_back:
             logger.info(
-                "review_brief: PR %s served unstored (failed reads %s, a read fell back %s,"
-                " tracker failed %s)",
+                "review_brief: PR %s served unstored (diff unread %s, failed reads %s,"
+                " a read fell back %s, tracker failed %s)",
                 pr_number,
+                diff_unread,
                 failed,
                 fell_back,
                 tracker_failed,
@@ -1802,9 +1802,10 @@ async def build_for_open(
         # the same way again, so its brief is stored
         overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
         fell_back = not degradations.keepable()
-        if failed or diff_unread or overlay_partial or fell_back:
+        held_back = bool(failed) or diff_unread or overlay_partial or fell_back
+        if held_back:
             payload[HELD_BACK] = True
-        if store and payload.get(HELD_BACK):
+        if store and held_back:
             logger.info(
                 "review_brief: open PR %s served unstored (diff unread %s, overlay off or"
                 " partial %s, failed reads %s, a read fell back %s)",

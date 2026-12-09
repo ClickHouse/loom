@@ -328,7 +328,7 @@ The HTTP status stays 200. An entry names a Loom error's code and message, or an
 error's kind only; the full text is in the server log.
 
 - `degraded` is the one field any op can carry. A fallback the op also reports in its own
-  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, a
+  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, most of a
   section's `failed`, an `unknown` verdict) is listed there too.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
