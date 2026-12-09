@@ -336,7 +336,7 @@ export function callLimit(sessionId, input, cwd, env = process.env) {
 }
 
 /** The most a shell call can ask for, in ms (`BASH_MAX_TIMEOUT_MS`, else 600 s). */
-export const mostTimeout = (env = process.env) =>
+const mostTimeout = (env = process.env) =>
   Math.min(
     envNumber("BASH_MAX_TIMEOUT_MS", MAX_CALL_TIMEOUT_SECONDS * 1000, { min: 1, env }),
     MAX_CALL_TIMEOUT_SECONDS * 1000,

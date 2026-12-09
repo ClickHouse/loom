@@ -12,7 +12,7 @@
       "namespace": "coding",
       "agent": "claude-code",
       "memory_key": "repo:315f533aed/command-cost/shell",
-      "value": "In the repository tagged repo:315f533aed, shell commands that take a minute or more: `cargo test` takes about 310 s, its other runs about 10 s.",
+      "value": "In the repository tagged repo:315f533aed, shell commands that take a minute or more: `cargo test` can take about 310 s.",
       "tags": ["repo:315f533aed", "source:claude-code", "command-cost"],
       "files": [],
       "entities": ["cargo"],
@@ -23,7 +23,7 @@
   "responses": {
     "memory.get": {
       "found": true,
-      "value": "In the repository tagged repo:315f533aed, shell commands that take a minute or more: `cargo test` takes about 310 s, its other runs about 10 s.",
+      "value": "In the repository tagged repo:315f533aed, shell commands that take a minute or more: `cargo test` can take about 310 s.",
       "content_sha256": "abc",
       "agent": "claude-code"
     }
