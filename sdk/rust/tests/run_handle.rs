@@ -29,6 +29,8 @@ enum Reply {
     Hold,
     Truncated(u16),
     Disconnect,
+    StoreRun(String),
+    CancelStoredRun,
 }
 
 struct Server {
@@ -52,6 +54,7 @@ impl Server {
         let stopped = stop.clone();
         let worker = thread::spawn(move || {
             let mut held = Vec::new();
+            let mut stored_run = None;
             for reply in replies {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut socket = loop {
@@ -74,6 +77,25 @@ impl Server {
                     .set_write_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
                 let request = read_request(&mut socket);
+                let reply = match reply {
+                    Reply::StoreRun(id) => {
+                        assert_eq!(request.path, "/v1/run.begin");
+                        stored_run = Some((id.clone(), request.body.clone()));
+                        begin(&id)
+                    }
+                    Reply::CancelStoredRun => {
+                        let (id, identity) = stored_run.take().expect("active run");
+                        assert_eq!(request.path, "/v1/run.complete");
+                        assert_eq!(request.body["run_id"], id);
+                        assert_eq!(request.body["status"], "cancelled");
+                        for field in ["org", "namespace", "user_id", "session_id"] {
+                            assert_eq!(request.body[field], identity[field]);
+                        }
+                        assert!(!request.headers.contains_key("x-loom-run-id"));
+                        complete(&id, "cancelled")
+                    }
+                    reply => reply,
+                };
                 match reply {
                     Reply::Json(status, body) => {
                         let body = serde_json::to_vec(&body).unwrap();
@@ -100,9 +122,11 @@ impl Server {
                         .unwrap();
                     }
                     Reply::Disconnect => drop(socket),
+                    Reply::StoreRun(_) | Reply::CancelStoredRun => unreachable!(),
                 }
                 let _ = sender.send(request);
             }
+            assert!(stored_run.is_none(), "run was not cancelled");
             while !held.is_empty() && !stopped.load(Ordering::Relaxed) {
                 thread::park();
             }
@@ -201,7 +225,206 @@ fn answer(source: &str, abstain: bool, keys: Value) -> Reply {
 }
 
 #[tokio::test]
-async fn grounded_credit_resolves_local_evidence_and_rejects_namespace_collisions() {
+async fn asks_never_infer_completion_reliance_from_keys_or_citations() {
+    for (text, reinforce, own_user) in [
+        ("No citations", true, false),
+        ("Use [shared]", true, false),
+        ("Use [shared]", true, true),
+        ("Use [shared]", false, true),
+    ] {
+        let mut response = match answer("synthesized", false, json!(["shared"])) {
+            Reply::Json(_, response) => response,
+            _ => unreachable!(),
+        };
+        response["answer"] = json!(text);
+        response["results"][0]["user_id"] = json!("user-a");
+        response["results"][0]["session_id"] = json!("session-a");
+        response["results"][0]["agent"] = json!("other-agent");
+        let server = Server::new(vec![
+            begin("run"),
+            Reply::Json(200, response),
+            complete("run", "completed"),
+        ]);
+        let mut run = server
+            .client()
+            .start_run_with_options(
+                RunBeginInput::new("goal")
+                    .user_id("user-a")
+                    .session_id("session-a"),
+                CallOptions::default(),
+            )
+            .await
+            .unwrap();
+        server.request().await;
+        run.client()
+            .memory_ask(
+                MemoryAskInput::new("question")
+                    .reinforce(reinforce)
+                    .read_scope(if own_user {
+                        clickhouse_loom::MemoryAskInputReadScope::OwnUser
+                    } else {
+                        clickhouse_loom::MemoryAskInputReadScope::Namespace
+                    })
+                    .user_id("user-a"),
+            )
+            .await
+            .unwrap();
+        server.request().await;
+        run.complete(text).await.unwrap();
+        let finished = server.request().await;
+        assert_eq!(finished.body["memories_used"], json!([]), "{text}");
+        assert!(finished.body.get("outcome").is_none());
+    }
+}
+
+#[tokio::test]
+async fn evaluation_asks_preserve_explicit_used_reports_and_completion_overrides() {
+    for override_keys in [false, true] {
+        let server = Server::new(vec![
+            begin("run"),
+            answer("synthesized", false, json!(["pool"])),
+            complete("run", "completed"),
+        ]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        run.client()
+            .memory_ask(MemoryAskInput::new("question").reinforce(false))
+            .await
+            .unwrap();
+        server.request().await;
+        run.used(["reported"]).unwrap();
+        let mut options = RunFinishOptions::completed();
+        if override_keys {
+            options = options.memories_used(["override"]);
+        }
+        run.finish_with_options(options, CallOptions::default())
+            .await
+            .unwrap();
+        let finished = server.request().await;
+        assert_eq!(
+            finished.body["memories_used"],
+            if override_keys {
+                json!(["override"])
+            } else {
+                json!(["reported"])
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_begin_response_allows_explicit_cancellation_of_the_stored_run() {
+    let server = Server::new(vec![
+        Reply::StoreRun("tâche".into()),
+        Reply::CancelStoredRun,
+    ]);
+    let client = server.client();
+    let error = client
+        .start_run_with_options(
+            RunBeginInput::new("goal")
+                .run_id("requested")
+                .user_id("run-user")
+                .session_id("run-session"),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    server.request().await;
+    let actual_id = &error.started.as_ref().unwrap().data.run_id;
+    let result = client
+        .run_complete(
+            clickhouse_loom::RunCompleteInput::new(
+                actual_id,
+                clickhouse_loom::RunCompleteInputStatus::Cancelled,
+            )
+            .org(error.input.org.as_ref().unwrap())
+            .namespace(error.input.namespace.as_ref().unwrap())
+            .user_id(error.input.user_id.as_ref().unwrap())
+            .session_id(error.input.session_id.as_ref().unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.run_id, "tâche");
+    server.request().await;
+}
+
+#[tokio::test]
+async fn malformed_returned_run_ids_preserve_response_and_failure_metadata() {
+    for id in ["tâche", " run ", "-", "", "run\nbad", &"x".repeat(129)] {
+        let server = Server::new(vec![begin(id)]);
+        let error = server
+            .client()
+            .start_run_with_options(
+                RunBeginInput::new("private-goal").run_id("requested"),
+                CallOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        server.request().await;
+        assert_eq!(error.requested_run_id, "requested");
+        assert_eq!(error.input.run_id.as_deref(), Some("requested"));
+        let started = error.started.as_ref().unwrap();
+        assert_eq!(started.data.run_id, id);
+        assert_eq!(started.data.started_at, "start");
+        assert_eq!(started.metadata.request_id, "echoed");
+        assert_eq!(started.metadata.schema_version.as_deref(), Some("7"));
+        assert_eq!(
+            error.failure.metadata.as_ref().unwrap().request_id,
+            "echoed"
+        );
+        assert_eq!(
+            error.failure.error.category(),
+            clickhouse_loom::ErrorCategory::Internal
+        );
+        assert!(!error.failure.error.retryable());
+        assert!(error.to_string().contains("returned an unusable ID"));
+        assert!(!format!("{error:?}").contains("private-goal"));
+        assert!(server.requests.lock().await.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn invalid_begin_json_does_not_fabricate_a_started_response() {
+    let server = Server::new(vec![Reply::Json(200, json!({"run_id":7}))]);
+    let error = server.client().start_run("goal").await.unwrap_err();
+    server.request().await;
+    assert!(error.started.is_none());
+    assert!(matches!(error.failure.error, Error::Protocol { .. }));
+    assert_eq!(
+        error.failure.metadata.as_ref().unwrap().request_id,
+        "echoed"
+    );
+}
+
+#[tokio::test]
+async fn caller_run_id_is_normalized_before_begin_and_bound_calls() {
+    let server = Server::new(vec![
+        begin("run"),
+        Reply::Json(200, json!({"version":1})),
+        complete("run", "completed"),
+    ]);
+    let mut run = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("goal").run_id("\t run \n"),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.request().await.body["run_id"], "run");
+    run.client()
+        .memory_set(MemorySetInput::new("key", "value"))
+        .await
+        .unwrap();
+    let written = server.request().await;
+    assert_eq!(written.body["run_id"], written.headers["x-loom-run-id"]);
+    assert_eq!(written.body["run_id"], "run");
+    run.complete("done").await.unwrap();
+    assert_eq!(server.request().await.body["run_id"], "run");
+}
+
+#[tokio::test]
+async fn ask_evidence_never_bypasses_the_delivered_constraint() {
     for scope in [json!({}), json!({"namespace_scope":"all_mine"})] {
         let mut replies = vec![
             begin("run"),
@@ -267,28 +490,30 @@ async fn grounded_credit_resolves_local_evidence_and_rejects_namespace_collision
             .await
             .unwrap();
         server.request().await;
-        run.complete("done").await.unwrap();
-        assert_eq!(
-            server.request().await.body["memories_used"],
-            json!(["local", "implicit", "parent"])
-        );
+        run.used(["local", "implicit", "parent"]).unwrap();
+        let done = run.complete("done").await.unwrap();
+        assert_eq!(done.filtered_out, ["local", "implicit", "parent"]);
+        assert_eq!(server.request().await.body["memories_used"], json!([]));
     }
 }
 
 #[tokio::test]
 async fn non_ascii_run_id_is_refused_before_begin() {
-    let server = Server::new(vec![]);
-    let error = server
-        .client()
-        .start_run_with_options(
-            RunBeginInput::new("goal").run_id("tâche"),
-            CallOptions::default(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(error.failure.error, Error::Input(_)));
-    assert_eq!(error.requested_run_id, "tâche");
-    assert!(server.requests.lock().await.try_recv().is_err());
+    for id in ["tâche", "run\nbad", "run\u{007f}", &"x".repeat(129)] {
+        let server = Server::new(vec![]);
+        let error = server
+            .client()
+            .start_run_with_options(
+                RunBeginInput::new("goal").run_id(id),
+                CallOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error.failure.error, Error::Input(_)));
+        assert_eq!(error.requested_run_id, id);
+        assert!(error.started.is_none());
+        assert!(server.requests.lock().await.try_recv().is_err());
+    }
 }
 
 #[tokio::test]
@@ -445,65 +670,38 @@ async fn explicit_used_delivered_and_override_keep_order_without_rewriting_serve
 }
 
 #[tokio::test]
-async fn grounded_sources_credit_but_history_abstention_and_malformed_answers_do_not() {
+async fn ask_sources_history_abstention_and_malformed_answers_never_add_reliance() {
     let cases = [
-        (
-            json!({}),
-            "synthesized",
-            false,
-            json!(["synthesized"]),
-            true,
-        ),
-        (json!({}), "precedent", false, json!(["precedent"]), true),
-        (json!({}), "record", false, json!(["record"]), true),
+        (json!({}), "synthesized", false, json!(["synthesized"])),
+        (json!({}), "precedent", false, json!(["precedent"])),
+        (json!({}), "record", false, json!(["record"])),
         (
             json!({"stated_dates_only":true}),
             "record",
             false,
             json!(["dates"]),
-            true,
         ),
         (
             json!({"known_as_of":null}),
             "record",
             false,
             json!(["null-time"]),
-            true,
         ),
         (
             json!({"known_as_of":"past"}),
             "record",
             false,
             json!(["past"]),
-            false,
         ),
-        (
-            json!({"as_of":""}),
-            "record",
-            false,
-            json!(["empty-time"]),
-            false,
-        ),
-        (
-            json!({"version":0}),
-            "record",
-            false,
-            json!(["version"]),
-            false,
-        ),
-        (json!({}), "record", true, json!(["abstain"]), false),
-        (
-            json!({}),
-            "retrieval_only",
-            false,
-            json!(["retrieval"]),
-            false,
-        ),
-        (json!({}), "unknown", false, json!(["unknown"]), false),
-        (json!({}), "record", false, json!(["valid", 7]), false),
+        (json!({"as_of":""}), "record", false, json!(["empty-time"])),
+        (json!({"version":0}), "record", false, json!(["version"])),
+        (json!({}), "record", true, json!(["abstain"])),
+        (json!({}), "retrieval_only", false, json!(["retrieval"])),
+        (json!({}), "unknown", false, json!(["unknown"])),
+        (json!({}), "record", false, json!(["valid", 7])),
     ];
     let mut replies = vec![begin("run")];
-    for (input, source, abstain, keys, _) in &cases {
+    for (input, source, abstain, keys) in &cases {
         let mut reply = answer(source, *abstain, keys.clone());
         if ["known_as_of", "as_of"]
             .iter()
@@ -520,29 +718,21 @@ async fn grounded_sources_credit_but_history_abstention_and_malformed_answers_do
     let mut run = server.client().start_run("goal").await.unwrap();
     server.request().await;
     run.delivered([] as [&str; 0]).unwrap();
-    let mut expected = Vec::new();
-    for (mut input, _, _, keys, credit) in cases {
+    for (mut input, _, _, _) in cases {
         input["query"] = json!("question");
-        // Generic decoding accepts fields that strict accounting must reject.
         let _: CallResult<Value> = run
             .client()
             .call("memory.ask", &input, CallOptions::default())
             .await
             .unwrap();
         server.request().await;
-        if credit {
-            expected.push(keys[0].as_str().unwrap().to_owned());
-        }
     }
     run.complete("answer").await.unwrap();
-    assert_eq!(
-        server.request().await.body["memories_used"],
-        json!(expected)
-    );
+    assert_eq!(server.request().await.body["memories_used"], json!([]));
 }
 
 #[tokio::test]
-async fn generated_with_options_and_input_send_share_grounded_credit() {
+async fn generated_with_options_and_input_send_require_explicit_reliance() {
     let server = Server::new(vec![
         begin("run"),
         answer("record", false, json!([" one ", "", "one"])),
@@ -567,13 +757,10 @@ async fn generated_with_options_and_input_send_share_grounded_credit() {
         .await
         .unwrap();
     server.request().await;
-    run.delivered([] as [&str; 0]).unwrap();
+    run.used(["two"]).unwrap();
     let result = run.complete("answer").await.unwrap();
     assert!(result.filtered_out.is_empty());
-    assert_eq!(
-        server.request().await.body["memories_used"],
-        json!(["one", "two", "three"])
-    );
+    assert_eq!(server.request().await.body["memories_used"], json!(["two"]));
 }
 
 #[tokio::test]
@@ -855,6 +1042,8 @@ async fn completion_connect_refusal_allows_corrected_completion() {
 async fn completion_admission_refusals_allow_corrected_completion() {
     for (status, code) in [
         (401, "AUTH_INVALID"),
+        (403, "AUTH_INSUFFICIENT"),
+        (403, "POLICY_FORBIDDEN"),
         (408, "REQUEST_TIMEOUT"),
         (429, "RATE_LIMITED"),
         (503, "AUTH_UNAVAILABLE"),
@@ -883,6 +1072,52 @@ async fn completion_admission_refusals_allow_corrected_completion() {
         assert!(run.pending_completion().is_none());
         run.complete("corrected").await.unwrap();
         assert_eq!(server.request().await.body["final_response"], "corrected");
+    }
+}
+
+#[tokio::test]
+async fn unrecognized_and_truncated_forbidden_completions_remain_unknown() {
+    for reply in [
+        Reply::Json(403, json!({"detail":{"code":"FORBIDDEN"}})),
+        Reply::Json(403, json!({"detail":"Forbidden"})),
+        Reply::Json(500, json!({"detail":{"code":"POLICY_FORBIDDEN"}})),
+        Reply::Truncated(403),
+    ] {
+        let server = Server::new(vec![begin("run"), reply]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        assert!(run.complete("first").await.is_err());
+        server.request().await;
+        assert_eq!(run.state(), RunState::CompletionUnknown);
+        assert_eq!(
+            run.pending_completion().unwrap().final_response.as_deref(),
+            Some("first")
+        );
+        assert!(run.complete("again").await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn authorization_recovery_followed_by_ambiguous_completion_stays_unknown() {
+    for code in ["AUTH_INSUFFICIENT", "POLICY_FORBIDDEN"] {
+        let server = Server::new(vec![
+            begin("run"),
+            Reply::Json(403, json!({"detail":{"code":code}})),
+            Reply::Disconnect,
+        ]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        assert!(run.complete("first").await.is_err());
+        server.request().await;
+        assert_eq!(run.state(), RunState::Active);
+        assert!(run.complete("corrected").await.is_err());
+        server.request().await;
+        assert_eq!(run.state(), RunState::CompletionUnknown);
+        assert_eq!(
+            run.pending_completion().unwrap().final_response.as_deref(),
+            Some("corrected")
+        );
+        assert!(run.complete("again").await.is_err());
     }
 }
 

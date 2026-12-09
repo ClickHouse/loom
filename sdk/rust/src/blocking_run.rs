@@ -27,13 +27,7 @@ impl Client {
         mut input: RunBeginInput,
         call: CallOptions,
     ) -> Result<RunHandle, RunStartError> {
-        if input
-            .run_id
-            .as_deref()
-            .is_none_or(|id| matches!(id.trim(), "" | "-"))
-        {
-            input.run_id = Some(uuid::Uuid::new_v4().to_string());
-        }
+        crate::run::prepare_run_id(&mut input);
         let recovery = input.clone();
         let inner = self
             .submit(
@@ -42,6 +36,7 @@ impl Client {
             .map_err(|failure| RunStartError {
                 requested_run_id: recovery.run_id.clone().expect("prepared run ID"),
                 input: Box::new(recovery),
+                started: None,
                 failure,
             })??;
         let client = Client {

@@ -76,7 +76,18 @@ async fn run() -> Result<()> {
                 .user_id("u-42"),
         ).await?;
         println!("ask: abstain={} answer={}", answer.abstain, answer.answer);
-        let completed = task.complete(&answer.answer).await?;
+        let mut final_response = answer.answer.clone();
+        if !answer.abstain {
+            for name in ["seat_pref", "meal_pref"] {
+                let key = format!("{prefix}/{name}");
+                let preference = bound.get(&key).await?;
+                require(preference.found, "The travel preference was not found")?;
+                let text = preference.value.as_str().ok_or("The travel preference is not text")?;
+                final_response.push_str(&format!("\nPreference checked: {text}"));
+                task.used([key])?;
+            }
+        }
+        let completed = task.complete(&final_response).await?;
         println!("run: {}", completed.result.data.run_id);
         let miss = bot.get(&format!("{prefix}/never_written")).await?;
         require(!miss.found, "The missing key was found")?;

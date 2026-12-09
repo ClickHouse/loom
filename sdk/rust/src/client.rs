@@ -113,7 +113,7 @@ impl Client {
             .transpose()
     }
 
-    // Internal continuations reuse admission without changing identity or credit.
+    // Internal continuations reuse admission without changing identity.
     pub(crate) fn admitted_client(&self) -> Result<Self, CallFailure> {
         Ok(self.with_run_permit(self.run_permit()?))
     }
@@ -664,7 +664,15 @@ impl Client {
                 Ok((status, headers, bytes)) => {
                     let api_error = (!status.is_success())
                         .then(|| ApiError::from_response(status.as_u16(), &headers, &bytes));
-                    if api_error.as_ref().is_some_and(ApiError::handler_never_ran) {
+                    if api_error.as_ref().is_some_and(|error| {
+                        error.handler_never_ran()
+                            || (op == "run.complete"
+                                && error.status == 403
+                                && matches!(
+                                    error.code.as_str(),
+                                    "AUTH_INSUFFICIENT" | "POLICY_FORBIDDEN"
+                                ))
+                    }) {
                         if let Some(submission) = &submission {
                             submission.store(previously_submitted, Ordering::Release);
                         }
@@ -714,12 +722,7 @@ impl Client {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => {
-                                if let Some(context) = &self.run_context {
-                                    context.credit(op, &body, &bytes);
-                                }
-                                Ok((CallResult { data, metadata }, token))
-                            }
+                            Ok(data) => Ok((CallResult { data, metadata }, token)),
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),
@@ -843,11 +846,7 @@ impl Client {
                 format!("rust {} {}", env::consts::OS, env::consts::ARCH),
             );
         let request = if let Some(context) = &self.run_context {
-            if let Some(label) = context.header() {
-                request.header("x-loom-run-id", label)
-            } else {
-                request
-            }
+            request.header("x-loom-run-id", context.id())
         } else {
             request
         };

@@ -30,6 +30,8 @@ enum Response {
     Stream(String),
     Hold(Value, Receiver<()>),
     Disconnect,
+    StoreRun(String),
+    CancelStoredRun,
 }
 
 struct Server {
@@ -87,9 +89,29 @@ impl Server {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sent, requests) = mpsc::channel();
         let thread = thread::spawn(move || {
+            let mut stored_run = None;
             for response in responses {
                 let (mut socket, _) = listener.accept().unwrap();
-                sent.send(read_request(&mut socket)).unwrap();
+                let request = read_request(&mut socket);
+                let response = match response {
+                    Response::StoreRun(id) => {
+                        assert_eq!(request.path, "/v1/run.begin");
+                        stored_run = Some((id.clone(), request.body.clone()));
+                        begin(&id)
+                    }
+                    Response::CancelStoredRun => {
+                        let (id, identity) = stored_run.take().expect("active run");
+                        assert_eq!(request.path, "/v1/run.complete");
+                        assert_eq!(request.body["run_id"], id);
+                        assert_eq!(request.body["status"], "cancelled");
+                        for field in ["org", "namespace", "user_id", "session_id"] {
+                            assert_eq!(request.body[field], identity[field]);
+                        }
+                        completed(&id, "cancelled")
+                    }
+                    response => response,
+                };
+                sent.send(request).unwrap();
                 let (status, body, content_type, hold) = match response {
                     Response::Json(body) => (200, body.to_string(), "application/json", None),
                     Response::Refusal(status, body) => {
@@ -100,6 +122,7 @@ impl Server {
                     }
                     Response::Stream(body) => (200, body, "text/event-stream", None),
                     Response::Disconnect => continue,
+                    Response::StoreRun(_) | Response::CancelStoredRun => unreachable!(),
                 };
                 write!(
                     socket,
@@ -112,6 +135,7 @@ impl Server {
                 }
                 socket.write_all(body.as_bytes()).unwrap();
             }
+            assert!(stored_run.is_none(), "run was not cancelled");
         });
         Self {
             url,
@@ -454,28 +478,53 @@ fn completion_connect_refusal_allows_corrected_completion() {
 
 #[test]
 fn completion_admission_refusal_allows_corrected_completion() {
+    for (status, code) in [
+        (429, "RATE_LIMITED"),
+        (403, "AUTH_INSUFFICIENT"),
+        (403, "POLICY_FORBIDDEN"),
+    ] {
+        let server = Server::new(vec![
+            begin("run"),
+            Response::Refusal(status, json!({"detail":{"code":code}})),
+            completed("run", "completed"),
+        ]);
+        let client = Client::builder("org", "ns", "bot")
+            .base_url(&server.url)
+            .api_key("token")
+            .pacing(false)
+            .build()
+            .unwrap();
+        let mut run = client.start_run("task").unwrap();
+        server.request("/v1/run.begin");
+        let error = run.complete("first").unwrap_err();
+        server.request("/v1/run.complete");
+        assert_eq!(run.state(), RunState::Active, "{error:?}");
+        assert!(run.pending_completion().is_none());
+        run.complete("corrected").unwrap();
+        assert_eq!(
+            server.request("/v1/run.complete").body["final_response"],
+            "corrected"
+        );
+        server.finish();
+    }
+}
+
+#[test]
+fn unrecognized_forbidden_completion_remains_unknown() {
     let server = Server::new(vec![
         begin("run"),
-        Response::Refusal(429, json!({"detail":{"code":"RATE_LIMITED"}})),
-        completed("run", "completed"),
+        Response::Refusal(403, json!({"detail":{"code":"FORBIDDEN"}})),
     ]);
-    let client = Client::builder("org", "ns", "bot")
-        .base_url(&server.url)
-        .api_key("token")
-        .pacing(false)
-        .build()
-        .unwrap();
-    let mut run = client.start_run("task").unwrap();
+    let mut run = server.client().start_run("task").unwrap();
     server.request("/v1/run.begin");
-    let error = run.complete("first").unwrap_err();
+    assert!(run.complete("first").is_err());
     server.request("/v1/run.complete");
-    assert_eq!(run.state(), RunState::Active, "{error:?}");
-    assert!(run.pending_completion().is_none());
-    run.complete("corrected").unwrap();
+    assert_eq!(run.state(), RunState::CompletionUnknown);
     assert_eq!(
-        server.request("/v1/run.complete").body["final_response"],
-        "corrected"
+        run.pending_completion().unwrap().final_response.as_deref(),
+        Some("first")
     );
+    assert!(run.complete("again").is_err());
     server.finish();
 }
 
@@ -545,7 +594,7 @@ fn explicit_reliance_override_recovers_from_payload_limit() {
 }
 
 #[test]
-fn typed_and_generic_grounded_asks_share_credit_but_historical_and_raw_routes_do_not() {
+fn typed_generic_historical_and_raw_asks_require_explicit_reliance() {
     let answer = |key: &str| {
         Response::Json(json!({
             "answer": "answer", "source": "synthesized", "abstain": false,
@@ -603,7 +652,164 @@ fn typed_and_generic_grounded_asks_share_credit_but_historical_and_raw_routes_do
     run.complete("done").unwrap();
     assert_eq!(
         server.request("/v1/run.complete").body["memories_used"],
-        json!(["typed", "generic"])
+        json!([])
+    );
+    server.finish();
+}
+
+#[test]
+fn asks_require_explicit_reliance_even_with_citations_and_reinforcement_disabled() {
+    for (explicit, override_keys) in [(false, false), (true, false), (false, true)] {
+        let server = Server::new(vec![
+            begin("run"),
+            Response::Json(json!({
+                "answer":"Use [shared]","source":"synthesized","abstain":false,
+                "memory_keys":["shared"],
+                "results":[{
+                    "memory_key":"shared","namespace":"ns","source":"fact",
+                    "user_id":"user-a","session_id":"session-a","agent":"other",
+                    "memory_type":"semantic","content_excerpt":"evidence","distance":0.1,"similarity":0.9
+                }]
+            })),
+            completed("run", "completed"),
+        ]);
+        let mut run = server
+            .client()
+            .start_run_with_options(
+                RunBeginInput::new("task")
+                    .user_id("user-a")
+                    .session_id("session-a"),
+                CallOptions::default(),
+            )
+            .unwrap();
+        server.request("/v1/run.begin");
+        run.client()
+            .memory_ask(
+                clickhouse_loom::MemoryAskInput::new("question")
+                    .read_scope(clickhouse_loom::MemoryAskInputReadScope::OwnUser)
+                    .reinforce(false),
+            )
+            .unwrap();
+        server.request("/v1/memory.ask");
+        if explicit {
+            run.used(["shared"]).unwrap();
+        }
+        let mut options = RunFinishOptions::completed();
+        if override_keys {
+            options = options.memories_used(["shared"]);
+        }
+        run.finish_with_options(options, CallOptions::default())
+            .unwrap();
+        let done = server.request("/v1/run.complete");
+        assert_eq!(
+            done.body["memories_used"],
+            if explicit || override_keys {
+                json!(["shared"])
+            } else {
+                json!([])
+            }
+        );
+        server.finish();
+    }
+}
+
+#[test]
+fn caller_run_id_is_normalized_and_matches_bound_attribution() {
+    let server = Server::new(vec![
+        begin("run"),
+        Response::Json(json!({"version":1})),
+        completed("run", "completed"),
+    ]);
+    let mut run = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("task").run_id("\t run \n"),
+            CallOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(server.request("/v1/run.begin").body["run_id"], "run");
+    run.client()
+        .memory_set(MemorySetInput::new("key", "value"))
+        .unwrap();
+    let request = server.request("/v1/memory.set");
+    assert_eq!(request.body["run_id"], request.headers["x-loom-run-id"]);
+    assert_eq!(request.body["run_id"], "run");
+    run.cancel().unwrap();
+    assert_eq!(server.request("/v1/run.complete").body["run_id"], "run");
+    server.finish();
+}
+
+#[test]
+fn rejected_returned_ids_preserve_begin_response_for_explicit_recovery() {
+    for id in ["tâche", " run ", "-", "", "run\nbad", &"x".repeat(129)] {
+        let server = Server::new(vec![begin(id)]);
+        let error = server
+            .client()
+            .start_run_with_options(
+                RunBeginInput::new("private-goal").run_id("requested"),
+                CallOptions::default(),
+            )
+            .unwrap_err();
+        server.request("/v1/run.begin");
+        assert_eq!(error.requested_run_id, "requested");
+        assert_eq!(error.started.as_ref().unwrap().data.run_id, id);
+        assert_eq!(
+            error.started.as_ref().unwrap().metadata.request_id,
+            "echoed"
+        );
+        assert_eq!(
+            error.failure.metadata.as_ref().unwrap().request_id,
+            "echoed"
+        );
+        assert_eq!(
+            error.failure.error.category(),
+            clickhouse_loom::ErrorCategory::Internal
+        );
+        assert!(!error.failure.error.retryable());
+        assert!(error.to_string().contains("returned an unusable ID"));
+        assert!(!format!("{error:?}").contains("private-goal"));
+        assert!(server.requests.try_recv().is_err());
+        server.finish();
+    }
+    let server = Server::new(vec![
+        Response::StoreRun("tâche".into()),
+        Response::CancelStoredRun,
+    ]);
+    let client = server.client();
+    let error = client
+        .start_run_with_options(
+            RunBeginInput::new("task")
+                .run_id("requested")
+                .user_id("run-user")
+                .session_id("run-session"),
+            CallOptions::default(),
+        )
+        .unwrap_err();
+    server.request("/v1/run.begin");
+    client
+        .run_complete(
+            clickhouse_loom::RunCompleteInput::new(
+                &error.started.as_ref().unwrap().data.run_id,
+                clickhouse_loom::RunCompleteInputStatus::Cancelled,
+            )
+            .user_id(error.input.user_id.as_ref().unwrap())
+            .session_id(error.input.session_id.as_ref().unwrap()),
+        )
+        .unwrap();
+    let done = server.request("/v1/run.complete");
+    assert_eq!(done.body["run_id"], "tâche");
+    assert_eq!(done.body["user_id"], "run-user");
+    assert_eq!(done.body["session_id"], "run-session");
+    server.finish();
+
+    let server = Server::new(vec![Response::Json(json!({"run_id":7}))]);
+    let error = server.client().start_run("task").unwrap_err();
+    server.request("/v1/run.begin");
+    assert!(error.started.is_none());
+    assert!(matches!(error.failure.error, Error::Protocol { .. }));
+    assert_eq!(
+        error.failure.metadata.as_ref().unwrap().request_id,
+        "echoed"
     );
     server.finish();
 }
@@ -620,12 +826,13 @@ fn non_ascii_run_id_is_refused_before_begin() {
         .unwrap_err();
     assert!(matches!(error.failure.error, Error::Input(_)));
     assert_eq!(error.requested_run_id, "tâche");
+    assert!(error.started.is_none());
     assert!(server.requests.try_recv().is_err());
     server.finish();
 }
 
 #[test]
-fn grounded_credit_rejects_foreign_and_colliding_evidence() {
+fn ask_evidence_never_bypasses_the_delivered_constraint() {
     let server = Server::new(vec![
         begin("run"),
         Response::Json(json!({
@@ -652,10 +859,12 @@ fn grounded_credit_rejects_foreign_and_colliding_evidence() {
         )
         .unwrap();
     server.request("/v1/memory.ask");
-    run.complete("done").unwrap();
+    run.used(["local"]).unwrap();
+    let done = run.complete("done").unwrap();
+    assert_eq!(done.filtered_out, ["local"]);
     assert_eq!(
         server.request("/v1/run.complete").body["memories_used"],
-        json!(["local"])
+        json!([])
     );
     server.finish();
 }

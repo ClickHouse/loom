@@ -8,7 +8,6 @@ use std::{
     time::Instant,
 };
 
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
@@ -51,31 +50,22 @@ struct Ledger {
     state: RunState,
     in_flight: usize,
     used: OrderedKeys,
-    cited: OrderedKeys,
     delivered: Option<OrderedKeys>,
 }
 
 pub(crate) struct RunContext {
     run_id: String,
-    namespace: String,
-    header: Option<String>,
     ledger: Mutex<Ledger>,
 }
 
 impl RunContext {
-    fn new(run_id: String, namespace: String) -> Self {
-        let label = run_id.trim();
-        let header = (!label.is_empty() && label.bytes().all(|b| (32..=126).contains(&b)))
-            .then(|| label.to_owned());
+    fn new(run_id: String) -> Self {
         Self {
             run_id,
-            namespace,
-            header,
             ledger: Mutex::new(Ledger {
                 state: RunState::Active,
                 in_flight: 0,
                 used: OrderedKeys::default(),
-                cited: OrderedKeys::default(),
                 delivered: None,
             }),
         }
@@ -87,10 +77,6 @@ impl RunContext {
 
     pub(crate) fn id(&self) -> &str {
         &self.run_id
-    }
-
-    pub(crate) fn header(&self) -> Option<&str> {
-        self.header.as_deref()
     }
 
     pub(crate) fn state(&self) -> RunState {
@@ -106,94 +92,6 @@ impl RunContext {
         Ok(RunPermit {
             _lease: Arc::new(RunLease(self.clone())),
         })
-    }
-
-    /// Called only after the dotted operation's typed response decoded successfully.
-    pub(crate) fn credit(&self, operation: &str, request: &Value, response: &[u8]) {
-        if operation != "memory.ask"
-            || ["known_as_of", "as_of", "version"]
-                .iter()
-                .any(|field| request.get(field).is_some_and(|value| !value.is_null()))
-        {
-            return;
-        }
-        #[derive(Deserialize)]
-        struct GroundedAnswer {
-            abstain: bool,
-            source: String,
-            memory_keys: Vec<String>,
-            #[serde(default)]
-            results: Vec<Evidence>,
-        }
-        #[derive(Deserialize)]
-        struct Evidence {
-            memory_key: String,
-            #[serde(default)]
-            namespace: String,
-            #[serde(default)]
-            source: String,
-            #[serde(default)]
-            parent_memory_key: String,
-        }
-        let Ok(answer) = serde_json::from_slice::<GroundedAnswer>(response) else {
-            return;
-        };
-        if answer.abstain
-            || self.namespace.is_empty()
-            || !matches!(
-                answer.source.as_str(),
-                "synthesized" | "precedent" | "record"
-            )
-        {
-            return;
-        }
-        let request_namespace = request
-            .get("namespace")
-            .and_then(Value::as_str)
-            .filter(|namespace| !namespace.is_empty())
-            .unwrap_or(&self.namespace);
-        let keys: Vec<&str> = answer
-            .memory_keys
-            .iter()
-            .filter_map(|key| {
-                let key = key.trim();
-                if key.is_empty() {
-                    return None;
-                }
-                let mut resolved = None;
-                for hit in &answer.results {
-                    if hit.memory_key.trim() != key
-                        && (hit.parent_memory_key.is_empty() || hit.parent_memory_key.trim() != key)
-                    {
-                        continue;
-                    }
-                    let namespace = if hit.namespace.is_empty() {
-                        request_namespace
-                    } else {
-                        &hit.namespace
-                    };
-                    let target = match hit.source.as_str() {
-                        "fact" => hit.memory_key.trim(),
-                        "chunk" => hit.parent_memory_key.trim(),
-                        _ => return None,
-                    };
-                    if namespace != self.namespace || target.is_empty() {
-                        return None;
-                    }
-                    if resolved.is_some_and(|prior| prior != target) {
-                        return None;
-                    }
-                    resolved = Some(target);
-                }
-                resolved
-            })
-            .collect();
-        let mut ledger = self.ledger();
-        // An admitted call may finish after its owner is abandoned.
-        if matches!(ledger.state, RunState::Active | RunState::Abandoned) {
-            ledger.used.extend(&keys);
-            ledger.cited.extend(&keys);
-        }
     }
 }
 
@@ -341,6 +239,9 @@ impl fmt::Debug for RunCompletion {
 pub struct RunStartError {
     pub requested_run_id: String,
     pub input: Box<RunBeginInput>,
+    /// Decoded begin response when the server answered but its ID cannot bind a handle.
+    /// `None` does not prove that the server did not create the run.
+    pub started: Option<Box<CallResult<RunBeginOutput>>>,
     pub failure: CallFailure,
 }
 
@@ -349,13 +250,22 @@ impl fmt::Debug for RunStartError {
         f.debug_struct("RunStartError")
             .field("requested_run_id", &self.requested_run_id)
             .field("category", &self.failure.error.category())
+            .field("started", &self.started.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl fmt::Display for RunStartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "run begin failed ({})", self.failure.error.category())
+        if self.started.is_some() {
+            write!(
+                f,
+                "run begin returned an unusable ID ({})",
+                self.failure.error.category()
+            )
+        } else {
+            write!(f, "run begin failed ({})", self.failure.error.category())
+        }
     }
 }
 
@@ -477,27 +387,20 @@ impl Client {
         input.user_id = Some(effective_string(identity, "user_id").unwrap_or_else(|| "-".into()));
         input.session_id =
             Some(effective_string(identity, "session_id").unwrap_or_else(|| "-".into()));
-        if input
-            .run_id
-            .as_deref()
-            .is_none_or(|id| matches!(id.trim(), "" | "-"))
-        {
-            input.run_id = Some(uuid::Uuid::new_v4().to_string());
-        }
+        prepare_run_id(&mut input);
         let requested_run_id = input.run_id.clone().expect("prepared run ID");
         let fail = |failure| RunStartError {
             requested_run_id: requested_run_id.clone(),
             input: Box::new(input.clone()),
+            started: None,
             failure,
         };
-        if input
-            .run_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().bytes().all(|byte| (32..=126).contains(&byte)))
-        {
+        if !valid_run_id(&requested_run_id) {
             return Err(fail(
-                Error::Input("run ID must contain printable ASCII for request attribution".into())
-                    .into(),
+                Error::Input(
+                    "run ID must be canonical printable ASCII within 1..=128 characters".into(),
+                )
+                .into(),
             ));
         }
         let _permit = self.run_permit().map_err(fail)?;
@@ -505,16 +408,23 @@ impl Client {
             .run_begin_with_options(input.clone(), call)
             .await
             .map_err(fail)?;
-        let context = Arc::new(RunContext::new(
-            started.data.run_id.clone(),
-            input.namespace.clone().unwrap_or_default(),
-        ));
-        if context.header.is_none() {
-            return Err(fail(
-                Error::Input("returned run ID cannot be used for request attribution".into())
-                    .into(),
-            ));
+        if !valid_run_id(&started.data.run_id) {
+            return Err(RunStartError {
+                requested_run_id,
+                input: Box::new(input),
+                failure: CallFailure {
+                    error: Error::Protocol {
+                        status: started.metadata.status.expect("begin response status"),
+                        source: <serde_json::Error as serde::de::Error>::custom(
+                            "returned run ID must be canonical printable ASCII within 1..=128 characters",
+                        ),
+                    },
+                    metadata: Some(Box::new(started.metadata.clone())),
+                },
+                started: Some(Box::new(started)),
+            });
         }
+        let context = Arc::new(RunContext::new(started.data.run_id.clone()));
         Ok(RunHandle {
             client: lifecycle.bind_run(context.clone()),
             lifecycle,
@@ -525,6 +435,20 @@ impl Client {
             completion: None,
         })
     }
+}
+
+pub(crate) fn prepare_run_id(input: &mut RunBeginInput) {
+    input.run_id = Some(match input.run_id.as_deref().map(str::trim) {
+        None | Some("" | "-") => uuid::Uuid::new_v4().to_string(),
+        Some(id) => id.to_owned(),
+    });
+}
+
+fn valid_run_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id != "-"
+        && id == id.trim()
+        && id.bytes().all(|byte| (32..=126).contains(&byte))
 }
 
 fn effective_string(identity: &Value, field: &str) -> Option<String> {
@@ -662,9 +586,10 @@ impl RunHandle {
             .unwrap_or_else(|| ledger.used.order.clone())
             .into_iter()
             .partition(|key| {
-                ledger.delivered.as_ref().is_none_or(|delivered| {
-                    delivered.seen.contains(key) || ledger.cited.seen.contains(key)
-                })
+                ledger
+                    .delivered
+                    .as_ref()
+                    .is_none_or(|delivered| delivered.seen.contains(key))
             });
         if used.len() > 500 {
             return Err(Error::Input("memories_used permits at most 500 keys".into()).into());
@@ -877,7 +802,7 @@ mod tests {
             .api_key("test-token")
             .build()
             .unwrap();
-        let context = Arc::new(RunContext::new("run".into(), "ns".into()));
+        let context = Arc::new(RunContext::new("run".into()));
         RunHandle {
             client: lifecycle.bind_run(context.clone()),
             lifecycle,
@@ -984,41 +909,20 @@ mod tests {
     }
 
     #[test]
-    fn header_labels_trim_and_reject_nonprintable_ascii() {
-        for (id, header) in [
-            (" run ", Some("run")),
-            ("run with space", Some("run with space")),
-            ("", None),
-            ("run\nbad", None),
-            ("run\u{00e9}", None),
-            ("run\u{007f}", None),
+    fn run_ids_require_canonical_printable_ascii() {
+        for (id, valid) in [
+            ("run", true),
+            (" run ", false),
+            ("run with space", true),
+            ("", false),
+            ("-", false),
+            ("run\nbad", false),
+            ("run\u{00e9}", false),
+            ("run\u{007f}", false),
         ] {
-            let context = RunContext::new(id.into(), "ns".into());
-            assert_eq!(context.id(), id);
-            assert_eq!(context.header(), header);
+            assert_eq!(valid_run_id(id), valid);
         }
-    }
-
-    #[test]
-    fn malformed_generic_answers_never_default_into_credit() {
-        let run = handle();
-        for bytes in [
-            &b"{}"[..],
-            &b"null"[..],
-            &b"{\"abstain\":false,\"source\":\"record\"}"[..],
-            &b"{\"abstain\":null,\"source\":\"record\",\"memory_keys\":[\"key\"]}"[..],
-            &b"{\"abstain\":false,\"source\":\"record\",\"memory_keys\":null}"[..],
-            &b"{\"abstain\":false,\"source\":\"record\",\"memory_keys\":[7]}"[..],
-        ] {
-            run.context.credit("memory.ask", &json!({}), bytes);
-        }
-        assert!(run.context.ledger().used.order.is_empty());
-        let grounded = br#"{"abstain":false,"source":"record","memory_keys":[" key ","key"," "],"results":[{"memory_key":"key","namespace":"ns","source":"fact"}],"unknown":true}"#;
-        run.context.credit("memory.search", &json!({}), grounded);
-        assert!(run.context.ledger().used.order.is_empty());
-        run.context.credit("memory.ask", &json!({}), grounded);
-        assert_eq!(run.context.ledger().used.order, ["key"]);
-        assert_eq!(run.context.ledger().cited.order, ["key"]);
-        assert!(!format!("{:?}", run.context).contains("\"key\""));
+        assert!(valid_run_id(&"x".repeat(128)));
+        assert!(!valid_run_id(&"x".repeat(129)));
     }
 }
