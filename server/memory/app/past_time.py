@@ -1727,7 +1727,12 @@ def judge_shared(
     key with no current row (the copy was deleted), for a current row that is retired
     where the history's row at that version is not (an erasure stamped it in place), and
     for a current row the history's newest row is not; each is absent and uncounted. A
-    current row above the history's newest is counted as `pending`.
+    current row above the history's newest is counted as `pending`. That count stays
+    after an erasure removed a later version of the key: the erased version's current
+    row, retired in place, is above the history's newest row as a demote the history has
+    not received is, and `heads` cannot tell the two apart. The copy of the bound stays
+    unserved and counted, which errs toward an answer that says it may be incomplete;
+    telling them apart would need a mark the erasure writes.
 
     A key the history's rows do not share at the bound is counted as `pending` too when
     its current row is live and above the history's newest, and that newest is at or

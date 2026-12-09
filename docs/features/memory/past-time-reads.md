@@ -401,10 +401,11 @@ to a search:
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
   search did not judge ranks at or above the last hit, and when a leg returned as many
   candidates of the kind as it may and a candidate it ranked after them could score,
-  from that leg alone, what the last hit scores. A candidate one leg returned and the
-  other ranked past its limit is scored by the first leg's rank alone. The gap does not
-  answer for what the two ranks together would place among the hits, whether the other
-  leg returned the candidate or left it out too.
+  from that leg alone, what the last hit scores. A candidate that only the vector leg
+  returned is scored by its vector rank alone, and one that only the words leg returned
+  by its words rank alone, although the leg that left it out may rank it just past its
+  limit. The gap does not answer for what a candidate's vector rank and words rank
+  together would place among the hits, whether one leg returned it or neither did.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
@@ -431,7 +432,11 @@ its first row in the namespace. Two gaps name what that history cannot answer fo
 - `pending` with a count: the copies whose current row has not reached the history. A
   key that was demoted at the time asked is counted too while its current row is live
   and above the history's newest row of it, and the history holds no row of it after
-  that time: the rows missing may hold a promote at or before that time.
+  that time: the rows missing may hold a promote at or before that time. A copy stays
+  counted, and unserved, after an erasure removed a later version of its key: the
+  erased version's current row stays above the history's newest row of the key, as a
+  demote the history has not received does, and a read does not tell the two apart. The
+  answer then reads incomplete although the copy of the time asked could be served.
 
 A copy counted in a gap is not served: its text at the time asked cannot be proved. A
 copy promoted before the history began and promoted again after the time asked is
