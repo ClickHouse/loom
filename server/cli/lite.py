@@ -44,6 +44,7 @@ SETTINGS_FILE = "loom.env"
 _SECRET_MIN_BYTES = 32  # server.auth.keyring.MIN_HMAC_BYTES
 _HEALTH_POLL_S = 0.25  # not a setting: a poll interval of this command
 _PROGRESS_S = 10.0  # not a setting: how often this command says what it waits for
+# The stop bound of Lite's children, above the server's stop at Lite's ready delay of 0.
 _STOP_S = 30.0  # not a setting: this command's grace for the processes it started
 _RESTART_MAX_S = 60.0  # not a setting: the ceiling of this command's restart pause
 _EXTRACTOR_REFUSED = 78  # loom_extractor.__main__.EXIT_REFUSED_TO_START
