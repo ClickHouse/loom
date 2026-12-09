@@ -449,6 +449,42 @@ by someone else ([delivery](#delivery)).
 lookup, commits every row in one transaction with each key's head rechecked, and gives
 only the rows with a vector the search-document target.
 
+### Pooled connections
+
+A pooled connection's release sends nothing to the server unless a transaction was left
+open, which it rolls back. Loom's own statements leave no pooled session state past their
+transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` cursor, runs
+on a connection of its own. `tests/unit/test_pg_pooled_session_state.py` counts these
+statements in each file; it does not see a `SET` built elsewhere and passed by name, and a
+temporary table without `ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver
+turns `jit` off for its type lookups and restores it after them, so a lookup cut off between
+the two outside a transaction leaves `jit` off for that session.
+
+Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
+Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger
+row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on pooled
+connections and their time, each from send to answer as the driver measures it. The ledger
+row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait when the
+pool runs out, and opening a connection when the pool replaces one that idled out or
+expired; a wait that got none counts too. A cursor's statements and those on a connection
+outside the pool are not counted. The figures cover the request up to its answer, while
+`app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
+after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
+handler, and statements on connections held at the same time each add their own time. A
+`/v1/{op}` call sends `Server-Timing` only on success, so a wait that ended in a 503
+`POSTGRES_UNAVAILABLE` shows only in its ledger row.
+
+A searchable `memory.set` with no `Idempotency-Key` runs 19 statements on pooled
+connections, from four checkouts one after another: the head, the policy generations, the
+watermark and the commit. A key, which the SDKs send, adds the claim of its row and makes 25
+(`tests/integration/test_pg_authority.py::test_a_set_runs_19_postgres_statements_25_with_a_key`).
+A definition, a non-searchable type or a high-sensitivity row skips the watermark read. A
+connection's first run of a statement can add the driver's type lookups, whose time the
+statement's own time also includes, so `pg` and `out_pg_elapsed_ms` count it twice. The
+namespace's first write, a catch-up of a watermark far behind, a commit that lands in its
+gap and a restart after the head moved add their reads, and the publication flush runs its
+own statements outside the request.
+
 ### Publication
 
 A ClickHouse insert of a version row is a fenced `INSERT … SELECT FROM input()`, which
