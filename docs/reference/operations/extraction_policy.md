@@ -34,7 +34,7 @@ Remove the scope's policy.
 
 ## `extraction_policy.get`
 
-The scope's policy and the one its extractions run under: scope `org` for the org's admin, with every namespace that holds a policy of its own, and scope `namespace` for the org's admin or an admin…
+The scope's policy and the one its extractions run under: the org's admin reads either scope, an admin of a namespace reads that namespace's.
 
 `POST /v1/extraction_policy.get` · MCP `loom_extraction_policy_get` · role `viewer` · read · not listed under the MCP `all` toolset
 

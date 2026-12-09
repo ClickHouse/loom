@@ -228,12 +228,12 @@ async def handle_extraction_policy_clear(
 
 
 async def handle_extraction_policy_get(input: ExtractionPolicyGetInput) -> ExtractionPolicyOutput:
-    """The scope's policy and the one its extractions run under: scope `org` for
-    the org's admin, with every namespace that holds a policy of its own, and
-    scope `namespace` for the org's admin or an admin of that namespace, with
-    the org's rules in `org_policy`, what was added for the namespace in
-    `policy` and both in `effective`. Any other caller is refused, the same
-    way whatever namespace is named."""
+    """The scope's policy and the one its extractions run under: the org's admin
+    reads either scope, an admin of a namespace reads that namespace's. Scope
+    `org` also lists every namespace that holds a policy of its own; scope
+    `namespace` answers the org's rules in `org_policy`, what was added for the
+    namespace in `policy` and both in `effective`. Any other caller is refused,
+    the same way whatever namespace is named."""
     org, namespace = _scope(input)
     # Cleared first, so a refusal is the server's only for a read these checks needed.
     fail_closed.reset()
