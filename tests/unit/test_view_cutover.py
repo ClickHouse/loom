@@ -95,7 +95,7 @@ def test_atomic_stops_the_view_on_this_server_and_runs_the_statements(monkeypatc
     monkeypatch.setattr(view_cutover, "_POLL_S", 0.0)
     ch = _CH(running=[1, 1, 0])
     stmts = list(view_cutover.targets_in(FILE, split_statements(FILE)))
-    view_cutover.apply(ch, "v_refresh", stmts)
+    view_cutover.apply(ch, "v_refresh", stmts, settings_for=lambda _: {})
     assert ch.commands == [
         "SYSTEM PAUSE VIEW loom.v_refresh",
         "INSERT INTO loom.t (c) SELECT 1",
@@ -110,11 +110,22 @@ def test_atomic_stops_the_view_on_this_server_and_runs_the_statements(monkeypatc
 def test_a_shared_database_stops_the_view_on_every_replica(engine: str, cluster: str) -> None:
     ch = _CH(engine=engine)
     stmts = list(view_cutover.targets_in(FILE, split_statements(FILE)))
-    view_cutover.apply(ch, "v_refresh", stmts)
+    view_cutover.apply(ch, "v_refresh", stmts, settings_for=lambda _: {})
     assert ch.commands[0] == "SYSTEM STOP REPLICATED VIEW loom.v_refresh"
     assert ch.commands[-1] == "SYSTEM START REPLICATED VIEW loom.v_refresh"
     poll = next(q for q in ch.queries if "view_refreshes" in q)
     assert f"clusterAllReplicas({cluster}, system.view_refreshes)" in poll
+
+
+def test_a_shared_database_with_no_cluster_waits_on_this_server(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_cluster", "")
+    ch = _CH(engine="Shared")
+    stmts = list(view_cutover.targets_in(FILE, split_statements(FILE)))
+    view_cutover.apply(ch, "v_refresh", stmts, settings_for=lambda _: {})
+    poll = next(q for q in ch.queries if "view_refreshes" in q)
+    assert "FROM system.view_refreshes" in poll and "clusterAllReplicas" not in poll
 
 
 def test_a_refresh_still_running_at_the_timeout_fails_with_the_view_stopped(monkeypatch) -> None:
@@ -124,14 +135,14 @@ def test_a_refresh_still_running_at_the_timeout_fails_with_the_view_stopped(monk
     ch = _CH(running=[2])
     stmts = list(view_cutover.targets_in(FILE, split_statements(FILE)))
     with pytest.raises(view_cutover.DrainTimeout, match="2 replica"):
-        view_cutover.apply(ch, "v_refresh", stmts)
+        view_cutover.apply(ch, "v_refresh", stmts, settings_for=lambda _: {})
     assert ch.commands == ["SYSTEM PAUSE VIEW loom.v_refresh"]
 
 
 def test_a_view_already_on_the_new_query_skips_the_statements() -> None:
     ch = _CH(live=["c"])
     stmts = list(view_cutover.targets_in(FILE, split_statements(FILE)))
-    view_cutover.apply(ch, "v_refresh", stmts)
+    view_cutover.apply(ch, "v_refresh", stmts, settings_for=lambda _: {})
     assert ch.commands == ["SYSTEM PAUSE VIEW loom.v_refresh", "SYSTEM START VIEW loom.v_refresh"]
 
 

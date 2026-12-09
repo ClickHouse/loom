@@ -625,6 +625,7 @@ def _apply_file(
     tolerated = _tolerated_errors(sql)
     rebuilds = table_rebuild.targets_in(sql, stmts)
     cutover = view_cutover.targets_in(sql, stmts)
+    first_cutover = next(iter(cutover), None)
     if rebuilds:
         table_rebuild.preflight(ch, sql)  # fails before any change when a table holds rows
     if dry:
@@ -637,8 +638,9 @@ def _apply_file(
             table_rebuild.apply(ch, rebuilds[stmt], stmt)
             continue
         if stmt in cutover:
-            # The cutover runs every statement it claims at the first of them.
-            if stmt == next(iter(cutover)):
+            # The cutover runs every statement it claims at the first of them, once.
+            if stmt == first_cutover:
+                first_cutover = None
                 view_cutover.apply(
                     ch,
                     cutover[stmt],

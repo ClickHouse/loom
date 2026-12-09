@@ -5922,7 +5922,7 @@ SELECT
     sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked != 0) AS marked_tokens_state,
     sumStateIf(toUInt64(embedding_tokens), mirror_marked != 0) AS marked_embed_tokens_state,
     countStateIf(mirror_marked != 0) AS marked_ops_state,
-    max(ts) AS ts_hwm,
+    least(max(ts), now64(3)) AS ts_hwm,
     toDateTime64(0, 3) AS ingested_hwm
 FROM
 (

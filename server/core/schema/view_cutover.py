@@ -15,9 +15,11 @@ is sent to, so there it stops and starts the view on every replica and waits on
 all of them through `clusterAllReplicas`.
 
 A retry relies on nothing surviving a restart: each attempt stops, drains and
-reads the view's query again. When the query is already the new one, the
-INSERT ran before it, so both are skipped. If the migration fails, the view
-stays stopped until a retry succeeds.
+reads the view's query again. When the query already outputs the new query's
+columns, the MODIFY QUERY ran, and the INSERT before it, so both are skipped.
+The new query must therefore change the view's output columns: one that
+changes only its logic would be taken as already run. If the migration fails,
+the view stays stopped until a retry succeeds.
 """
 
 from __future__ import annotations
@@ -80,12 +82,12 @@ def _engine(ch: Any) -> str:
 def _refreshes_source(engine: str) -> str:
     """Where the view's refreshes are listed: every replica's on a database that
     shares its views, through the cluster a Replicated database is named after,
-    or ClickHouse Cloud's configured one."""
+    or ClickHouse Cloud's configured one ('' reads only the connected server)."""
     from server.settings import settings
 
     if engine == "Replicated":
         return f"clusterAllReplicas('{database()}', system.view_refreshes)"
-    if engine == "Shared":
+    if engine == "Shared" and settings.ch_cluster:
         return f"clusterAllReplicas('{settings.ch_cluster}', system.view_refreshes)"
     return "system.view_refreshes"
 
@@ -114,18 +116,16 @@ def _output_columns(ch: Any, select: str) -> list[str]:
     return [r[0] for r in ch.query(f"DESCRIBE TABLE ({select})").result_rows]
 
 
-def query_ran(ch: Any, view: str, modify: str) -> bool:
-    """Whether the view's live query already writes the columns of `modify`'s
-    SELECT: a MODIFY QUERY that changes the output columns has run. (The view's
-    own entry in system.columns lists its target table's columns, not its
+def query_ran(ch: Any, view: str, select: str) -> bool:
+    """Whether the view's live query already writes the columns of the new
+    `select`: a MODIFY QUERY that changes the output columns has run. (The
+    view's own entry in system.columns lists its target table's columns, not its
     query's.)"""
-    m = _MODIFY_RE.match(modify.strip())
-    assert m is not None
     live = ch.query(
         "SELECT as_select FROM system.tables WHERE database = {db:String} AND name = {view:String}",
         parameters={"db": database(), "view": view},
     ).result_rows[0][0]
-    return _output_columns(ch, live) == _output_columns(ch, m.group(2))
+    return _output_columns(ch, live) == _output_columns(ch, select)
 
 
 def apply(
@@ -133,7 +133,7 @@ def apply(
     view: str,
     stmts: list[str],
     *,
-    settings_for: Callable[[str], dict[str, int]] = lambda _: {},
+    settings_for: Callable[[str], dict[str, int]],
 ) -> None:
     """Run the cutover of `view`: `stmts` are the claimed statements, in file order."""
     from server.settings import settings
@@ -148,8 +148,8 @@ def apply(
         stop, start = "PAUSE VIEW", "START VIEW"
     ch.command(f"SYSTEM {stop} loom.{view}")
     drain(ch, view, engine=engine, timeout_s=float(settings.migrate_view_drain_timeout_s))
-    modify = next(s for s in stmts if _modified_view(s) == view)
-    if query_ran(ch, view, modify):
+    modify = next(m for s in stmts if (m := _MODIFY_RE.match(s.strip())) and m.group(1) == view)
+    if query_ran(ch, view, modify.group(2)):
         print(f"    ~ loom.{view} already runs the new query; its statements are skipped")
     else:
         for stmt in stmts:

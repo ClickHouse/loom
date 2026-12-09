@@ -119,7 +119,7 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     assert sql.count("sumMerge(cost_usd_state)") == 1 and "countMerge(ops_state)" in sql
     assert sql.rstrip().endswith(
         "GROUP BY operation, is_mark, mark_month HAVING ops > 0 OR is_mark "
-        "ORDER BY is_mark DESC, ops DESC LIMIT 5003"
+        "ORDER BY is_mark DESC, ops DESC LIMIT 5002"
     )
     assert "PREWHERE" not in sql
     assert params["ns"] == "n" and sql.count("namespace = {ns:String}") == 2  # both legs scoped

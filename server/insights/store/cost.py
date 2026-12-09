@@ -175,8 +175,7 @@ _MARKS_SQL = f"""
     )
 """
 
-# Marks the summary saw changing between its two reads before it answers
-# BACKEND_UNAVAILABLE: three refreshes landing within milliseconds of each read.
+# Tries before BACKEND_UNAVAILABLE when a refresh lands between the marks read and the scan.
 SUMMARY_ATTEMPTS = 3
 SUMMARY_LIMIT = 5000
 _ZERO = datetime(1970, 1, 1, tzinfo=UTC)
@@ -210,13 +209,13 @@ async def _rollup_summary_rows(
     rows it read; the tail takes the marks read just before as parameters. When
     the two agree every event is counted once; when a refresh landed between
     them the statement runs again."""
+    sql = _rollup_summary_sql(where, dims=dims, include_marked=include_marked)
     for _ in range(SUMMARY_ATTEMPTS):
         this_month, marks = await rollup_marks(ch)
         last_month = _month_before(this_month)
-        none = (_ZERO, _ZERO)
-        last_mark, this_mark = marks.get(last_month, none)[0], marks.get(this_month, none)[0]
+        last_mark = marks.get(last_month, (_ZERO, _ZERO))[0]
+        this_mark = marks.get(this_month, (_ZERO, _ZERO))[0]
         since = max((t for _, t in marks.values()), default=_ZERO)
-        sql = _rollup_summary_sql(where, dims=dims, include_marked=include_marked)
         rows = await ch.query_all(
             sql,
             params={
@@ -257,7 +256,8 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
         "quantilesMerge(0.5, 0.95, 0.99)(latency_quantile_state) AS lat_q"
     )
     # A sentinel groups apart from the data (`is_mark`, and its month), sorts
-    # first and is kept whatever its counts, so neither HAVING nor LIMIT drops it.
+    # first and is kept whatever its counts, so neither HAVING nor LIMIT drops
+    # it: LIMIT leaves room for the window months' two.
     group_by = ", ".join([*dims, "is_mark", "mark_month"])
     return f"""
         SELECT {select_dims + (", " if select_dims else "")}{base_select},
@@ -289,7 +289,7 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
         GROUP BY {group_by}
         HAVING ops > 0 OR is_mark
         ORDER BY is_mark DESC, ops DESC
-        LIMIT {SUMMARY_LIMIT + 3}
+        LIMIT {SUMMARY_LIMIT + 2}
     """
 
 

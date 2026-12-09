@@ -39,7 +39,8 @@ FROM (SELECT arrayJoin([toStartOfMonth(now('UTC')) - toIntervalMonth(1),
 --    never later than 70 s ago, which leaves a ledger insert that long to
 --    commit. A month's sentinel is written only when `fold_to` passes its mark.
 --  * Data rows keep `ts_hwm` = max(ts) of the refresh, which an older build's
---    live tail reads.
+--    live tail reads, capped at now: a row stamped by a clock running ahead
+--    would otherwise hide every org's events up to its `ts` from that tail.
 --  * Rows with an empty org are left out: no caller reads them, and the sentinel
 --    is the only row with org ''.
 ALTER TABLE loom.agent_cost_rollup_refresh MODIFY QUERY
@@ -84,7 +85,7 @@ SELECT
     sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked != 0) AS marked_tokens_state,
     sumStateIf(toUInt64(embedding_tokens), mirror_marked != 0) AS marked_embed_tokens_state,
     countStateIf(mirror_marked != 0) AS marked_ops_state,
-    max(ts) AS ts_hwm,
+    least(max(ts), now64(3)) AS ts_hwm,
     toDateTime64(0, 3) AS ingested_hwm
 FROM (SELECT ts, org, namespace, agent, operation, latency_ms, input_tokens, output_tokens,
              embedding_tokens, upstream_cost_usd, success, mirror_marked, ingested_at
@@ -120,7 +121,9 @@ SELECT
 FROM (SELECT arrayJoin([last_month, this_month]) AS month)
 WHERE fold_to > if(month = this_month, this_mark, last_mark)
 GROUP BY month
--- One insert stream, squashed into one block whatever its size, so each month
--- gets one part: its sentinel and the rows it vouches for commit together.
+-- The refresh's INSERT runs with these settings: one insert stream, squashed
+-- into one block of up to 2^32 rows (the server caps the setting there), so
+-- each month gets one part: its sentinel and the rows it vouches for commit
+-- together.
 SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000000000,
     min_insert_block_size_bytes = 0;

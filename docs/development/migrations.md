@@ -102,8 +102,10 @@ a running refresh finish), or on a Shared or Replicated database, where any repl
 refresh it, stops it on every replica (`SYSTEM STOP REPLICATED VIEW`). It waits until no
 replica runs a refresh, at most `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S`, runs the statements in
 file order unless the view's query already outputs the new query's columns, and starts the
-view again. A failed file leaves the view stopped, and a retry stops, drains and checks
-again, so the statements must be safe to run twice.
+view again. The new query must therefore change the view's output columns: one that
+changes only the query's logic would be taken as already run and skipped. A failed file
+leaves the view stopped, and a retry stops, drains and checks again, so the statements must
+be safe to run twice.
 
 **Baselines.** A baseline is numbered N, after the newest file it replaces. A fresh
 database runs it. A database whose ledger holds file N records it without running and

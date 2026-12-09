@@ -110,7 +110,7 @@ class World:
         return list(view_cutover.targets_in(sql, split_statements(sql)))
 
     def cutover(self) -> None:
-        view_cutover.apply(self, VIEW, self.cutover_statements())
+        view_cutover.apply(self, VIEW, self.cutover_statements(), settings_for=lambda _: {})
         self.command(f"SYSTEM STOP VIEW loom.{VIEW}")
 
     def scalar(self, statement: str, params: dict[str, Any] | None = None) -> Any:
@@ -300,6 +300,18 @@ def test_each_month_gets_one_part_holding_its_sentinel(world: World) -> None:
     world.insert(now - timedelta(minutes=5), now - timedelta(minutes=5))
     world.cutover()
     world.refresh()
+    # Two rows squash into one block anyway: what keeps a large refresh in one
+    # block per month is that the query's SETTINGS reach the refresh's INSERT.
+    world.raw.command("SYSTEM FLUSH LOGS")
+    settings = world.raw.query(
+        "SELECT Settings FROM system.query_log WHERE type = 'QueryFinish' "
+        "AND query_kind = 'Insert' AND startsWith(log_comment, {c:String}) "
+        "ORDER BY event_time_microseconds DESC LIMIT 1",
+        parameters={"c": f"refresh of {world.db}.{VIEW}"},
+    ).result_rows[0][0]
+    assert settings["max_insert_threads"] == "1", settings
+    assert settings["min_insert_block_size_bytes"] == "0", settings
+    assert int(settings["min_insert_block_size_rows"]) >= 2**32, settings
     parts = world.query(
         "SELECT _part, groupUniqArray(toStartOfMonth(day)), countIf(org = ''), "
         "countIf(org != '') FROM loom.agent_cost_rollup_daily GROUP BY _part"
@@ -386,15 +398,36 @@ def test_the_summary_reads_the_rollup_once_and_the_marks_by_the_key(world: World
 
 
 def test_the_missed_rows_gauge_counts_a_row_the_mark_passed(world: World) -> None:
+    now = _now()
+    for i in range(3):
+        world.insert(now - timedelta(minutes=10 - i), now - timedelta(minutes=10 - i))
+    world.refresh()
+    # Committed after the old query's `ts` mark had passed it: no query folds it.
+    world.insert(now - timedelta(minutes=11), now - timedelta(minutes=2))
     world.cutover()
     first = _fresh()
     world.insert(_now() - timedelta(minutes=3), first)
     _foldable(first)
     world.refresh()
-    assert world.scalar(otel_probes._COST_MISSED_SQL) == 0
+    assert world.scalar(otel_probes._COST_MISSED_SQL) == 1, "the old query's rows count once"
     this_month = _now().date().replace(day=1)
     mark = _marks(world)[this_month]
     world.insert(_now() - timedelta(minutes=2), mark - timedelta(seconds=1))
     stale = _month_start(cost_store._month_before(this_month)) - timedelta(days=1)
     world.insert(stale, _now() - timedelta(minutes=1))
-    assert world.scalar(otel_probes._COST_MISSED_SQL) == 2
+    assert world.scalar(otel_probes._COST_MISSED_SQL) == 3
+
+
+def test_a_row_dated_ahead_of_the_clock_hides_no_later_row_from_an_older_build(
+    world: World,
+) -> None:
+    world.cutover()
+    ingested = _fresh()
+    world.insert(_now() + timedelta(minutes=2), ingested)
+    _foldable(ingested)
+    world.refresh()
+    assert sum(world.rolled_by_day().values()) == 1
+    world.insert(_now(), _now())
+    # `ts_hwm` is capped at the refresh's clock: N-1's tail counts the later row,
+    # and the future-dated one a second time until the clock passes it.
+    assert world.scalar(_OLD_TAIL, {"org": world.org}) == 2

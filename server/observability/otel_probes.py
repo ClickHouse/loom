@@ -660,8 +660,8 @@ _SLI_MISSED_SQL = f"""
 # fold (an insert whose part committed after the mark had passed its rows), plus
 # rows taken in the last day whose `ts` falls before the two months the rollup
 # folds. The marks are read before `rolled`, so a refresh that commits between
-# the two only adds to `rolled`: never a false miss. Rows at or before T, the
-# pre-cutover query's mark, are left out of `ledger`: that query folded them.
+# the two only adds to `rolled`: never a false miss. Both sides count every row
+# of the day, whichever query folded it.
 _COST_SENTINEL = "org = '' AND namespace = '' AND agent = '' AND operation = ''"
 _COST_MISSED_SQL = f"""
         WITH toStartOfMonth(now('UTC')) AS this_month,
@@ -670,15 +670,13 @@ _COST_MISSED_SQL = f"""
               WHERE {_COST_SENTINEL} AND day = last_month) AS last_mark,
              (SELECT max(ingested_hwm) FROM loom.agent_cost_rollup_daily
               WHERE {_COST_SENTINEL} AND day = this_month) AS this_mark,
-             (SELECT max(ts_hwm) FROM loom.agent_cost_rollup_daily
-              WHERE {_COST_SENTINEL} AND day >= last_month) AS since,
              toDate(now('UTC')) - 1 AS from_day
         SELECT
             (SELECT sum(greatest(toInt64(ledger.n) - toInt64(rolled.n), 0))
              FROM (
                  SELECT toDate(ts, 'UTC') AS day, count() AS n
                  FROM {ALL_EVENTS}
-                 WHERE org != '' AND ts > since AND ts >= toDateTime64(from_day, 3, 'UTC')
+                 WHERE org != '' AND ts >= toDateTime64(from_day, 3, 'UTC')
                    AND ingested_at <= if(ts >= toDateTime64(this_month, 3, 'UTC'),
                                          this_mark, last_mark)
                  GROUP BY day
@@ -756,8 +754,7 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         cost_missed = client.query(_COST_MISSED_SQL).result_rows
     except Exception as e:  # noqa: BLE001 — one reading must not cost the others
         log.debug("cost rollup missed-rows probe failed: %s", e)
-        cost_missed = []
-    if cost_missed:
+    else:
         series["cost_rollup_missed_rows"] = [(float(cost_missed[0][0] or 0), {})]
     return series
 
