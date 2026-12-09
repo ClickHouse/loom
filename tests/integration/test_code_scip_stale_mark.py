@@ -129,6 +129,9 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
     assert await repo.scip_stale_paths(org, ns, paths) == {BAD}
     assert await repo.scip_stale_marks(org, ns, "clang") == {BAD}
     assert await repo.scip_stale_marks(org, ns, "python") == set()
+    # a mark holds the commit of the delta that skipped the document
+    assert await repo.scip_stale_marks(org, ns, "clang", value="b" * 40) == {BAD}
+    assert await repo.scip_stale_marks(org, ns, "clang", value="c" * 40) == set()
     assert not any(k.startswith("scip_stale:") for k in await repo.all_state(org, ns))
     many = await repo.all_state_many([(org, ns)])
     assert not any(k.startswith("scip_stale:") for k in many[(org, ns)])

@@ -776,11 +776,13 @@ async def _marking_pass(
     monkeypatch, tmp_path: Path, state: dict[str, str], svc: str, rows: set[str]
 ) -> tuple[AsyncMock, list[str]]:
     """One pass over `lib`, `svc` and `svc/sub` that changed `_CHANGED`, the tier holding
-    compiler rows for `rows`; `svc` builds (`ok`), fails (`broken`), cannot fetch a
-    dependency (`unavailable`) or is a retry from `a` whose run is held (`held`). The
-    repository, and the state keys and marks in the order written."""
+    compiler rows for `rows` and its marks in `state`; `svc` builds (`ok`), has no Go
+    change in its window (`unchanged`), fails (`broken`), cannot fetch a dependency
+    (`unavailable`) or is a retry from `a` whose run is held (`held`). The repository,
+    and the state keys and marks in the order written."""
     logs = {
         "ok": "done svc\n",
+        "unchanged": "skip svc (no Go change in window)\n",
         "broken": "skip svc: scip-go failed: x\n",
         "unavailable": _PRIVATE + "\n",
     }
@@ -793,11 +795,18 @@ async def _marking_pass(
         return svc == "held" and base == "a" * 40
 
     async def covered(org, ns, paths):
-        repo.asked.append(list(paths))
         return {p for p in paths if p in rows}
 
     async def live(org, ns):
         return set(rows)
+
+    async def marks(org, ns, tier, *, value=""):
+        prefix = f"scip_stale:{tier}:"
+        return {
+            k.removeprefix(prefix)
+            for k, v in state.items()
+            if k.startswith(prefix) and v and (not value or v == value)
+        }
 
     async def set_states(org, ns, values):
         state.update(values)
@@ -810,9 +819,9 @@ async def _marking_pass(
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=_CHANGED))
     repo = _stateful_repo(state)
-    repo.asked = []
     repo.scip_covered_paths.side_effect = covered
     repo.live_scip_paths.side_effect = live
+    repo.scip_stale_marks.side_effect = marks
     repo.set_states.side_effect = set_states
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -823,23 +832,26 @@ async def _marking_pass(
 _CHANGED = ["lib/a.go", "svc/old.go", "svc/new.go", "svc/go.sum", "svc/sub/x.go", "src/a.cpp"]
 
 
+def _marks(state: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in state.items() if k.startswith("scip_stale:")}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("svc", ["broken", "unavailable", "held"])
 async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
     monkeypatch, tmp_path: Path, svc: str
 ) -> None:
     """The watermark moves past `svc`'s changes without its delta: each changed Go file
-    of `svc` with compiler rows is marked stale at the target, before the watermark is
-    written. `svc/new.go` has no rows (no edge to read as current), `svc/sub` is its own
-    module, and the modules that built mark nothing."""
+    of `svc` with compiler rows is marked stale with its run's base, before the watermark
+    is written. `svc/new.go` has no rows (no edge to read as current), `svc/kept.go`
+    did not change, `svc/sub` is its own module, and the modules that built mark nothing."""
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     if svc == "held":
         state["scip_commit_go_retry"] = json.dumps({"svc": "a" * 40})
-    rows = {"lib/a.go", "svc/old.go", "svc/sub/x.go", "src/a.cpp"}
-    repo, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
-    assert repo.asked == [["svc/new.go", "svc/old.go"]]
-    marks = {k: v for k, v in state.items() if k.startswith("scip_stale:")}
-    assert marks == {"scip_stale:go:svc/old.go": "c" * 40}
+    rows = {"lib/a.go", "svc/old.go", "svc/kept.go", "svc/sub/x.go", "src/a.cpp"}
+    _, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
+    base = "a" * 40 if svc == "held" else "b" * 40
+    assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{base}"}
     assert writes.index("scip_stale:go:svc/old.go") < writes.index("scip_commit_go")
     assert state["scip_commit_go"] == "c" * 40
 
@@ -849,18 +861,58 @@ async def test_a_module_a_full_run_did_not_build_keeps_every_file_with_rows_stal
     monkeypatch, tmp_path: Path
 ) -> None:
     state = {"git_head": "c" * 40, "scip_commit_go": ""}
-    rows = {"lib/a.go", "svc/old.go", "svc/sub/x.go", "src/a.cpp", "svc/README.md"}
-    repo, _ = await _marking_pass(monkeypatch, tmp_path, state, "broken", rows)
-    assert repo.asked == []  # a full run reads the namespace's rows, not a window
-    marks = {k: v for k, v in state.items() if k.startswith("scip_stale:")}
-    assert marks == {"scip_stale:go:svc/old.go": "c" * 40}
+    rows = {"lib/a.go", "svc/old.go", "svc/kept.go", "svc/sub/x.go", "src/a.cpp", "svc/README.md"}
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", rows)
+    marks = dict.fromkeys(["scip_stale:go:svc/kept.go", "scip_stale:go:svc/old.go"], "unbuilt:")
+    assert _marks(state) == marks
+
+
+@pytest.mark.asyncio
+async def test_a_mark_in_force_stands_when_its_module_does_not_build(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A file already marked (here a skipped document) keeps its mark: an unbuilt mark
+    in its place would end with the module's next build from that base, before any delta
+    applies the file."""
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40, "scip_stale:go:svc/old.go": "1" * 40}
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go", "svc/new.go"})
+    assert _marks(state) == {
+        "scip_stale:go:svc/old.go": "1" * 40,
+        "scip_stale:go:svc/new.go": f"unbuilt:{'b' * 40}",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("svc", ["ok", "unchanged"])
+async def test_a_retry_that_builds_its_module_ends_the_marks_of_its_base(
+    monkeypatch, tmp_path: Path, svc: str
+) -> None:
+    """`svc` runs again from `a` and builds, or finds no Go change (its window reverted
+    the change it failed on): the marks of `svc`'s files written from `a` end, whether
+    or not its delta named them. A mark from another base, of another module, or of a
+    skipped document stands."""
+    stands = {
+        "scip_stale:go:svc/gone.go": f"unbuilt:{'b' * 40}",
+        "scip_stale:go:svc/sub/x.go": f"unbuilt:{'a' * 40}",
+        "scip_stale:go:svc/skip.go": "1" * 40,
+    }
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "c" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}",
+        **stands,
+    }
+    await _marking_pass(monkeypatch, tmp_path, state, svc, {"svc/old.go"})
+    assert _marks(state) == {"scip_stale:go:svc/old.go": "", **stands}
+    assert state["scip_commit_go_retry"] == ""
 
 
 @pytest.mark.asyncio
 async def test_a_pass_that_builds_every_module_marks_nothing(monkeypatch, tmp_path: Path) -> None:
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     repo, _ = await _marking_pass(monkeypatch, tmp_path, state, "ok", {"svc/old.go"})
-    assert repo.asked == [] and not repo.set_states.await_count
+    assert not repo.set_states.await_count and not _marks(state)
     assert state["scip_commit_go"] == "c" * 40
 
 

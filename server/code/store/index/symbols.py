@@ -655,14 +655,20 @@ class SymbolsMixin(CodeRepoBase):
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str | None = None) -> set[str]:
+    async def scip_stale_marks(
+        self, org: str, ns: str, tier: str | None = None, *, value: str = ""
+    ) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
-        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, and this
-        build has not completed an apply of the file since (`_marks_in_force`)."""
+        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, or the
+        Go tier moved past a change to the file's module without building it, and this
+        build has not completed an apply of the file since (`_marks_in_force`). With
+        `value`, only the marks that hold it."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+        keys = "startsWith(state_key, {mark:String})"
+        if value:
+            keys += " AND state_value = {value:String}"
         rows = await self._ch.query_all(
-            _marks_in_force("startsWith(state_key, {mark:String})"),
-            {"org": org, "ns": ns, "mark": prefix},
+            _marks_in_force(keys), {"org": org, "ns": ns, "mark": prefix, "value": value}
         )
         return {str(r["path"]) for r in rows}
 

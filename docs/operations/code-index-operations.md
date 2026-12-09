@@ -1614,7 +1614,8 @@ Go tier indexes the rest and records the tier `unavailable`, kind
 tier's user a git credential for that host; Go says the same of a path or version that
 is wrong or gone). The note is written once, counts no passes, is never a
 `code_tier_failing` problem and is not in `as_of.failing_tiers`, so an agent's code
-answer does not flag those modules. It reflects the last run that built modules: a pass
+answer does not flag the tier; a changed file of such a module that holds compiler rows
+is marked stale (below). It reflects the last run that built modules: a pass
 that builds nothing leaves it, and the next run that builds without such a failure
 clears it, so it comes back when a module that still cannot fetch its dependency next
 changes. Under `entry-lock --tier go`, which sees only its command's exit and output, a
@@ -1632,8 +1633,12 @@ unreachable modules of its pass stay owed with it, running again on every pass u
 builds. The watermark moves past the changes of a module the pass did not build (failed,
 unreachable or held), so each changed Go file of that module that holds compiler rows
 (in a full run, each file of the module that does) is marked stale, as a skipped document
-is, until a delta of the module applies it. Every pass writes the record its own modules
-give, whatever record it finds: a
+is, and answers name it in `scip_stale_files`. The mark ends when a delta of the module
+applies the file, or when a later run from the same base builds the module (a retry,
+including one whose window reverted the change). An unreachable module is not retried,
+so once its dependency can be fetched, the files it left marked stay so until each
+changes again or a full run of the tier, which a cleared `scip_commit_go` starts, applies
+it. Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
 raise; else an unreachable module makes it `unavailable`; else it is ok. The record

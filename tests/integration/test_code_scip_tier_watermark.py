@@ -113,50 +113,84 @@ async def test_a_cpp_run_vouches_for_no_other_tiers_file(
     assert await repo.scip_stale_paths(org, ns, paths) == {TS, GO, STUB, PY}
 
 
-@pytest.mark.asyncio
-async def test_a_go_module_a_pass_did_not_build_reads_stale_until_its_delta_applies(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A namespace that runs only Go: the branch changes a file in module `a` and one in
-    module `b`; `a` fails to build and `b` builds. The watermark moves past both changes
-    while `a`'s rows still describe its last build, so its file reads stale until a pass
-    builds `a` and applies it."""
-    org, ns = unique_org("scip-go-partial"), "code-go-partial"
-    a, b = "a/x.go", "b/y.go"
+GO_A, GO_B = "a/x.go", "b/y.go"
+# The branch's Go changes, by window: `2` changes a file in each module, `3` reverts `a`'s
+C1, C2, C3 = "1" * 40, "2" * 40, "3" * 40
+_WINDOWS = {(C1, C2): [GO_A, GO_B], (C2, C3): [GO_A], (C1, C3): [GO_B]}
+
+
+async def _go_partial_run(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, org: str, ns: str
+) -> tuple[CodeRepo, Any, dict[str, bool]]:
+    """A namespace that runs only Go, built at `1`: the branch moves to `2`, changing a
+    file in module `a` and one in module `b`, and a pass builds `b` while `a` fails. The
+    repository, the entry, and which modules the next harness runs build."""
     repo = await _repo()
-    _fast_tier_writes(ch_client, org, ns, [a, b], _ago(180))
-    first = ScipDelta(commit="1" * 40, files=[_go_file(a), _go_file(b)])
-    await apply_delta(repo, org, ns, first, tier="go")
-    await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch, commit="1" * 40)
-    _fast_tier_writes(ch_client, org, ns, [a, b], _ago(60))
-    await repo.set_state(org, ns, "git_head", "2" * 40)
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit=C1, files=[_go_file(GO_A), _go_file(GO_B)]), tier="go"
+    )
+    await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch, commit=C1)
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(60))
+    await repo.set_state(org, ns, "git_head", C2)
     builds = {"a": False, "b": True}
 
     async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
         log = ""
         for m in modules:
-            if not builds[m]:
+            files = [_go_file(p).model_dump() for p in _WINDOWS[base, head] if p[0] == m]
+            if not files:
+                log += f"skip {m} (no Go change in window)\n"
+            elif not builds[m]:
                 log += f"skip {m}: scip-go failed: x\n"
-                continue
-            files = [_go_file(p).model_dump() for p in (a, b) if p.startswith(f"{m}/")]
-            delta = {"delta_version": 1, "commit": head, "files": files}
-            (out / f"{m}.json").write_text(json.dumps(delta))
-            log += f"done {m}\n"
+            else:
+                delta = {"delta_version": 1, "commit": head, "files": files}
+                (out / f"{m}.json").write_text(json.dumps(delta))
+                log += f"done {m}\n"
         return Unmasked(log.encode())
+
+    async def changed(co: Path, base: str, head: str) -> list[str]:
+        return _WINDOWS[base, head]
 
     monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
     monkeypatch.setattr(go_worker, "git", AsyncMock())
     monkeypatch.setattr(go_worker, "_run_harness", harness)
     monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["a", "b"]))
-    monkeypatch.setattr(go_worker, "_changed_paths", AsyncMock(return_value=[a, b]))
+    monkeypatch.setattr(go_worker, "_changed_paths", changed)
     cfg = repo_config(org=org, namespace=ns, scip_producer="go")
-    result = go_worker.CodeScipGoDeltaResult()
     with pytest.raises(TierDegraded):
-        await go_worker._run_repo(repo, cfg, result)
-    assert await repo.get_state(org, ns, "scip_commit_go") == "2" * 40
-    assert await repo.scip_stale_paths(org, ns, [a, b]) == {a}
+        await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    # the watermark moved past both changes, and only `b`'s was applied
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    return repo, cfg, builds
 
+
+@pytest.mark.asyncio
+async def test_a_go_module_a_pass_did_not_build_reads_stale_until_its_delta_applies(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    org, ns = unique_org("scip-go-partial"), "code-go-partial"
+    repo, cfg, builds = await _go_partial_run(ch_client, monkeypatch, tmp_path, org, ns)
     builds["a"] = True  # the next pass runs `a` again from the base it failed at
-    assert await go_worker._run_repo(repo, cfg, result)
-    assert await repo.scip_stale_paths(org, ns, [a, b]) == set()
+    assert await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_reverted_change_to_a_go_module_that_did_not_build_reads_fresh_again(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The branch reverts the change `a` failed on: `a`'s run from the base it failed at
+    finds no Go change, so no delta names `a/x.go`, whose content is again what its rows
+    describe. The run ends the file's mark."""
+    org, ns = unique_org("scip-go-revert"), "code-go-revert"
+    repo, cfg, _ = await _go_partial_run(ch_client, monkeypatch, tmp_path, org, ns)
+    await repo.set_state(org, ns, "git_head", C3)
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(30))  # the revert rewrites the file
+    assert await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert await repo.get_state(org, ns, "scip_commit_go") == C3
+    assert await repo.get_state(org, ns, "scip_commit_go_retry") == ""
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
     assert await repo.scip_stale_marks(org, ns, "go") == set()

@@ -23,7 +23,8 @@ until a run builds again. One that fails only for a dependency this host cannot
 fetch (a private repository) is noted instead (state `unavailable`), not failed.
 The watermark moves on without either, and without a module whose delta is held; each
 such module's changed files that the tier holds rows for are marked stale until a delta
-of the module applies them (`_mark_unbuilt`). A module that failed is kept under
+of the module applies them, or a later run from the same base builds the module
+(`_mark_unbuilt`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
 a module noted `unavailable` runs again when a window changes it, or with a module
@@ -106,6 +107,9 @@ WATERMARK = "scip_commit_go"
 # module dir -> the base of the window it failed in ("" for a full run), as JSON
 RETRY = f"{WATERMARK}_retry"
 _MODULE_FILES = ("go.mod", "go.sum")
+# A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
+# file's module; a delta that skips a document marks it with the delta's commit instead.
+_UNBUILT = "unbuilt:"
 
 
 @dataclass
@@ -489,7 +493,8 @@ async def _build(
             broken_dirs, unreachable_dirs = log.module_dirs()
             still_failing.update((m, base) for m in broken_dirs if m in selected)
             unfetched.update((m, base) for m in unreachable_dirs if m in selected)
-            if not_built := {*broken_dirs, *unreachable_dirs} & selected:
+            not_built = {*broken_dirs, *unreachable_dirs} & selected
+            if not_built:
                 unbuilt[base] = not_built
             if foreign := len({*broken_dirs, *unreachable_dirs} - selected):
                 logger.warning(
@@ -511,6 +516,7 @@ async def _build(
                     stats.model_dump(),
                 )
             applied += len(paths)
+            await _end_unbuilt(repo, cfg, checkout, base, selected - not_built)
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
@@ -526,17 +532,38 @@ async def _mark_unbuilt(
     """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules`, which the run from
     `base` did not build, that the tier holds rows for and the run changed (in a full
     run, every one). The watermark moves to `target` past those changes while the rows
-    still describe the module's last build; a delta of the module that applies a file
-    empties its mark (`apply_delta`). A file with no rows has no edge to read as current."""
+    still describe the module's last build. A delta of the module that applies a file
+    empties its mark (`apply_delta`), and so does a later run from `base` that builds the
+    module (`_end_unbuilt`). A file with no rows has no edge to read as current, and a
+    mark in force stands: a skipped document's mark ends only when its file is applied."""
     dirs = await _module_dirs(checkout)
     if base:
         changed = module_files(await _changed_paths(checkout, base, target), dirs, modules)
-        rows = await repo.scip_covered_paths(cfg.org, cfg.namespace, changed)
+        rows = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, changed))
     else:
         rows = set(module_files(await repo.live_scip_paths(cfg.org, cfg.namespace), dirs, modules))
     if rows:
-        prefix = f"{SCIP_STALE_PREFIX}{PRODUCER}:"
-        await repo.set_states(cfg.org, cfg.namespace, {prefix + p: target for p in sorted(rows)})
+        rows -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
+    if rows:
+        mark = dict.fromkeys(
+            (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in sorted(rows)), _UNBUILT + base
+        )
+        await repo.set_states(cfg.org, cfg.namespace, mark)
+
+
+async def _end_unbuilt(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, built: set[str]
+) -> None:
+    """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built`, which a
+    run from that base has just built. Each marked file this run did not apply holds what
+    it held at `base`, which the module's rows describe: a window that reverts a change
+    to a module that would not build names none of its files."""
+    if not built:
+        return
+    marked = await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base)
+    if marked and (ended := module_files(marked, await _module_dirs(checkout), built)):
+        keys = (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in ended)
+        await repo.set_states(cfg.org, cfg.namespace, dict.fromkeys(keys, ""))
 
 
 def _bin_dirs() -> list[str]:
