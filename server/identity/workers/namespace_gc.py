@@ -11,10 +11,10 @@ row within that window, so a name registered ahead of its first write is
 never a candidate.
 
 One pass submits at most `namespace_gc_sagas_per_pass` sagas of
-`namespace_gc_batch` namespaces each, the longest idle first, and awaits
-each (the saga polls its mutations by state, so a pass can run for the
-mutation wait budget). A saga that does not complete stops the pass; the
-ledger row says why and the next pass finds the same candidates.
+`namespace_gc_batch` namespaces each, ordered by their newest live memory row,
+oldest first, and awaits each (the saga polls its mutations by state, so a pass
+can run for the mutation wait budget). A saga that does not complete stops the
+pass; the ledger row says why and the next pass finds the same candidates.
 Nothing here reads a `retention_days`: a bench namespace is never on a TTL.
 """
 

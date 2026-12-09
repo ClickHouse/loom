@@ -136,9 +136,9 @@ async def in_use(
 async def bench_gc_candidates(
     *,
     idle_hours: int,
+    limit: int,
     org: str | None = None,
     namespaces: tuple[str, ...] = (),
-    limit: int,
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
     """Registered bench namespaces idle past `idle_hours` that still hold live memory,

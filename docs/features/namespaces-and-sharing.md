@@ -1049,8 +1049,7 @@ Benchmarks and harnesses write into namespaces under the prefixes in
 batch. A pass reads the namespace registry and the write marks and memory rows of
 registered bench namespaces only; it does not read other namespaces' memory.
 `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by hand;
-`loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner
-row.
+`loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner row.
 
 ## Settings
 
