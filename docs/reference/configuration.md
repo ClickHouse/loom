@@ -1373,6 +1373,12 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_SENSITIVITY_SWEEP_SHAPES` | `str` | `'credential,email'` |  | Shapes the sensitivity sweep applies (comma-separated: credential, email, phone, other); every high row is `credential`; `phone` and `other` (IBAN-only rows) are left to the operator's `loom sensitivity-sweep --apply`. |
 | `LOOM_MEMORY_ATTRIBUTE_TAGGING` | `bool` | `True` |  | Tag rows mentioning a protected attribute or common proxy with `attribute:<class>` at write time (gender, religion, health, age, family, income, ethnicity, sexuality, politics). A label, never a gate; the profile fold leaves such rows out. |
 
+### Copy rules
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_COPY_RULE_RUNS_ENABLED` | `bool` | `True` | live | Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off refuses a service account's `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand. |
+
 ### Code-linked memories
 
 | Variable | Type | Default | Live | Meaning |
@@ -1844,7 +1850,7 @@ Embedding and LLM providers.
 | `LOOM_INFERENCE_TOKEN_AUDIENCE` | `str` | `''` |  | With inference_token_url and no workload token: the audience of the identity token Loom signs (issuer <https public_base_url>/v1, newest RS256 key); never jwt_audience. |
 | `LOOM_INFERENCE_TOKEN_SCOPE` | `str` | `''` |  | The scope sent with the inference gateway token exchange; "" sends none. |
 | `LOOM_INFERENCE_TOKEN_EXCHANGE_TIMEOUT_S` | `float` | `10.0` |  | Seconds one token exchange with the inference gateway may take. |
-| `LOOM_PROVIDER_CHECK_TIMEOUT_S` | `float` | `30.0` | live | Seconds a provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`. |
+| `LOOM_PROVIDER_CHECK_TIMEOUT_S` | `float` | `30.0` | live | Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`; a local embedding check has no deadline. |
 | `LOOM_INFERENCE_GATEWAY_REQUIRED` | `bool` | `False` |  | True: model calls and memory content go only to inference_gateway_hosts; on whenever a workload token is sent (inference_token_url, or the bearer mode). |
 | `LOOM_INFERENCE_GATEWAY_HOSTS` | `str` | `''` |  | Comma-separated hostnames (exact, any case) of the gateway; required, and the only hosts sent to, while the gateway is required. |
 | `LOOM_INFERENCE_CUSTOMER_HEADER` | `str` | `''` |  | Header naming the customer (the org) on every model call, for a gateway that meters by it; set, a call naming no customer is refused (server/llm/customer.py). |

@@ -21,12 +21,16 @@ Resolution is one primary-key-pinned read (org, namespace, agent[, user,
 session]) with the filters and `LIMIT n + 1` so truncation is reported,
 or one search call, over-fetched per key, read up to one past `limit` of
 the caller's rows. Execution goes through the same
-handlers a single-row call uses — delete, touch, lock — so every guard
-(locks, policy, blacklist) fires per row; a 423 becomes a `refused` row,
+handlers a single-row call uses — the versioned delete, touch, lock — so every
+guard (locks, policy, blacklist) fires per row; a 423 becomes a `refused` row,
 never a failed batch. Label and demote are the two writes loom had no
 single-row op for; they are version rows here, mirrored onto the
 embeddings table the way touch mirrors expiry. Never an ALTER UPDATE on
 loom.memory.
+
+Each write lands only over the head `resolve` returned (`resolved_head`): a row
+written since is `refused`, not written over and not `failed`, which a client
+retries.
 """
 
 from __future__ import annotations
@@ -52,12 +56,14 @@ from server.memory.api.models_apply import (
     ApplyRow,
     ApplyTarget,
 )
-from server.memory.api.models_crud import MemoryDeleteInput, MemoryTouchInput
+from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryTouchInput
 from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
+from server.memory.domain.resolved_head import ROW_CHANGED_DETAIL
 from server.memory.domain.search_types import hit_row_key, names_row
+from server.memory.store.pg_memory import AdmissionContendedError
 
 log = logging.getLogger(__name__)
 # The statuses a single-row handler refuses with, rather than fails.
@@ -307,7 +313,7 @@ async def _label(row: Any, spec: ApplyLabel, *, reason: str) -> int:
     vrow = memory_repo.build_memory_version_row(
         row, version=version, tags=new, updated_at=memory_repo.written_now()
     )
-    await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client())
+    await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
     await _mirror(row, tags=new)
     return version
 
@@ -327,7 +333,7 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
     vrow = memory_repo.build_memory_version_row(
         row, version=version, confidence=new_conf, updated_at=memory_repo.written_now()
     )
-    await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client())
+    await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
     await _mirror(row, confidence=new_conf)
     return version
 
@@ -359,8 +365,8 @@ async def _mirror(row: Any, **overrides: Any) -> None:
 
 async def apply_one(row: Any, input: Any) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
-    handlers, translating a refusal into a row status."""
-    from server.memory.app.handlers import handle_memory_delete, handle_memory_touch
+    handlers, each held to `row.version`, translating a refusal into a row status."""
+    from server.memory.app.handlers import handle_memory_delete_version, handle_memory_touch
     from server.memory.app.lock import handle_memory_lock
 
     base = {
@@ -391,10 +397,15 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         return ApplyRow(**base, status="would_apply")
     try:
         if input.action == "delete":
-            out = await handle_memory_delete(MemoryDeleteInput(**ident, memory_key=row.memory_key))
-            return ApplyRow(
-                **base, status="applied" if out.tombstoned else "noop", version=out.version
+            out = await handle_memory_delete_version(
+                MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
             )
+            if out.tombstoned:
+                return ApplyRow(**base, status="applied", version=out.version)
+            if out.reason == "version_changed":
+                return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
+            # `found: false`: the key holds no live row, which is what a delete asks for.
+            return ApplyRow(**base, status="noop")
         if input.action == "expire":
             spec: ApplyExpire = input.expire
             out_t = await handle_memory_touch(
@@ -404,11 +415,10 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                     ttl_seconds=_ttl_from(spec.ttl_seconds, spec.until),
                     on_expire=spec.on_expire,
                     expire_reason=input.reason,
-                )
+                ),
+                expected_version=row.version,
             )
-            return ApplyRow(
-                **base, status="applied" if out_t.touched else "noop", version=out_t.version
-            )
+            return ApplyRow(**base, status="applied", version=out_t.version)
         if input.action == "lock":
             spec_l: ApplyLock = input.lock
             out_l = await handle_memory_lock(
@@ -419,11 +429,10 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                     reason=input.reason,
                     until=spec_l.until,
                     ttl_seconds=spec_l.ttl_seconds,
-                )
+                ),
+                expected_version=row.version,
             )
-            return ApplyRow(
-                **base, status="applied" if out_l.locked else "noop", version=out_l.version
-            )
+            return ApplyRow(**base, status="applied", version=out_l.version)
         if input.action == "label":
             v = await _label(row, input.label, reason=input.reason)
             return ApplyRow(**base, status="applied" if v else "noop", version=v or None)
@@ -439,6 +448,10 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         return ApplyRow(
             **base, status="failed", detail=f"{code}: {detail.get('message', '')}"[:300]
         )
+    except AdmissionContendedError:
+        # An exact write found another head under the key's fence. A 503 would invite a
+        # retry of the same row; the caller resolves again instead.
+        return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
     except LoomServerError as e:  # a typed error's message is written for the caller
         if e.status_code in _REFUSED_STATUS:
             return ApplyRow(**base, status="refused", detail=caller_text(e)[:300])

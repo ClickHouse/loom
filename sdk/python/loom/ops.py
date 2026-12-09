@@ -17714,6 +17714,7 @@ class MemoryCopyRuleListBody(TypedDict, total=False):
 
 class MemoryCopyRuleListOutput(TypedDict, total=False):
     rules: NotRequired[list["CopyRule"]]
+    unattended_runs_enabled: NotRequired[bool]
 
 
 class CopyRule(TypedDict, total=False):
@@ -17778,18 +17779,21 @@ class MemoryCopyRuleRunOutput(TypedDict, total=False):
     revision: Required[int]
     from_namespace: Required[str]
     conditions_sha256: Required[str]
-    matched: Required[int]
-    would_apply: Required[int]
-    noop: Required[int]
-    refused: Required[int]
-    already_copied: Required[int]
-    truncated: Required[bool]
-    reasons: NotRequired[dict[str, int]]
+    source_counts: NotRequired[Literal["served", "withheld"]]
+    matched: Required[Optional[int]]
+    would_apply: Required[Optional[int]]
+    noop: Required[Optional[int]]
+    refused: Required[Optional[int]]
+    already_copied: Required[Optional[int]]
+    truncated: Required[Optional[bool]]
+    reasons: NotRequired[Optional[dict[str, int]]]
     rows: NotRequired[list["CopyRuleRow"]]
     dry_run: NotRequired[bool]
     applied: NotRequired[int]
     failed: NotRequired[int]
     pending: NotRequired[int]
+    outcome: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 class CopyRuleRow(TypedDict, total=False):

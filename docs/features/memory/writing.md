@@ -224,6 +224,12 @@ with 422 `VALIDATION_FAILED`. A `keys` or `search` target carries the marks and 
 predicate. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry) shows a bulk
 expire that leaves pinned and verified rows out.
 
+An enforcing `memory.apply` writes each row only over the head the call resolved: a row
+it would write that changed during the call answers `refused` with
+`PRECONDITION_FAILED: the row changed during the call`, and the write that changed it
+stays. A `label` or `demote` that would leave the resolved head as it is writes nothing
+and answers `noop`.
+
 ### Amend or update
 
 `memory.update` replaces the current text: the correction holds from now on, and the
