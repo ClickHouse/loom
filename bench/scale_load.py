@@ -1005,6 +1005,51 @@ def _sample_every_second(
         stop.wait(1.0)
 
 
+# A delivery taken from its commit's lease (`pg_memory.COMMIT_TOKEN`, 1) by the delivery
+# worker or a waiting admission: a write its process's flush left to the worker. It stays,
+# settled, at least the insert bound (over 60 s) after its lease ends, so a sample a second
+# sees each one.
+_DELIVERIES = (
+    "SELECT org, namespace, seq, lease_token FROM loom.memory_deliveries WHERE org = ANY($1)"
+)
+
+
+def taken_over(rows: Any, orgs: list[str]) -> set[tuple[str, str, int]]:
+    """The deliveries of `orgs` among `rows` (org, namespace, seq, lease_token) that are
+    no longer under their commit's lease."""
+    return {
+        (str(org), str(ns), int(seq)) for org, ns, seq, token in rows if org in orgs and token != 1
+    }
+
+
+def _watch_takeovers(
+    env: dict[str, str],
+    orgs: list[str],
+    stop: threading.Event,
+    seen: set[tuple[str, str, int]],
+    errors: list[str],
+) -> None:
+    """`taken_over` into `seen` about once a second until `stop`, and once more after it,
+    on a Postgres connection of its own."""
+    import asyncpg
+
+    async def go() -> None:
+        conn = await asyncpg.connect(pg_dsn(env))
+        try:
+            while True:
+                try:
+                    seen.update(taken_over(await conn.fetch(_DELIVERIES, orgs), orgs))
+                except Exception as e:  # noqa: BLE001 — a missed sample is counted, not fatal
+                    errors.append(type(e).__name__)
+                if stop.is_set():
+                    return
+                await asyncio.to_thread(stop.wait, 1.0)
+        finally:
+            await conn.close()
+
+    asyncio.run(go())
+
+
 def _insert_limits(ch: Any) -> dict[str, int]:
     """The server's default insert limits on parts (no `loom` table sets its own), read
     before a run so a refused read stops it before it writes."""
@@ -1173,14 +1218,20 @@ def fleet(args: argparse.Namespace) -> None:
     rate served (successful writes a second) and the org's keys published by the end of the
     settle. The part rates cover the parts landed by the last answer: a new key's write
     answers at its commit, so the last flush's parts, and the graph's after them, can land
-    after it."""
+    after it. With `--orgs` N above 1, write i goes to org `<--org>-<i % N>`, each a new
+    one. Under the Postgres authority it reports `left_to_worker`: the run's writes whose
+    flush left them to the delivery worker, as Postgres showed them about once a second
+    (`taken_over`)."""
     # 0.29 a second for 100 s is 28.999...: the float error loses no write
     writes = args.rate * args.seconds + 1e-9
     if not 1 <= writes < math.inf:
         raise SystemExit("--rate and --seconds send no write, or no finite count: change either")
     env = _env(args.env)
     ch = ch_client(env)
-    _new_org(ch, args.org, env)
+    # Spread over orgs, not namespaces or users: every row takes its org's fence stripe.
+    orgs = [args.org] if args.orgs == 1 else [f"{args.org}-{i}" for i in range(args.orgs)]
+    for org in orgs:
+        _new_org(ch, org, env)
     urls = [u.strip() for u in args.base_url.split(",") if u.strip()]
     rng = random.Random()
 
@@ -1191,7 +1242,7 @@ def fleet(args: argparse.Namespace) -> None:
 
         async def one(i: int) -> None:
             body = {
-                "org": args.org,
+                "org": orgs[i % len(orgs)],
                 "namespace": f"ns{i % args.namespaces}",
                 "agent": "agent0",
                 "memory_key": f"fleet/{uuid.uuid4().hex[:12]}",
@@ -1218,16 +1269,29 @@ def fleet(args: argparse.Namespace) -> None:
         result = asyncio.run(drive_open_loop())
         return t0, time.time(), result
 
+    seen: set[tuple[str, str, int]] = set()
+    seen_errors: list[str] = []
+    stop = threading.Event()
+    watcher = None
+    if env.get("LOOM_PG_DSN"):
+        watcher = threading.Thread(
+            target=_watch_takeovers, args=(env, orgs, stop, seen, seen_errors), daemon=True
+        )
+        watcher.start()
     t0, t1, (lat, errors, skipped, sent_for), figures = _sampled_run(
         ch, env, args.settle, run_window
     )
-    # The run's keys in ClickHouse at the settle's end (the org had none before it), read
+    stop.set()
+    if watcher is not None:
+        watcher.join()
+    # The run's keys in ClickHouse at the settle's end (the orgs had none before it), read
     # before the part-log flush can wait: below the writes served, publication fell behind.
-    keys_published = _after_run(lambda: published(ch, args.org))
+    keys_published = _after_run(lambda: sum(published(ch, org) for org in orgs))
     rates = _after_run(lambda: _part_rates_after(ch, t0, t1))
     sent = len(lat) + sum(errors.values())
     out = {
         "org": args.org,
+        "orgs": len(orgs),
         "servers": len(urls),
         "rate": args.rate,
         "max_in_flight": args.max_in_flight,
@@ -1240,6 +1304,8 @@ def fleet(args: argparse.Namespace) -> None:
         "writes": _summary(lat, dict(errors)),
         "part_rates": rates,
         "published": keys_published,
+        "left_to_worker": len(seen) if watcher is not None else None,
+        "left_to_worker_samples_failed": len(seen_errors),
         **figures,
     }
     print(json.dumps(out, indent=1))
@@ -1488,6 +1554,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     f.add_argument("--seconds", type=_number(float), default=60)
     f.add_argument("--namespaces", type=_number(int), default=16)
+    f.add_argument(
+        "--orgs", type=_number(int), default=1, help="new orgs the writes go to, round-robin"
+    )
     f.add_argument(
         "--org",
         default=f"scale-fleet-{uuid.uuid4().hex[:8]}",

@@ -327,11 +327,11 @@ def test_a_run_writes_only_under_a_new_harness_org(
     # before anything is sent.
     for org in ("fleet-r1", "scale-", "scale-x'; DROP", "scale-X", "scale-a_b"):
         with pytest.raises(SystemExit, match="scale-"):
-            command(argparse.Namespace(org=org, env=".env", rate=8.0, seconds=1.0))
+            command(argparse.Namespace(org=org, env=".env", rate=8.0, seconds=1.0, orgs=1))
     # an org with even one key already: `published` would count an earlier run's writes
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[1]]))
     with pytest.raises(SystemExit, match="already has keys"):
-        command(argparse.Namespace(org="scale-fleet", env=".env", rate=8.0, seconds=1.0))
+        command(argparse.Namespace(org="scale-fleet", env=".env", rate=8.0, seconds=1.0, orgs=1))
     # or, under the Postgres authority, heads not yet published
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[0]]))
     monkeypatch.setattr(scale_load, "_env", lambda path: {"LOOM_PG_DSN": "postgres://x"})
@@ -345,7 +345,7 @@ def test_a_run_writes_only_under_a_new_harness_org(
         scale_load, "_pg_run", lambda env, fn: asyncio.run(fn(SimpleNamespace(fetchval=heads)))
     )
     with pytest.raises(SystemExit, match="already has keys"):
-        command(argparse.Namespace(org="scale-fleet", env=".env.pg", rate=8.0, seconds=1.0))
+        command(argparse.Namespace(org="scale-fleet", env=".env.pg", rate=8.0, seconds=1.0, orgs=1))
     assert asked == [("SELECT count(*) FROM loom.memory_current WHERE org = $1", "scale-fleet")]
 
 
@@ -660,6 +660,7 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
         rate=40.0,
         seconds=0.1,
         namespaces=2,
+        orgs=1,
         max_in_flight=8,
         timeout=5,
         settle=30.0,
@@ -728,6 +729,7 @@ def test_a_fleet_run_whose_reads_after_it_fail_still_saves_its_writes(
         rate=40.0,
         seconds=0.1,
         namespaces=1,
+        orgs=1,
         max_in_flight=8,
         timeout=5,
         settle=1.0,
@@ -1289,3 +1291,108 @@ def test_load_chs_keys_keep_their_spread_over_months_and_their_ids() -> None:
     spread = f"toDateTime({scale_load.BASE_TS} - (n * 7919) % (6 * {scale_load.MONTH_S}))"
     assert f"{spread} AS created_at" in sql
     assert "MD5(toString(n))" in sql and "now()" not in sql
+
+
+def test_the_fleet_spreads_its_writes_over_new_orgs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """--orgs N sends write i to org <org>-<i % N>, each checked fresh, and counts the
+    keys published over all of them."""
+    keys = {"scale-fleet-t-0": 0, "scale-fleet-t-1": 0, "scale-fleet-t-2": 0}
+    checked: list[str] = []
+    bodies: list[dict[str, Any]] = []
+    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "ch_client", lambda env: object())
+    monkeypatch.setattr(scale_load, "published", lambda ch, org: checked.append(org) or keys[org])
+    monkeypatch.setattr(scale_load, "_part_rates_after", lambda ch, t0, t1: {})
+
+    def sampled(ch: Any, env: Any, settle: float, run_window: Any) -> Any:
+        t0, t1, result = run_window()
+        for org in keys:
+            keys[org] = 2  # what the run published
+        return t0, t1, result, {}
+
+    monkeypatch.setattr(scale_load, "_sampled_run", sampled)
+    real_client = httpx.AsyncClient
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(
+        "bench.scale_load.httpx.AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(answer), **kw),
+    )
+    args = argparse.Namespace(
+        org="scale-fleet-t",
+        env=".env",
+        base_url="http://a",
+        rate=200.0,
+        seconds=0.03,
+        namespaces=1,
+        orgs=3,
+        max_in_flight=8,
+        timeout=5,
+        settle=0.0,
+        out=str(tmp_path / "out.json"),
+    )
+    fleet(args)
+    assert [b["org"] for b in bodies] == [f"scale-fleet-t-{i % 3}" for i in range(6)]
+    assert checked[:3] == list(keys)  # each checked before the run
+    out = json.loads((tmp_path / "out.json").read_text())
+    assert out["orgs"] == 3 and out["published"] == 6
+    assert out["left_to_worker"] is None  # no Postgres to read it from
+    # an org of the spread that already has keys stops the run before it writes
+    keys.update({"scale-fleet-t-0": 0, "scale-fleet-t-1": 1, "scale-fleet-t-2": 0})
+    bodies.clear()
+    with pytest.raises(SystemExit, match="scale-fleet-t-1 already has keys"):
+        fleet(args)
+    assert bodies == []
+
+
+def test_left_to_worker_counts_each_taken_over_delivery_of_the_runs_orgs_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delivery under a lease token other than its commit's (1) was taken by the
+    delivery worker: counted once however many samples see it; another org's, or one
+    still under its commit's lease, is not."""
+    orgs = ["scale-fleet-t-0", "scale-fleet-t-1"]
+    samples = [
+        [("scale-fleet-t-0", "ns0", 1, 1), ("scale-fleet-t-0", "ns0", 2, 3)],
+        [("scale-fleet-t-0", "ns0", 2, 3), ("scale-fleet-t-1", "ns0", 4, 2)],
+        [("scale-other", "ns0", 5, 2), ("scale-fleet-t-1", "ns0", 4, 2)],
+    ]
+    asked: list[Any] = []
+
+    class Stop:
+        """Set during the second wait: the run ends then, and one more sample follows."""
+
+        waits = 0
+
+        def is_set(self) -> bool:
+            return self.waits >= 2
+
+        def wait(self, timeout: float) -> bool:
+            self.waits += 1
+            return self.is_set()
+
+    stop: Any = Stop()
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            asked.append(args)
+            return samples.pop(0)
+
+        async def close(self) -> None:
+            asked.append("closed")
+
+    async def connect(dsn: str) -> Conn:
+        return Conn()
+
+    monkeypatch.setitem(__import__("sys").modules, "asyncpg", SimpleNamespace(connect=connect))
+    seen: set[tuple[str, str, int]] = set()
+    errors: list[str] = []
+    scale_load._watch_takeovers({"LOOM_PG_DSN": "postgres://x"}, orgs, stop, seen, errors)
+    assert seen == {("scale-fleet-t-0", "ns0", 2), ("scale-fleet-t-1", "ns0", 4)}
+    assert asked == [(orgs,)] * 3 + ["closed"] and samples == []
+    assert errors == []

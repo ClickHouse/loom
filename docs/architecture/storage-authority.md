@@ -609,6 +609,19 @@ delivery worker, or a search waiting at its barrier, builds the document from th
 or settles it without waiting out the lease. A flush that got no answer ends no lease:
 an insert of it may still be running.
 
+A send whose insert fails after it passed its refusal fences (a timeout, a late start, a
+ClickHouse refusal) cannot tell whether the insert started, so it leaves its fences to
+expire, about 142 s at the defaults, and every send on those stripes meets them busy. A
+flush that meets one waits at it up to the 60 s write limit, and its process, which
+sends one flush at a time, holds every later commit in its queue meanwhile; a commit
+whose lease runs out there is left to the delivery worker. Under load this is how
+flushes leave writes to the worker. The wait is not cut to the flush's lease: a group's
+lease is its oldest commit's, often under a second away, and a stripe held by a live
+sender would then fail the whole group. Each commit a flush leaves to the worker is
+logged with the stage and the cause that left it, and each send that leaves its fences
+to expire with the error that left it uncertain. The runs are in
+[results](../benchmarks/results.md#memory-at-scale).
+
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity
 projection, which runs beside the answer, waits for that flush itself. A later write of
