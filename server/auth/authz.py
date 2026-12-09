@@ -1310,9 +1310,12 @@ async def restricted_verdict(
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
     """Granted role for (org, namespace, subject), or None, after a failed read too
-    (`read_grant_role`, which raises)."""
+    (`read_grant_role`, which raises). The person's login handle and their verified email
+    are one principal: a grant under either spelling, in any case, counts."""
+    from server.auth.aliases import subject_aliases
+
     try:
-        return await read_grant_role(org, namespace, subject)
+        return await read_grant_role(org, namespace, await subject_aliases(org, subject))
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
         log.warning(
@@ -1326,17 +1329,16 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         return None
 
 
-async def read_grant_role(org: str, namespace: str, subject: str) -> Role | None:
-    """Granted role for (org, namespace, subject), or None; raises where the read fails,
-    for a caller that writes on the answer. The subject matches whatever its case, as the
-    cached grant maps match it (`grant_cache`). Pending grants are excluded: an unapproved
-    writer-request must not elevate."""
-    from server.auth.aliases import lowered, subject_aliases
+async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+    """The highest live role granted on (org, namespace) under any of a subject's
+    `spellings`, or None; raises where the read fails, for a caller that writes on the
+    answer. A spelling matches whatever its case, as the cached grant maps match it
+    (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
+    elevate."""
+    from server.auth.aliases import lowered
     from server.core.ch import get_client
 
-    # The person's login handle and their verified email are one principal — a grant
-    # under either spelling, in any case, counts; the highest wins
-    subjects = lowered(await subject_aliases(org, subject))
+    subjects = lowered(spellings)
     row = await get_client().query_one(
         """
         SELECT role FROM loom.namespace_grants FINAL
@@ -1619,11 +1621,11 @@ __all__ = [
     "grant_rank",
     "grant_role",
     "grant_role_for",
-    "read_grant_role",
     "live_claims",
     "may_be_restricted",
     "names_namespace",
     "platform_reach",
+    "read_grant_role",
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",

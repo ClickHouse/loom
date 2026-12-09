@@ -208,10 +208,10 @@ async def _join(
     # An inheriting service account with no grant of its own holds its creator's role here,
     # but never on a restricted namespace (`authz._check_restricted`). A grant written now
     # would replace that role, so a join at or below it changes nothing.
-    held = top.role if top is not None else None
-    if held is None and not restricted:
-        held = await _inherited_role(input, subject)
-    standing = await _standing(input, ch, mine, held, gated=gated, now=now)
+    held_role = top.role if top is not None else None
+    if held_role is None and not restricted:
+        held_role = await _inherited_role(input, subject)
+    standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
         return standing, None
 
@@ -252,9 +252,9 @@ async def _join(
             # A person who holds a grant under another spelling keeps it: the request is
             # an elevation on it, as on the elevation path below.
             return NamespaceJoinOutput(
-                joined=held is not None,
+                joined=held_role is not None,
                 namespace=input.namespace,
-                role=held or input.role,
+                role=held_role or input.role,
                 status="pending",
                 requested_role=input.role,
                 pending_admins=pending_admins,
@@ -324,22 +324,22 @@ async def _standing(
     input: NamespaceJoinInput,
     ch: Any,
     mine: Sequence[GrantState],
-    held: GrantRole | None,
+    held_role: GrantRole | None,
     *,
     gated: bool,
     now: datetime,
 ) -> NamespaceJoinOutput | None:
     """The join's no-op answer, decided over every row of the person's (`mine`, under
-    each of their spellings) and the role they hold (`held`): they hold the role asked
+    each of their spellings) and the role they hold (`held_role`): they hold the role asked
     for or more, or a gated join's request for it already waits on one of them; else
     None."""
     asks = [_asked(r) for r in mine]
     asked = next((a for a in asks if a), None)
-    if held is not None and grant_rank(held) >= grant_rank(input.role):
+    if held_role is not None and grant_rank(held_role) >= grant_rank(input.role):
         return NamespaceJoinOutput(
             joined=False,
             namespace=input.namespace,
-            role=held,
+            role=held_role,
             status="active",
             requested_role=asked,
             pending_admins=(
@@ -351,7 +351,7 @@ async def _standing(
         return NamespaceJoinOutput(
             joined=False,
             namespace=input.namespace,
-            role=held or input.role,
+            role=held_role or input.role,
             status="pending",
             requested_role=input.role,
             pending_admins=await _list_namespace_admins(ch, input.org, input.namespace),
@@ -365,13 +365,15 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
     it is a service account that inherits (`authz._lookup_grant`); None for anyone else.
     A failed read raises, as the join's other reads do: taken for no role, it would write
     the account a grant of its own, which replaces its creator's."""
+    from server.auth.aliases import verified_spellings
     from server.auth.authz import read_grant_role
-    from server.auth.service_accounts import read_sa_creator
+    from server.auth.service_accounts import read_inheriting_creator
 
-    sa = await read_sa_creator(input.org, subject)
-    if sa is None or not sa.inherits or sa.subject == subject:
+    creator = await read_inheriting_creator(input.org, subject)
+    if creator is None:
         return None
-    role = await read_grant_role(input.org, input.namespace, sa.subject)
+    spellings = await verified_spellings(input.org, creator)
+    role = await read_grant_role(input.org, input.namespace, spellings)
     return cast(GrantRole, role.name.lower()) if role is not None else None
 
 

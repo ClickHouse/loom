@@ -149,8 +149,20 @@ async def _creator_row(
 
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:
     """The creator whose live grants `sa_subject` reads through, or None: the
-    account does not inherit, has no creator, or is its own creator."""
-    sa = await sa_creator(org, sa_subject, ch=ch)
+    account does not inherit, has no creator, or is its own creator, or the read
+    failed (fail closed: no inheritance)."""
+    try:
+        return await read_inheriting_creator(org, sa_subject, ch=ch)
+    except RegistryUnreadable:
+        return None
+
+
+async def read_inheriting_creator(
+    org: str, sa_subject: str, *, ch: Any | None = None
+) -> str | None:
+    """`inheriting_creator`, raising `RegistryUnreadable` where the read fails, for a
+    caller that writes on the answer."""
+    sa = await read_sa_creator(org, sa_subject, ch=ch)
     if sa is None or not sa.inherits or sa.subject == sa_subject:
         return None
     return sa.subject
@@ -409,6 +421,7 @@ __all__ = [
     "SACreator",
     "hand_down_lineage",
     "inheriting_creator",
+    "read_inheriting_creator",
     "read_sa_creator",
     "revoke_created_by",
     "revoked_row",

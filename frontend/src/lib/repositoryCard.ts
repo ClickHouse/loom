@@ -47,8 +47,8 @@ export function verbForState(st: TrackerNamespaceState): Verb | null {
 
 /** Where the caller stands on a branch — the one rule tracker namespaces share
  * (`lib/joinActions.ts`). A role held there makes a member: an inheriting service
- * account's creator's role too (`my_role` with no row of its own), which a join would
- * only replace and a leave cannot end (`leavable`). A request of its own still waits
+ * account's creator's role too (`my_role` with no row of its own), which a join leaves
+ * as it is and a leave cannot end (`leavable`). A request of its own still waits
  * there, and shows as one, so it can be withdrawn. */
 export function branchState(r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy">): JoinState {
   return joinState({

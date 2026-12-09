@@ -475,9 +475,9 @@ def _inheriting_account(
     async def _creator(org: str, subject: str, **_: Any) -> service_accounts.SACreator | None:
         return service_accounts.SACreator("ann", inherits=True) if subject == "sa:bot" else None
 
-    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+    async def _grant(org: str, namespace: str, spellings: list[str]) -> Role | None:
         read.append(namespace)
-        return Role[creator_role.upper()] if subject == "ann" else None
+        return Role[creator_role.upper()] if "ann" in spellings else None
 
     async def _own(org: str, namespace: str, subject: str, **_: Any) -> GrantState | None:
         if own is None or subject != "sa:bot":
@@ -596,27 +596,49 @@ async def test_an_inheriting_account_s_request_at_or_below_its_creator_s_role_st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unread", ["registry", "grants"])
+@pytest.mark.parametrize(
+    ("unread", "error"),
+    [
+        ("registry", "RegistryUnreadable"),
+        ("spellings", "ConnectionError"),  # the creator's handle and email are one principal
+        ("grants", "ConnectionError"),
+    ],
+)
 async def test_an_inheriting_account_s_join_writes_nothing_when_its_creator_s_role_is_unread(
-    monkeypatch: pytest.MonkeyPatch, unread: str
+    monkeypatch: pytest.MonkeyPatch, unread: str, error: str
 ) -> None:
     """Taken for no role, a failed read would write the account a grant of its own, which
     replaces its creator's: the join fails instead, as on its other reads."""
+    import server.auth.aliases as aliases
     import server.identity.app.namespace_membership as ns
     from server.auth import authz, service_accounts
 
     ch = wire_join(monkeypatch, directory_row(join_policy="open"))
+    real_grant_read = authz.read_grant_role
     _inheriting_account(monkeypatch, "admin")
 
-    async def _fail(*_: Any, **__: Any) -> None:
+    async def _registry_down(*_: Any, **__: Any) -> None:
         raise service_accounts.RegistryUnreadable("down")
 
+    async def _directory_down(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        if subject == "ann":
+            raise ConnectionError("ClickHouse unreachable")
+        return [subject], False
+
+    class _Down:
+        async def query_one(self, *_: Any, **__: Any) -> None:
+            raise ConnectionError("ClickHouse unreachable")
+
     if unread == "registry":
-        monkeypatch.setattr(service_accounts, "read_sa_creator", _fail)
+        monkeypatch.setattr(service_accounts, "read_sa_creator", _registry_down)
+    elif unread == "spellings":
+        monkeypatch.setattr(aliases, "verified_tie", _directory_down)
     else:
-        monkeypatch.setattr(authz, "read_grant_role", _fail)
-    with pytest.raises(service_accounts.RegistryUnreadable):
+        monkeypatch.setattr(authz, "read_grant_role", real_grant_read)
+        monkeypatch.setattr("server.core.ch.get_client", lambda: _Down())
+    with pytest.raises(Exception) as failed:
         await ns.handle_namespace_join(_join("viewer"))
+    assert type(failed.value).__name__ == error
     assert ch.inserted == []
 
 
