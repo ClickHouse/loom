@@ -1411,8 +1411,8 @@ the code-link queue's rows queued in the window), which is why that window's 4.8
 a second pass its flushes' 3.9 (the 477 flushes and 109 delivery inserts are 4.87 a second
 over the part-log window's 120.4 s, and at 16 processes the 954 flushes are 7.90 a second
 over its 120.7 s, its new parts' rate; the flushes are counted over the query log's 122 s,
-so both rates are high by up to about 1%). `audit_log` takes a flush's audit rows as well as
-`memory.set`'s request-path ones, so more parts than publication alone; the `parts` runs
+so both rates are high by up to about 1.3%). `audit_log` takes a flush's audit rows as well
+as `memory.set`'s request-path ones, so more parts than publication alone; the `parts` runs
 below do not write it. The other tables that take many parts are not publication's: the
 graph projection's (`entity_edge_rows` and `entity_canonical_map` about a part a write,
 `entity_edges`, `entity_edge_memories` and `entity_degree` 5.85 to 7.45 new parts a second)

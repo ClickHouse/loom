@@ -891,7 +891,9 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     keys = clickhouse_local.run(
         [],
         "SELECT memory_key, any(org) AS org, any(namespace) AS namespace, any(agent) AS agent, "
-        "any(user_id) AS user_id, uniqExact(memory_id) AS ids, "
+        "any(user_id) AS user_id, any(session_id) AS session_id, uniqExact(memory_id) AS ids, "
+        "any(memory_id) AS id, countIf(updated_at != created_at OR last_reinforced_at != "
+        "created_at OR content_sha256 != lower(hex(SHA256(value)))) AS unstamped, "
         "toUnixTimestamp(min(created_at)) - 60 AS made, "
         "arraySort(groupArray(toUnixTimestamp(created_at))) AS stamps, "
         "arraySort(groupArray(version)) AS versions FROM loom.memory_versions GROUP BY memory_key",
@@ -899,9 +901,11 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     )
     assert len(keys) == 4 and published(ch, "scale-parts-t") == 4
     # the single shape's keys under the run's org: its namespace, one agent and no user
-    assert {(k["org"], k["namespace"], k["agent"], k["user_id"]) for k in keys} == {
-        ("scale-parts-t", "big", "agent0", "-")
-    }
+    assert {
+        (k["org"], k["namespace"], k["agent"], k["user_id"], k["session_id"]) for k in keys
+    } == {("scale-parts-t", "big", "agent0", "-", "-")}
+    # one id a key, no two keys alike; every version's stamps and hash its own
+    assert len({k["id"] for k in keys}) == 4 and {k["unstamped"] for k in keys} == {0}
     # created at the run's clock, as a flush's rows are, each version a minute and a version
     # step after the one before
     (made,) = {k["made"] for k in keys}
@@ -921,17 +925,21 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     assert values == [
         {"older": sum(len(k["stamps"]) - 1 for k in keys), "n": sum(len(k["stamps"]) for k in keys)}
     ]
-    # one vector per key, at its head's stamp, version and content hash
+    # one vector per key, at its head's stamps, version, content hash and excerpt
     heads = clickhouse_local.run(
         [],
-        "SELECT count() AS n, countIf(e.created_at = h.at AND e.version = h.v "
+        "SELECT count() AS n, countIf(e.created_at = h.at AND e.last_reinforced_at = h.at "
+        "AND e.version = h.v AND e.embedding_dim = 3072 "
+        "AND e.content_excerpt = concat(h.value, ' (#', memory_key, ')') "
         "AND e.content_sha256 = h.sha AND h.sha = lower(hex(SHA256(h.value)))) AS at_head "
-        "FROM loom.memory_embeddings AS e JOIN (SELECT memory_key, created_at AS at, "
-        "version AS v, content_sha256 AS sha, value FROM loom.memory) AS h USING memory_key",
+        "FROM loom.memory_embeddings AS e JOIN (SELECT memory_key, max(version) AS v, "
+        "argMax(created_at, version) AS at, argMax(content_sha256, version) AS sha, "
+        "argMax(value, version) AS value FROM loom.memory GROUP BY memory_key) AS h "
+        "USING memory_key",
         path=ch.path,
     )
     assert heads == [{"n": 4, "at_head": 4}]
-    # the active parts the batch made, one a table,, counted per table; no merge is running
+    # the active parts the batch made, one a table; no merge is running
     sample = _partition_sample(ch)
     assert sample["merges"] == {}
     assert sample["parts"]["memory"] == {"max_in_partition": 1, "active": 1}

@@ -980,8 +980,8 @@ def _new_org(ch: Any, org: str, env: dict[str, str]) -> None:
 
 
 def published(ch: Any, org: str) -> int:
-    """The org's memory keys ClickHouse holds, counted by key alone: each `fleet` write takes
-    a random key of its own, so no two of a run's writes share one."""
+    """The org's memory keys ClickHouse holds, counted by key alone: each `fleet` write
+    takes a random key of its own, so no two of a run's writes share one."""
     return int(
         ch.query(
             "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}",
