@@ -247,8 +247,10 @@ def test_part_rates_are_per_second_over_the_window_and_skip_tables_with_no_new_p
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY table"
     )
-    # rounded to hundredths: 7 new parts over 3 s
-    assert part_rates(_Fixed([["m", 7, 0, 0]]), 0.0, 3.0)["m"]["new_parts_per_s"] == 2.33
+    # each rate rounded to hundredths: 7 new parts, 8 merges and 10 merged parts over 3 s
+    assert part_rates(_Fixed([["m", 7, 8, 10]]), 0.0, 3.0) == {
+        "m": {"new_parts_per_s": 2.33, "merges_per_s": 2.67, "parts_merged_per_s": 3.33}
+    }
 
 
 def _sample(parts: dict[str, tuple[int, int]], merges: dict[str, int]) -> dict[str, Any]:
