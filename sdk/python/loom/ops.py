@@ -225,6 +225,7 @@ OpName = Literal[
     "knowledge.restore",
     "knowledge.schema_checks.get",
     "knowledge.schema_checks.list",
+    "knowledge.schema_checks.run",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
@@ -683,6 +684,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.restore",
     "knowledge.schema_checks.get",
     "knowledge.schema_checks.list",
+    "knowledge.schema_checks.run",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
@@ -3147,6 +3149,19 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         True,
+    ),
+    "knowledge.schema_checks.run": OpSpec(
+        "knowledge.schema_checks.run",
+        "KnowledgeSchemaChecksRunInput",
+        "KnowledgeSchemaChecksRunBody",
+        "KnowledgeSchemaChecksRunOutput",
+        False,
+        "writer",
+        "experimental",
+        32000,
+        False,
+        False,
+        client_timeout_s=135,
     ),
     "knowledge.schema_checks.set": OpSpec(
         "knowledge.schema_checks.set",
@@ -14455,6 +14470,8 @@ class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
     target_kind: Required[Literal["memory", "document"]]
     target_key: Required[str]
     agent: NotRequired[str]
+    before: NotRequired[Optional[str]]
+    limit: NotRequired[int]
 
 
 class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
@@ -14465,11 +14482,15 @@ class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
     target_kind: Required[Literal["memory", "document"]]
     target_key: Required[str]
     agent: NotRequired[str]
+    before: NotRequired[Optional[str]]
+    limit: NotRequired[int]
 
 
 class KnowledgeSchemaChecksGetOutput(TypedDict, total=False):
     found: Required[bool]
     item: NotRequired[Optional["SchemaCheckItem"]]
+    results: NotRequired[list["SchemaCheckResult"]]
+    next_before: NotRequired[Optional[str]]
 
 
 class SchemaCheckItem(TypedDict, total=False):
@@ -14482,7 +14503,8 @@ class SchemaCheckItem(TypedDict, total=False):
     defined_by: Required[str]
     defined_at: Required[str]  # date-time as ISO-8601 text
     of_current_content: Required[bool]
-    state: Required[Literal["missing", "out_of_date", "never_run"]]
+    state: Required[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    last_result: NotRequired[Optional["SchemaCheckLastResult"]]
 
 
 class SchemaCheckObject(TypedDict, total=False):
@@ -14494,12 +14516,75 @@ class SchemaCheckObject(TypedDict, total=False):
     type: NotRequired[str]
 
 
+class SchemaCheckLastResult(TypedDict, total=False):
+    "The target's newest result without its findings, which"
+
+    result_id: Required[str]
+    outcome: Required[Literal["passed", "drift", "unable"]]
+    reason: NotRequired[
+        Optional[
+            Literal[
+                "source_unavailable",
+                "access_refused",
+                "grants_unreadable",
+                "timeout",
+                "source_removed",
+            ]
+        ]
+    ]
+    checked_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    of_current_definition: Required[bool]
+
+
+class SchemaCheckResult(TypedDict, total=False):
+    "One run of a schema check: what the source said of the declared objects."
+
+    result_id: Required[str]
+    definition_id: Required[str]
+    source: Required[str]
+    source_id: NotRequired[str]
+    outcome: Required[Literal["passed", "drift", "unable"]]
+    reason: NotRequired[
+        Optional[
+            Literal[
+                "source_unavailable",
+                "access_refused",
+                "grants_unreadable",
+                "timeout",
+                "source_removed",
+            ]
+        ]
+    ]
+    checked_at: Required[str]  # date-time as ISO-8601 text
+    checked_by: Required[str]
+    of_current_content: Required[bool]
+    of_current_definition: Required[bool]
+    target_version: Required[int]
+    target_version_text: Required[str]
+    ok_count: Required[int]
+    findings: NotRequired[list["SchemaCheckFinding"]]
+
+
+class SchemaCheckFinding(TypedDict, total=False):
+    "One declared object a run found not as declared."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    finding: Required[Literal["not_granted", "table_missing", "column_missing", "type_changed"]]
+    expected: NotRequired[str]
+    live_type: NotRequired[str]
+
+
 class KnowledgeSchemaChecksListInput(TypedDict, total=False):
     "Every schema check attached in the namespace, ordered by target, each with its"
 
     org: Required[str]
     namespace: Required[str]
-    state: NotRequired[list[Literal["missing", "out_of_date", "never_run"]]]
+    state: NotRequired[
+        list[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    ]
 
 
 class KnowledgeSchemaChecksListBody(TypedDict, total=False):
@@ -14507,7 +14592,9 @@ class KnowledgeSchemaChecksListBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    state: NotRequired[list[Literal["missing", "out_of_date", "never_run"]]]
+    state: NotRequired[
+        list[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    ]
 
 
 class KnowledgeSchemaChecksListOutput(TypedDict, total=False):
@@ -14525,7 +14612,8 @@ class SchemaCheckSummary(TypedDict, total=False):
     definition_id: Required[str]
     defined_at: Required[str]  # date-time as ISO-8601 text
     of_current_content: Required[bool]
-    state: Required[Literal["missing", "out_of_date", "never_run"]]
+    state: Required[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    last_result: NotRequired[Optional["SchemaCheckLastResult"]]
 
 
 class SchemaCheckCounts(TypedDict, total=False):
@@ -14533,6 +14621,31 @@ class SchemaCheckCounts(TypedDict, total=False):
 
     total: NotRequired[int]
     by_state: NotRequired[dict[str, int]]
+
+
+class KnowledgeSchemaChecksRunInput(TypedDict, total=False):
+    "Run the schema check attached to a shared memory or a document against its"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksRunBody(TypedDict, total=False):
+    "Run the schema check attached to a shared memory or a document against its"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksRunOutput(TypedDict, total=False):
+    item: Required["SchemaCheckItem"]
+    result: Required["SchemaCheckResult"]
 
 
 class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
