@@ -166,9 +166,7 @@ async def evaluate() -> Readiness:
 async def run_startup_gates() -> None:
     """Evaluate every startup gate not yet passed, concurrently. One that fails here is
     evaluated again on later probes."""
-    await asyncio.gather(
-        *(_cached(e) for e in list(_CHECKS.values()) if e.startup and not e.passed)
-    )
+    await asyncio.gather(*(_cached(e) for e in _CHECKS.values() if e.startup))
 
 
 def _reset_for_tests() -> None:

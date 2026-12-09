@@ -166,9 +166,9 @@ are deployment state, the same for every org: a readiness or provider incident n
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
 `/v1/health?include=workers` shows only the answering process's workers. In each
-process, each of its ClickHouse reads runs at most once every 5 seconds (the worker
-streaks, and the request counts per org), and the failing sources once a minute per org
-and collection reach, since a source's sync state changes once a pass and each read
+process, each of its ClickHouse reads runs at most once every 5 seconds (the ping, the
+worker streaks, and the request counts per org), and the failing sources once a minute per
+org and collection reach, since a source's sync state changes once a pass and each read
 parses every one of the org's. A person's own collection holds no source and is left out
 of the reach, so org admins with the same grants share a read. That holds however many
 clients poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`.

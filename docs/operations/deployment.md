@@ -1306,7 +1306,9 @@ Envoy, a cloud load balancer's target group or nginx Plus.
 | Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. It checks ClickHouse and the migrations ledger only until they first pass. |
 
 A replica that passed its startup checks stays in rotation through a ClickHouse outage,
-and its requests answer the retryable 503 `BACKEND_UNAVAILABLE` with `Retry-After`. When
+and its requests answer the retryable 503 `BACKEND_UNAVAILABLE` with `Retry-After`. With
+auth required, that lasts until the revocation snapshot or the signing keyring is older
+than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s); then every replica is unready. When
 one replica alone answers `BACKEND_UNAVAILABLE` (its share of `loom.requests` by
 `service.instance.id`), its own path to ClickHouse fails: its node, resolver or network.
 Readiness does not remove it and liveness does not restart it: cordon the node or delete

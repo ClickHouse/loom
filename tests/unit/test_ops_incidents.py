@@ -270,16 +270,20 @@ async def test_a_clickhouse_outage_after_the_startup_gates_passed_is_an_incident
     monkeypatch.setattr(status, "schema_status", _current)
     monkeypatch.setattr(boot, "SKIPPED_PENDING_MIGRATIONS", ())
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
-    up = _ch(monkeypatch)
-    boot.register_readiness_checks(up)
+    down = False
+
+    def _answer(sql, params):
+        if down:
+            raise server_error("Connection refused", code=210)
+        return UP
+
+    ch = RecordingCH().on("", _answer).install(monkeypatch)
+    boot.register_readiness_checks(ch)
     gates = {n: e for n, e in readiness._CHECKS.items() if e.startup}
+    assert sorted(gates) == ["clickhouse", "migrations"]
     monkeypatch.setattr(readiness, "_CHECKS", gates)
     await readiness.run_startup_gates()
-
-    def _down(sql, params):
-        raise server_error("Connection refused", code=210)
-
-    RecordingCH().on("", _down).install(monkeypatch)
+    down = True  # the gates read this same client
 
     out = await _incidents()
 

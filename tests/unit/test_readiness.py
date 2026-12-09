@@ -197,9 +197,7 @@ async def test_checks_that_are_no_startup_gate_still_fail_a_started_process(monk
     assert (await readiness.evaluate()).failing == ["draining"]
 
 
-async def test_run_startup_gates_runs_only_the_gates_not_yet_passed(monkeypatch) -> None:
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(readiness, "time", clock)
+async def test_run_startup_gates_runs_only_the_gates_not_yet_passed() -> None:
     calls: list[str] = []
     up = {"ledger": False}
 
