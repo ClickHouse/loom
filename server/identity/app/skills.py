@@ -760,6 +760,24 @@ def _times_readable(rows: Sequence[Row], now: SkillState, *, writer: bool) -> li
     ]
 
 
+def _counted_in_second(
+    rows: Sequence[Row], k_s: datetime, times: Sequence[datetime], retained_from: datetime | None
+) -> bool:
+    """Whether a row recorded in the second `k_s` decided the answer of a read at it or
+    dated its block: it is counted, and may have been written after the time asked.
+    `_served_at` folds every row of that second whoever asks. So beside the times the
+    caller may read, the `delete` the block is dated from counts, and so does every
+    act that decides what is served (an `archive`, a `publish` of a revision deleted
+    since). The answer changes at such a second, so naming it tells no time of a
+    draft. A `save`, a `reject` and an older `delete` decide nothing a reader below
+    writer is answered, and stay unnamed."""
+    return (
+        k_s in times
+        or k_s == retained_from
+        or any(row["act"] not in NEVER_DECIDE and as_aware_utc(row["at"]) == k_s for row in rows)
+    )
+
+
 async def _served_at(
     input: SkillGetInput, rows: Sequence[Row], k_s: datetime, now: SkillState, *, writer: bool
 ) -> SkillGetOutput | None:
@@ -850,12 +868,13 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
     # so their oldest readable time dates the block. A writer reads the time of every
     # act, the `delete` among them, so no `delete` is older than theirs.
     deleted = [as_aware_utc(row["at"]) for row in rows if row["act"] == DELETE]
+    retained_from = max([min(times), *deleted]) if times else None
     block = past_reads.coverage(
         instants,
         input.namespace,
         "skills",
-        retained_from=max([min(times), *deleted]) if times else None,
-        same_instant=k_s in times,
+        retained_from=retained_from,
+        same_instant=_counted_in_second(rows, k_s, times, retained_from),
         todays=_TODAYS,
     )
     return answer.model_copy(update={"coverage": block})

@@ -421,6 +421,99 @@ def test_same_second_revisions_flagged(space: Space, skill: _Skill) -> None:
     assert _gaps(skill.get(writer, known_as_of=k + timedelta(seconds=1))) == []
 
 
+def test_an_archive_in_the_second_asked_is_flagged_to_a_viewer(space: Space, skill: _Skill) -> None:
+    """Revision 1 was published, the skill was archived, and revision 2 was published
+    after that. A read in the second of the `archive` counts it and answers nothing
+    served, so its block says the time asked is finer than the record, for a viewer as
+    for a writer. Fails when a viewer reads that answer as complete."""
+    writer, viewer = space.token("sa:writer"), space.token("sa:viewer", "viewer")
+    k = _hours_ago(6)
+    skill.published(1, _hours_ago(9), _hours_ago(8), "Deploy with the old runbook.")
+    skill.act("archive", 0, k)
+    skill.published(2, _hours_ago(5), _hours_ago(4), "Deploy with the new runbook.")
+
+    for token in (viewer, writer):
+        then = skill.get(token, known_as_of=k + timedelta(milliseconds=250))
+        assert (then["found"], then["since"], then["revision"]) == (False, "", 0)
+        assert _gaps(then) == [("skills", "below_precision", 1)]
+        assert then["coverage"]["complete"] is False
+    # A second later the archive is in force and no act shares the second asked.
+    after = skill.get(viewer, known_as_of=k + timedelta(seconds=1))
+    assert after["found"] is False and after["coverage"]["complete"] is True
+
+
+def _published_between_and_deleted(skill: _Skill, decided: datetime, deleted: datetime) -> None:
+    """Revision 2 published at `decided`, between revisions 1 and 3, and deleted at
+    `deleted`, after revision 3 was published."""
+    skill.published(1, _hours_ago(9), _hours_ago(8), "Deploy with the old runbook.")
+    skill.published(2, _hours_ago(7), decided, "Deploy with the withdrawn runbook.")
+    skill.published(3, _hours_ago(5), _hours_ago(4), "Deploy with the new runbook.")
+    skill.act("delete", 2, deleted)
+
+
+def test_a_deleted_revisions_publish_in_the_second_asked_is_flagged_to_a_viewer(
+    space: Space, skill: _Skill
+) -> None:
+    """A read in the second a revision deleted since was published in counts that
+    `publish` and answers that the revision was deleted, so its block says the time
+    asked is finer than the record, for a viewer as for a writer. Fails when a viewer
+    reads that answer without the gap."""
+    writer, viewer = space.token("sa:writer"), space.token("sa:viewer", "viewer")
+    decided = _hours_ago(6)
+    _published_between_and_deleted(skill, decided, _hours_ago(2))
+
+    for token in (viewer, writer):
+        gone = skill.get(token, known_as_of=decided)
+        assert (gone["found"], gone["since"]) == (False, "deleted")
+        assert _gaps(gone) == [
+            ("skills", "before_retained_history", None),
+            ("skills", "below_precision", 1),
+        ]
+
+
+def test_the_delete_that_dates_the_block_in_the_second_asked_is_flagged_to_a_viewer(
+    space: Space, skill: _Skill
+) -> None:
+    """A read in the second of the `delete` its block is dated from counts that
+    `delete`: the time asked may be before it, where the record is not whole. The block
+    says the time asked is finer than the record, for a viewer as for a writer. Fails
+    when a viewer reads that answer as complete."""
+    writer, viewer = space.token("sa:writer"), space.token("sa:viewer", "viewer")
+    deleted = _hours_ago(2)
+    _published_between_and_deleted(skill, _hours_ago(6), deleted)
+
+    for token in (viewer, writer):
+        dated = skill.get(token, known_as_of=deleted)
+        assert (dated["found"], dated["revision"]) == (True, 3)
+        assert _at(dated["coverage"]["kinds"][0]["retained_from"]) == deleted
+        assert _gaps(dated) == [("skills", "below_precision", 1)]
+        assert dated["coverage"]["complete"] is False
+
+
+def test_a_drafts_acts_in_the_second_asked_are_flagged_to_its_writers_alone(
+    space: Space, skill: _Skill
+) -> None:
+    """Revision 1 was saved and deleted as a draft, revision 2 was saved and published,
+    and revision 3 was saved and rejected. None of a draft's acts decides what is
+    served, and the `delete` is older than the first publish a viewer may read, so a
+    viewer's block lists no act in the second of any of them; a writer's does. Fails
+    when a viewer's block tells when a draft was saved, rejected or deleted."""
+    writer, viewer = space.token("sa:writer"), space.token("sa:viewer", "viewer")
+    deleted, saved, published, rejected = (_hours_ago(h) for h in (8, 6, 5, 2))
+    skill.act("save", 1, _hours_ago(9), "Deploy with the draft runbook.")
+    skill.act("delete", 1, deleted)
+    skill.published(2, saved, published, "Deploy with the new runbook.")
+    skill.act("save", 3, _hours_ago(3), "Deploy with the refused runbook.")
+    skill.act("reject", 3, rejected)
+
+    before = [("skills", "before_retained_history", None)]
+    for k, hidden in ((deleted, before), (saved, before), (rejected, [])):
+        seen = skill.get(viewer, known_as_of=k)
+        assert _gaps(seen) == hidden, k
+        assert _at(seen["coverage"]["kinds"][0]["retained_from"]) == published
+        assert _gaps(skill.get(writer, known_as_of=k)) == [("skills", "below_precision", 1)], k
+
+
 def test_builtin_refused(space: Space) -> None:
     """A built-in skill is the serving build's file: a read of it at a time is refused,
     never answered with today's text."""

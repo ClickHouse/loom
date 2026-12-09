@@ -469,8 +469,11 @@ fields.
   `before_retained_history`: rows a delete or an erasure removed cannot be told from
   rows that never were. An act stamped in the second asked, or a guide revision in the
   millisecond asked, is counted and listed as `below_precision` with `count: 1`, since
-  it may have been written just after the time asked. A time inside the settle window
-  lists `pending`.
+  it may have been written just after the time asked. For a caller who may not write to
+  the namespace, the acts listed are those that decide what is served, such as a
+  `publish` or an `archive`, and the delete the block is dated from; the save, the
+  reject and the delete of a draft are listed to the namespace's writers alone. A time
+  inside the settle window lists `pending`.
 - **Erasure.** While an erasure of the namespace is unfinished, and after it, both
   reads answer as a namespace that holds neither.
 - **Refusals.** `known_as_of` with a non-zero `revision` answers `AS_OF_AMBIGUOUS`; a
