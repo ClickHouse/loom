@@ -1,5 +1,6 @@
-"""`loom serve` (boot the control plane under uvicorn) and `loom migrate`
-(apply schema migrations through `server.core.schema.migrate`).
+"""`loom serve` (boot the control plane under uvicorn), `loom lite` (the same on
+embedded chDB) and `loom migrate` (apply schema migrations through
+`server.core.schema.migrate`).
 """
 
 from __future__ import annotations
@@ -48,6 +49,12 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_lite(args: argparse.Namespace) -> int:
+    from server.cli import lite
+
+    return lite.run(args)
+
+
 # `loom migrate` mirrors server/core/schema/migrate.py's flags explicitly:
 # an argparse.REMAINDER positional after a subparser rejects a leading
 # `--status`, so the help advertised flags the command could not take.
@@ -87,7 +94,7 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:
-    """The `serve` and `migrate` subcommands."""
+    """The `serve`, `lite` and `migrate` subcommands."""
     p_serve = sub.add_parser("serve", help="Boot the control plane (uvicorn).")
     p_serve.add_argument(
         "--host", default=None, help="Address to bind (default: LOOM_BIND_HOST, 127.0.0.1)"
@@ -105,6 +112,21 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         help="Auto-reload on code changes (dev only).",
     )
     p_serve.set_defaults(func=_cmd_serve)
+
+    p_lite = sub.add_parser(
+        "lite",
+        help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
+    )
+    p_lite.add_argument(
+        "--port", type=int, default=7777, help="Loopback port to serve on (default: 7777)"
+    )
+    p_lite.add_argument(
+        "--path", default=None, help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)"
+    )
+    p_lite.add_argument(
+        "--open", action="store_true", help="Open the dashboard in a browser once it is up"
+    )
+    p_lite.set_defaults(func=_cmd_lite)
 
     p_migrate = sub.add_parser(
         "migrate",

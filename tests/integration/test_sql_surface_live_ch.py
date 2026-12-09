@@ -22,7 +22,12 @@ from server.insights.app import sql_access
 from server.insights.domain.sql_surface import VIEWS, Scope
 from tests.integration._resources import ch_client_from_env, unique_org
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.lite_differs(
+        "SQL access runs as separate ClickHouse users, which chDB does not have"
+    ),
+]
 
 _MEMORY = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
 _MEMORY += ["value", "version", "sensitivity", "status", "tombstoned_at", "redacted_at"]

@@ -594,7 +594,7 @@ the caller for. The header has no org field, and the namespace in its `shape` is
 compared with the entry's. A part is refused before anything is stored when the
 namespace has no entry or one this deployment indexes, when
 `LOOM_CODE_PATHS_APPLY_ENABLED` is off, while a live replica runs a build without the
-staging tables ([rolling upgrades](rolling-upgrades.md), rule 154), and while the
+staging tables ([rolling upgrades](rolling-upgrades.md), rule 155), and while the
 namespace is being erased. A header whose build, extractor stamps or row-shaping
 settings differ from this process's is refused with both values, at upload and again at
 apply: rows another build produced are not the rows the stamps recorded after an apply

@@ -980,32 +980,33 @@ def late_send(e: BaseException, what: str) -> Exception | None:
     return BackendUnavailableError(f"{what} reached the server too late; retry")
 
 
-def _fenced_statement(
-    table: str,
-    columns: list[str],
-    type_names: list[str],
-    stored: frozenset[str] | None,
-    deadline: float,
-) -> str:
-    """The INSERT a carried batch, or one sent under a lease, is sent as. ClickHouse
-    judges the guard when the query starts, against the receiving server's metadata:
-    a carried one that starts after an ALTER added a column the rows lack (held by a
-    proxy, a retry) is refused (`FENCE_MESSAGE`) instead of resetting it, and any that
-    starts after `deadline` (server clock, epoch seconds: `DEADLINE_MESSAGE`). One that
-    started in time is bounded by its `max_execution_time` (`write_limit_s`)."""
-    cols = ", ".join(quote_identifier(c) for c in columns)
-    structure = ", ".join(
-        f"{quote_identifier(c)} {t}" for c, t in zip(columns, type_names, strict=True)
-    )
+def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float) -> str:
+    """The guard a carried batch, or one sent under a lease, is inserted under.
+    ClickHouse judges it when the query starts, against the receiving server's
+    metadata: a carried one that starts after an ALTER added a column the rows lack
+    (held by a proxy, a retry) is refused (`FENCE_MESSAGE`) instead of resetting it,
+    and any that starts after `deadline` (server clock, epoch seconds:
+    `DEADLINE_MESSAGE`). One that started in time is bounded by its
+    `max_execution_time` (`write_limit_s`)."""
     fence = (
         ""
         if stored is None
         else f"throwIf(({_stray_columns_sql(table, stored)}) != 0, "
         f"{sql_string(FENCE_MESSAGE)}) = 0 AND "
     )
+    return f"{fence}{start_guard(str(round(deadline * 1000)))}"
+
+
+def _fenced_statement(table: str, columns: list[str], type_names: list[str], condition: str) -> str:
+    """The INSERT a guarded batch is sent as: the rows in the request body, read
+    through `input()`, land only while `condition` (`_fenced_condition`) holds."""
+    cols = ", ".join(quote_identifier(c) for c in columns)
+    structure = ", ".join(
+        f"{quote_identifier(c)} {t}" for c, t in zip(columns, type_names, strict=True)
+    )
     return (
         f"INSERT INTO {qualify(table)} ({cols}) SELECT {cols} FROM input({sql_string(structure)}) "
-        f"WHERE {fence}{start_guard(str(round(deadline * 1000)))} FORMAT Native\n"
+        f"WHERE {condition} FORMAT Native\n"
     )
 
 
@@ -1083,6 +1084,28 @@ async def _make_driver(
     configuration = dict(configuration)
     if coordination:
         configuration["query_retries"] = 0
+    client_settings = {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        "insert_deduplicate": 0,
+        # Vector scans can otherwise bypass the filesystem cache in Cloud.
+        "enable_filesystem_cache": 1,
+        "session_timezone": "UTC",
+        **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
+    }
+    if settings.storage == "chdb":
+        from server.core.chdb import AsyncChdbClient
+
+        return cast(
+            AsyncClient,
+            NamedClient(
+                AsyncChdbClient(
+                    size=connector_limit,
+                    database=configuration["database"],
+                    client_settings=client_settings,
+                )
+            ),
+        )
     driver = await clickhouse_connect.get_async_client(
         **configuration,
         compress=True,
@@ -1093,15 +1116,7 @@ async def _make_driver(
         connector_limit_per_host=connector_limit,
         # Retire idle sockets before the load balancer closes them.
         keepalive_timeout=float(settings.ch_keepalive_timeout),
-        settings={
-            "async_insert": 0,
-            "wait_for_async_insert": 1,
-            "insert_deduplicate": 0,
-            # Vector scans can otherwise bypass the filesystem cache in Cloud.
-            "enable_filesystem_cache": 1,
-            "session_timezone": "UTC",
-            **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
-        },
+        settings=client_settings,
     )
     try:
         client = cast(AsyncClient, NamedClient(driver))
@@ -1887,14 +1902,26 @@ class CHClient:
         deadline: float,
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
-        driver's plain INSERT (the first block carries the statement)."""
+        driver's plain INSERT (the first block carries the statement). chDB has no
+        request body for `input()` to read, so on Lite the chDB client stages the rows
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
         ctx = await self.client.create_insert_context(
             table, columns, column_type_names=type_names, settings=settings
         )
         types = [t.name for t in ctx.column_types]
-        statement = _fenced_statement(
-            table, list(ctx.column_names), types, stored, deadline
-        ).encode()
+        condition = _fenced_condition(table, stored, deadline)
+        # Only the chDB client has `fenced_insert`.
+        chdb_fenced_insert = getattr(self.client, "fenced_insert", None)
+        if chdb_fenced_insert is not None:
+            return await chdb_fenced_insert(
+                qualify(table),
+                data,
+                column_names=list(ctx.column_names),
+                column_type_names=types,
+                condition=condition,
+                settings=settings,
+            )
+        statement = _fenced_statement(table, list(ctx.column_names), types, condition).encode()
         blocks = ctx.next_block
 
         def fenced() -> Any:

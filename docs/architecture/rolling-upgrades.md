@@ -2844,7 +2844,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_pg_authority.py` a memory row and a search document that land
      after the refusal step.
 
-154. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+154. **A session ended in its key** (`family:<id>` in `loom.oauth_signin_state`, no
+     migration and no gate). `jwt_leeway_seconds` now accepts at most 300, so a
+     deployment that sets `LOOM_JWT_LEEWAY_SECONDS` above that lowers it to 300 or less
+     before the roll starts; otherwise N fails settings validation at boot and the roll
+     stalls while N-1 serves. N ends a session by moving its key to
+     `<generation>:ended:<at>:<nonce>`, never undone, and writes the session's
+     revocation row for about a day instead of 30. N-1 compares the exact
+     `<generation>:ended` a refusal writes, so it reads N's value as a later generation:
+     its refresh of the current token raises a replay, which answers "this session has
+     ended" while the row exists and otherwise ends the session again with a 30-day row
+     and the replay's answer. Both refuse. N-1's code or device grant whose first save
+     meets an ended key answers 503 until the code or device grant expires and mints
+     nothing, as before. N reads the value an N-1 refusal writes as before. When an N-1
+     replay or access-token logout left the key current with a 30-day row, N retires the
+     key (`retire_refresh`, the refusal form) at the current token's next refresh or
+     logout, and that row covers the session. A subject revocation on N-1 counts a
+     session a logout ended more than a day earlier as ended by it, which only raises
+     the count it reports. The SCIM provisioning census (`server/cli/cell_scim.py`) on N
+     reads both ended forms as naming no current token. Run from N-1, it refuses while a
+     refresh grant whose save met an ended key is unexpired (up to 30 days); run it from
+     N. N-1 never reads the `idp_revoked:<id>` marks N writes. After a rollback the
+     ended keys keep refusing until they are swept. `tests/unit/test_session_end.py`
+     checks how each form of an ended key answers on N and, through a copy of N-1's
+     comparisons, on N-1; the mixed-version gate does not check this rule.
+
+155. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
      `164_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
@@ -2901,7 +2926,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 154);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 155);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

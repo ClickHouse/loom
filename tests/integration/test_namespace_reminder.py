@@ -61,12 +61,13 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 ERIN = "erin@example.com"
 OWNER = "owner@example.com"
-# The `waiting` counts of a namespace with no proposal, report or draft.
+# The `waiting` counts of a namespace with no proposal, report, draft or schema check.
 NOTHING_ELSE = {
     "proposals_pending": 0,
     "proposals_oldest_days": 0,
     "reports_open": 0,
     "drafts_pending": 0,
+    "schema_checks_failing": 0,
 }
 _COLUMNS = [
     "org",
@@ -385,12 +386,17 @@ _ASSIGN_COLUMNS = [
 
 @pytest.fixture
 async def own_passes(api: _Api, server_ch: Any, monkeypatch: pytest.MonkeyPatch) -> Pass:
-    """The worker's pass, run in this process over the test's own org. The selection
-    statement runs as the worker runs it, from the org's first namespace onward, and a
-    row of another org is dropped before its turn. The revocation list is read as a
-    server reads it at start: an unloaded one holds every pass."""
+    """The worker's pass, run in this process over the test's own org."""
+    return await passes_of(api.org, monkeypatch)
+
+
+async def passes_of(org: str, monkeypatch: pytest.MonkeyPatch) -> Pass:
+    """The worker's pass, run in this process over `org` alone, on the server's
+    ClickHouse client the caller connected. The selection statement runs as the worker
+    runs it, from the org's first namespace onward, and a row of another org is dropped
+    before its turn. The revocation list is read as a server reads it at start: an
+    unloaded one holds every pass."""
     await revocation.refresh()
-    org = api.org
     selection = reminder_pass.store.named_inboxes
 
     async def own_org(after: tuple[str, str], limit: int) -> list[tuple[str, str, str]]:
@@ -1030,7 +1036,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     now = naive_utc_now()
     week, next_week = reminder_rules.week_key(now), reminder_rules.week_key(now + timedelta(days=7))
 
-    # This week: the item under stewardship posts for `main`, with four zeros beside it.
+    # This week: the item under stewardship posts for `main`, with the zeros beside it.
     proposal_key, proposal_text = "runbook/failover", f"Fail over by hand, note {uuid.uuid4().hex}."
     filed = await api.post(
         "memory.set",
@@ -1049,7 +1055,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     assert first["objective"] == (
         f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, 1 pending proposal."
     )
-    # `other` holds nothing: four zeros post nothing.
+    # `other` holds nothing: zeros post nothing.
     assert _reminders(ch_client, org).keys() == {main}
 
     # The proposal's row says it was created 15 days ago: the age is the store's clock.
@@ -1077,6 +1083,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
         "proposals_oldest_days": 15,
         "reports_open": 1,
         "drafts_pending": 1,
+        "schema_checks_failing": 0,
     }
     assert brief["objective"] == (
         f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, "
