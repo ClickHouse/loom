@@ -3363,6 +3363,13 @@ pub struct KnowledgeSearchHit {
     pub synced_from: Option<SyncedFrom>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorIndexSkip {
+    pub namespace: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeLiveHitProvider {
@@ -3472,6 +3479,10 @@ pub struct KnowledgeSearchOutput {
     pub namespaces_skipped: Vec<String>,
     #[serde(default = "default_knowledge_search_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_knowledge_search_output_vector_methods")]
+    pub vector_methods: Vec<String>,
+    #[serde(default = "default_knowledge_search_output_vector_index_skipped")]
+    pub vector_index_skipped: Vec<VectorIndexSkip>,
     #[serde(default = "default_knowledge_search_output_next_cursor")]
     pub next_cursor: Option<String>,
     #[serde(default = "default_knowledge_search_output_live")]
@@ -3663,6 +3674,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub brute_force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub live_sources: Option<Vec<KnowledgeSearchInputLiveSourceRef>>,
 }
 impl KnowledgeSearchInput {
@@ -3691,6 +3708,7 @@ impl KnowledgeSearchInput {
             formats: None,
             block_types: None,
             rerank: None,
+            brute_force: None,
             live_sources: None,
         }
     }
@@ -3799,6 +3817,10 @@ impl KnowledgeSearchInput {
     }
     pub fn rerank(mut self, rerank: impl Into<String>) -> Self {
         self.rerank = Some(rerank.into());
+        self
+    }
+    pub fn brute_force(mut self, brute_force: bool) -> Self {
+        self.brute_force = Some(brute_force);
         self
     }
     pub fn live_sources(mut self, live_sources: Vec<KnowledgeSearchInputLiveSourceRef>) -> Self {
@@ -73626,6 +73648,12 @@ fn default_knowledge_search_output_namespaces_skipped() -> Vec<String> {
 }
 fn default_knowledge_search_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_search_output_vector_methods() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_output_vector_index_skipped() -> Vec<VectorIndexSkip> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

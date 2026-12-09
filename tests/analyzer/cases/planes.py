@@ -773,6 +773,40 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)
 
 
+# The candidate statement finds one index row, so the keyed read renders.
+_INDEX_READ_ROWS = rows_by_substring(
+    {
+        "FROM loom.chunk_vectors": [
+            {
+                "namespace": NS,
+                "source_uri": "doc://a",
+                "chunk_idx": 0,
+                "doc_version": 1,
+                "distance": 0.1,
+                "retired": 0,
+            }
+        ]
+    }
+)
+
+
+async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A document search through a namespace's vector index: the state it reads, the
+    candidate statement and the keyed read of `loom.chunks`."""
+    from server.knowledge.app import vector_index_read
+    from server.knowledge.app.search import HybridSearchQuery
+    from server.knowledge.store import vector_index as V
+
+    await V.org_build_states(ORG, ch=ch)
+    query = HybridSearchQuery(
+        org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
+    )
+    try:
+        assert await vector_index_read.page(query, (NS,), ch) is not None
+    finally:
+        vector_index_read.reset_skips()
+
+
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A citation check's identifier read. Under the Postgres authority it reads deleted
     rows too and then asks Postgres for the heads, which this drive answers with none."""
@@ -2051,6 +2085,13 @@ def cases() -> list[Case]:
             _vector_index_build,
             {},
             _INDEX_BUILD_ROWS,
+        ),
+        Case(
+            "vector_index_read",
+            "server.knowledge.app.vector_index_read",
+            _vector_index_read,
+            {},
+            _INDEX_READ_ROWS,
         ),
         Case(
             "knowledge_revision_heads",
