@@ -288,6 +288,7 @@ def _report(gen: Any, model: str, call: Call, reply: Reply) -> None:
             reply.tokens_out,
             priced=is_priced(model),
             cached_input_tokens=reply.cached_in,
+            price_model=model,
         )
         # Bounded prompt + completion, and the prompt-version link. Here
         # rather than at the call sites because this is the only place
