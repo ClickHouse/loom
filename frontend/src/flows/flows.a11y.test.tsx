@@ -42,6 +42,7 @@ vi.mock("../api", async (importOriginal) => {
         {
           memory_key: "notes/a",
           status: body.dry_run ? "would_apply" : "applied",
+          version_text: "1790000000000000001",
           detail: "",
           pinned: true,
           verified: true,

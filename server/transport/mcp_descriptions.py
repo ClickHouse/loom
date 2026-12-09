@@ -620,11 +620,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "optional until / ttl_seconds. Server fills identity."
     ),
     "memory.apply": (
-        "WHAT: One change over many EXISTING memories, previewed first; it "
-        "never creates one (save facts with memory.set, one per fact). A filter "
-        "or search target needs limit; every action but delete needs its block. "
-        "dry_run defaults to TRUE and lists every row it would touch; "
-        "dry_run=false writes. A locked row is 'refused', not an error. Rows "
+        "WHAT: One change over many EXISTING memories; it never creates one "
+        "(save facts with memory.set). A filter or search needs limit; every "
+        "action but delete needs its block. dry_run defaults to TRUE and lists "
+        "every row it would touch; to write, send dry_run=false with "
+        "target.rows: the previewed rows to change, each {memory_key, version}. "
+        "A locked row is 'refused', not an error. Rows "
         "say if pinned, verified or has_files, `protected` totals them; "
         "filter.pinned=false, filter.verified=false leave those out.\n"
         "WHEN: a set rather than one key — 'forget everything about the Q3 "
@@ -632,8 +633,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "runbook as ops', 'lock the incident notes', 'expire the "
         "meeting notes in 30 days'.\n"
         "WHEN NOT: One key is memory.delete, memory.update or memory.lock; "
-        "every memory of an agent or user is memory.clear. Never skip the dry "
-        "run when the user has not seen the list."
+        "every memory of an agent or user is memory.clear. Show the user the "
+        "list first."
     ),
     "memory.unlock": (
         "Lift a lock set by memory.lock (admin). Returns the previous mode. Locking only "

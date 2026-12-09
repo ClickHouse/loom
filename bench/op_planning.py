@@ -223,16 +223,24 @@ READ_TOOLS = frozenset(
 )
 
 
-def _same_scope(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    return _norm(a.get("target")) == _norm(b.get("target")) and a.get("action") == b.get("action")
+def _enforces_preview(preview: dict[str, Any], call: dict[str, Any]) -> bool:
+    """Whether `call` writes what `preview` listed: the same action over `target.rows`,
+    the previewed rows, which is the only target an enforcing call takes."""
+    target = call.get("target")
+    return (
+        call.get("action") == preview.get("action")
+        and isinstance(target, dict)
+        and bool(target.get("rows"))
+    )
 
 
 def lenient_calls(gold: list[dict[str, Any]], calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The protocol-lenient view of a plan (reported beside the strict one):
 
-    * a `memory.apply` preview immediately followed by the same-scope
-      enforcing call collapses into the enforcing call — that two-step is the
-      protocol the tool description asks for, not a wrong plan;
+    * a `memory.apply` preview immediately followed by the enforcing call of the same
+      action over the previewed rows collapses into the preview's call marked
+      `dry_run: false`, the call the gold's arguments describe — that two-step is
+      the protocol the tool description asks for, not a wrong plan;
     * read-only calls are dropped when the gold names no read tool — a read
       before a write (get_by_id → update_by_id) is caution, not a wrong op.
     """
@@ -251,9 +259,9 @@ def lenient_calls(gold: list[dict[str, Any]], calls: list[dict[str, Any]]) -> li
             and nxt is not None
             and nxt.get("name") == "loom_memory_apply"
             and (nxt.get("input") or {}).get("dry_run") is False
-            and _same_scope(c.get("input") or {}, nxt.get("input") or {})
+            and _enforces_preview(c.get("input") or {}, nxt.get("input") or {})
         ):
-            out.append(nxt)
+            out.append({**c, "input": {**(c.get("input") or {}), "dry_run": False}})
             i += 2
             continue
         out.append(c)
@@ -312,7 +320,13 @@ def _stub_result(call: dict[str, Any]) -> str:
     name = call.get("name", "")
     args = call.get("input") or {}
     if name == "loom_memory_apply" and args.get("dry_run", True):
-        rows = [{"memory_key": f"k{i}", "status": "would_apply"} for i in range(3)]
+        # Each row carries its version twice, as the server answers it: the enforcing
+        # call names a row by its `version_text`.
+        versions = [1_765_000_000_000_000_001 + i for i in range(3)]
+        rows = [
+            {"memory_key": f"k{i}", "status": "would_apply", "version": v, "version_text": str(v)}
+            for i, v in enumerate(versions)
+        ]
         return json.dumps(
             {"dry_run": True, "matched": 3, "would_apply": 3, "refused": 0, "rows": rows}
         )
@@ -558,6 +572,29 @@ def _post(
     return client.post(f"{base_url}/v1/{op}", json=body, headers=headers, timeout=60)
 
 
+def _post_gold(
+    client: httpx.Client, base_url: str, token: str, op: str, body: dict[str, Any]
+) -> httpx.Response:
+    """One gold step. An enforcing `memory.apply` goes as the server takes it: the body
+    as a dry run, then the rows that preview answered as `would_apply`, each at the
+    version it showed. A preview that fails, or lists nothing to apply, is the answer."""
+    enforcing = op == "memory.apply" and body.get("dry_run", True) is False
+    if not enforcing or "rows" in (body.get("target") or {}):
+        return _post(client, base_url, token, op, body)
+    preview = _post(client, base_url, token, op, {**body, "dry_run": True})
+    if preview.status_code >= 300:
+        return preview
+    rows = [
+        {"memory_key": row["memory_key"], "version": row["version_text"]}
+        for row in preview.json().get("rows") or []
+        if row.get("status") == "would_apply"
+    ]
+    if not rows:
+        return preview
+    reviewed = {name: value for name, value in body.items() if name != "limit"}
+    return _post(client, base_url, token, op, {**reviewed, "target": {"rows": rows}})
+
+
 def _fill(obj: Any, ns: str, ids: dict[str, str]) -> Any:
     """Substitute {ns} and {id:<key>} placeholders in bodies / expectations."""
     if isinstance(obj, str):
@@ -673,7 +710,7 @@ def _execute_tasks(
             op = _tool_to_op(g["tool"])
             body = _fill(dict(g.get("args") or {}), ns, ids)
             body.update(_fill(g.get("exec_args") or {}, ns, ids))
-            r = _post(client, base_url, token, op, {**ident, **body})
+            r = _post_gold(client, base_url, token, op, {**ident, **body})
             if r.status_code >= 300:
                 failures.append(f"gold {op}: {r.status_code} {r.text[:200]}")
             elif g.get("save_id"):

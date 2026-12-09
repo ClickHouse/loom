@@ -28,18 +28,21 @@ The action's block: `--expire-ttl-seconds` or `--expire-until` for `expire`; `--
 with a JSON object for `lock`, `label` and `demote`, and for `expire` in place of its
 two flags; `delete` takes none.
 
-`--apply` sends the same request with `dry_run: false`. The server selects the rows
-again, so a row pinned or verified after the preview is left out by `--pinned no` or
-`--verified no`, and a row that matches since is taken in. `--limit` caps the rows of
-one call (default 100, at most 1000); when more match, the totals line says so and the
-totals cover the rows listed.
+`--apply` sends the same dry run, then one writing call that names the rows the dry run
+answered as `would_apply`, each at the version it showed. A row written, pinned,
+verified or locked between the two calls is refused, not written over, and a row that
+matches since is not taken in. Each row is printed once, with what the write did to it;
+the last line counts the rows. A dry run with no row to change sends no second call.
+`--limit` caps the rows of the dry run (default 100, at most 1000); when more match, the
+totals line says so and the totals cover the rows listed.
 
-A `keys` or `search` target is `loom call memory.apply`. `--json` prints the
-operation's answer.
+A `keys` or `search` target is `loom call memory.apply`. `--json` prints the answer in
+the operation's shape: with `--apply`, the dry run's answer with each row the write
+named replaced by the write's answer for it, and the counts of both calls.
 
-Exit 0 when the answer was printed. Exit 1 when the server refuses the call, when a
-flag combination is refused before a request, and when `--apply` wrote and a row
-failed.
+Exit 0 when the answer was printed. Exit 1 when the server refuses a call, when a
+flag combination is refused before a request, when `--apply` wrote and a row
+failed, and when the server's dry run carries no row versions to write by.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from typing import Any
 
 from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
+from loom.memory import MemoryClient
 
 OP = "memory.apply"
 # The flag of each selecting predicate, in the order the refusal names them.
@@ -148,7 +152,7 @@ def add_parser(sub: Any) -> None:
     apply.add_argument("--json", action="store_true", help="print the operation's answer")
     add_apply_flags(
         apply,
-        sends="write the change to the rows the filter selects",
+        sends="write the change to the rows the dry run shows",
         dry_run="ask the server which rows the filter selects, write nothing",
     )
     _session_options(apply)
@@ -201,20 +205,48 @@ def _block(args: argparse.Namespace) -> dict[str, Any] | None:
 
 
 def body(args: argparse.Namespace) -> dict[str, Any]:
-    """The request `loom memory apply` sends: the same for a dry run and for `--apply`,
-    but for `dry_run`."""
+    """The dry run `loom memory apply` sends, with `--apply` and without it."""
     out: dict[str, Any] = {
         "agent": args.agent,
         "target": {"filter": _filter(args)},
         "action": args.action,
         "reason": args.reason,
         "limit": args.limit,
-        "dry_run": args.dry_run,
+        "dry_run": True,
     }
     block = _block(args)
     if block is not None:
         out[args.action] = block
     return out
+
+
+def write_body(preview_body: Mapping[str, Any], rows: list[dict[str, str]]) -> dict[str, Any]:
+    """The writing call of `--apply`: the dry run's action, block and reason over the
+    rows it showed, with no `limit`."""
+    kept = {name: value for name, value in preview_body.items() if name != "limit"}
+    return {**kept, "target": {"rows": rows}, "dry_run": False}
+
+
+def written(preview: Mapping[str, Any], write: Mapping[str, Any]) -> dict[str, Any]:
+    """What `--apply` did, in the operation's shape: the dry run's answer with each row
+    the write named replaced by the write's answer for it. A row the dry run refused
+    was not sent and stays refused; `write` is empty when no row was sent."""
+    by_key = {
+        row.get("memory_key"): row for row in write.get("rows") or [] if isinstance(row, Mapping)
+    }
+    rows = [
+        by_key.get(row.get("memory_key"), row)
+        for row in preview.get("rows") or []
+        if isinstance(row, Mapping)
+    ]
+    counts = {
+        "applied": write.get("applied", 0),
+        "would_apply": 0,
+        "refused": preview.get("refused", 0) + write.get("refused", 0),
+        "noop": write.get("noop", 0),
+        "failed": write.get("failed", 0),
+    }
+    return {**preview, "dry_run": False, **counts, "rows": rows}
 
 
 def _row_line(row: Mapping[str, Any]) -> str:
@@ -255,11 +287,21 @@ def render(answer: Mapping[str, Any], limit: int) -> str:
 async def _call(
     args: argparse.Namespace, base_url: str | None, request: dict[str, Any]
 ) -> dict[str, Any]:
+    """The dry run's answer, or with `--apply` what the write did (`written`)."""
     async with _session(args, base_url) as agent:
-        answer: dict[str, Any] = await agent.call(
+        preview: dict[str, Any] = await agent.call(
             OP, request, user_id=args.user_id, session_id=args.session_id
         )
-        return answer
+        if args.dry_run:
+            return preview
+        # Raises before any write when the dry run's rows carry no version.
+        rows = MemoryClient.rows_of(preview)
+        if not rows:
+            return written(preview, {})
+        write: dict[str, Any] = await agent.call(
+            OP, write_body(request, rows), user_id=args.user_id, session_id=args.session_id
+        )
+        return written(preview, write)
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:

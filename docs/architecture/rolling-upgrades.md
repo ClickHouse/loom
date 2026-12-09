@@ -1472,7 +1472,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     selects more rows than the caller wrote, and a block that lost a key acts on its
     defaults. While both builds serve, the same call is refused by one replica and run
     by another, so a client sends only the documented keys of `target`,
-    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    `target.filter`, `target.search`, an entry of `target.rows`, `expire`, `lock`,
+    `label` and `demote`. Rule 12
     does not hold inside these objects: a field a later build adds to one of them is
     refused by the build before, not ignored. A field removed from one of them is
     refused from then on, not served and named in `ignored_args`. No gate holds the
@@ -2868,6 +2869,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ended keys keep refusing until they are swept. `tests/unit/test_session_end.py`
      checks how each form of an ended key answers on N and, through a copy of N-1's
      comparisons, on N-1; the mixed-version gate does not check this rule.
+
+155. **An enforcing `memory.apply` names the rows a preview showed** (`target.rows` on
+     the request and `version_text` on each row of the answer; no migration): N accepts
+     `dry_run: false` only with `target.rows`, each `{memory_key, version}`, and refuses
+     an enforcing call by `keys`, a filter or a search with 422 `VALIDATION_FAILED`.
+     N-1 refuses `rows` as an unknown key of `target` (rule 88), with the same 422. So
+     while both builds serve, an enforcing call in either form is refused by the
+     replicas of one build, and a refusal writes nothing: a client previews and applies
+     against one build, or sends the call again until a replica of its own build
+     answers. A preview N-1 serves carries no `version_text`; the Python SDK's
+     `MemoryClient.rows_of`, `loom memory apply --apply` and the dashboard's **Expire by
+     filter** build no rows from it and write nothing. N stores the answer of an
+     enforcing call under its idempotency key and N-1 does not read it: a repeat that
+     reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
+     holds the rollout, nothing is stored for it, and a rollback leaves nothing behind.
+     `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py` and
+     `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
