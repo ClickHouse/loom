@@ -332,6 +332,21 @@ async def test_update_records_an_end_user_org_outside_the_rule_as_legacy(configu
     ]
 
 
+async def test_update_leaves_an_end_user_org_another_name_spells_unplaced(
+    configured: Any,
+) -> None:
+    """An end-user org that a placed org or another new name spells another way stays for
+    `place` to answer at sign-in; the update itself never refuses for it."""
+    await configured.execute(
+        "INSERT INTO loom_router.placements (org,cell) VALUES ('Placed','first')"
+    )
+    target = fingerprint("first", "new", ("acme",))
+    target["fields"]["end_user_orgs"] = ["Acme", "PLACED", "Beta", "BETA", "solo"]
+    await change(target)
+    rows = await configured.fetch("SELECT org FROM loom_router.placements ORDER BY org")
+    assert [r["org"] for r in rows] == ["Placed", "acme", "solo"]
+
+
 @pytest.mark.asyncio
 async def test_configuration_fits_the_existing_operator_statement_budget(
     configured: Any,

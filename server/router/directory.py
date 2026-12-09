@@ -23,6 +23,7 @@ import asyncio
 import hmac
 import json
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -1719,7 +1720,7 @@ async def update_configuration(
             new = sorted(set(new) - prior_orgs)
         if found.row.state == "serving":
             # An attaching cell's attach places what its scan found; backfill registers it.
-            new = sorted({*new, *(set(end_users) - held)})
+            new = sorted({*new, *_unclashed(set(end_users) - held, new, variants)})
         taken = reserved_for([found.row.host, *(str(other["host"]) for other in others)])
         if new:
             _refuse_new_placements(found.row, new, refusal, taken, variants, set(end_users))
@@ -1746,6 +1747,16 @@ async def _spellings(conn: Any, names: list[str]) -> tuple[list[Any], dict[str, 
     return [row for row in spelled if row["org"] == row["name"]], variants
 
 
+def _unclashed(end_users: set[str], new: list[str], variants: dict[str, str]) -> set[str]:
+    """The end-user orgs the commit places: those that no placed org and no other new name
+    spells another way. The rest stay unplaced, and `place()` answers for each at its first
+    sign-in."""
+    keys = Counter(org_names.spelling_key(org) for org in [*new, *end_users])
+    return {
+        org for org in end_users if org not in variants and keys[org_names.spelling_key(org)] == 1
+    }
+
+
 def _refuse_new_placements(
     row: Cell,
     new: list[str],
@@ -1756,15 +1767,15 @@ def _refuse_new_placements(
 ) -> None:
     """Refuse a configuration update whose new placements the cell may not take now, whose
     new configured orgs break the name rule (`taken`: the reserved names), or whose new
-    names spell a placed org another way (`variants`). An end-user issuer's exact org is
-    judged as `place()` judges it at a first sign-in, by its spellings alone: outside the
-    rule, it gets `legacy_name`."""
+    configured orgs spell a placed org another way (`variants`). An end-user issuer's exact
+    org is outside the rule, as `place()` takes it at a first sign-in, and gets
+    `legacy_name`; `_unclashed` has already left out one that another name spells."""
     if reason := refusal(row):
         raise OperatorRefused(reason)
     if reason := _quota_refusal(row, len(new)):
         raise OperatorRefused(reason)
-    for org in new:
-        if org not in end_users and (reason := org_names.refusal(org, taken)):
+    for org in sorted(set(new) - end_users):
+        if reason := org_names.refusal(org, taken):
             raise OperatorRefused(f"a configured org: {reason}")
         if variant := variants.get(org):
             raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")

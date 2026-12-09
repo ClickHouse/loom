@@ -5,6 +5,7 @@ existed before the rule keeps its name and is recorded with `legacy_name`."""
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Iterable
 from typing import Literal
 
@@ -14,6 +15,7 @@ _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 BUILT_IN_RESERVED = frozenset(
     {"www", "api", "app", "admin", "auth", "login", "oauth", "mail", "status", "docs", "mcp"}
 )
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
@@ -28,6 +30,12 @@ def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
 
     configured = (n.strip() for n in settings.org_reserved_names.split(","))
     return BUILT_IN_RESERVED | {n for n in configured if n} | set(extra)
+
+
+def spelling_key(name: str) -> str:
+    """`name` lowered as the placements' `lower(org)` lowers it under the "C" collation,
+    ASCII letters only: two names with one key spell one org."""
+    return name.translate(_ASCII_LOWER)
 
 
 def label_refusal(name: str) -> str:

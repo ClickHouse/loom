@@ -1442,10 +1442,12 @@ answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 - **Configured orgs.** The configuration commit places each configured org, as before, and
   each exact org of the cell's end-user issuers once the cell serves, and writes a row
   (origin `config`, `legacy_name` for a name outside the rule) for each of them placed on
-  the cell that has none. So JIT sign-in, tracker writes and end-user sign-in serve on a
-  fresh deployment before anyone calls `org.create`. A trailing-star end-user pattern's orgs
-  are created with `org.create`; with `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a
-  pattern whose literal prefix cannot begin a name the rule accepts.
+  the cell that has none. An end-user org that a placed org or another new name spells
+  another way stays unplaced, and `place` answers for it at its first sign-in. So JIT
+  sign-in, tracker writes and end-user sign-in serve on a fresh deployment before anyone
+  calls `org.create`. A trailing-star end-user pattern's orgs are created with
+  `org.create`; with `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal
+  prefix cannot begin a name the rule accepts.
 
 ### Reconciling after a restore or a claim
 
