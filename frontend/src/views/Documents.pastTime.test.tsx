@@ -114,6 +114,11 @@ describe("The Library at a record time", () => {
 
     expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe(THEN);
     expect(screen.getByLabelText("As recorded at")).toHaveValue(THEN);
+    expect(screen.queryByRole("button", { name: "Another time" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(new URLSearchParams(window.location.search).has("known_as_of")).toBe(false);
+    expect(screen.getByRole("button", { name: "Another time" })).toHaveAttribute("aria-expanded", "true");
   });
 
   // Fails if the panel's read leaves the time out or fetches the original file, if a
@@ -219,6 +224,7 @@ describe("The Library at a record time", () => {
     const hits = screen.getByRole("list", { name: "Passages found" });
     expect(within(hits).getByText("changed since")).toBeInTheDocument();
     expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+    expect(screen.queryByRole("button", { name: "Another time" })).not.toBeInTheDocument();
 
     // Another time whose search fails: the hits of the first time go, and so does the
     // coverage that described them.

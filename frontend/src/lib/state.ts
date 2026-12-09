@@ -139,9 +139,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays.
   memories: ["memory"],
-  // The Library also carries the place it shows (`?collection=`, or `?place=all`) and
-  // whether its Sources section is open (`?sources=open`).
-  knowledge: ["doc", "collection", "place", "sources"],
+  // The Library keeps its place, whether Sources is open and the record time it reads.
+  knowledge: ["doc", "collection", "place", "sources", "known_as_of"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs.

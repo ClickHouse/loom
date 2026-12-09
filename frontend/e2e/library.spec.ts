@@ -47,6 +47,35 @@ test.describe("375 px", () => {
   });
 });
 
+test.describe("320 px with a touch pointer", () => {
+  test.use({ viewport: { width: 320, height: 700 }, hasTouch: true, isMobile: true });
+
+  test("keeps the Library controls inside the viewport", async ({ page }) => {
+    await open(page, "/library");
+    const controls = [
+      page.getByRole("textbox", { name: "Search library" }),
+      page.getByRole("button", { name: "Another time" }),
+      page.getByRole("button", { name: "Find a passage" }),
+      page.getByLabel("Sort documents").filter({ visible: true }),
+    ];
+    for (const control of controls) {
+      await expect(control).toBeVisible();
+      const box = await boxOf(control);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(320);
+    }
+  });
+});
+
+test("opens a Library record-time link on startup and reload", async ({ page }) => {
+  const then = "2030-01-01T09:00:00Z";
+  await open(page, `/library?known_as_of=${encodeURIComponent(then)}`);
+  const time = page.getByLabel("As recorded at");
+  await expect(time).toHaveValue(then);
+  await page.reload();
+  await expect(time).toHaveValue(then);
+});
+
 // A sort other than newest first runs over the loaded documents only; while the cursor
 // holds more, the count says so instead of reading as the whole library.
 test("a sort over a partly loaded library says it covers the loaded documents", async ({ page }) => {

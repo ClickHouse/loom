@@ -360,11 +360,8 @@ export function Documents() {
   // one is set the page changes nothing: every write is unavailable.
   const [time, setTime] = usePastTime();
   const then = time.knownAsOf;
-  const [timeOpen, setTimeOpen] = useState(then !== null);
+  const [timeOpen, setTimeOpen] = useState(false);
   const timePanelId = useId();
-  useEffect(() => {
-    if (then) setTimeOpen(true);
-  }, [then]);
   const [passagesCoverage, setPassagesCoverage] = useState<Coverage | null>(null);
   const writeReason = then ? PAST_READ_ONLY : (add?.reason ?? null);
   // Known to be unable to add, rather than not known yet: the empty state's words.
@@ -1108,7 +1105,7 @@ export function Documents() {
       Find a passage
     </Button>
   );
-  const timeButton = (
+  const timeButton = !then && (
     <IconButton
       icon="clock"
       label="Another time"
@@ -1667,6 +1664,7 @@ export function Documents() {
                 panel={sourcesPanel}
               />
             )}
+            {!phone && timeButton}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -1786,30 +1784,32 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
-        {!phone && timeButton}
+        {phone && timeButton}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only. The other controls sit under it. */}
+      {/* A phone keeps the passage and sort controls under the search toolbar. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
-        {phone && timeButton}
         {sortSelect("w-32 shrink sm:w-40")}
       </div>
       {scopeLine}
       {readNotes}
-      {timeOpen && (
+      {(timeOpen || then) && (
         <div id={timePanelId} className="mb-3">
           <PastTimeControl
             recordOnly
             time={time}
-            onChange={setTime}
+            onChange={(next) => {
+              setTimeOpen(true);
+              setTime(next);
+            }}
             coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
           />
         </div>
       )}
       {then && (
         <p className="mb-3 text-xs text-text-muted">
-          Find a passage and an opened document read at {timeOpen ? "this time" : then}. The list below is today's.
+          Find a passage and an opened document read at this time. The list below is today's.
         </p>
       )}
 
