@@ -190,14 +190,24 @@ export function outcomeWords(status: string, reason: string): string {
 /** A count as the server sends one; anything else counts as none. */
 const whole = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
 
-type Counts = { noop: unknown; refused: unknown; reasons: Record<string, unknown> | undefined };
+type Counts = { noop: unknown; refused: unknown; reasons: Record<string, unknown> | null | undefined };
+
+/** What stands where a count over the source would: the server withheld it from a caller
+ *  who does not read the rule's source. A withheld count is never worded as 0. */
+export const SOURCE_COUNTS_WITHHELD = "Source counts withheld.";
+
+/** Whether the server withheld the answer's counts over the source. */
+export const countsWithheld = (answer: Pick<CopyRuleRun, "source_counts" | "noop" | "refused">): boolean =>
+  answer.source_counts === "withheld" || answer.noop === null || answer.refused === null;
 
 /** The memories that wait for room among the rule's undecided proposals. */
 const waiting = (counts: Pick<Counts, "reasons">): number => whole(counts.reasons?.deferred);
 
 /** The selected memories a run does not propose, apart from the ones that only wait for
- *  room: the ones it leaves as they are and the ones it does not copy. */
-export function heldBack(counts: Counts): number {
+ *  room: the ones it leaves as they are and the ones it does not copy. Null when the
+ *  server withheld either count. */
+export function heldBack(counts: Counts): number | null {
+  if (counts.noop === null || counts.refused === null) return null;
   return Math.max(0, whole(counts.noop) + whole(counts.refused) - waiting(counts));
 }
 
@@ -213,11 +223,12 @@ export interface PreviewSummary {
 /** What a preview says over its rows: what a run would propose, what `namespace` holds
  *  already, what waits for room, and what is held back, by reason. */
 export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewSummary {
+  const held = heldBack(answer);
+  if (held === null || countsWithheld(answer)) return { lines: [SOURCE_COUNTS_WITHHELD], reasons: [] };
   const would = whole(answer.would_apply);
   const copied = whole(answer.already_copied);
   const waits = waiting(answer);
   const undecided = whole(answer.pending);
-  const held = heldBack(answer);
   const lines = [
     would > 0
       ? `${fmtInt(would)} ${would === 1 ? "memory" : "memories"} would be proposed to ${namespace}'s reviewers.`
@@ -244,9 +255,11 @@ export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewS
 /** What a run that wrote says of itself. */
 export function runSummary(answer: CopyRuleRun): string {
   const held = heldBack(answer);
+  const wrote = `${fmtInt(whole(answer.applied))} proposed. ${fmtInt(whole(answer.failed))} could not be written. `;
+  if (held === null || countsWithheld(answer)) return wrote + SOURCE_COUNTS_WITHHELD;
   const waits = waiting(answer);
   return (
-    `${fmtInt(whole(answer.applied))} proposed. ${fmtInt(whole(answer.failed))} could not be written. ` +
+    wrote +
     `${fmtInt(held)} ${held === 1 ? "was" : "were"} held back.` +
     (waits > 0 ? ` ${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"} for room among undecided proposals.` : "")
   );
@@ -274,7 +287,7 @@ const MOST = fmtInt(RUN_BOUNDS.candidates);
 export const TRUNCATED = `This rule selects more than ${MOST} memories. The first ${MOST} are counted and the rule cannot be run. Narrow what it selects.`;
 
 /** The Run button's words for `count` memories a run would propose. */
-export function proposeLabel(count: number): string {
+export function proposeLabel(count: number | null): string {
   const n = whole(count);
   return n > 0 ? `Propose ${fmtInt(n)} ${n === 1 ? "memory" : "memories"}` : "Propose memories";
 }
@@ -289,6 +302,7 @@ export function runUnavailable(
 ): string | null {
   if (subject === "" || subject !== rule.owner) return `Only its owner, ${rule.owner}, runs this rule.`;
   if (!rule.enabled) return "Enable the rule to run it.";
+  if (answer.truncated === null || answer.would_apply === null) return SOURCE_COUNTS_WITHHELD;
   if (answer.truncated !== false) return "Narrow the rule first.";
   return whole(answer.would_apply) > 0 ? null : "Nothing new to propose.";
 }

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-import types
 from typing import Any
 
 import pytest
@@ -19,6 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.code_fixtures import repo_config
 
 PATH = "src/Storages/MergeTreeData.cpp"
 POST = """\
@@ -83,7 +83,8 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for name in ("run", "show_file", "ref_tips", "merge_base", "diff_name_only"):
         monkeypatch.setattr(gitrepo, name, refuse)
-    cfg = types.SimpleNamespace(git_dir="/no/mirror", git_branch="master", path_prefixes=[])
+    # an entry with no remote: the mirror is not on this host, and no read may clone it
+    cfg = repo_config(org="acme", namespace="code-ch", git_dir="/no/mirror", git_branch="master")
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
 
 
@@ -418,6 +419,62 @@ def test_an_open_brief_builds_from_the_post_image_and_is_never_stored(
     assert kw["store"] is False and out.stored is False
     assert out.overlay is True and out.overlay_head_sha == "cd" * 20
     assert out.overlay_note == "1 changed file(s) whose parse ran past its limits"
+
+
+@pytest.mark.parametrize(
+    ("history", "gap"),
+    [
+        ("local", "no_git_mirror: acme/code-ch names no remote to clone"),
+        ("none", NO_GIT_HISTORY),
+    ],
+)
+def test_an_open_brief_of_a_post_image_reads_no_drift_without_the_mirror_and_says_why(
+    monkeypatch: pytest.MonkeyPatch, history: str, gap: str
+) -> None:
+    """The brief is built from what the caller sent. Whether its files drifted from the
+    commit the index rows are at is read on the mirror: a host without it starts no git
+    for that, names the gap, and the brief holds the read as one not made."""
+    from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app import review_brief as h
+    from server.code.app.index import review_brief_build
+    from server.observability import degradations
+
+    class _Indexed(_BriefRepo):
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return "ab" * 20
+
+    built: list[Any] = []
+
+    async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
+        built.append(inp)
+        return {"pr_number": inp.pr_number, "sections": {}}
+
+    monkeypatch.setattr(settings, "git_history", history)
+    monkeypatch.setattr(h, "require_code_intel", lambda: None)
+    monkeypatch.setattr(h, "resolve_code_identity", lambda o, n: ("acme", "code-ch"))
+    monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(h, "set_code_span_attributes", lambda **kw: None)
+    monkeypatch.setattr(h, "CodeRepo", _Indexed)
+    monkeypatch.setattr(review_brief_build, "build_brief", build_brief)
+    degradations.begin()
+    out = asyncio.run(
+        h.handle_code_review_brief(
+            CodeReviewBriefInput(pr_number=7, open=True, pr_files={PATH: POST}, pr_diff=DIFF)
+        )
+    )
+    [inp] = built
+    assert out.source == "built" and out.stored is False and out.overlay is True
+    assert inp.diff == DIFF and inp.drift_failed == f"git_ls_tree:{gap.split(':', 1)[0]}"
+    assert degradations.current() == [f"git_mirror: drift_unread ({gap})"]
+
+
+def test_an_overlay_off_for_want_of_history_reads_as_off_not_partial() -> None:
+    """A host that keeps no mirrors names `no_git_history`, one whose mirror is not here
+    `no_git_mirror`: either is why the overlay was off, which a later read may change."""
+    for note in (NO_GIT_HISTORY, "no_git_mirror: cloning acme/code-ch"):
+        assert po.overlay_off(note) and po.note_may_change(note)
+        _, causes = rb.brief_verdict({}, overlay_note=note)
+        assert f"overlay:{note.split(':', 1)[0]}" in causes
 
 
 def test_an_open_brief_without_history_or_a_post_image_says_why(

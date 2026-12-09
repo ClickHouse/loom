@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
@@ -626,11 +626,14 @@ async def list_with_chunk_counts(
     order: str = "ingested",
     cursor: Position | None = None,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
     with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
+    `exclude` sets its values in the statement's parameters and returns a term over
+    `namespace` and `source_uri` that the documents read must also hold; '' adds none.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
@@ -676,6 +679,9 @@ async def list_with_chunk_counts(
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
+    excluded = exclude(params) if exclude is not None else ""
+    if excluded:
+        extra_where += f" AND {excluded}"
     # The preview is the stored `content_preview`, never a substring of `content`:
     # ClickHouse reads a column to take a substring of it, so one page would read every
     # document's text (12 MB for 37 kB).

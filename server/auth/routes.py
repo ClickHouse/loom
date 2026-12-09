@@ -89,8 +89,12 @@ async def whoami(request: Request) -> dict[str, object]:
     """Service-account self-introspection.
 
     When the request carries a valid bearer token, returns the verified
-    claims (sub, org, namespaces, roles, kid, exp). When no token is
-    present (auth_required=False dev mode), returns {"authenticated": false}.
+    claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
+    flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
+    with a `platform_admin` the token does not wield counted as `writer`. A
+    token with `ns_roles` acts by those instead.
+    When no token is present (auth_required=False dev mode), returns
+    {"authenticated": false}.
 
     Useful for SDK clients to debug "which kid is signing my tokens?" and
     for ops to verify a rolled-out kid is being accepted.
@@ -136,6 +140,7 @@ async def whoami(request: Request) -> dict[str, object]:
         "org": info.org,
         "namespaces": list(info.namespaces),
         "roles": [r.name for r in info.roles],
+        "wielded_roles": [r.name for r in info.wielded_roles],
         "is_service_account": info.is_service_account,
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),

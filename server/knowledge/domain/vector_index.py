@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 # The migration that creates `loom.chunk_vector_state`. A build that reports it writes
@@ -60,6 +61,8 @@ PHASE_SETTLE: Final = "settle"
 # Why an index is built again.
 RESET_ERASURE: Final = "erasure"
 RESET_REEMBED: Final = "reembed"
+# The method was set to `hnsw`, or set again on a failed build.
+RESET_SET: Final = "set"
 # An erasure's reset says whether its partition drop is still to come, so a saga that
 # stopped between the drop and its second reset writes that reset when it resumes.
 DROP_PENDING: Final = "pending"
@@ -150,8 +153,8 @@ INDEX_SKIP_SECONDS: Final = 30.0
 SKIP_BUILDING: Final = "building"
 # The indexes' parts hold too many rows to rescore for the request's candidates.
 SKIP_MERGING: Final = "merging"
-# The request narrows the chunks, asks for more rows than a candidate read returns, or
-# asks for brute force.
+# The request narrows the chunks or a source of the namespace is withheld, the request
+# asks for more rows than a candidate read returns, or it asks for brute force.
 SKIP_FILTERED: Final = "filtered"
 SKIP_PAGE_SIZE: Final = "page_size"
 SKIP_REQUESTED: Final = "requested"
@@ -212,6 +215,8 @@ class IndexState(NamedTuple):
     detail: dict[str, Any]
     # Milliseconds since each of BUILD_TIMES the build row holds.
     ages_ms: dict[str, int]
+    # When the build row was written, by ClickHouse's clock; None with no build row.
+    build_written_at: datetime | None = None
 
     def names(self, *, model: str, width: int) -> bool:
         """Whether the build row is of the newest reset, this model and this width."""
@@ -280,6 +285,7 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
             for key in BUILD_TIMES
             if row.get(f"{key}_age_ms") is not None
         },
+        build_written_at=row.get("build_written_at") if row.get("build") else None,
     )
 
 

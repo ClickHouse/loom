@@ -36,6 +36,7 @@ from server.core.ch_writes import (  # noqa: E402
     async_insert_settings,
     batched_insert_settings,
     committed_insert_settings,
+    mirrored_insert_settings,
 )
 from server.settings import settings  # noqa: E402
 
@@ -43,6 +44,7 @@ from server.settings import settings  # noqa: E402
 def _insert_settings(path: Path, table: str) -> list[dict[str, int]]:
     """Every `settings=` passed to a `ch.insert` for `table`, in one module or in
     every module of a package directory: a dict literal, `committed_insert_settings()`,
+    `mirrored_insert_settings()`,
     `batched_insert_settings()` resolved to its value under the current switch and
     `async_insert_settings()` (a `background=` that is not a constant reads as False),
     the session defaults for an insert that passes none, and `{"unresolved": 1}` for any
@@ -105,6 +107,9 @@ def _module_insert_settings(tree: ast.Module, table: str) -> list[dict[str, int]
                 continue
             if name == "committed_insert_settings":
                 found.append(committed_insert_settings())
+                continue
+            if name == "mirrored_insert_settings":
+                found.append(mirrored_insert_settings())
                 continue
             if not isinstance(value, ast.Dict):
                 # A name or another call: unknown here, so it fails every check.

@@ -514,6 +514,11 @@ def work_left(lease: Lease, ttl_s: float) -> float:
     return lease.renewed_at + ttl_s * _WORK_SHARE - time.monotonic()
 
 
+def claim_ttl_s(work_s: float) -> float:
+    """The TTL of a claim whose block needs `work_s` seconds (`_WORK_SHARE`)."""
+    return work_s / _WORK_SHARE
+
+
 def statement_bound(ttl_s: float) -> float:
     """Each statement's bound under a claim of `ttl_s` (`_STATEMENT_SHARE`)."""
     return max(1.0, ttl_s * _STATEMENT_SHARE)

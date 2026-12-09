@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 452
+      OP_COUNT = 455
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -192,8 +192,9 @@ module ClickHouse
         "knowledge.reports.submit" => OpSpec.new("knowledge.reports.submit", "knowledge", "reports_submit", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id kind target_kind target_key target_version target_sha256 target_doc_id problem suggested_correction evidence related].freeze, %w[org namespace kind problem].freeze),
         "knowledge.reports.update" => OpSpec.new("knowledge.reports.update", "knowledge", "reports_update", false, false, "admin", "experimental", %w[org namespace report_id action reason resolution_revision resolution_kind resolution_key resolution_agent related expected_version].freeze, %w[org namespace report_id].freeze),
         "knowledge.restore" => OpSpec.new("knowledge.restore", "knowledge", "restore", true, false, "writer", "experimental", %w[org namespace source_uri if_revision].freeze, %w[org namespace source_uri].freeze),
-        "knowledge.schema_checks.get" => OpSpec.new("knowledge.schema_checks.get", "knowledge", "schema_checks_get", true, true, "viewer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind target_key].freeze),
+        "knowledge.schema_checks.get" => OpSpec.new("knowledge.schema_checks.get", "knowledge", "schema_checks_get", true, true, "viewer", "experimental", %w[org namespace target_kind target_key agent before limit].freeze, %w[org namespace target_kind target_key].freeze),
         "knowledge.schema_checks.list" => OpSpec.new("knowledge.schema_checks.list", "knowledge", "schema_checks_list", true, true, "viewer", "experimental", %w[org namespace state].freeze, %w[org namespace].freeze),
+        "knowledge.schema_checks.run" => OpSpec.new("knowledge.schema_checks.run", "knowledge", "schema_checks_run", false, false, "writer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind target_key].freeze),
         "knowledge.schema_checks.set" => OpSpec.new("knowledge.schema_checks.set", "knowledge", "schema_checks_set", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent if_match_sha256 source objects].freeze, %w[org namespace target_kind target_key objects].freeze),
         "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags tags_every since_seconds since until top_k namespace_scope namespaces search_mode order cursor lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank brute_force live_sources].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential mine_decisions dry_run].freeze, %w[org namespace name kind].freeze),
@@ -232,6 +233,8 @@ module ClickHouse
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[org namespace source_uri title description tags reindex].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class].freeze, %w[org namespace source_uri content].freeze),
+        "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace method dry_run].freeze, %w[org namespace method].freeze),
+        "knowledge.vector_search_status" => OpSpec.new("knowledge.vector_search_status", "knowledge", "vector_search_status", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[org namespace status limit source_kind].freeze, %w[org namespace].freeze),
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
@@ -333,7 +336,7 @@ module ClickHouse
         "namespace.delete" => OpSpec.new("namespace.delete", "namespace", "delete", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "namespace.findings_history" => OpSpec.new("namespace.findings_history", "namespace", "findings_history", true, true, "viewer", "experimental", %w[org namespace days].freeze, %w[org namespace].freeze),
         "namespace.get" => OpSpec.new("namespace.get", "namespace", "get", true, true, "viewer", "stable", %w[org namespace].freeze, %w[org namespace].freeze),
-        "namespace.guide_get" => OpSpec.new("namespace.guide_get", "namespace", "guide_get", true, true, "viewer", "experimental", %w[org namespace revision].freeze, %w[org namespace].freeze),
+        "namespace.guide_get" => OpSpec.new("namespace.guide_get", "namespace", "guide_get", true, true, "viewer", "experimental", %w[org namespace revision known_as_of].freeze, %w[org namespace].freeze),
         "namespace.guide_history" => OpSpec.new("namespace.guide_history", "namespace", "guide_history", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "namespace.guide_set" => OpSpec.new("namespace.guide_set", "namespace", "guide_set", true, false, "writer", "experimental", %w[org namespace content summary expected_revision note].freeze, %w[org namespace content expected_revision].freeze),
         "namespace.history_coverage" => OpSpec.new("namespace.history_coverage", "namespace", "history_coverage", true, true, "viewer", "experimental", %w[org namespace known_as_of as_of since until].freeze, %w[org namespace].freeze),
@@ -405,7 +408,7 @@ module ClickHouse
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
         "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[org namespace name decision revision approved_sha256 note].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
-        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history].freeze, %w[org namespace name].freeze),
+        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history known_as_of].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace namespace_scope kind state open_draft_only query limit cursor count_only].freeze, %w[org namespace].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[org namespace files expected_revision note source source_class].freeze, %w[org namespace files].freeze),
         "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[org namespace name days by_subject].freeze, %w[org namespace].freeze),
@@ -475,8 +478,10 @@ module ClickHouse
         "memory.get_by_id" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "memory.list" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "memory.search" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "namespace.guide_get" => [%w[known_as_of].freeze, "coverage"].freeze,
         "namespace.history_coverage" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "search.query" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "skill.get" => [%w[known_as_of].freeze, "coverage"].freeze,
       }.freeze
 
       # The `admin.*` operations.
@@ -1729,6 +1734,13 @@ module ClickHouse
           call_op("knowledge.schema_checks.list", body, fields, request_options)
         end
 
+        # `knowledge.schema_checks.run` (writer, writes, experimental).
+        # Run the schema check attached to a shared memory or a document against its
+        # Required: org, namespace, target_kind, target_key.
+        def schema_checks_run(body = nil, request_options: nil, **fields)
+          call_op("knowledge.schema_checks.run", body, fields, request_options)
+        end
+
         # `knowledge.schema_checks.set` (admin, writes, Idempotency-Key, experimental).
         # Attach a schema check to a shared memory or a document: the tables and columns of
         # Required: org, namespace, target_kind, target_key, objects.
@@ -1989,6 +2001,20 @@ module ClickHouse
         # Required: org, namespace, source_uri, content.
         def upsert(body = nil, request_options: nil, **fields)
           call_op("knowledge.upsert", body, fields, request_options)
+        end
+
+        # `knowledge.vector_search_set` (admin, writes, Idempotency-Key, experimental).
+        # Set a namespace's document vector search method. Setting the method the
+        # Required: org, namespace, method.
+        def vector_search_set(body = nil, request_options: nil, **fields)
+          call_op("knowledge.vector_search_set", body, fields, request_options)
+        end
+
+        # `knowledge.vector_search_status` (viewer, read-only, experimental).
+        # Read a namespace's document vector search method and the status of its index.
+        # Required: org, namespace.
+        def vector_search_status(body = nil, request_options: nil, **fields)
+          call_op("knowledge.vector_search_status", body, fields, request_options)
         end
       end
 

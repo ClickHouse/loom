@@ -7,9 +7,10 @@ import { SectionHeading } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
 import { sentenceCase } from "../../../lib/format";
 import { isNamespaceAdmin } from "../../../lib/role";
-import { useStore } from "../../../lib/state";
+import { useStore, type View } from "../../../lib/state";
 import { stateLabel } from "../../../lib/stewardship";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
+import { reviewQuery, revisionState } from "../../skills/revision";
 import { CardKey, useCardLinked } from "./linked";
 import { useCardSection } from "./section";
 
@@ -19,34 +20,82 @@ import { useCardSection } from "./section";
  * memory row names its key and its writer, and says how often its key was recalled; an
  * entry, which is not a memory row, names its label, its state and since when it waits.
  * Neither carries a value. A conflict or a stale verification opens in the memory drawer
- * under the writer's identity; a proposal and a review open their address in the Review
- * queue. A kind the answer did not read for the caller is one line with no number. The
- * card settles nothing: it links to where a person does.
+ * under the writer's identity; a proposal, a review and a disputed definition open their
+ * address in the Review queue, and a skill draft opens its skill's page on Changes. A kind
+ * the answer did not read for the caller is one line with no number. The card settles
+ * nothing: it links to where a person does.
  */
 
-/** A kind the card knows: its section's heading, where a memory row's key opens, the
- *  Review queue query an entry opens and an entry's state in words. A kind added later
- *  shows by its words, with rows that open nothing, until it is named here. */
+/** Where an entry opens: the page, its query and the link's accessible name. */
+interface EntryLink {
+  view: View;
+  query: Record<string, string>;
+  name: string;
+}
+
+/** A kind the card knows: its section's heading, where a memory row's key opens, where
+ *  an entry opens (null for an entry with no address), an entry's state in words and a
+ *  fact shown before the state. A kind added later shows by its words, with rows that
+ *  open nothing, until it is named here. `namespace` is the one the worklist was read
+ *  in. */
 interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal";
-  address?: (entry: WorklistEntry) => Record<string, string>;
+  link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
   stateWords?: (state: string) => string;
+  fact?: (entry: WorklistEntry) => string | null;
 }
+
+/** A dispute's state in words. `suspected` reads as the Definitions tab's badge for a name
+ *  that needs a decision; a state a later server answers shows as its own word. */
+const DISPUTE_STATE: Record<string, string> = {
+  suspected: "Needs review",
+  confirmed: "Disagreement confirmed",
+};
 
 const KINDS: Record<string, KindSpec> = {
   conflict: { label: "Conflicts", opens: "drawer" },
+  definition_dispute: {
+    label: "Disputed definitions",
+    // The Definitions tab, its differing names filtered to the dispute's first name.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "definitions", term: e.target_key },
+      name: `Open the definitions of ${e.label} in the Review queue`,
+    }),
+    stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
+  },
   proposal: { label: "Proposals", opens: "proposal" },
   review: {
     label: "Reviews",
     // The Stewardship tab at the item. `target_agent`, not `agent`: the Runs page owns that key.
-    address: (e) => ({
-      tab: "stewardship",
-      target_kind: e.target_kind,
-      target_key: e.target_key,
-      target_agent: e.agent,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: {
+        tab: "stewardship",
+        target_kind: e.target_kind,
+        target_key: e.target_key,
+        target_agent: e.agent,
+      },
+      name: `Open ${e.label} in the Review queue`,
     }),
     stateWords: stateLabel,
+  },
+  skill_draft: {
+    label: "Skill drafts",
+    // The skill's page on Changes at the draft's revision, where it is read and decided:
+    // the address the Review queue's Skills tab opens.
+    link: (e, namespace) =>
+      e.revision === null
+        ? null
+        : {
+            view: "skills",
+            query: reviewQuery(namespace, e.target_key, e.revision),
+            name: `Open the draft of ${e.label} on its Changes tab`,
+          },
+    // The Skills page's word for a draft.
+    stateWords: (state) => revisionState(state).label,
+    fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },
   stale_verification: { label: "Stale verifications", opens: "drawer" },
 };
@@ -54,9 +103,10 @@ const KINDS: Record<string, KindSpec> = {
 const specOf = (kind: string): KindSpec | null => (Object.hasOwn(KINDS, kind) ? KINDS[kind] : null);
 
 /** A wire name as words; a name of underscores alone shows as it is. */
-const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").trim()) || kind;
+export const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").trim()) || kind;
 
-const kindLabel = (kind: string) => specOf(kind)?.label ?? kindWords(kind);
+/** A kind's heading: the card's label for a kind it knows, else the kind's words. */
+export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWords(kind);
 
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
 
@@ -120,6 +170,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
             <KindSection
               key={k.kind}
               kind={k}
+              namespace={namespace}
               rows={rowsOf(k.kind)}
               // With no served read recorded, a count of 0 is not the row's own.
               served={result.served_recorded ? period : null}
@@ -132,7 +183,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
       ))}
       {waiting.length > 0 && (
         <p className="text-xs text-text-muted leading-relaxed">
-          Learnings, duplicates and definitions are decided in the Review queue and are not listed here.
+          Learnings and duplicates are decided in the Review queue and are not listed here.
         </p>
       )}
       {admin ? (
@@ -155,7 +206,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
 function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
   return (
     <p className="text-xs text-text-muted" data-not-listed={k.kind}>
-      {kindLabel(k.kind)}:{" "}
+      {worklistKindLabel(k.kind)}:{" "}
       {k.cause === "role" ? `not shown to your role (needs ${k.listing_role}).` : "could not be read."}
     </p>
   );
@@ -168,10 +219,20 @@ function countOf(k: WorklistKind, listed: number): { count?: number; caption?: s
   return k.capped ? { caption: `at least ${k.total}` } : { count: k.total };
 }
 
-function KindSection({ kind: k, rows, served }: { kind: WorklistKind; rows: KindRow[]; served: string | null }) {
+function KindSection({
+  kind: k,
+  namespace,
+  rows,
+  served,
+}: {
+  kind: WorklistKind;
+  namespace: string;
+  rows: KindRow[];
+  served: string | null;
+}) {
   const { prefix, level } = useCardSection();
   const spec = specOf(k.kind);
-  const label = kindLabel(k.kind);
+  const label = worklistKindLabel(k.kind);
   const id = `${prefix}-worklist-${k.kind}`;
   const { shown, list, moreLabel, showMore } = useShowMore(rows, FIRST_ROWS, ROWS);
   return (
@@ -183,7 +244,7 @@ function KindSection({ kind: k, rows, served }: { kind: WorklistKind; rows: Kind
           "item" in row ? (
             <Row key={row.key} rowKey={row.key} item={row.item} opens={spec?.opens ?? null} served={served} />
           ) : (
-            <EntryRow key={row.key} rowKey={row.key} entry={row.entry} spec={spec} />
+            <EntryRow key={row.key} rowKey={row.key} entry={row.entry} spec={spec} namespace={namespace} />
           ),
         )}
       </ul>
@@ -280,35 +341,49 @@ function Row({
   );
 }
 
-/** A waiting thing that is not a memory row: its label, then its key when that says more,
- *  its agent, its state in words and since when it waits. It shows no count, no value and
- *  no revision number. */
-function EntryRow({ rowKey, entry, spec }: { rowKey: string; entry: WorklistEntry; spec: KindSpec | null }) {
+/** A waiting thing that is not a memory row: its label, then its key when the label does
+ *  not hold it, its agent, the fact its kind names, its state in words and since when
+ *  it waits. It shows no count and no value, and a revision number only for a kind that
+ *  names one. */
+function EntryRow({
+  rowKey,
+  entry,
+  spec,
+  namespace,
+}: {
+  rowKey: string;
+  entry: WorklistEntry;
+  spec: KindSpec | null;
+  namespace: string;
+}) {
   const linked = useCardLinked();
-  const query = spec?.address?.(entry);
+  const link = spec?.link?.(entry, namespace) ?? null;
+  const fact = spec?.fact?.(entry) ?? null;
   return (
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
       <div className="flex flex-wrap items-center gap-x-2">
-        {query && linked ? (
+        {link && linked ? (
           <Link
             component="button"
             type="button"
             size="sm"
             className="min-h-9 max-w-full pointer-coarse:min-h-11"
-            onClick={() => openQueue(query)}
-            aria-label={`Open ${entry.label} in the Review queue`}
+            onClick={() => useStore.getState().navigate(link.view, { query: link.query })}
+            aria-label={link.name}
           >
             <span className="break-all text-left">{entry.label}</span>
           </Link>
         ) : (
           <span className="break-all text-text">{entry.label}</span>
         )}
-        {!!entry.target_key && entry.target_key !== entry.label && (
+        {/* A label that holds the key, as a dispute's names hold the first, says it already. */}
+        {!!entry.target_key && !entry.label.includes(entry.target_key) && (
           <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
         )}
         {!!entry.agent && entry.agent !== "-" && <AgentBadge agent={entry.agent} />}
       </div>
       <p className="text-xs text-text-muted tabular">
+        {fact !== null && `${fact} · `}
         {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)} · waiting since{" "}
         <ListTime time={entry.waiting_since} />
       </p>

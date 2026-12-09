@@ -99,6 +99,7 @@ are on `agent.account` and `agent.deployment`.
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
 | Copy rule schedule                | `loom copy-rule schedule <id> --every <n>h --revision <n>`, or `--off`; `loom copy-rule list` ([schedule](../architecture/copy-rules.md#schedule))   | `agent.client.memory.copy_rule_set({..., "schedule_hours": ..., "schedule_revision": ...})`, with the rule as stored; `.copy_rule_list(...)` reads it    |
+| Copy rule run from a scheduler    | `loom copy-rule run <id> --namespace <ns> --apply`, as a service account ([each call](#run-a-scheduled-copy-rule-from-a-scheduler))                  | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False})`, with a service account's token                                                  |
 | Copy rule last run                | `loom copy-rule list` prints each rule's last unattended run and when it is next due ([run record](../architecture/copy-rules.md#run-record))        | `agent.client.memory.copy_rule_list(...)`: `last_run` and `next_due` on each rule                                                                        |
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                               | `agent.audit.list(...)`, `agent.profile.*`                                                                                                               |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                 | `agent.cost.summary(...)`                                                                                                                                |
@@ -310,12 +311,16 @@ to agents, never its value.
 $ loom worklist --namespace support
 conflict: 12 waiting, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
+definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
+  Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
 stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+skill_draft: 1 waiting, settled by admin (skill.decide)
+  A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -369,6 +374,54 @@ $ loom call task.list --namespace support inbox=support-reviews kinds:='["namesp
 A writer on the namespace closes a reminder with `task.wont_do` or `task.cancel` once
 the reviews are recorded; it is not posted again in its week
 ([reminders](../architecture/stewardship.md#reminders)).
+
+## Run a scheduled copy rule from a scheduler
+
+A copy rule whose owner consented to a
+[schedule](../architecture/copy-rules.md#schedule) is run by a job with a service
+account's token ([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the
+namespace that keeps the rule. The job needs no revision and no person signed in:
+
+```console
+$ loom copy-rule run runbooks --namespace team --apply
+copy rule runbooks revision 3, from alice-notes: run, source counts withheld
+applied 1, failed 0; 2 undecided before this call
+outcome: ran
+  applied: runbook/deploy
+```
+
+The run is made on the owner's authority: each new match becomes a proposal under the
+owner's name, for another administrator of the namespace to decide, and the account is
+named on the audit rows. The account cannot run a rule nobody scheduled, run one early,
+or change what it copies
+([runs with nobody present](../architecture/copy-rules.md#runs-with-nobody-present)).
+
+The server refuses a call that makes no run, and the command prints the refusal and
+exits 1:
+
+| Refusal                                    | What to do                                                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| 403, the rule has no live schedule         | The owner enables the rule and consents to the revision it is at: `loom copy-rule schedule`.                  |
+| 409, the rule is not due before a time     | Call again at `next_due`, which the refusal's detail and `loom copy-rule list` both give.                     |
+| 409, runs are turned off on the deployment | An operator sets `LOOM_COPY_RULE_RUNS_ENABLED`; `unattended_runs_enabled` on `memory.copy_rule.list` says so. |
+
+A 503 is a retry: another run of the rule is writing, or a rolling upgrade is under way
+(`retry_after_s`).
+
+A run that was made answers 200 and is recorded, and the job reads its `outcome`:
+
+- `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
+- `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
+  The reviewers of the namespace decide some.
+- `refused`: the owner lost a grant or was revoked, the source or the destination became
+  restricted, the rule became too wide, or this server cannot evaluate its conditions;
+  exit 1. The owner or an administrator changes that state.
+- `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
+
+An account that also reads the rule's source is printed every count and the `reason`.
+One that does not is printed `source counts withheld`, the proposals written and no
+reason: the counts over a namespace are that namespace's data
+([what a requester reads](../architecture/copy-rules.md#what-a-requester-reads)).
 
 ## Regression suites
 

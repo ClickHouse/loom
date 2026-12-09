@@ -1,6 +1,6 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
-// namespace.tune and namespace.worklist. All five are VIEWER, read-only and call no model;
-// the types mirror their server models.
+// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER,
+// read-only and call no model; the types mirror their server models.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -360,6 +360,67 @@ export interface NamespaceWorklist {
 /** The op's defaults: served reads over 30 days, 10 rows of each kind. */
 export async function namespaceWorklist(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceWorklist> {
   return post<NamespaceWorklist>("/v1/namespace.worklist", { org: scope.org, namespace: scope.namespace }, opts.signal);
+}
+
+// ===== namespace.findings_history (server/identity/api/models_findings_history.py) =====
+
+/** One code the answered days counted. */
+export interface StoredFindingCode {
+  /** `<source>.<code>`: the key every list and map of the answer names it by. */
+  key: string;
+  /** `audit`, `validate` or `worklist`. */
+  source: string;
+  code: string;
+  /** Empty for a worklist kind. */
+  severity: string;
+  /** The server's sentence for the code; empty for a code it does not know. */
+  meaning: string;
+  rule_version: number;
+}
+
+/** One stored day: the counts of the newest pass that started on it. */
+export interface StoredFindingDay {
+  /** The UTC date, `YYYY-MM-DD`. */
+  day: string;
+  computed_at: string;
+  /** False when the pass skipped a rule or a report. */
+  complete: boolean;
+  /** Each key counted above zero. A key of `codes` that is neither here nor in `not_run`
+   *  counted zero on this day. */
+  counts: Record<string, number>;
+  /** The keys whose rule did not run on this day: not counted. */
+  not_run: string[];
+  rules_skipped: string[];
+  /** The keys counted higher than on the previous stored day, under the same rule version. */
+  rose: string[];
+  /** The keys counted on this day and the previous stored day under different rule versions. */
+  rule_changed: string[];
+}
+
+export interface NamespaceFindingsHistory {
+  org: string;
+  namespace: string;
+  window_days: number;
+  /** Whether a count is stored from now on; it says nothing about the days already stored. */
+  scheduled: boolean;
+  cadence_seconds: number;
+  codes: StoredFindingCode[];
+  /** The stored days of the window, newest first; a day with no stored count is absent. */
+  days: StoredFindingDay[];
+  /** The stored keys of worklist kinds the caller's role may not list: named, with no count. */
+  not_shown: string[];
+}
+
+/** The op's default window: the 30 days that end today. */
+export async function namespaceFindingsHistory(
+  scope: Scope,
+  opts: RequestOpts = {},
+): Promise<NamespaceFindingsHistory> {
+  return post<NamespaceFindingsHistory>(
+    "/v1/namespace.findings_history",
+    { org: scope.org, namespace: scope.namespace },
+    opts.signal,
+  );
 }
 
 // ===== knowledge.inspect (server/knowledge/api/models_inspect.py) =====

@@ -22,7 +22,7 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
-from server.core.naming import present
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
@@ -38,7 +38,7 @@ from server.transport.mcp_op import invalid_private_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthInfo, TokenError
 
 
 async def _may_read(auth: AuthInfo, org: str, ns: str) -> tuple[bool, bool]:
@@ -90,6 +90,10 @@ def _not_accessible_result(
         # before the grant read that fails.
         noted = authz.wielding_admits(auth, role, org, ns)
         return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
+    if is_reserved_name(ns):
+        # No grant admits a mirror's or a code store's name, so no advice could work: the
+        # gate's reason, as HTTP gives it. The form is fixed, so naming it confirms nothing.
+        return _refusal_body(RESERVED_REFUSED, ns, auth, org, role)
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other
@@ -223,6 +227,8 @@ async def _plane_namespace(
 
     if not ar.is_plane_tool(str(tool_name or "")):
         return None, False
+    if is_reserved_name(ns):
+        return None, False  # a mirror's or a code store's name: refused as given, as on HTTP
     if not org or not may_act_in_org(auth, org):
         return None, False  # another org's names are not this token's to confirm or list
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
@@ -440,6 +446,25 @@ def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dic
         INVALID_REQUEST,
         "an end-user token calls the HTTP API (/v1/<op>), not MCP",
     )
+
+
+def _served_without_token(request: Request, error: TokenError) -> bool:
+    """Whether open mode serves a request whose bearer failed verification as one with no
+    token, so a client with a mis-templated header still works: not a person SCIM
+    refuses, and not an answer token or one delegated from one (`claims_answer_token`).
+    An answer's tool calls read under its viewer token for one namespace; served with no
+    token they would reach what the single user reaches, so that bearer is refused."""
+    from server.auth.answer_tokens import claims_answer_token
+    from server.auth.bearer import bearer_token
+    from server.auth.jwt import TokenError
+
+    if error.reason == "provisioning":
+        return False
+    try:
+        token = bearer_token(request.headers.get("authorization"))
+    except TokenError:
+        return True
+    return token is None or not claims_answer_token(token)
 
 
 def _token_refused(

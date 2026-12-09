@@ -5540,6 +5540,8 @@ export interface KnowledgeSchemaChecksGetInput {
   target_kind: "memory" | "document";
   target_key: string;
   agent?: string;
+  before?: string | null;
+  limit?: number;
 }
 
 export interface SchemaCheckItem {
@@ -5552,7 +5554,8 @@ export interface SchemaCheckItem {
   defined_by: string;
   defined_at: string; // date-time
   of_current_content: boolean;
-  state: "missing" | "out_of_date" | "never_run";
+  state: "missing" | "out_of_date" | "never_run" | "passed" | "drift" | "unable";
+  last_result?: SchemaCheckLastResult | null;
 }
 
 export interface SchemaCheckObject {
@@ -5562,15 +5565,52 @@ export interface SchemaCheckObject {
   type?: string;
 }
 
+export interface SchemaCheckLastResult {
+  result_id: string;
+  outcome: "passed" | "drift" | "unable";
+  reason?: "source_unavailable" | "access_refused" | "grants_unreadable" | "timeout" | "source_removed" | null;
+  checked_at: string; // date-time
+  of_current_content: boolean;
+  of_current_definition: boolean;
+}
+
+export interface SchemaCheckResult {
+  result_id: string;
+  definition_id: string;
+  source: string;
+  source_id?: string;
+  outcome: "passed" | "drift" | "unable";
+  reason?: "source_unavailable" | "access_refused" | "grants_unreadable" | "timeout" | "source_removed" | null;
+  checked_at: string; // date-time
+  checked_by: string;
+  of_current_content: boolean;
+  of_current_definition: boolean;
+  target_version: number;
+  target_version_text: string;
+  ok_count: number;
+  findings?: SchemaCheckFinding[];
+}
+
+export interface SchemaCheckFinding {
+  database: string;
+  table: string;
+  column: string;
+  finding: "not_granted" | "table_missing" | "column_missing" | "type_changed";
+  expected?: string;
+  live_type?: string;
+}
+
 export interface KnowledgeSchemaChecksGetOutput {
   found: boolean;
   item?: SchemaCheckItem | null;
+  results?: SchemaCheckResult[];
+  next_before?: string | null;
 }
 
 export interface KnowledgeSchemaChecksListInput {
   org: string;
   namespace: string;
-  state?: Array<"missing" | "out_of_date" | "never_run">;
+  state?: Array<"missing" | "out_of_date" | "never_run" | "passed" | "drift" | "unable">;
 }
 
 export interface SchemaCheckSummary {
@@ -5581,7 +5621,8 @@ export interface SchemaCheckSummary {
   definition_id: string;
   defined_at: string; // date-time
   of_current_content: boolean;
-  state: "missing" | "out_of_date" | "never_run";
+  state: "missing" | "out_of_date" | "never_run" | "passed" | "drift" | "unable";
+  last_result?: SchemaCheckLastResult | null;
 }
 
 export interface SchemaCheckCounts {
@@ -5592,6 +5633,19 @@ export interface SchemaCheckCounts {
 export interface KnowledgeSchemaChecksListOutput {
   items?: SchemaCheckSummary[];
   counts?: SchemaCheckCounts;
+}
+
+export interface KnowledgeSchemaChecksRunInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+}
+
+export interface KnowledgeSchemaChecksRunOutput {
+  item: SchemaCheckItem;
+  result: SchemaCheckResult;
 }
 
 export interface KnowledgeSchemaChecksSetInput {
@@ -6877,6 +6931,80 @@ export interface KnowledgeUpsertOutput {
   source_uri?: string;
 }
 
+export interface KnowledgeVectorSearchSetInput {
+  org: string;
+  namespace: string;
+  method: "brute_force" | "hnsw";
+  dry_run?: boolean;
+}
+
+export interface VectorSearchEstimate {
+  storage_bytes: number;
+  memory_bytes: number;
+  build_seconds: number;
+}
+
+export interface VectorSearchReference {
+  chunks: number;
+  dims: number;
+  recall_hnsw: number;
+  recall_brute_force: number;
+  p95_hnsw_ms: number;
+  p95_brute_force_ms: number;
+}
+
+export interface KnowledgeVectorSearchSetOutput {
+  method: "brute_force" | "hnsw";
+  state: "off" | "building" | "ready" | "failed";
+  serving: boolean;
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  detail?: string;
+  embedding_model: string;
+  embedding_dim: number;
+  chunks_live: number;
+  chunks_indexed?: number;
+  dead_share?: number;
+  parts?: number;
+  checked_recall?: number | null;
+  built_at?: string | null;
+  verified_at?: string | null;
+  index_bytes?: number;
+  memory_bytes?: number;
+  estimate: VectorSearchEstimate;
+  reference?: VectorSearchReference | null;
+  eligible: boolean;
+  refusal?: string;
+  changed?: boolean;
+}
+
+export interface KnowledgeVectorSearchStatusInput {
+  org: string;
+  namespace: string;
+}
+
+export interface KnowledgeVectorSearchStatusOutput {
+  method: "brute_force" | "hnsw";
+  state: "off" | "building" | "ready" | "failed";
+  serving: boolean;
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  detail?: string;
+  embedding_model: string;
+  embedding_dim: number;
+  chunks_live: number;
+  chunks_indexed?: number;
+  dead_share?: number;
+  parts?: number;
+  checked_recall?: number | null;
+  built_at?: string | null;
+  verified_at?: string | null;
+  index_bytes?: number;
+  memory_bytes?: number;
+  estimate: VectorSearchEstimate;
+  reference?: VectorSearchReference | null;
+  eligible: boolean;
+  refusal?: string;
+}
+
 export interface LearningsListInput {
   org: string;
   namespace: string;
@@ -7799,6 +7927,7 @@ export interface CopyRuleLastRun {
 
 export interface MemoryCopyRuleListOutput {
   rules?: CopyRule[];
+  unattended_runs_enabled?: boolean;
 }
 
 export interface MemoryCopyRuleRunInput {
@@ -7826,18 +7955,21 @@ export interface MemoryCopyRuleRunOutput {
   revision: number;
   from_namespace: string;
   conditions_sha256: string;
-  matched: number;
-  would_apply: number;
-  noop: number;
-  refused: number;
-  already_copied: number;
-  truncated: boolean;
-  reasons?: Record<string, number>;
+  source_counts?: "served" | "withheld";
+  matched: number | null;
+  would_apply: number | null;
+  noop: number | null;
+  refused: number | null;
+  already_copied: number | null;
+  truncated: boolean | null;
+  reasons?: Record<string, number> | null;
   rows?: CopyRuleRow[];
   dry_run?: boolean;
   applied?: number;
   failed?: number;
   pending?: number;
+  outcome?: string | null;
+  reason?: string | null;
 }
 
 export interface CopyRuleConditions {
@@ -10597,6 +10729,7 @@ export interface NamespaceGuideGetInput {
   org: string;
   namespace: string;
   revision?: number;
+  known_as_of?: string | null;
 }
 
 export interface NamespaceGuideGetOutput {
@@ -10607,6 +10740,9 @@ export interface NamespaceGuideGetOutput {
   note?: string;
   updated_by?: string;
   updated_at?: string | null;
+  since?: "" | "current" | "changed";
+  superseded_at?: string | null;
+  coverage?: Coverage | null;
 }
 
 export interface NamespaceGuideHistoryInput {
@@ -12629,6 +12765,7 @@ export interface SkillGetInput {
   path?: string;
   revision?: number;
   history?: boolean;
+  known_as_of?: string | null;
 }
 
 export interface SkillBinding {
@@ -12697,6 +12834,10 @@ export interface SkillGetOutput {
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
   history?: SkillHistoryEntry[];
+  recorded_at?: string | null;
+  since?: "" | "current" | "changed" | "deleted";
+  superseded_at?: string | null;
+  coverage?: Coverage | null;
 }
 
 export interface SkillListInput {
@@ -14004,6 +14145,7 @@ export type OpName =
   | "knowledge.restore"
   | "knowledge.schema_checks.get"
   | "knowledge.schema_checks.list"
+  | "knowledge.schema_checks.run"
   | "knowledge.schema_checks.set"
   | "knowledge.search"
   | "knowledge.source.add"
@@ -14042,6 +14184,8 @@ export type OpName =
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
+  | "knowledge.vector_search_set"
+  | "knowledge.vector_search_status"
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
@@ -14459,6 +14603,7 @@ export interface OpMap {
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
   "knowledge.schema_checks.get": { input: KnowledgeSchemaChecksGetInput; output: KnowledgeSchemaChecksGetOutput };
   "knowledge.schema_checks.list": { input: KnowledgeSchemaChecksListInput; output: KnowledgeSchemaChecksListOutput };
+  "knowledge.schema_checks.run": { input: KnowledgeSchemaChecksRunInput; output: KnowledgeSchemaChecksRunOutput };
   "knowledge.schema_checks.set": { input: KnowledgeSchemaChecksSetInput; output: KnowledgeSchemaChecksSetOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
@@ -14497,6 +14642,8 @@ export interface OpMap {
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
+  "knowledge.vector_search_set": { input: KnowledgeVectorSearchSetInput; output: KnowledgeVectorSearchSetOutput };
+  "knowledge.vector_search_status": { input: KnowledgeVectorSearchStatusInput; output: KnowledgeVectorSearchStatusOutput };
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
@@ -14914,6 +15061,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.schema_checks.get", group: "knowledge", method: "schemaChecksGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
@@ -14952,6 +15100,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
+  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -15053,7 +15203,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
   { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true },
-  { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
+  { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "namespace.guide_history", group: "namespace", method: "guideHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.guide_set", group: "namespace", method: "guideSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "namespace.history_coverage", group: "namespace", method: "historyCoverage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
@@ -15125,7 +15275,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "skill.decide", group: "skill", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
   { name: "skill.delete", group: "skill", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
-  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
@@ -15190,4 +15340,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 452;
+export const GENERATED_OP_COUNT = 455;

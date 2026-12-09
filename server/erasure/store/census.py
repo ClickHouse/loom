@@ -1117,7 +1117,7 @@ async def residue_census(
     verify and `evidence_census` add."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     out.update(await pg_residue(org, scope_type, scope_value))
-    out.update(await authority_copy.residue(org, scope_type, scope_value))
+    out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
 
@@ -1207,7 +1207,7 @@ async def evidence_census(
     errors: dict[str, Exception] = {}
     try:
         out.update(await pg_residue(org, scope_type, scope_value))
-        out.update(await authority_copy.residue(org, scope_type, scope_value))
+        out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed
     except Exception as e:  # noqa: BLE001 — the counts above stand; the caller reports the error

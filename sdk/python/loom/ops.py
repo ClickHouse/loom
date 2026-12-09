@@ -225,6 +225,7 @@ OpName = Literal[
     "knowledge.restore",
     "knowledge.schema_checks.get",
     "knowledge.schema_checks.list",
+    "knowledge.schema_checks.run",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
@@ -263,6 +264,8 @@ OpName = Literal[
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_set",
+    "knowledge.vector_search_status",
     "learnings.list",
     "learnings.quality",
     "learnings.review",
@@ -680,6 +683,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.restore",
     "knowledge.schema_checks.get",
     "knowledge.schema_checks.list",
+    "knowledge.schema_checks.run",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
@@ -718,6 +722,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_set",
+    "knowledge.vector_search_status",
     "learnings.list",
     "learnings.quality",
     "learnings.review",
@@ -3142,6 +3148,19 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "knowledge.schema_checks.run": OpSpec(
+        "knowledge.schema_checks.run",
+        "KnowledgeSchemaChecksRunInput",
+        "KnowledgeSchemaChecksRunBody",
+        "KnowledgeSchemaChecksRunOutput",
+        False,
+        "writer",
+        "experimental",
+        32000,
+        False,
+        False,
+        client_timeout_s=135,
+    ),
     "knowledge.schema_checks.set": OpSpec(
         "knowledge.schema_checks.set",
         "KnowledgeSchemaChecksSetInput",
@@ -3598,6 +3617,30 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         False,
+    ),
+    "knowledge.vector_search_set": OpSpec(
+        "knowledge.vector_search_set",
+        "KnowledgeVectorSearchSetInput",
+        "KnowledgeVectorSearchSetBody",
+        "KnowledgeVectorSearchSetOutput",
+        True,
+        "admin",
+        "experimental",
+        3500,
+        True,
+        False,
+    ),
+    "knowledge.vector_search_status": OpSpec(
+        "knowledge.vector_search_status",
+        "KnowledgeVectorSearchStatusInput",
+        "KnowledgeVectorSearchStatusBody",
+        "KnowledgeVectorSearchStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
     ),
     "learnings.list": OpSpec(
         "learnings.list",
@@ -6434,6 +6477,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "namespace.guide_get": (("known_as_of",), "coverage"),
     "namespace.history_coverage": (
         (
             "known_as_of",
@@ -6448,6 +6492,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "skill.get": (("known_as_of",), "coverage"),
 }
 
 
@@ -14412,6 +14457,8 @@ class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
     target_kind: Required[Literal["memory", "document"]]
     target_key: Required[str]
     agent: NotRequired[str]
+    before: NotRequired[Optional[str]]
+    limit: NotRequired[int]
 
 
 class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
@@ -14422,11 +14469,15 @@ class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
     target_kind: Required[Literal["memory", "document"]]
     target_key: Required[str]
     agent: NotRequired[str]
+    before: NotRequired[Optional[str]]
+    limit: NotRequired[int]
 
 
 class KnowledgeSchemaChecksGetOutput(TypedDict, total=False):
     found: Required[bool]
     item: NotRequired[Optional["SchemaCheckItem"]]
+    results: NotRequired[list["SchemaCheckResult"]]
+    next_before: NotRequired[Optional[str]]
 
 
 class SchemaCheckItem(TypedDict, total=False):
@@ -14439,7 +14490,8 @@ class SchemaCheckItem(TypedDict, total=False):
     defined_by: Required[str]
     defined_at: Required[str]  # date-time as ISO-8601 text
     of_current_content: Required[bool]
-    state: Required[Literal["missing", "out_of_date", "never_run"]]
+    state: Required[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    last_result: NotRequired[Optional["SchemaCheckLastResult"]]
 
 
 class SchemaCheckObject(TypedDict, total=False):
@@ -14451,12 +14503,75 @@ class SchemaCheckObject(TypedDict, total=False):
     type: NotRequired[str]
 
 
+class SchemaCheckLastResult(TypedDict, total=False):
+    "The target's newest result without its findings, which"
+
+    result_id: Required[str]
+    outcome: Required[Literal["passed", "drift", "unable"]]
+    reason: NotRequired[
+        Optional[
+            Literal[
+                "source_unavailable",
+                "access_refused",
+                "grants_unreadable",
+                "timeout",
+                "source_removed",
+            ]
+        ]
+    ]
+    checked_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    of_current_definition: Required[bool]
+
+
+class SchemaCheckResult(TypedDict, total=False):
+    "One run of a schema check: what the source said of the declared objects."
+
+    result_id: Required[str]
+    definition_id: Required[str]
+    source: Required[str]
+    source_id: NotRequired[str]
+    outcome: Required[Literal["passed", "drift", "unable"]]
+    reason: NotRequired[
+        Optional[
+            Literal[
+                "source_unavailable",
+                "access_refused",
+                "grants_unreadable",
+                "timeout",
+                "source_removed",
+            ]
+        ]
+    ]
+    checked_at: Required[str]  # date-time as ISO-8601 text
+    checked_by: Required[str]
+    of_current_content: Required[bool]
+    of_current_definition: Required[bool]
+    target_version: Required[int]
+    target_version_text: Required[str]
+    ok_count: Required[int]
+    findings: NotRequired[list["SchemaCheckFinding"]]
+
+
+class SchemaCheckFinding(TypedDict, total=False):
+    "One declared object a run found not as declared."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    finding: Required[Literal["not_granted", "table_missing", "column_missing", "type_changed"]]
+    expected: NotRequired[str]
+    live_type: NotRequired[str]
+
+
 class KnowledgeSchemaChecksListInput(TypedDict, total=False):
     "Every schema check attached in the namespace, ordered by target, each with its"
 
     org: Required[str]
     namespace: Required[str]
-    state: NotRequired[list[Literal["missing", "out_of_date", "never_run"]]]
+    state: NotRequired[
+        list[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    ]
 
 
 class KnowledgeSchemaChecksListBody(TypedDict, total=False):
@@ -14464,7 +14579,9 @@ class KnowledgeSchemaChecksListBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    state: NotRequired[list[Literal["missing", "out_of_date", "never_run"]]]
+    state: NotRequired[
+        list[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    ]
 
 
 class KnowledgeSchemaChecksListOutput(TypedDict, total=False):
@@ -14482,7 +14599,8 @@ class SchemaCheckSummary(TypedDict, total=False):
     definition_id: Required[str]
     defined_at: Required[str]  # date-time as ISO-8601 text
     of_current_content: Required[bool]
-    state: Required[Literal["missing", "out_of_date", "never_run"]]
+    state: Required[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    last_result: NotRequired[Optional["SchemaCheckLastResult"]]
 
 
 class SchemaCheckCounts(TypedDict, total=False):
@@ -14490,6 +14608,31 @@ class SchemaCheckCounts(TypedDict, total=False):
 
     total: NotRequired[int]
     by_state: NotRequired[dict[str, int]]
+
+
+class KnowledgeSchemaChecksRunInput(TypedDict, total=False):
+    "Run the schema check attached to a shared memory or a document against its"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksRunBody(TypedDict, total=False):
+    "Run the schema check attached to a shared memory or a document against its"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksRunOutput(TypedDict, total=False):
+    item: Required["SchemaCheckItem"]
+    result: Required["SchemaCheckResult"]
 
 
 class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
@@ -16096,6 +16239,132 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     source_uri: NotRequired[str]
 
 
+class KnowledgeVectorSearchSetInput(TypedDict, total=False):
+    "Set a namespace's document vector search method. Setting the method the"
+
+    org: Required[str]
+    namespace: Required[str]
+    method: Required[Literal["brute_force", "hnsw"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeVectorSearchSetBody(TypedDict, total=False):
+    "Set a namespace's document vector search method. Setting the method the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    method: Required[Literal["brute_force", "hnsw"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
+    method: Required[Literal["brute_force", "hnsw"]]
+    state: Required[Literal["off", "building", "ready", "failed"]]
+    serving: Required[bool]
+    reason: NotRequired[
+        Literal[
+            "",
+            "building",
+            "merging",
+            "page_size",
+            "filtered",
+            "unverified",
+            "erasure",
+            "fleet_upgrading",
+            "recall_check_failed",
+            "cache_too_small",
+            "disabled",
+        ]
+    ]
+    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    chunks_live: Required[int]
+    chunks_indexed: NotRequired[int]
+    dead_share: NotRequired[float]
+    parts: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    index_bytes: NotRequired[int]
+    memory_bytes: NotRequired[int]
+    estimate: Required["VectorSearchEstimate"]
+    reference: NotRequired[Optional["VectorSearchReference"]]
+    eligible: Required[bool]
+    refusal: NotRequired[str]
+    changed: NotRequired[bool]
+
+
+class VectorSearchEstimate(TypedDict, total=False):
+    "What an HNSW index of the namespace's live chunks takes."
+
+    storage_bytes: Required[int]
+    memory_bytes: Required[int]
+    build_seconds: Required[int]
+
+
+class VectorSearchReference(TypedDict, total=False):
+    "The published benchmark row nearest the namespace's size, at the deployment's"
+
+    chunks: Required[int]
+    dims: Required[int]
+    recall_hnsw: Required[float]
+    recall_brute_force: Required[float]
+    p95_hnsw_ms: Required[float]
+    p95_brute_force_ms: Required[float]
+
+
+class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
+    "Read a namespace's document vector search method and the status of its index."
+
+    org: Required[str]
+    namespace: Required[str]
+
+
+class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
+    "Read a namespace's document vector search method and the status of its index."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
+    method: Required[Literal["brute_force", "hnsw"]]
+    state: Required[Literal["off", "building", "ready", "failed"]]
+    serving: Required[bool]
+    reason: NotRequired[
+        Literal[
+            "",
+            "building",
+            "merging",
+            "page_size",
+            "filtered",
+            "unverified",
+            "erasure",
+            "fleet_upgrading",
+            "recall_check_failed",
+            "cache_too_small",
+            "disabled",
+        ]
+    ]
+    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    chunks_live: Required[int]
+    chunks_indexed: NotRequired[int]
+    dead_share: NotRequired[float]
+    parts: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    index_bytes: NotRequired[int]
+    memory_bytes: NotRequired[int]
+    estimate: Required["VectorSearchEstimate"]
+    reference: NotRequired[Optional["VectorSearchReference"]]
+    eligible: Required[bool]
+    refusal: NotRequired[str]
+
+
 class LearningsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -17387,6 +17656,7 @@ class MemoryCopyRuleListBody(TypedDict, total=False):
 
 class MemoryCopyRuleListOutput(TypedDict, total=False):
     rules: NotRequired[list["CopyRule"]]
+    unattended_runs_enabled: NotRequired[bool]
 
 
 class CopyRule(TypedDict, total=False):
@@ -17451,18 +17721,21 @@ class MemoryCopyRuleRunOutput(TypedDict, total=False):
     revision: Required[int]
     from_namespace: Required[str]
     conditions_sha256: Required[str]
-    matched: Required[int]
-    would_apply: Required[int]
-    noop: Required[int]
-    refused: Required[int]
-    already_copied: Required[int]
-    truncated: Required[bool]
-    reasons: NotRequired[dict[str, int]]
+    source_counts: NotRequired[Literal["served", "withheld"]]
+    matched: Required[Optional[int]]
+    would_apply: Required[Optional[int]]
+    noop: Required[Optional[int]]
+    refused: Required[Optional[int]]
+    already_copied: Required[Optional[int]]
+    truncated: Required[Optional[bool]]
+    reasons: NotRequired[Optional[dict[str, int]]]
     rows: NotRequired[list["CopyRuleRow"]]
     dry_run: NotRequired[bool]
     applied: NotRequired[int]
     failed: NotRequired[int]
     pending: NotRequired[int]
+    outcome: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 class CopyRuleRow(TypedDict, total=False):
@@ -21571,12 +21844,14 @@ class NamespaceGuideGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     revision: NotRequired[int]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class NamespaceGuideGetBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     revision: NotRequired[int]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class NamespaceGuideGetOutput(TypedDict, total=False):
@@ -21587,6 +21862,9 @@ class NamespaceGuideGetOutput(TypedDict, total=False):
     note: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    since: NotRequired[Literal["", "current", "changed"]]
+    superseded_at: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class NamespaceGuideHistoryInput(TypedDict, total=False):
@@ -24542,6 +24820,7 @@ class SkillGetInput(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -24555,6 +24834,7 @@ class SkillGetBody(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -24586,6 +24866,10 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     history: NotRequired[list["SkillHistoryEntry"]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Literal["", "current", "changed", "deleted"]]
+    superseded_at: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class SkillBinding(TypedDict, total=False):

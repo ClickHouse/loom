@@ -43,6 +43,8 @@ class PassResult:
     # moved: it is looked for in the files that hold its lines
     wide_ranges: int = 0
     errors: list[str] = field(default_factory=list)
+    # legs left alone because this host has no mirror of their repository, each with why
+    skipped: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -53,8 +55,19 @@ class PassResult:
             "suggested": self.suggested,
             "renamed": self.renamed,
             "wide_ranges": self.wide_ranges,
+            "skipped": self.skipped[:5],
             "errors": len(self.errors),
         }
+
+    def skip(self, leg: str, why: str) -> None:
+        """A leg (one repository's link or recheck) not run because this host has no
+        mirror to read (`why`, `code.mirror_gap`): named once in the pass's outcome and
+        the log, and no failure of the pass. Its links stay as they are for a pass on a
+        host that has the mirror."""
+        entry = f"{leg}: {why}"
+        if entry not in self.skipped:
+            self.skipped.append(entry)
+            log.info("memory links: %s skipped: %s", leg, why)
 
     def failed(self, error: str, e: BaseException, leg: str) -> None:
         """A leg that raised (one repository's link or recheck): `error` joins the pass's

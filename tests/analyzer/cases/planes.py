@@ -27,6 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
@@ -686,6 +687,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(
         ORG, [NS, "n2"], order="recent", cursor=(_DT, NS, "doc://a") if f else None, ch=ch
     )
+    # The list without the copies of a withheld source and of an unread namespace.
+    await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
 
 
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -713,6 +716,11 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+    # What the op that sets a namespace's method writes, and reads before it does.
+    await V.write_method(ORG, NS, "hnsw", actor="user:x", ch=ch)
+    await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.other_graph_bytes(ORG, NS, ch=ch)
+    await V.oldest_clickhouse_version(ch=ch)
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -721,7 +729,9 @@ _INDEX_BUILD_ROWS = rows_by_substring(
     {
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
-        "FROM system.parts": [{"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0}],
+        "FROM system.parts": [
+            {"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0, "disk_bytes": 0}
+        ],
         "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
         "is_done = 0": [],
         "system.mutations": [
@@ -1223,12 +1233,17 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads a schema-check write derives from: one target's newest `define` or
-    `remove` row, and the namespace's attached checks."""
+    """The reads of the schema-check table: one target's newest `define` or `remove`
+    row, the namespace's attached checks, and a target's results from the newest and
+    from a time."""
     from server.knowledge.store import schema_checks
 
     await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
     await schema_checks.attached(ORG, NS, 501, ch=ch)
+    await schema_checks.results(ORG, NS, "memory", "k1", AGENT, before=None, limit=21, ch=ch)
+    await schema_checks.results(
+        ORG, NS, "memory", "k1", AGENT, before=_dt.datetime(2026, 1, 1), limit=21, ch=ch
+    )
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1498,6 +1513,17 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app.facts import _source_statuses_for
+
+    await _source_statuses_for(
+        ch,
+        FactsListInput(org=ORG, namespace=NS),
+        {("user", "uses", "clickhouse"): ["k1", "k2"]},
+    )
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
@@ -1703,6 +1729,50 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+# A source past the withhold bound in one namespace, and a namespace whose stamps could
+# not be read.
+_WITHHELD = copy_freshness.Withheld(
+    frozenset({(NS, "11111111-1111-4111-8111-111111111111")}), frozenset({"n2"})
+)
+
+
+async def _withheld_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The legs of a knowledge.search over two namespaces, without the copies of a
+    withheld source and of an unread namespace: the scan, the ranked lexical leg, the
+    exact-key leg and the leg ordered by date."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+        recent_page,
+    )
+
+    async def withheld(*_a: object, **_k: object) -> copy_freshness.Withheld:
+        return _WITHHELD
+
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS, "n2"),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+    before = copy_freshness.withheld
+    copy_freshness.withheld = withheld  # type: ignore[assignment]
+    try:
+        await hybrid_search(query, ch=ch)
+        await lexical_search(query, ch=ch)
+        await keys_search(query, ch=ch)
+        await recent_page(query, ch=ch)
+    finally:
+        copy_freshness.withheld = before
+
+
 async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The order statement of a knowledge.search ordered by date, bare and narrowed by
     every tag, by the time Loom wrote the chunk and by the document's date; on a later
@@ -1876,6 +1946,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "knowledge_search.withheld_legs",
+            "server.knowledge.app.search",
+            _withheld_search_legs,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "knowledge_search.recent_leg",
             "server.knowledge.store.source_candidates",
             _recent_search_leg,
@@ -1951,6 +2029,7 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case(
             "report_counts",

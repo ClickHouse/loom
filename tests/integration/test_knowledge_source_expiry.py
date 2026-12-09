@@ -24,6 +24,7 @@ from unittest import mock
 import httpx
 import pytest
 
+from tests.integration._eventually import within_cache_life
 from tests.integration._resources import unique_org
 from tests.integration.test_assigned_source_ch import _aged, _row
 from tests.integration.test_source_worker_turn_ch import (
@@ -41,6 +42,9 @@ from tests.integration.test_source_worker_turn_ch import (
 
 RETIRE = "knowledge_source_retire"
 KEYS = ("expired_silent", "expired_waiting", "silent_over_day")
+# Every status row written here is a pass run outside the supervisor. Any other row would hold
+# later tests' erasures (`server/code/app/index/erasing.py`, `_pass_begun_before`).
+TRIGGER = "manual"
 
 
 @contextlib.contextmanager
@@ -135,6 +139,14 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
         assert got.status_code == 200, got.text[:300]
         return bool(got.json()["found"])
 
+    def live() -> list[str]:
+        rows = ch_client.query(
+            "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND superseded_at IS NULL ORDER BY source_uri",
+            parameters={"org": org, "ns": HOME},
+        ).result_rows
+        return [row[0] for row in rows]
+
     def state() -> dict[str, Any]:
         (row,) = ch_client.query(
             "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -159,27 +171,31 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
     ch = get_client()
     try:
         await ch.connect()
-        # Inside the bound a pass queues nothing and every copy is served.
+        # Verified an hour ago, every copy is served.
+        verified(timedelta(hours=1))
+        assert {*copies, inside, outside} <= hits() and all(held(uri) for uri in copies)
+
+        # An hour inside the copy age bound a pass queues nothing and every copy is
+        # stored; past the withhold bound search finds none of them, nor the member's
+        # document at an address of the source.
         verified(bound - timedelta(hours=1))
         with _pass_over(entry):
             await cleanup.run_once()
         assert not await queue.pending(entry)
-        assert set(copies) <= hits() and all(held(uri) for uri in copies)
+        assert await within_cache_life(lambda: hits() == {outside})
+        assert live() == sorted([*copies, inside, outside])
         assert state()["detail"]["last_full_at"]
 
-        # Past it the pass queues the entry and retires the copies the sync wrote.
+        # Past the copy age bound the pass queues the entry and retires the copies the
+        # sync wrote. The member's document at an address of the source is stored and
+        # not found while nobody has verified the source.
         verified(bound + timedelta(hours=1))
         with _pass_over(entry):
             await cleanup.run_once()
         assert await queue.pending(entry)
-        assert not set(copies) & hits() and not any(held(uri) for uri in copies)
-        assert {inside, outside} <= hits() and held(inside) and held(outside)
-        live = ch_client.query(
-            "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND superseded_at IS NULL ORDER BY source_uri",
-            parameters={"org": org, "ns": HOME},
-        ).result_rows
-        assert [row[0] for row in live] == sorted([inside, outside])
+        assert await within_cache_life(lambda: hits() == {outside})
+        assert not any(held(uri) for uri in copies)
+        assert live() == sorted([inside, outside])
 
         # The source stays registered and says when its copies went; no turn starts
         # while the entry waits for an upload still in flight.
@@ -191,7 +207,8 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
         assert waits.status_code == 200 and waits.json()["status"] == "none", waits.text[:300]
 
         # Past the entry's age the worker clears it; the next turn lists everything and
-        # counts no copy against the cap, and what it uploads is found again.
+        # counts no copy against the cap, and what it uploads is found again, with the
+        # member's document, once the turn ends without an error.
         await queue.write(_aged(entry), pending=True)
         with _pass_over(entry):
             await cleanup.run_once()
@@ -206,7 +223,17 @@ async def test_an_expired_source_loses_its_copies_and_imports_again(
             {**at, "name": "notes", "claim": again["claim"], **_upload("page-1", text)},
         )
         assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
-        assert put.json()["source_uri"] == copies[0] and copies[0] in hits()
+        assert put.json()["source_uri"] == copies[0]
+        assert await within_cache_life(lambda: hits() == {outside})
+        ended = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.commit",
+            {**at, "name": "notes", "claim": again["claim"], "seq": 1, "done": True}
+            | {"listing": "complete"},
+        )
+        assert ended.status_code == 200, ended.text[:300]
+        assert await within_cache_life(lambda: hits() == {copies[0], inside, outside})
     finally:
         await ch.disconnect()
         if pg.enabled():
@@ -318,7 +345,8 @@ def _entry(org: str, name: str = "notes", source_id: str = "") -> Any:
 
 async def _recorded_pass(entry: Any, label: str) -> dict[str, int]:
     """One pass over `entry`'s org, its status row queued as the supervisor queues it,
-    under the instance label `label`, and flushed: the counts the pass declared."""
+    under the instance label `label`, with the trigger `TRIGGER`, and flushed: the counts
+    the pass declared."""
     from server.knowledge.app import source_retirements as cleanup
     from server.workers import status_store, supervisor
 
@@ -329,7 +357,11 @@ async def _recorded_pass(entry: Any, label: str) -> dict[str, int]:
         finally:
             with mock.patch.object(status_store, "_stamps", lambda: stamps):
                 supervisor._record_status_row(
-                    cleanup.WORKER, started=time.monotonic(), success=True, partial=ctx
+                    cleanup.WORKER,
+                    started=time.monotonic(),
+                    success=True,
+                    partial=ctx,
+                    state=supervisor.LoopState(trigger=TRIGGER),
                 )
     await status_store.drain()
     return dict(ctx.public_counts)
@@ -338,7 +370,7 @@ async def _recorded_pass(entry: Any, label: str) -> dict[str, int]:
 def _stored(ch_client: Any, label: str, worker: str = RETIRE) -> list[dict[str, Any]]:
     """The status rows of `worker` under `label`, oldest first."""
     found = ch_client.query(
-        "SELECT detail, status, error, pass_started = pass_finished AS no_duration, "
+        "SELECT detail, status, trigger, error, pass_started = pass_finished AS no_duration, "
         "items_done + rows_written + statements + read_bytes AS work "
         "FROM loom.worker_status WHERE worker = {worker:String} "
         "AND instance_label = {label:String} ORDER BY version",
@@ -349,6 +381,22 @@ def _stored(ch_client: Any, label: str, worker: str = RETIRE) -> list[dict[str, 
 
 def _label() -> str:
     return f"it:expiry-counts:{uuid.uuid4().hex[:12]}"
+
+
+def _ok_row(
+    worker: str, started: datetime, finished: datetime | None = None, **fields: Any
+) -> dict[str, Any]:
+    """A stored pass of `worker` that went ok, with `TRIGGER`."""
+    from server.workers import status_store
+
+    return status_store.build_row(
+        worker,
+        status="ok",
+        started=started,
+        finished=finished or started,
+        trigger=TRIGGER,
+        **fields,
+    )
 
 
 def _status(base: str) -> dict[str, Any]:
@@ -366,8 +414,8 @@ async def test_a_pass_records_its_three_counts_on_its_status_row(
     connected: Any,
 ) -> None:
     """Fails when the flushed row of a pass misses a count, files a paused source's
-    expiry under the stopped workers, counts a paused or an expired source as silent, or
-    carries anything but the code and the three counts."""
+    expiry under the stopped workers, counts a paused or an expired source as silent,
+    carries anything but the code and the three counts, or is not marked `manual`."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "expiry-row")
     host = _host(mint_test_token, org)
@@ -385,7 +433,8 @@ async def test_a_pass_records_its_three_counts_on_its_status_row(
     assert counted == expected
     (row,) = _stored(ch_client, label)
     assert json.loads(row["detail"]) == {"code": "ok", **expected}
-    assert (row["status"], row["error"], row["no_duration"], row["work"]) == ("ok", "", 1, 0)
+    found = (row["status"], row["trigger"], row["error"], row["no_duration"], row["work"])
+    assert found == ("ok", TRIGGER, "", 1, 0)
     # The list answers the same sources: two lost their copies, one is silent.
     listed = _listed(base, worker, org)
     assert listed["copy_counts"] == {"expired_sources_week": 2, "silent_sources": 1}
@@ -423,19 +472,10 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
             at = now - timedelta(days=days, minutes=1 if days else 0)
             named = dict(zip(KEYS, counts, strict=True))
             detail = status_store.detail_text({"code": "ok", **named})
-            rows.append(
-                status_store.build_row(
-                    name, status="ok", started=at, finished=at, stamps=stamps, detail=detail
-                )
-            )
+            rows.append(_ok_row(name, at, stamps=stamps, detail=detail))
         # A row of a build that records no counts, inside the window: no counted pass.
-        old = now - timedelta(days=3)
-        rows.append(
-            status_store.build_row(name, status="ok", started=old, finished=old, stamps=stamps)
-        )
-    await connected.insert(
-        status_store.TABLE, [{k: r.get(k) for k in status_store.COLUMNS} for r in rows]
-    )
+        rows.append(_ok_row(name, now - timedelta(days=3), stamps=stamps))
+    await connected.insert(status_store.TABLE, rows)
 
     entry = _status(control_plane_url)
     after = entry["counts_28d"]
@@ -694,11 +734,9 @@ async def test_the_28_day_reading_over_three_replicas(connected: Any) -> None:
         for label in labels:
             counts = {"expired_silent": 1, "expired_waiting": 2, "silent_over_day": n % 7}
             rows.append(
-                status_store.build_row(
+                _ok_row(
                     worker,
-                    status="ok",
-                    started=at,
-                    finished=at,
+                    at,
                     stamps={"instance_label": f"it:{label}", "instance": "", "build_commit": ""},
                     detail=status_store.detail_text({"code": "ok", **counts}),
                 )
@@ -708,18 +746,10 @@ async def test_the_28_day_reading_over_three_replicas(connected: Any) -> None:
     # read past its worker's key range would read them. Each has its own start, since
     # an insert keeps one row of a sort key.
     beside = [
-        status_store.build_row(
-            f"{worker}_beside",
-            status="ok",
-            started=now - timedelta(milliseconds=n),
-            finished=now,
-        )
-        for n in range(9_000)
+        _ok_row(f"{worker}_beside", now - timedelta(milliseconds=n), now) for n in range(9_000)
     ]
     for batch in (rows, beside):
-        await connected.insert(
-            status_store.TABLE, [{k: r.get(k) for k in status_store.COLUMNS} for r in batch]
-        )
+        await connected.insert(status_store.TABLE, batch)
     counted = await connected.query_one(f"SELECT count() AS n FROM {status_store.TABLE}")
     total = int(counted["n"])
     stored = await connected.query_one(

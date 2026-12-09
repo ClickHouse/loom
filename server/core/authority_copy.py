@@ -31,6 +31,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",
+    "memory_usage_counters": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",
@@ -228,11 +229,13 @@ async def forget_user(copy: Marker, org: str, user_id: str) -> int:
         return sum(int(r["n"]) for r in rows)
 
 
-async def residue(org: str, scope_type: str, scope_value: str | Sequence[str]) -> dict[str, int]:
+async def residue(
+    org: str, scope_type: str, scope_value: str | Sequence[str], *, ch: Any | None = None
+) -> dict[str, int]:
     """Rows of the scope the copy still holds, per table (`copy:loom.<table>`), while a
     copy exists; nothing otherwise. Counted under the org's lock, so a copy in flight
-    counts once it commits."""
-    copy = await marker()
+    counts once it commits. The marker is read through `ch`, the census's client."""
+    copy = await marker(ch)
     if copy is None:
         return {}
     arg: Any

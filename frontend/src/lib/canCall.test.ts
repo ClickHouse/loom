@@ -115,6 +115,13 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.add", pending, token(["WRITER"], ["code-x"]))).toBe(false);
   });
 
+  it("a platform_admin the token does not wield claims writer on a namespace it covers", () => {
+    const heldOnly: WhoAmI = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
+    expect(canCallOn("knowledge.source.rotate", row(), token(["PLATFORM_ADMIN"], ["*"]))).toBe(true);
+    expect(canCallOn("knowledge.source.rotate", row(), heldOnly)).toBe(false);
+    expect(canCallOn("knowledge.add", row(), heldOnly)).toBe(true);
+  });
+
   it("a restricted namespace: the grant, and a token of its org naming it whose claim reaches", () => {
     const r = (my_role: RepoRow["my_role"]) => row({ classification: "restricted", my_role });
     expect(canCallOn("knowledge.source.rotate", r("admin"), token(["ADMIN"], ["code-x"]))).toBe(true);

@@ -115,6 +115,61 @@ def test_past_time_get_across_checks_what_each_build_answers(
     assert scenario.failures[0].startswith("N answers a read at another time")
 
 
+class _Refusing(_Build):
+    """A replica that refuses every call, as `Scenario.call` reports a refusal."""
+
+    status = 422
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        raise AssertionError(f"{op}: {self.status} {self.reply}")
+
+
+class _Absent(_Refusing):
+    """A replica that has no such op."""
+
+    status = 404
+
+
+@pytest.mark.parametrize(
+    ("old", "failures"),
+    [
+        # A base build with no `known_as_of` on these ops refuses the field by its code.
+        (_Refusing({"code": "PAST_TIME_UNSUPPORTED"}), 0),
+        # One that drops the field names it, and answers no coverage.
+        (_Build({"found": True, "ignored_args": ["known_as_of"]}), 0),
+        # A base build that reads at a time answers as N does.
+        (_Build({"found": False, "coverage": {"complete": True}}), 0),
+        # Today's answer with nothing that says the time was not applied, for each op.
+        (_Build({"found": True}), 2),
+        # A refusal for another reason is not the base build declining a time field.
+        (_Refusing({"code": "FORBIDDEN"}), 2),
+        # A base build with neither op answers 404, which a caller reads as no answer.
+        (_Absent({"detail": "Not Found"}), 0),
+        # A refusal whose text only mentions 404 is not that answer.
+        (_Refusing({"code": "FORBIDDEN", "message": "skill.get: 404 ms"}), 2),
+    ],
+)
+def test_past_time_skills_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old: _Build, failures: int
+) -> None:
+    """Fails when the gate passes a base build that serves today's skill or guide for a
+    read at a time with no sign that it did, or when N answers either op with no block."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old.calls.clear()
+    new = _Build({"found": False, "coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_skills_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    for build in (old, new):
+        assert [op for op, _ in build.calls] == ["skill.get", "namespace.guide_get"]
+        assert all(body["known_as_of"] for _, body in build.calls)
+    blind = _Build({"found": True})
+    scenario = mixed_version.Scenario(old, blind, blind, 0)  # type: ignore[arg-type]
+    scenario.past_time_skills_across()
+    assert scenario.failures[0] == "N answers skill.get with known_as_of with a coverage block"
+
+
 def _time_field(body: dict) -> str:
     return "known_as_of" if "known_as_of" in body else "as_of"
 
@@ -544,7 +599,11 @@ def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
 _TABLE = "157_knowledge_schema_checks.sql"
 _COLUMN = "158_query_history_sources_query_log.sql"
 _REFUSED = {
+    ("N", "knowledge.schema_checks.list"): (200, None),
+    ("N", "knowledge.schema_checks.get"): (200, None),
+    ("N-1", "knowledge.schema_checks.list"): (200, None),
     ("N", "knowledge.schema_checks.set"): (503, 30),
+    ("N", "knowledge.schema_checks.run"): (503, 30),
     ("N-1", "knowledge.schema_checks.set"): (404, None),
     ("N", "knowledge.query_history.add"): (503, 30),
 }
@@ -553,16 +612,33 @@ _REFUSED = {
 @pytest.mark.parametrize(
     ("carried", "answers", "asked", "failures"),
     [
-        pytest.param((), {}, 3, 0, id="older"),
-        pytest.param((_TABLE, _COLUMN), {}, 0, 0, id="base-carries-both"),
-        pytest.param((_TABLE,), {}, 1, 0, id="base-carries-the-table"),
-        pytest.param((), {("N", "knowledge.schema_checks.set"): (200, None)}, 3, 1, id="written"),
-        pytest.param((), {("N", "knowledge.schema_checks.set"): (503, 1)}, 3, 1, id="busy"),
+        pytest.param((), {}, 6, 0, id="older"),
+        pytest.param((_TABLE, _COLUMN), {}, 3, 0, id="base-carries-both"),
+        pytest.param((_TABLE,), {}, 4, 0, id="base-carries-the-table"),
+        pytest.param((), {("N", "knowledge.schema_checks.set"): (200, None)}, 6, 1, id="written"),
+        pytest.param((), {("N", "knowledge.schema_checks.set"): (503, 1)}, 6, 1, id="busy"),
+        pytest.param((), {("N", "knowledge.schema_checks.run"): (200, None)}, 6, 1, id="ran"),
+        pytest.param((), {("N", "knowledge.schema_checks.run"): (422, None)}, 6, 1, id="run-read"),
         pytest.param(
-            (), {("N-1", "knowledge.schema_checks.set"): (503, 30)}, 3, 1, id="base-knows-the-op"
+            (_TABLE, _COLUMN),
+            {("N", "knowledge.schema_checks.list"): (503, 30)},
+            3,
+            1,
+            id="list-gated",
+        ),
+        pytest.param((), {("N", "knowledge.schema_checks.get"): (503, 30)}, 6, 1, id="get-gated"),
+        pytest.param(
+            (_TABLE, _COLUMN),
+            {("N-1", "knowledge.schema_checks.list"): (404, None)},
+            3,
+            1,
+            id="base-list-unserved",
         ),
         pytest.param(
-            (), {("N", "knowledge.query_history.add"): (422, None)}, 3, 1, id="source-probed"
+            (), {("N-1", "knowledge.schema_checks.set"): (503, 30)}, 6, 1, id="base-knows-the-op"
+        ),
+        pytest.param(
+            (), {("N", "knowledge.query_history.add"): (422, None)}, 6, 1, id="source-probed"
         ),
     ],
 )
@@ -573,9 +649,11 @@ def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves
     asked: int,
     failures: int,
 ) -> None:
-    """Fails when N writes a check or registers a source for checks only beside a
-    replica of N-1, when either refusal is not the 30-second one, or when the check
-    runs against a base build that carries the migration N waits for."""
+    """Fails when N writes a check, runs one or registers a source for checks only
+    beside a replica of N-1, when a refusal is not the 30-second one, when N does not
+    serve the list or one check, when a base build that carries the table does not
+    serve the list, or when a refusal is asked of a base build that carries the
+    migration N waits for."""
     from types import SimpleNamespace
 
     migrations = tmp_path / "schemas" / "migrations"
@@ -600,8 +678,11 @@ def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves
         assert body["org"] == "org" and body["namespace"] == "mixed"
         if op == "knowledge.query_history.add":
             assert body["query_log"] is False
-        else:
+        elif op == "knowledge.schema_checks.set":
             assert body["objects"] == []
+        elif op in ("knowledge.schema_checks.run", "knowledge.schema_checks.get"):
+            assert (body["target_kind"], body["target_key"]) == ("memory", "facts/N")
+            assert "objects" not in body
 
 
 @pytest.mark.parametrize(

@@ -1,17 +1,19 @@
 """memory.apply end to end: filter target with dry run then
 enforce, a locked row as a refused row, label add / remove, demote,
 search target, truncation; the marks of pinned, verified and file-rule rows, their
-totals, and the three predicates that leave such rows in or out."""
+totals, and the three predicates that leave such rows in or out; an enforcing call
+raced by another client's writes."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 ORG = unique_org("apply")
 
@@ -455,3 +457,118 @@ def test_a_dry_run_of_1000_rows_carries_the_marks_inside_the_ops_budget(
     assert _marks(d) == expected
     assert d["protected"] == {"pinned": 250, "verified": 0, "has_files": 200}
     assert took_ms < OP_BUDGETS_P99_MS["memory.apply"], took_ms
+
+
+# ---------------------------------------------------------------- writes racing a call
+
+_ROW_CHANGED = "PRECONDITION_FAILED: the row changed during the call"
+# Sends of one update: a 503 names the wait before the next.
+_UPDATE_SENDS = 20
+# An enforcing call writes its rows one at a time: 1,000 of them on a loaded host.
+_CALL_S = 1800.0
+
+
+async def _seed_tagged(c: httpx.AsyncClient, ns: str, keys: list[str], tag: str) -> None:
+    for start in range(0, len(keys), 250):
+        entries = [{"memory_key": k, "value": _text(k), "tags": [tag]} for k in keys[start:][:250]]
+        body = _ident(ns, entries=entries)
+        r = await past_rate_limit(lambda b=body: c.post("/v1/memory.bulk_set", json=b))
+        assert r.status_code == 200 and len(r.json()["written"]) == len(entries), r.text
+
+
+async def _update(c: httpx.AsyncClient, ns: str, key: str, tag: str) -> str | None:
+    """Set `key` to a new value, sending again an update answered 503 (a write that lost
+    the key to another one). The value when the update answered 200, else None."""
+    value = _text(key)
+    body = _ident(
+        ns, memory_key=key, value=value, memory_type="semantic", tags=[tag], classify=False
+    )
+    for _ in range(_UPDATE_SENDS):
+        r = await past_rate_limit(lambda: c.post("/v1/memory.set", json=body))
+        if r.status_code == 200:
+            return value
+        assert r.status_code == 503, r.text
+        await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return None
+
+
+async def _label_while_updating(
+    control_plane_url: str, mint_test_token, ns: str, *, keys: list[str], raced: list[str], target
+) -> dict:
+    """Seed `keys` under the tag `old`, then label them in one enforcing call while a
+    second client updates the value of each key of `raced`. Asserts what holds under any
+    interleaving: no update that answered 200 is lost, and no row of the call failed."""
+    headers = {
+        "Authorization": "Bearer "
+        + mint_test_token(org=ORG, namespaces=["*"], roles=["writer"], subject="w1")
+    }
+    async with (
+        httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=_CALL_S) as first,
+        httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=_CALL_S) as second,
+    ):
+        await _seed_tagged(first, ns, keys, "old")
+        body = _ident(
+            ns,
+            target=target,
+            action="label",
+            reason="reviewed",
+            dry_run=False,
+            label={"tags": ["reviewed"]},
+            **({} if "keys" in target else {"limit": len(keys)}),
+        )
+
+        async def updates() -> dict[str, str | None]:
+            return {key: await _update(second, ns, key, "old") for key in raced}
+
+        applied, updated = await asyncio.gather(
+            past_rate_limit(lambda: first.post("/v1/memory.apply", json=body)), updates()
+        )
+        assert applied.status_code == 200, applied.text
+        d = applied.json()
+        assert d["matched"] == len(keys) and d["failed"] == 0, d
+        assert d["applied"] + d["refused"] + d["noop"] == d["matched"], d
+        for row in d["rows"]:
+            assert row["status"] in ("applied", "refused"), row
+            if row["status"] == "refused":
+                assert row["detail"] == _ROW_CHANGED or row["detail"].startswith("locked "), row
+        assert any(value is not None for value in updated.values())
+        for key, value in updated.items():
+            if value is None:
+                continue  # no update of this key answered 200
+            got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=key))).json()
+            assert got["found"] and got["value"] == value, key
+        # A row no other write touched carries the label.
+        quiet = next(k for k in keys if k not in raced)
+        got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=quiet))).json()
+        assert sorted(got["tags"]) == ["old", "reviewed"], got
+        return d
+
+
+async def test_a_row_edited_during_an_apply_is_not_overwritten(
+    control_plane_url: str, mint_test_token, ns: str
+) -> None:
+    """200 keys labelled in one call while a second client updates the value of the last
+    20: a label built from the head the call resolved never lands above an update, which
+    would put the earlier value back."""
+    keys = [f"note_{i:03d}" for i in range(200)]
+    await _label_while_updating(
+        control_plane_url, mint_test_token, ns, keys=keys, raced=keys[-20:], target={"keys": keys}
+    )
+
+
+@pytest.mark.slow
+async def test_a_thousand_rows_with_writes_racing_apply_nothing_over_a_newer_head(
+    control_plane_url: str, mint_test_token, ns: str
+) -> None:
+    """1,000 rows under one tag, labelled by filter in one call at the op's row cap while
+    a second client updates every tenth key: every update that answered 200 is the value
+    read back, every row is accounted for and none failed."""
+    keys = [f"bulk_{i:04d}" for i in range(1000)]
+    await _label_while_updating(
+        control_plane_url,
+        mint_test_token,
+        ns,
+        keys=keys,
+        raced=keys[::10],
+        target={"filter": {"tags_all": ["old"]}},
+    )

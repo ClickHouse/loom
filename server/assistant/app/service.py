@@ -33,8 +33,6 @@ def current_definition() -> Definition:
 def configuration_error() -> str:
     if not settings.assistant_enabled:
         return "not_configured"
-    if not settings.auth_actually_required():
-        return "auth_off"
     definition = current_definition()
     if not definition.provider:
         return "provider_required"

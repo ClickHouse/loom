@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import HEAD_MOVED, note_may_change
+from server.code.app.index.pr_overlay import HEAD_MOVED, NO_GIT_MIRROR, note_may_change
 from server.code.app.index.review_brief import (
     DRIFT_PLACED,
     DRIFTED,
@@ -1452,6 +1452,7 @@ async def build_for_merge(
     provenance: dict[str, Any] | None = None,
     author: str = "",
     rows_at: str = "",
+    gap: str = "",
 ) -> dict[str, Any]:
     """Build the brief of one merged PR from the mirror's diff and store it. Used by the
     ingest step after the pack and by the op on a miss. `provenance` rides the payload
@@ -1460,7 +1461,9 @@ async def build_for_merge(
     caller or the ledger's row, when the PR backfill has written it (one point read);
     blank otherwise. `rows_at` is the commit the index rows of the PR's files are at: the
     ingest step passes the merge it just wrote, before it moves `git_head`; else
-    `git_head`."""
+    `git_head`. An empty `git_dir` is a host without the mirror, and `gap` says why
+    (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
+    is built from the caller's file list, names the gap and is not stored."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
@@ -1469,7 +1472,9 @@ async def build_for_merge(
             author = await _ledger_author(repo, org, ns, pr_number)
 
         parent = parent_sha
-        if not parent:
+        if not git_dir and changed_paths:
+            _no_mirror("git_diff", "diff_unread", gap)
+        if not parent and git_dir:
             try:
                 parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
             except Exception as e:  # noqa: BLE001 — blame section degrades without it
@@ -1478,7 +1483,7 @@ async def build_for_merge(
                     degradations.partial("git_mirror", "diff_unread", e)
                 parent = ""
         diff = ""
-        if parent:
+        if parent and git_dir:
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
@@ -1492,6 +1497,7 @@ async def build_for_merge(
             rows_at or head,
             [*(changed_paths or []), *parse_diff(diff).paths],
             path_prefixes,
+            gap,
         )
         # an unread diff has no line to place
         since, since_failed = (
@@ -1572,14 +1578,29 @@ def _drift_paths(paths: list[str], prefixes: tuple[str, ...]) -> set[str]:
     }
 
 
+def _no_mirror(op: str, effect: str, gap: str) -> str:
+    """A mirror read not made on a host without the mirror: noted with why (`gap`, what
+    `mirrors.history_dir` answered), and the cause a section names for it, `<op>:` and
+    the gap's kind (`git_diff:no_git_mirror`). The note keeps the brief unstored."""
+    gap = gap or NO_GIT_MIRROR
+    degradations.partial("git_mirror", effect, gap)
+    return f"{op}:{gap.split(':', 1)[0]}"
+
+
 async def _drift(
-    git_dir: str, side: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
+    git_dir: str,
+    side: str,
+    rows_at: str,
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    gap: str = "",
 ) -> tuple[tuple[str, ...], str]:
     """(the PR's changed paths inside the indexed `prefixes`, tests aside, that differ
     between `side`, the commit its diff's old side is, and `rows_at`, the one the index rows
-    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`). A
-    line of such a file lands on a row of other code, so the symbols section reads a source
-    file among them as unread, unless a merged PR's lines are placed there
+    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`, or
+    on a host without the mirror (`git_dir` empty, `gap` why) that it was not made,
+    `_no_mirror`). A line of such a file lands on a row of other code, so the symbols section
+    reads a source file among them as unread, unless a merged PR's lines are placed there
     (`_hunks_since`)."""
     from server.code.app.index import gitrepo
 
@@ -1588,6 +1609,8 @@ async def _drift(
         return (), ""
     if not rows_at:
         return (), "git_head:unread"  # the commit the rows are at is not known
+    if not git_dir:
+        return (), _no_mirror("git_diff", "drift_unread", gap)
     try:
         names = await gitrepo.run(
             git_dir,
@@ -1658,7 +1681,12 @@ async def _hunks_since(
 
 
 async def _drift_of_sent(
-    git_dir: str, diff: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
+    git_dir: str,
+    diff: str,
+    rows_at: str,
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    gap: str = "",
 ) -> tuple[tuple[str, ...], str]:
     """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
     holds: a changed source file is drifted when the blob its `index` line names is not
@@ -1668,7 +1696,8 @@ async def _drift_of_sent(
     holds its lines. A file git names with no `index` line and no hunk (a rename, a copy
     or a mode change that changes no line) has no line to place and is not drifted, nor
     is any file of a post-image sent with no diff. A file with hunks and no `index`
-    line, as in a diff not made by git, cannot be placed and is drifted."""
+    line, as in a diff not made by git, cannot be placed and is drifted. On a host
+    without the mirror (`git_dir` empty, `gap` why) the read is not made (`_no_mirror`)."""
     from server.code.app.index import gitrepo
 
     src = _drift_paths(paths, prefixes)
@@ -1676,6 +1705,8 @@ async def _drift_of_sent(
         return (), ""
     if not rows_at:
         return (), "git_head:unread"
+    if not git_dir:
+        return (), _no_mirror("git_ls_tree", "drift_unread", gap)
     blobs = old_blobs(diff)
     try:
         listed = await gitrepo.run(
@@ -1744,6 +1775,7 @@ async def build_for_open(
     store: bool = True,
     author: str = "",
     diff: str | None = None,
+    gap: str = "",
 ) -> dict[str, Any]:
     """The brief of an OPEN PR: its head on the mirror (`refs/pull/N/head`) diffed
     against its merge-base with the indexed branch, through the same builder with the
@@ -1751,12 +1783,18 @@ async def build_for_open(
     pushed head is a miss and a rebuild; the payload says `overlay: true`, `head_sha`,
     `base_sha`, and its `merge_sha` is ''. A `diff` the caller sent replaces the
     mirror's: git reads no diff, and its drift is read off the blobs it names, since the
-    base the caller names may be no commit the mirror holds."""
+    base the caller names may be no commit the mirror holds. An empty `git_dir` is a
+    host without the mirror, and `gap` says why (`mirrors.history_dir`): no git is
+    started, and a read the brief needed names the gap and keeps it unstored."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
 
         sent = diff is not None
+        if not sent and not git_dir:
+            diff = ""  # no mirror here to read it from
+            if changed_paths:
+                _no_mirror("git_diff", "diff_unread", gap)
         if diff is None:
             diff = ""
             try:
@@ -1768,9 +1806,9 @@ async def build_for_open(
         head = await _indexed_head(repo, org, ns)
         paths = [*(changed_paths or []), *parse_diff(diff).paths]
         drifted, drift_failed = await (
-            _drift_of_sent(git_dir, diff, head, paths, path_prefixes)
+            _drift_of_sent(git_dir, diff, head, paths, path_prefixes, gap)
             if sent
-            else _drift(git_dir, base_sha, head, paths, path_prefixes)
+            else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
         inp = BriefInputs(
             org=org,

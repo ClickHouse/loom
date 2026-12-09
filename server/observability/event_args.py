@@ -597,12 +597,14 @@ def request_work_columns(work: Any) -> dict[str, str]:
     the response summaries of every statement the request issued; `out_ch_refused`, its
     statements refused OVERLOADED, best-effort ones included (stream and heartbeat gates
     aside); `out_ch_share_wait_ms` and `out_ch_share_peak`, the longest wait for a slot of
-    the pool's share and the most share slots held at once; `out_injected_facts` /
-    `out_injected_chunks` from identifier injection; `schema_skipped` — the tables a pending
-    migration creates that a leg tried to read and continued without; and, when the handler
-    marked stages of its own and the result carries no `retrieval_work` partition
-    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
-    odd yields nothing; a bag that recorded nothing yields nothing."""
+    the pool's share and the most share slots held at once; `out_pg_statements`,
+    `out_pg_elapsed_ms`, `out_pg_wait_ms` from the bag's pooled Postgres statements and wait;
+    `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
+    — the tables a pending migration creates that a leg tried to read and continued without;
+    and, when the handler marked stages of its own and the result carries no
+    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the bag's
+    partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
+    nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -623,6 +625,13 @@ def request_work_columns(work: Any) -> dict[str, str]:
         share_peak = int(getattr(work, "ch_share_peak", 0) or 0)
         if share_peak > 0:
             out[RESULT_PREFIX + "ch_share_peak"] = str(share_peak)
+        pg_statements = int(getattr(work, "pg_statements", 0) or 0)
+        pg_wait_ms = float(getattr(work, "pg_wait_ms", 0.0) or 0.0)
+        if pg_statements > 0 or pg_wait_ms > 0:
+            out[RESULT_PREFIX + "pg_statements"] = str(pg_statements)
+            pg_elapsed_ms = float(getattr(work, "pg_elapsed_ms", 0.0) or 0.0)
+            out[RESULT_PREFIX + "pg_elapsed_ms"] = f"{pg_elapsed_ms:.1f}"
+            out[RESULT_PREFIX + "pg_wait_ms"] = f"{pg_wait_ms:.1f}"
         facts = int(getattr(work, "injected_facts", 0) or 0)
         chunks = int(getattr(work, "injected_chunks", 0) or 0)
         if facts or chunks:
@@ -788,6 +797,7 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         "out_ch_read_bytes",
         "out_ch_refused",
         "out_ch_share_peak",
+        "out_pg_statements",
         "out_injected_facts",
         "out_injected_chunks",
     )
@@ -799,7 +809,7 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         and value.isascii()
         and value.isdigit()
     }
-    for key in ("out_ch_elapsed_ms", "out_ch_share_wait_ms"):
+    for key in ("out_ch_elapsed_ms", "out_ch_share_wait_ms", "out_pg_elapsed_ms", "out_pg_wait_ms"):
         ms = args.get(key)
         if isinstance(ms, str) and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", ms):
             kept[key] = ms

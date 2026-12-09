@@ -999,7 +999,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ran) with an `outcome`, counts and a `reason`, which is null unless "
         "the caller owns the rule or reads its source; `next_due` is when it "
         "is next due to run (null: no live schedule). `rule_id` reads one. "
-        "Only a person saves or deletes a rule."
+        "`unattended_runs_enabled: false` = this deployment refuses scheduled "
+        "and requested runs. Only a person saves or deletes a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
@@ -1017,7 +1018,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Needs read access to the rule's source namespace. "
         "`dry_run: false` writes each new match as a proposal (`applied`) for "
         "another administrator to decide: it needs the rule owner's token, an "
-        "enabled rule and `revision`, the revision previewed."
+        "enabled rule and `revision`, the revision previewed. A service "
+        "account that writes this namespace runs a rule whose schedule is "
+        "live and due without `revision`: the run is recorded and answers "
+        "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
+        "`source_counts: withheld` = the account does not read the source: "
+        "the counts over it and `reason` are null and `rows` lists the "
+        "proposals written alone."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
@@ -2096,9 +2103,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, reviews that need a person, "
-        "then proposals. A kind gives its total, why its rows wait, and the op and role that "
-        "settle them (`settle_op`, `settle_role`). `kinds` names the kinds to list (omitted: "
+        "order: conflicts, disputed definitions, rows whose verification went stale, reviews "
+        "that need a person, proposals, then skill drafts. A kind gives its total, why its "
+        "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
+        "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
         "value; `entries` are waiting things that are not memory rows: a review names the "
@@ -2501,8 +2509,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, reviews that need a person, "
-        "then proposals. A call lists one kind at most: with no `kinds` it returns each "
+        "order: conflicts, disputed definitions, rows whose verification went stale, reviews "
+        "that need a person, proposals, then skill drafts. A call lists one kind at most: "
+        "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
         "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "

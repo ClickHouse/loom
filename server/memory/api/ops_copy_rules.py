@@ -1,6 +1,7 @@
 """A namespace's copy rules: saved criteria for copying memories from another namespace
 of the org. A person saves one; the destination's viewers list them, its writers preview
-what one would propose, and its owner runs it."""
+what one would propose, and its owner runs it, as does a service account once the owner
+consented to a schedule."""
 
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
