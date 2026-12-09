@@ -1695,6 +1695,82 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_revisions
         await pg.close_pool()
 
 
+@pytest.mark.usefixtures("pg_authority", "process_ch")
+@pytest.mark.parametrize("relabel_winner", [False, True])
+async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
+    call: Any, org: str, monkeypatch: Any, relabel_winner: bool
+) -> None:
+    import server.memory.store as memory_repo
+    from server.core.ch import get_client
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import conflicts, conflicts_ops
+    from server.memory.store import lifecycle
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    old = (await call("memory.set", _set(ns, "old", "old value"))).json()
+    new = (await call("memory.set", _set(ns, "new", "new value"))).json()
+    ch = get_client()
+
+    async def head(mid: str) -> Any:
+        return await memory_repo.get_by_id(
+            mid, org=org, namespace=ns, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        )
+
+    old_row, new_row = await head(old["memory_id"]), await head(new["memory_id"])
+    assert old_row is not None and new_row is not None
+    await conflicts.mark_peers_conflicted(
+        org=org,
+        namespace=ns,
+        new_memory_id=new["memory_id"],
+        peer_ids=[old["memory_id"]],
+        expected_sha256=str(new_row.content_sha256),
+        peer_sha256={old["memory_id"]: str(old_row.content_sha256)},
+    )
+    original_heads = lifecycle.heads_by_ids
+    relabelled = False
+    target = new["memory_id"] if relabel_winner else old["memory_id"]
+
+    async def relabel_before_guard(*args: Any, **kwargs: Any) -> Any:
+        nonlocal relabelled
+        if not relabelled:
+            relabelled = True
+            await lifecycle.write_versions_by_ids(
+                org,
+                [target],
+                lambda row: {"sensitivity": "high"},
+                namespace=ns,
+                ch=ch,
+                strong=True,
+                exact=True,
+            )
+        return await original_heads(*args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "heads_by_ids", relabel_before_guard)
+    protected: set[str] = set()
+    result = await conflicts_ops.handle_conflicts_resolve(
+        ConflictsResolveInput(
+            org=org,
+            namespace=ns,
+            memory_id=new["memory_id"],
+            peer_id=old["memory_id"],
+            decision="revise",
+        ),
+        expected_sha256={
+            new["memory_id"]: str(new_row.content_sha256),
+            old["memory_id"]: str(old_row.content_sha256),
+        },
+        write_fence_protected=protected,
+    )
+    assert not result.resolved and protected == {target}
+    old_after, new_after = await head(old["memory_id"]), await head(new["memory_id"])
+    assert old_after is not None and new_after is not None
+    assert old_after.tombstoned_at is None and new_after.tombstoned_at is None
+    assert old_after.content_sha256 == old_row.content_sha256
+    assert new_after.content_sha256 == new_row.content_sha256
+    assert old_after.status == new_after.status == "conflicted"
+
+
 @pytest.mark.usefixtures("pg_authority")
 @pytest.mark.parametrize("level", ["high", "medium"])
 async def test_the_sweep_relabels_only_the_head_it_scanned(call: Any, org: str, level: str) -> None:

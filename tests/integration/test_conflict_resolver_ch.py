@@ -928,8 +928,9 @@ async def test_bulk_accept_respects_loser_delete_lock_at_write_fence(
 
 
 @pytest.mark.parametrize("replace_winner", [False, True])
+@pytest.mark.parametrize("change", ["replacement", "relabel_guard"])
 async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validation(
-    ch: Any, monkeypatch: pytest.MonkeyPatch, replace_winner: bool
+    ch: Any, monkeypatch: pytest.MonkeyPatch, replace_winner: bool, change: str
 ) -> None:
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -1003,7 +1004,27 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
     replaced_key = "city_new" if replace_winner else "city_old"
     replaced_session = "s2" if replace_winner else "s1"
 
-    if replace_winner:
+    if change == "relabel_guard":
+        original_heads = lifecycle.heads_by_ids
+        relabelled = False
+
+        async def relabel_before_guard(*args: Any, **kwargs: Any) -> Any:
+            nonlocal relabelled
+            if not relabelled:
+                relabelled = True
+                await lifecycle.write_versions_by_ids(
+                    org,
+                    [replaced["id"]],
+                    lambda row: {"sensitivity": "high"},
+                    namespace=NS,
+                    ch=ch,
+                    strong=True,
+                    exact=True,
+                )
+            return await original_heads(*args, **kwargs)
+
+        monkeypatch.setattr(lifecycle, "heads_by_ids", relabel_before_guard)
+    elif replace_winner:
         original_insert = lifecycle.insert_versions_over_heads
         replacing = False
 
@@ -1030,16 +1051,33 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
         monkeypatch.setattr(conflicts_ops, "handle_conflicts_resolve", replace_peer_then_resolve)
     accepted = await conflicts_ops.handle_conflicts_bulk_accept(request)
     current = await ch.query_all(
-        "SELECT content_sha256, status, tombstoned_at FROM loom.memory FINAL "
+        "SELECT content_sha256, status, sensitivity, conflict_with, tombstoned_at FROM loom.memory FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID} "
         "SETTINGS select_sequential_consistency = 1",
         params={"org": org, "ns": NS, "id": replaced["id"]},
     )
 
-    assert accepted.results[0].status == "stale"
     prior_hash = new_row.content_sha256 if replace_winner else old_row.content_sha256
-    assert current and current[0]["content_sha256"] != str(prior_hash)
+    assert current
+    if change == "relabel_guard":
+        assert accepted.results[0].status == "failed"
+        assert "protected" in accepted.results[0].reason
+        assert current[0]["content_sha256"] == str(prior_hash)
+        assert current[0]["sensitivity"] == "high"
+        assert current[0]["status"] == "conflicted" and current[0]["conflict_with"]
+    else:
+        assert accepted.results[0].status == "stale"
+        assert current[0]["content_sha256"] != str(prior_hash)
     assert current[0]["tombstoned_at"] is None
+    if change == "relabel_guard":
+        both = await ch.query_all(
+            "SELECT tombstoned_at, status FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND memory_id IN {ids:Array(UUID)} SETTINGS select_sequential_consistency = 1",
+            params={"org": org, "ns": NS, "ids": [old["id"], new["id"]]},
+        )
+        assert len(both) == 2
+        assert all(row["tombstoned_at"] is None and row["status"] == "conflicted" for row in both)
     accepted_events = await ch.query_all(
         "SELECT count() AS n FROM loom.audit_log WHERE org = {org:String} "
         "AND namespace = {ns:String} AND event_type = 'memory.conflict_suggestion_accepted'",
