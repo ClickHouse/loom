@@ -519,7 +519,7 @@ async def _inherited_roles(
 
 # Reads one listing runs at once: each holds a ClickHouse connection, and an org-wide
 # token reads per org.
-# not a setting: one request's fan-out, as `sharing._grant_maps`
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 
 
