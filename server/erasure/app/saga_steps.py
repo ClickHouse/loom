@@ -515,15 +515,28 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 )
 
 
-# Steps a ClickHouse-authority saga never runs.
+# The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
 PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
+
+# The steps `authority_steps` drops under the ClickHouse authority: those, and the capture
+# of what the Postgres authority's removed deliveries landed, since ClickHouse has none.
+CLICKHOUSE_AUTHORITY_SKIPS = PG_ONLY_STEPS | {"memory.refusals.delivered"}
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
-    """The steps a saga runs: the Postgres authority's step only under that authority."""
+    """The steps a saga runs: the Postgres authority's steps only under that authority."""
     from server.core import pg
 
-    return [s for s in steps if pg.enabled() or s[0] not in PG_ONLY_STEPS]
+    return [s for s in steps if pg.enabled() or s[0] not in CLICKHOUSE_AUTHORITY_SKIPS]
+
+
+def skippable(completed: set[str]) -> set[str]:
+    """The checkpointed steps a resumed saga skips: `completed`, less the capture after
+    `pg_memory.delete`'s wait when that step runs again, since only the capture finds what
+    lands during the rerun's wait."""
+    if "pg_memory.delete" in completed:
+        return set(completed)
+    return completed - {"memory.refusals.delivered"}
 
 
 # The loom-side steps of a user erasure over (org, user_id), in saga order.
@@ -534,6 +547,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # First: the authority's copy, then the wait for its publishers, so every
     # ClickHouse copy the steps below look for has landed.
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_user),
+    # What a removed delivery sent may have landed after the refusal step read history.
+    ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     ("memory_embeddings.tombstone", memory_steps.tombstone_embeddings_by_user),
@@ -611,6 +626,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_sources.retire", _step_retire_knowledge_sources_by_ns),
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_namespace),
+    ("memory.refusals.delivered", refusal_steps.capture_delivered_by_namespace),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.tombstone_memory_by_namespace),

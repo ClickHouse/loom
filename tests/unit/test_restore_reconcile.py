@@ -12,7 +12,12 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.erasure.app import replay
-from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
+from server.erasure.app.saga_steps import (
+    CLICKHOUSE_AUTHORITY_SKIPS,
+    NAMESPACE_STEPS,
+    PG_ONLY_STEPS,
+    USER_STEPS,
+)
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
@@ -84,7 +89,7 @@ def test_a_clickhouse_restore_runs_every_step_but_the_postgres_ones(
     scope_type: str, steps: Any
 ) -> None:
     ran = _names(replay._replayed(scope_type, "clickhouse"))
-    assert ran == _names(steps) - PG_ONLY_STEPS
+    assert ran == _names(steps) - CLICKHOUSE_AUTHORITY_SKIPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
 
@@ -97,6 +102,9 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
     assert PG_ONLY_STEPS <= ran and "idempotency.delete" in ran
+    # Not the capture of what the removed deliveries landed: ClickHouse holds what the
+    # user wrote after the erasure, which would be refused.
+    assert "memory.refusals.delivered" not in ran
 
 
 def _row(**kw: Any) -> dict[str, Any]:
@@ -474,6 +482,39 @@ def test_a_requeued_erasure_reopens_what_the_restore_undid(
         assert ck["row"]["attempts"] == 2
 
 
+@pytest.mark.parametrize("kept", [set(), {"pg_memory.delete"}])
+def test_a_requeue_that_reruns_the_authoritys_step_reruns_the_capture_after_its_wait(
+    monkeypatch: pytest.MonkeyPatch, kept: set[str]
+) -> None:
+    """A rerun of `pg_memory.delete` waits out the restored deliveries again, and only the
+    capture after it finds what they land meanwhile."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    written: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        written.append(kw)
+
+    async def record(row: Any) -> None:
+        return None
+
+    async def marked(org: str, erasure_id: str) -> set[str]:
+        return kept
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "pg_steps", marked)
+    done = ["memory.refusals", "pg_memory.delete", "memory.refusals.delivered"]
+    asyncio.run(replay.requeue(_open(done), "postgres", _now()))
+    (ck,) = written
+    if kept:
+        assert ck["steps_completed"] == sorted(done)
+    else:  # the restore undid `pg_memory.delete`: it and the capture run again
+        assert ck["steps_completed"] == ["memory.refusals"]
+
+
 def _steps(monkeypatch: pytest.MonkeyPatch, order: list[str], fail: bool = False) -> None:
     """Fake saga steps that record their name, scope and purge flag, or fail."""
     from server.core import namespace_write_marks
@@ -587,7 +628,7 @@ def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
     census runs: the reconcile reports the step and is run again."""
     from server.erasure.app.saga_steps import USER_STEPS, ErasureStepError
 
-    first = next(n for n, _ in USER_STEPS if n not in PG_ONLY_STEPS)
+    first = next(n for n, _ in USER_STEPS if n not in CLICKHOUSE_AUTHORITY_SKIPS)
     with pytest.raises(ErasureStepError) as e:
         _clickhouse_replay(monkeypatch, fail=True)
     assert e.value.step == first
@@ -747,7 +788,7 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.store import pg_ledger
 
-    ran = [n for n, _ in USER_STEPS if n not in PG_ONLY_STEPS]
+    ran = [n for n, _ in USER_STEPS if n not in CLICKHOUSE_AUTHORITY_SKIPS]
     done = ran[:3]
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     assert checkpoints[0]["steps_completed"] == sorted(done)  # kept for a run again
@@ -954,7 +995,7 @@ def test_a_resumed_saga_registers_its_ledger_row_and_unmarks_what_its_census_reo
     async def user_saga(
         org: str, user_id: str, *, completed: Any, row: Any, verify: Any
     ) -> list[Any]:
-        calls.append(("steps", "pg_memory.delete" in completed))
+        calls.append(("steps", completed & {"pg_memory.delete", "memory.refusals.delivered"}))
         verify.update({"per_table": {}, "count": 0, "verified_at": datetime(2026, 1, 1)})
         return []
 
@@ -975,11 +1016,12 @@ def test_a_resumed_saga_registers_its_ledger_row_and_unmarks_what_its_census_reo
             row={"id": erasure_id, "org": "o", "actor": "human:r"},  # type: ignore[typeddict-item]
             erasure_id=erasure_id,
             requested_at=datetime(2026, 1, 1),
-            previously_completed={"pg_memory.delete"},
+            previously_completed={"pg_memory.delete", "memory.refusals.delivered"},
             residue=json.dumps({"pg:loom.memory_current": 1}),
         )
     )
-    assert calls == [("record", erasure_id), ("unmark", ["pg_memory.delete"]), ("steps", False)]
+    # The capture after `pg_memory.delete`'s wait runs again with it.
+    assert calls == [("record", erasure_id), ("unmark", ["pg_memory.delete"]), ("steps", set())]
 
 
 @pytest.mark.parametrize("ended", ["completed", "abandoned"])

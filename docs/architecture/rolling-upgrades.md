@@ -2768,6 +2768,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      build that wrote it, during a rollout or a rollback. N's reader refuses a version it
      does not apply. No gate holds the rollout.
 
+151. **An erasure captures what its removed deliveries landed** (Postgres authority; no
+     migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
+     `memory.refusals.delivered`, which records refusals again from the scope's
+     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
+     document of either build that lands after the `memory.refusals` step read history
+     is captured before the ClickHouse steps remove it. A ClickHouse-authority saga does
+     not run it. Nor does a replay after a restore: after a Postgres restore ClickHouse
+     holds what was written after the erasure, and after a ClickHouse restore the
+     replay's `memory.refusals` reads the same tables. A resumed saga that runs
+     `pg_memory.delete` again (a Postgres restore undid it, or a census found its rows)
+     runs it again too. N-1 does not know the step, so a saga N-1 resumes leaves it out,
+     and one N resumes after N-1's `pg_memory.delete` runs it, past that step's wait. N
+     still holds the `memory_refusal/` Keeper fence through a delivery's own send, since
+     N-1's refusal step waits only for those fences and N-1 does not run the new step.
+     `tests/unit/test_pg_authority.py` checks the step's place,
+     `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
+     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py`
+     that a Postgres-restore replay leaves it out and that a resume rerunning
+     `pg_memory.delete` runs it again, and `tests/integration/test_pg_authority.py` a
+     memory row and a search document that land after the refusal step.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

@@ -42,6 +42,7 @@ from server.erasure.app.saga_steps import (
     authority_steps,
     census_spellings,
     erased_scope,
+    skippable,
 )
 from server.erasure.domain.receipts import audit_subject, receipt_version
 from server.erasure.domain.scopes import (
@@ -335,7 +336,7 @@ async def _reopen_checkpointed_steps(
         completed -= reopened
         if pg.enabled() and reopened & PG_ONLY_STEPS:
             await erasure_pg_ledger.unmark_steps(org, erasure_id, sorted(reopened & PG_ONLY_STEPS))
-    return completed
+    return skippable(completed)
 
 
 class MirrorMarkUnavailable(RuntimeError):
