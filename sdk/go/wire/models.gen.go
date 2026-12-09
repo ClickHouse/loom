@@ -5003,6 +5003,7 @@ type ExtractionPolicyOutput struct {
 	Policy            *string            `json:"policy,omitempty"`
 	UpdatedBy         *string            `json:"updated_by,omitempty"`
 	UpdatedAt         Optional[string]   `json:"updated_at,omitempty"`
+	OrgPolicy         *string            `json:"org_policy,omitempty"`
 	Effective         *string            `json:"effective,omitempty"`
 	NamespacePolicies *[]NamespacePolicy `json:"namespace_policies,omitempty"`
 }
@@ -14463,6 +14464,7 @@ type SkillDecideOutput struct {
 	State             string             `json:"state"`
 	RevisionState     *string            `json:"revision_state,omitempty"`
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
+	Operations        *[]SkillOperation  `json:"operations,omitempty"`
 }
 
 // SkillDeleteInput is the request to skill.delete.

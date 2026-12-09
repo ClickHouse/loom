@@ -2282,11 +2282,11 @@ OPS: dict[str, OpSpec] = {
         "ExtractionPolicyGetBody",
         "ExtractionPolicyOutput",
         True,
-        "org_admin",
+        "viewer",
         "experimental",
         50,
         False,
-        False,
+        True,
     ),
     "extraction_policy.set": OpSpec(
         "extraction_policy.set",
@@ -4280,7 +4280,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "stable",
-        60,
+        110,
         True,
         False,
     ),
@@ -5673,7 +5673,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        200,
+        250,
         True,
         False,
     ),
@@ -11636,6 +11636,7 @@ class ExtractionPolicyOutput(TypedDict, total=False):
     policy: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    org_policy: NotRequired[str]
     effective: NotRequired[str]
     namespace_policies: NotRequired[list["NamespacePolicy"]]
 
@@ -24942,6 +24943,7 @@ class SkillDecideOutput(TypedDict, total=False):
         Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
     ]
     published_revision: NotRequired[int]
+    operations: NotRequired[list["SkillOperation"]]
 
 
 class SkillDeleteInput(TypedDict, total=False):

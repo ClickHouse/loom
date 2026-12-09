@@ -1350,6 +1350,29 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster.
 
+A run that wrote a summary records, in its `loom.consolidation_runs` row, the ids of the
+rows it tombstoned (`source_memory_ids`), the id of the summary (`output_memory_id`) and,
+in `ran_at`, the time it stamped on those tombstones, to the second; `consolidations.list`
+answers them. The row whose key the summary took keeps its id, is the output and is never
+a source; a member the run left live, or one deleted before the run reached it, is not a
+source; a run that wrote no summary records no id. Every row of one call carries the
+call's one time. The row's insert is not waited for and never fails the merge.
+
+A reader that holds a memory id tells a merged memory from a deleted one with
+`live_or_merged` (`server/memory/app/id_liveness.py`), which reads the head of each key
+that carries the id (`live_heads`) and then the ledger (`merged_into`). A memory exists
+when one of its heads is not deleted, not `rejected` and not redacted; a superseded or
+expired head exists. A deleted head is followed only through a `written` run that names
+the id as a source at the head's tombstone second, to that run's summary, which is judged
+the same way, at most three times. The two times are equal because one process wrote
+both from one value, so no clocks are compared. Everything else reads as gone: an id no
+key holds, a rejected or redacted head, a delete no run explains (the writer's own, a
+member a run left live and its writer deleted later, a merged row restored and deleted
+again, whose tombstone carries a later time), a run whose row is missing, not yet
+flushed, older than the ledger's 180 days or written without ids, and a chain of more
+than three merges. A failed read raises and answers no id. The reader authorizes
+nothing: its caller asks only about namespaces it may read.
+
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
 renamed or moved, with its code unchanged or edited, the pass swaps the old name or path
@@ -2108,6 +2131,7 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 | `server/memory/app/{conflicts,conflict_resolver,key_supersession}.py`, `server/memory/workers/conflict_resolver.py`                                             | Verdicts, the conflict resolver and supersession.                                                   |
 | `server/memory/app/search/`, `server/memory/app/retrieval/`, `server/memory/domain/search_sql.py`                                                               | Search phases and leg SQL.                                                                          |
 | `server/memory/store/`                                                                                                                                          | `rows.py`, `inserts.py`, `reads.py`, `lifecycle.py`, `history.py`.                                  |
+| `server/memory/app/consolidate.py`, `server/memory/app/id_liveness.py`, `server/memory/store/consolidation_runs.py`                                             | `memory.consolidate` and its run ledger; whether a memory cited by id is live, merged or gone.      |
 | `server/memory/app/{after_write,projections,projection_failures}.py`                                                                                            | Fail-open projections.                                                                              |
 | `server/memory/app/{set_entities,edge_links,edge_repair,graph_holders,triple_projections,triple_follow}.py`                                                     | A point write's entities, edges and triples, the holder reads they fence on, and the triple follow. |
 | `server/erasure/app/saga.py`, `server/erasure/store/`, `server/erasure/workers/recovery.py`                                                                     | Erasure.                                                                                            |

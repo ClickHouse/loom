@@ -6364,6 +6364,11 @@ fn extraction_policy_set() {
         "extraction_policy.set:updated_at"
     );
     assert_eq!(
+        encoded["org_policy"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "extraction_policy.set:org_policy"
+    );
+    assert_eq!(
         encoded["effective"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "extraction_policy.set:effective"
@@ -6405,6 +6410,11 @@ fn extraction_policy_get() {
         "extraction_policy.get:updated_at"
     );
     assert_eq!(
+        encoded["org_policy"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "extraction_policy.get:org_policy"
+    );
+    assert_eq!(
         encoded["effective"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "extraction_policy.get:effective"
@@ -6444,6 +6454,11 @@ fn extraction_policy_clear() {
         encoded["updated_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "extraction_policy.clear:updated_at"
+    );
+    assert_eq!(
+        encoded["org_policy"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "extraction_policy.clear:org_policy"
     );
     assert_eq!(
         encoded["effective"],
@@ -15030,6 +15045,11 @@ fn skill_decide() {
         encoded["published_revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "skill.decide:published_revision"
+    );
+    assert_eq!(
+        encoded["operations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.decide:operations"
     );
 }
 #[test]

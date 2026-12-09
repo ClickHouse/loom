@@ -2886,7 +2886,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
      check this rule.
 
-156. **A delegated token's standing and role in the listings, and `delegated` on
+156. **The ids a consolidation run records** (`source_memory_ids`, `output_memory_id` and
+     a server-written `ran_at` on `loom.consolidation_runs`; no migration, the columns
+     exist): N-1 writes a run row with no ids and the column's own time, and reads the
+     columns only to answer `consolidations.list`, which answers the ids N wrote. N's
+     reader of merged ids (`live_or_merged` in `server/memory/app/id_liveness.py`) follows
+     a tombstoned memory only through a `written` row that names its id at the
+     tombstone's second, so a memory N-1 merged reads as gone on N and never as
+     existing. A rollback needs no step: N-1 ignores the ids N stored.
+     `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
+     followed, and the mixed-version gate does not check this rule.
+
+157. **A delegated token's standing and role in the listings, and `delegated` on
      `/v1/whoami`** (no migration): for a token with a `creator` claim, N's `code.repos`
      lists the token's own grant or request as `my_status` and the role its gate admits
      as `my_role` (`authz.delegated_role`), N's `tracker.source.list` lists that role as

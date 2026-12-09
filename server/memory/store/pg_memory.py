@@ -47,7 +47,9 @@ from server.memory.domain.redaction_lineage import (
 from server.memory.store import suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
+    LIVE_HEADS_IDS_MAX,
     IdentityKey,
+    IdHead,
     KeyInNamespace,
     MemoryRow,
     _hydrate,
@@ -2256,22 +2258,54 @@ def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
     )
 
 
+async def live_heads(
+    org: str, ids: Sequence[str], namespaces: Sequence[str] | None = None
+) -> list[IdHead]:
+    """`reads.live_heads` from the authority: the head of each key of `org` that carries
+    one of `ids`, deleted, rejected and redacted heads included, in `namespaces` when
+    given (an empty list reads none). An id that is no UUID and a name Postgres cannot
+    store hold no row."""
+    if len(ids) > LIVE_HEADS_IDS_MAX:
+        raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
+    uuids: set[UUID] = set()
+    for memory_id in ids:
+        try:
+            uuids.add(UUID(memory_id))
+        except ValueError:
+            continue
+    if not uuids or pg.unstorable(org):
+        return []
+    args: list[Any] = [org, sorted(uuids)]
+    sql = (
+        "SELECT namespace, memory_id, row->>'tombstoned_at' AS deleted_at, "
+        "coalesce(row->>'status', 'active') AS head_status, "
+        "row->>'redacted_at' IS NOT NULL AS redacted "
+        "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])"
+    )
+    if namespaces is not None:
+        storable = sorted({ns for ns in namespaces if not pg.unstorable(ns)})
+        if not storable:
+            return []
+        args.append(storable)
+        sql += " AND namespace = ANY($3::text[])"
+    rows = await pg.fetch(sql + " ORDER BY namespace, memory_id", *args)
+    return [
+        IdHead(
+            namespace=str(r["namespace"]),
+            memory_id=str(r["memory_id"]),
+            # the ISO text the row holds, to the second (`encode_row`)
+            tombstoned_at=datetime.fromisoformat(r["deleted_at"]) if r["deleted_at"] else None,
+            status=str(r["head_status"]),
+            redacted=bool(r["redacted"]),
+        )
+        for r in rows
+    ]
+
+
 async def namespaces_of_id(org: str, memory_id: str) -> list[str]:
     """The namespaces of `org` whose live head carries `memory_id`."""
-    try:
-        mid = UUID(memory_id)
-    except ValueError:
-        return []
-    if pg.unstorable(org):
-        return []
-    rows = await pg.fetch(
-        "SELECT namespace FROM loom.memory_current WHERE org = $1 AND memory_id = $2"
-        + _live_sql(include_tombstoned=False, include_expired=True)
-        + " GROUP BY namespace ORDER BY namespace",
-        org,
-        mid,
-    )
-    return [str(r["namespace"]) for r in rows]
+    heads = await live_heads(org, [memory_id])
+    return sorted({h.namespace for h in heads if h.tombstoned_at is None})
 
 
 # A head search may show: not rejected, and not labelled 'high' (no document of it is

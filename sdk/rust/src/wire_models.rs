@@ -1226,7 +1226,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     (
         "extraction_policy.get",
         true,
-        false,
+        true,
         &["namespace", "org"],
         &[],
     ),
@@ -23640,6 +23640,8 @@ pub struct ExtractionPolicyOutput {
     pub updated_by: String,
     #[serde(default = "default_extraction_policy_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_extraction_policy_output_org_policy")]
+    pub org_policy: String,
     #[serde(default = "default_extraction_policy_output_effective")]
     pub effective: String,
     #[serde(default = "default_extraction_policy_output_namespace_policies")]
@@ -68173,6 +68175,8 @@ pub struct SkillDecideOutput {
     pub revision_state: SkillDecideOutputRevisionState,
     #[serde(default = "default_skill_decide_output_published_revision")]
     pub published_revision: Integer,
+    #[serde(default = "default_skill_decide_output_operations")]
+    pub operations: Vec<SkillOperation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78443,6 +78447,9 @@ fn default_extraction_policy_output_updated_by() -> String {
 fn default_extraction_policy_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_extraction_policy_output_org_policy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_extraction_policy_output_effective() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -84161,6 +84168,9 @@ fn default_skill_decide_output_revision_state() -> SkillDecideOutputRevisionStat
 }
 fn default_skill_decide_output_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_fork_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")

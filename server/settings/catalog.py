@@ -7123,14 +7123,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
-    # for an org admin, the extraction policy: about 27 statements.
+    # for a caller who reads it, the extraction policy: about 27 statements.
     "memory.inspect": 3000,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue
     # match, and for a bot's rule its supporter count (one candidate's rows).
     "memory.lineage": 150,
-    "memory.link": 60,
+    # One insert + the edge row's wait.
+    "memory.link": 110,
     # Covers both recency (ORDER BY memory_key) and the wider score path.
     "memory.list": 150,
     "memory.lock": 40,
@@ -7310,7 +7311,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
-    "session.brief_delete": 200,
+    # One read and one insert + the tombstone row's wait.
+    "session.brief_delete": 250,
     "session.brief_get": 200,
     "session.brief_list": 200,
     # The deterministic builder and an agent-written overlay are one read and
