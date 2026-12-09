@@ -686,6 +686,108 @@ def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves
 
 
 @pytest.mark.parametrize(
+    ("known", "old_serves", "old_status", "failures"),
+    [
+        pytest.param(False, False, 422, 0, id="older-build"),
+        pytest.param(False, True, 422, 1, id="older-build-serves-the-reference"),
+        pytest.param(False, False, 200, 1, id="older-build-takes-evidence"),
+        pytest.param(True, True, 200, 0, id="base-knows-the-kind"),
+        pytest.param(True, False, 200, 1, id="base-knows-the-kind-and-drops-it"),
+    ],
+)
+def test_a_report_citing_a_check_result_is_read_as_each_build_knows_the_kind(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    known: bool,
+    old_serves: bool,
+    old_status: int,
+    failures: int,
+) -> None:
+    """Fails when a base build without the reference kind serves the reference or takes
+    more evidence on the report, when a base build with the kind does not serve it, when
+    N does not serve what it stored, or when the result row is written for another
+    target than the report's."""
+    from types import SimpleNamespace
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "137_knowledge_reports.sql").write_text("SELECT 1;\n")
+    rules = tmp_path / "server" / "knowledge" / "domain" / "reports.py"
+    rules.parent.mkdir(parents=True)
+    kinds = '("gap", "reflection", "run", "schema_check")' if known else '("gap", "run")'
+    rules.write_text(f"EVIDENCE_PREFIXES = {kinds}\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    stored: list[str] = []
+    written: list[dict[str, str]] = []
+    sent: dict[str, dict[str, object]] = {}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent[op] = body
+        if op == "knowledge.reports.submit":
+            stored.extend(body["evidence"])  # type: ignore[arg-type]
+            return {"report_id": "rep"}
+        if op == "knowledge.reports.get":
+            kept = stored if build == "N" or old_serves else stored[1:]
+            return {"found": True, "report": {"evidence": list(kept)}}
+        return {"run_id": "r1"}
+
+    def refusal(build: str, op: str, body: dict[str, object]) -> tuple[int, None]:
+        assert (op, body["report_id"]) == ("knowledge.reports.evidence", "rep")
+        if build == "N":
+            stored.extend(body["evidence"])  # type: ignore[arg-type]
+        return (200 if build == "N" else old_status), None
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.refusal = refusal  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, _query, params: written.append(params))
+    scenario.check_evidence_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    [row] = written
+    report = sent["knowledge.reports.submit"]
+    assert report["evidence"] == [f"schema_check:{row['id']}"]
+    assert (row["org"], row["ns"], row["agent"], row["key"]) == (
+        "org",
+        "mixed",
+        report["agent"],
+        report["target_key"],
+    )
+    assert sent["memory.set"]["memory_key"] == row["key"]
+    assert stored == report["evidence"] if known else stored[1:] == ["run:r1"]
+
+
+def test_no_report_is_filed_beside_a_base_build_without_the_report_table(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N files no report while a replica without the table serves: fails when the case
+    calls a build or writes the result row."""
+    from types import SimpleNamespace
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "135_knowledge_suite_drafts.sql").write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    written: list[dict[str, str]] = []
+    sent: dict[str, dict[str, object]] = {}
+
+    def call(_build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent[op] = body
+        return {}
+
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, _query, params: written.append(params))
+    scenario.check_evidence_across()
+    assert sent == {}
+    assert written == []
+    assert scenario.failures == []
+
+
+@pytest.mark.parametrize(
     ("status", "answer", "read"),
     [
         pytest.param(503, {"detail": {"retry_after_s": 30}}, (503, 30), id="refused"),

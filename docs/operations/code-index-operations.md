@@ -410,7 +410,11 @@ Then:
   report whose answer the pick model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  the most central chunks. `--prefix src/auth --top-pct 100` describes one area whole: the
+  files under that directory ranked within it, then those without a file summary yet.
+  The prefix is a directory, with or without the trailing slash: `src/authorship.py`
+  is not under `src/auth`. `--limit N`
+  starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
   call in flight, and the next one, at the cost of the dearest description so far, and
   runs one description at a time until one has reported a cost. A call that costs more
@@ -786,9 +790,10 @@ manifest and lockfile name. Treat every compiler-tier run as running code the re
 authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
-dependency installs and the compiler-tier harnesses) inside one boundary built on
-[bubblewrap](https://github.com/containers/bubblewrap)
-(`server/code/app/index/sandbox.py`) when the host can run it:
+dependency installs and the compiler-tier harnesses) inside one boundary
+(`server/code/app/index/sandbox.py`) when the host can run it. On Linux it is built on
+[bubblewrap](https://github.com/containers/bubblewrap); macOS runs a Seatbelt profile
+instead (_On macOS_ below). On Linux:
 
 - its own user, pid, network, mount, ipc and uts namespaces, no capabilities, no new user
   namespaces, and a seccomp filter that refuses `ptrace`, `mount`, `unshare`, `setns`,
@@ -802,6 +807,11 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   `var/bin/scip-clang` is mounted as that one file). Where one of those paths lies
   inside any other mounted directory (a mirror inside the server's Python
   prefix, `var/` under a system path), an empty mount covers it inside the sandbox.
+  So does one over the `var/` of `/usr/local` and of every read-only mount: a
+  toolchain on `PATH` mounts its `bin` directory's parent, and a package manager's
+  prefix keeps the data of the services it runs there (Homebrew's
+  `var/postgresql@17`). Its `etc/` stays readable, as Homebrew's TLS libraries read
+  their CA certificates there.
   The install root is the exception, since the server's Python may run from it. A host
   whose Python prefix or a system path is, or sits inside, one of Loom's data paths
   runs no sandboxed job: no empty mount could hide that data, and `/v1/health` and
@@ -857,6 +867,80 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   second without a byte from the client. A client that never reads what it was sent
   keeps its relay connection, and so its relay slot, for up to the idle timeout.
 
+**On macOS** each job runs under a Seatbelt profile, which macOS ships, so nothing is
+installed. A launcher (`server/code/app/index/seatbelt_exec.py`) sets the job's rlimits
+and starts its command under the profile; the probe runs `true` the same way. The
+profile refuses whatever it does not allow (`(deny default)`), and names each refusal
+below as well, since macOS leaves some operations (process information, System V shared
+memory, I/O Registry properties) allowed under that default. What the profile gives,
+and where it falls short of the Linux sandbox:
+
+- reads: the system (`/System`, `/usr`, `/bin`, `/sbin`), `/dev`'s sinks and random
+  sources (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`,
+  `/dev/dtracehelper`, `/dev/fd`), the command line tools, the Xcode whose git
+  `/usr/bin/git` runs (the one `xcode-select` chose or, when none was chosen, the one
+  `xcode-select -p` finds) and the server's `DEVELOPER_DIR` if it is set, the CA
+  certificates, the user and group files, the server's Python, the toolchains on the
+  job's `PATH` (by the same rule as on Linux) and the job's own paths. Nothing else: not
+  `HOME`, `/Users`, `/Volumes`, the rest of `/opt` and `/private`, other temporary
+  directories, Loom's data beyond the job's own checkout or mirror, the `var/` of
+  `/usr/local` and of a toolchain's prefix, where a package manager keeps its services'
+  data, or any other device, such as the uid's terminals (`/dev/ttys*`). Unlike under
+  bubblewrap, any file's metadata (whether it exists, its size and times) stays
+  readable, so a path resolves. A hard link, clone or copy of a file the job cannot
+  read is refused too. A path matches in any case the volume accepts (APFS by default
+  ignores case), so a `PATH` entry that spells `HOME`, or a directory in it, in another
+  case is not mounted either;
+- toolchains: as on Linux, none under `HOME` is mounted, so a compiler tier on a Mac
+  finds only tools installed elsewhere (a package manager's prefix's `bin/`, a `node`
+  and `scip-typescript` outside `HOME`). macOS checks running a program apart from
+  reading it, and the profile allows both in the same places: a job runs programs from
+  the system, the toolchains and its own paths alone, so a binary under `HOME` or in a
+  prefix's `var/` does not run, by name, by its full path, through
+  `/System/Volumes/Data`, in another case or through a link the job makes. A
+  tool installed under `HOME` (`~/go/bin`, `~/.local/bin`) does not run even when it
+  reads nothing there: install it outside `HOME`. Every repository job of a Mac host
+  runs under the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
+- writes: the job's writable paths, its scratch directory (its `HOME` and `TMPDIR`) and
+  `/dev`'s sinks alone;
+- no Mach service, so no DNS, keychain or user-database lookup. An `ssh` remote fails
+  on macOS, as ssh looks its own user up first: use an HTTPS remote. Adding one from
+  the page (`code.repo.add`, `code.repo.add_branch`, `code.repo.remote_branches`) is
+  refused with `REMOTE_REFUSED` before any job runs, and an operator entry's clone of
+  one fails;
+- no shared memory, POSIX or System V, which any process of the uid could open by name
+  or key, no device driver (IOKit) and no I/O Registry property, such as the host's
+  serial number and hardware UUID. A job can still create a System V segment, which it
+  can neither attach nor remove and which outlives it: macOS allows 32 on the host
+  (`kern.sysv.shmmni`), so a job can use them all up. POSIX named semaphores stay
+  open, as Python's `multiprocessing` locks need them: a job can open a semaphore of
+  the uid whose name it knows (`multiprocessing` names its own at random);
+- no signal to, process information about, task port of (what a debugger or `ps` uses)
+  or arguments and environment of any process outside the job. The host's process
+  list (pids and command names) stays visible;
+- network: none, except, for a network job, the relay's port on loopback and the egress
+  proxy's socket. The job shares the host's network stack, so the server binds the relay
+  a free port for each job and hands the socket over; any local process can reach that
+  port while the job runs, and the proxy gives it no more than the job. macOS caps the
+  relay's listen backlog at `kern.ipc.somaxconn` (128), so a burst of up to that many
+  connections beyond the 32 bridges waits in the backlog, and one past it waits on
+  TCP's retries;
+- rlimits: CPU time and file size as on Linux. macOS counts RLIMIT_NPROC per uid across
+  the host, so the launcher sets it, soft and hard, to `LOOM_CODE_SANDBOX_MAX_PIDS`
+  processes (threads do not count) beyond what the uid runs when the job starts, but
+  at most half of what the uid's limit leaves it, so a fork bomb, or several jobs at
+  once, leaves the server and the operator's session room to fork. That limit is the
+  server's soft RLIMIT_NPROC, which fork checks, no higher than `kern.maxprocperuid`
+  (`launchctl limit maxproc` shows what launchd gives a server it starts, such as 6000
+  soft and 9000 hard). A
+  job that would get fewer than 64 (or fewer than the setting, when it is lower) is
+  refused with exit 126. Processes of the uid that end meanwhile give the job more.
+  macOS refuses to lower RLIMIT_DATA and RLIMIT_AS, so a job's memory is not bounded;
+- when the job's command exits, the launcher kills every other process left in its
+  process group, and the timeout kills the group. A process that left the group
+  (`setsid`) outlives the job, still under the profile: no pid namespace ends it, and
+  none ends the job if the server dies.
+
 Every git a repository job runs reads no system or global git config and allows only
 the `https` and `ssh` transports (`protocol.allow=never`); `ext::` and `file://` are
 refused, so are URL rewrites. The entry's access token reaches only its clone, its
@@ -910,9 +994,9 @@ _Without the sandbox_ says what that runs, and the
 [quickstart](../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
 has the released stack's commands.
 
-**Requirements.** `bwrap` and `prlimit` (util-linux) on `PATH` (the image has both) and
-unprivileged user namespaces. Docker's defaults block bwrap three ways, and the colour
-compose relaxes each as narrowly as it can:
+**Requirements.** On Linux, `bwrap` and `prlimit` (util-linux) on `PATH` (the image has
+both) and unprivileged user namespaces; macOS needs nothing. Docker's defaults block
+bwrap three ways, and the colour compose relaxes each as narrowly as it can:
 
 ```yaml
 security_opt:

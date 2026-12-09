@@ -7,6 +7,7 @@ revision.
 
 from __future__ import annotations
 
+import json
 from itertools import permutations
 from typing import Any
 
@@ -22,6 +23,7 @@ from server.identity.domain.skill_state import (
     WITHDRAWN,
     SkillState,
     fold,
+    lineage_of,
     serving_ended,
 )
 
@@ -367,3 +369,79 @@ def test_serving_ends_at_the_first_later_row_that_stops_it(
         prefix = _SERVING + [row for row in later if row["seq"] <= upto]
         still = _served(fold(prefix)) == (1, H1)
         assert still == (ends_at is None or upto < ends_at), (upto, prefix)
+
+
+PLATFORM = {"namespace": "platform", "name": "deploy-notes", "revision": 3, "content_sha256": H1}
+DOCS = {"namespace": "docs", "name": "deploy-notes", "revision": 1, "content_sha256": H2}
+
+
+def _save(seq: int, revision: int, sha: str, source_class: str = "asserted", **origin: Any) -> Any:
+    """A `save` row with the two columns a lineage is read from."""
+    return _row(seq, "save", revision, sha, source_class=source_class, origin=json.dumps(origin))
+
+
+def _fork(seq: int, revision: int, sha: str, original: dict[str, Any]) -> Any:
+    return _save(seq, revision, sha, "imported", forked_from=original)
+
+
+def test_lineage_survives_a_plain_save() -> None:
+    """Fails when a save of the writer's own text over a fork, or a decision on it,
+    loses the fork's lineage, or a revision below the fork gains it."""
+    state = fold(
+        [
+            _save(1, 1, H1),
+            _fork(2, 2, H2, PLATFORM),
+            _row(3, "publish", 2, H2),
+            # A save stores its own `origin`: the lineage is read from the fork's row.
+            _save(4, 3, H3, source={"repo": "example.test/notes"}),
+        ]
+    )
+
+    assert lineage_of(state, 1) is None
+    assert lineage_of(state, 2) == PLATFORM
+    assert lineage_of(state, 3) == PLATFORM
+    assert lineage_of(state, 9) is None
+
+
+def test_an_import_from_elsewhere_ends_the_lineage() -> None:
+    """Fails when a save that declares its text imported from elsewhere keeps the
+    lineage of the fork below it, or a row with no `origin` breaks the read."""
+    state = fold(
+        [
+            _fork(1, 1, H1, PLATFORM),
+            _save(2, 2, H2, "imported", source={"repo": "example.test/other"}),
+            _row(3, "save", 3, H3, source_class="imported", origin=""),
+            _save(4, 4, H1),
+        ]
+    )
+
+    assert lineage_of(state, 1) == PLATFORM
+    assert [lineage_of(state, number) for number in (2, 3, 4)] == [None, None, None]
+
+
+def test_lineage_goes_with_a_deleted_fork_revision() -> None:
+    """Fails when a save over a deleted fork still names the original the deleted
+    revision was forked from."""
+    rows = [_save(1, 1, H1), _fork(2, 2, H2, PLATFORM), _save(3, 3, H3)]
+    assert lineage_of(fold(rows), 3) == PLATFORM
+
+    state = fold([*rows, _row(4, "delete", 2, H2)])
+
+    assert lineage_of(state, 2) is None
+    assert lineage_of(state, 3) is None
+
+
+def test_forking_again_replaces_the_lineage() -> None:
+    """Fails when a second fork leaves the first fork's original on the revisions at
+    or above it, or changes the lineage of the revisions below it."""
+    state = fold(
+        [
+            _fork(1, 1, H1, PLATFORM),
+            _save(2, 2, H2),
+            _fork(3, 3, H2, DOCS),
+            _save(4, 4, H3),
+        ]
+    )
+
+    found = [lineage_of(state, number) for number in (1, 2, 3, 4)]
+    assert found == [PLATFORM, PLATFORM, DOCS, DOCS]

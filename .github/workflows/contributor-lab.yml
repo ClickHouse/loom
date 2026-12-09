@@ -52,6 +52,7 @@ jobs:
             /LICENSE*
             /NOTICE*
             /pyproject.toml
+            /hatch_build.py
             /uv.lock
             /.gitignore
             /server/

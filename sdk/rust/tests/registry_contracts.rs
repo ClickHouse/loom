@@ -5603,6 +5603,26 @@ fn conversation_append() {
     );
 }
 #[test]
+fn conversation_import() {
+    let value: clickhouse_loom::ConversationImportInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"thread_id\":\"sample\",\"role\":\"user\",\"content\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ConversationAppendOutput =
+        serde_json::from_str("{\"msg_id\":\"sample\",\"ts\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["stored"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "conversation.import:stored"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.import:reason"
+    );
+}
+#[test]
 fn conversation_save_message() {
     let value: clickhouse_loom::ConversationSaveMessageInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"conversation_id\":\"sample\",\"message_id\":\"sample\",\"role\":\"user\",\"content\":\"sample\",\"user_id\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -6015,6 +6035,11 @@ fn memory_copy_rule_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.copy_rule.list:rules"
     );
+    assert_eq!(
+        encoded["unattended_runs_enabled"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "memory.copy_rule.list:unattended_runs_enabled"
+    );
 }
 #[test]
 fn memory_copy_rule_delete() {
@@ -6040,6 +6065,11 @@ fn memory_copy_rule_run() {
     let value: clickhouse_loom::MemoryCopyRuleRunOutput = serde_json::from_str("{\"rule_id\":\"sample\",\"revision\":1,\"from_namespace\":\"sample\",\"conditions_sha256\":\"sample\",\"matched\":1,\"would_apply\":1,\"noop\":1,\"refused\":1,\"already_copied\":1,\"truncated\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["source_counts"],
+        serde_json::from_str::<serde_json::Value>("\"served\"").unwrap(),
+        "memory.copy_rule.run:source_counts"
+    );
     assert_eq!(
         encoded["reasons"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
@@ -6069,6 +6099,16 @@ fn memory_copy_rule_run() {
         encoded["pending"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.copy_rule.run:pending"
+    );
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.copy_rule.run:outcome"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.copy_rule.run:reason"
     );
 }
 #[test]
@@ -14729,6 +14769,16 @@ fn skill_get() {
         "skill.get:operations"
     );
     assert_eq!(
+        encoded["forked"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:forked"
+    );
+    assert_eq!(
+        encoded["forked_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.get:forked_from"
+    );
+    assert_eq!(
         encoded["history"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.get:history"
@@ -14813,6 +14863,71 @@ fn skill_save() {
         encoded["current"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.save:current"
+    );
+}
+#[test]
+fn skill_fork() {
+    let value: clickhouse_loom::SkillForkInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"from_namespace\":\"sample\",\"name\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillForkOutput =
+        serde_json::from_str("{\"written\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["conflict"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.fork:conflict"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:namespace"
+    );
+    assert_eq!(
+        encoded["name"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:name"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.fork:revision"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:content_sha256"
+    );
+    assert_eq!(
+        encoded["revision_state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:revision_state"
+    );
+    assert_eq!(
+        encoded["refusals"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.fork:refusals"
+    );
+    assert_eq!(
+        encoded["findings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.fork:findings"
+    );
+    assert_eq!(
+        encoded["operations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.fork:operations"
+    );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.fork:current"
+    );
+    assert_eq!(
+        encoded["forked_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.fork:forked_from"
     );
 }
 #[test]

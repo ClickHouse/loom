@@ -227,8 +227,8 @@ async def with_branch_name(
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
-    restricted repository the caller is kept from (`namespace_resolve.kept_from`) counts
-    as none.
+    restricted or closed repository the caller is kept from (`namespace_resolve.kept_from`)
+    counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     name = args.get("namespace")
@@ -380,6 +380,7 @@ async def authorize(
     if auth is None:
         _note_admitted(target)
         return
+    from server.auth.answer_tokens import is_answer_token
     from server.auth.authz import scope_flags
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
@@ -401,7 +402,11 @@ async def authorize(
         # (`check_acted_for` admits every other call).
         # The personal namespace is the token's own org's: on a cell, written only
         # where that org is held (a platform admin of another org acting here is not).
-        if auth.org == target.org or await tenancy.is_held(auth.org):
+        # An assistant answer only reads, and with auth off its token is minted in
+        # whatever org the ask names, so it provisions nothing.
+        if not is_answer_token(auth) and (
+            auth.org == target.org or await tenancy.is_held(auth.org)
+        ):
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )

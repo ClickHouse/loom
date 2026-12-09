@@ -14,7 +14,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.auth.aliases import subject_aliases
+from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
@@ -56,7 +56,7 @@ from server.knowledge.app.sources import (
 )
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -770,23 +770,27 @@ _Standing = Literal["none", "pending", "member"]
 
 
 async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str]]:
-    """namespace → (my_status, my_role) from the caller's live grants:
-    `member` for an active grant, `pending` for a request on file."""
+    """namespace → (my_status, my_role) from the live rows `subject` holds under any of
+    their spellings, the rows `namespace.join` counts as theirs (`holds_live_row`; under
+    their own spelling alone when the directory cannot be read, `subject_aliases`):
+    `member` with the highest role for an active grant, `pending` for a request alone."""
     rows = await get_client().query_all(
         """
-        SELECT namespace, role, ifNull(status, '') AS status, pending_role
+        SELECT namespace, role, ifNull(status, '') AS status
         FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND subject = {subject:String} AND revoked_at IS NULL
+        WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
+          AND revoked_at IS NULL
         """,
-        params={"org": org, "subject": subject},
+        params={"org": org, "subjects": lowered(await subject_aliases(org, subject))},
     )
     out: dict[str, tuple[_Standing, str]] = {}
     for r in rows:
-        status = str(r.get("status") or "active")
-        if status == "pending":
-            out[r["namespace"]] = ("pending", "")
-        else:
-            out[r["namespace"]] = ("member", str(r.get("role") or ""))
+        ns, role = str(r["namespace"]), str(r.get("role") or "")
+        held = out.get(ns)
+        if str(r.get("status") or "active") == "pending":
+            out.setdefault(ns, ("pending", ""))
+        elif held is None or held[0] == "pending" or grant_rank(role) > grant_rank(held[1]):
+            out[ns] = ("member", role)
     return out
 
 
@@ -830,13 +834,16 @@ async def handle_namespace_browse(
 
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
-    row private). A `closed` row is omitted unless `include_closed`; a restricted namespace
-    (by its directory row or its repository config) is not listed (its existence is part of
-    what is kept), except a restricted repository (a `code` directory row) whose rule
-    resolves to approval, which a person may find and ask for. Each row carries the resolved
-    join policy and the caller's standing on it, so a client can render Join / Request /
-    Pending without a second call. Member counts come from a LEFT JOIN against
-    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
+    row private). A `closed` row is listed only with `include_closed`, and then only to a
+    caller with a grant or request there (a delegated token's creator), a flat admin or a
+    caller with auth off, as `code.repos` lists one; a restricted namespace (by its
+    directory row or its repository config) is not listed (its existence is part of what
+    is kept), except a restricted repository (a `code` directory row) whose rule resolves
+    to approval, which a person may find and ask for. Each row carries the resolved join
+    policy and the caller's standing on it (a delegated token's creator's), so a client can
+    render Join / Request / Pending without a second call. Member counts come from a LEFT
+    JOIN against `namespace_grants FINAL`, so an empty namespace shows `0` rather than
+    omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -859,9 +866,24 @@ async def handle_namespace_browse(
         "lim": input.limit,
         "col_prefix": COLLECTION_PREFIX,
     }
+    from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
+    auth = current_auth()
+    # A member under any spelling, and a delegated token as its creator, as the join and
+    # `code.repos` count one.
+    who = (auth.creator if auth is not None else "") or resolve_subject(None)
+    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
+    # To a caller with no grant or request there, `namespace.join` answers a closed row as
+    # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
+    # page's length must not tell one is there either. A flat admin sees them all (adopt),
+    # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
+        where.append(
+            "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
+        )
+        params["closed_shown"] = sorted(mine) if input.include_closed else []
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
@@ -913,16 +935,10 @@ async def handle_namespace_browse(
             params=params,
         )
         guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
-        caller = resolve_subject(None)
-        mine: dict[str, tuple[_Standing, str]] = (
-            await _my_standing(input.org, caller) if caller else {}
-        )
 
         out: list[_BrowseEntry] = []
         for r in rows:
             policy = _jp.effective_join_policy(r)
-            if policy == _jp.CLOSED and not input.include_closed:
-                continue
             standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
             is_code = str(r.get("kind") or "memory") == "code"
             try:  # a label: none until the registry is read and skipped entries are known

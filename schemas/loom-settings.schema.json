@@ -151,7 +151,7 @@
         "assistant_price_model": {
           "default": "",
           "type": "string",
-          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model. The operator verifies its rate."
+          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
         "assistant_provider": {
           "default": "",
@@ -225,7 +225,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected and the SPA synthesizes a local identity. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, a call without one acts as the single user, and so does the dashboard. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
@@ -1845,12 +1845,12 @@
         "code_sandbox_max_pids": {
           "default": 2048,
           "type": "integer",
-          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide)."
+          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower)."
         },
         "code_sandbox_memory_mb": {
           "default": 16384,
           "type": "integer",
-          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses."
+          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit."
         },
         "code_sandbox_required": {
           "default": false,
@@ -2688,6 +2688,11 @@
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
         },
+        "copy_rule_runs_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off refuses a service account's `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+        },
         "cors_origins": {
           "default": "",
           "type": "string",
@@ -2737,7 +2742,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where an auth-off call that names no namespace lands, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -6711,7 +6716,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`."
+          "description": "Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`; a local embedding check has no deadline."
         },
         "public_base_url": {
           "default": "",
@@ -7808,6 +7813,12 @@
           "default": 300,
           "type": "integer",
           "description": "How long a namespace's registry class is kept in the process cache."
+        },
+        "transcript_export_max_content_chars": {
+          "default": 8000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction."
         },
         "trusted_callers": {
           "default": "",

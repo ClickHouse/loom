@@ -3511,6 +3511,27 @@ type ConversationHit struct {
 	Namespace      *string `json:"namespace,omitempty"`
 }
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput struct {
+	Org         string                      `json:"org"`
+	Namespace   string                      `json:"namespace"`
+	Agent       string                      `json:"agent"`
+	ThreadID    string                      `json:"thread_id"`
+	MsgID       *string                     `json:"msg_id,omitempty"`
+	Role        string                      `json:"role"`
+	Content     string                      `json:"content"`
+	Reasoning   *string                     `json:"reasoning,omitempty"`
+	UserID      *string                     `json:"user_id,omitempty"`
+	RunID       *string                     `json:"run_id,omitempty"`
+	Metadata    *map[string]json.RawMessage `json:"metadata,omitempty"`
+	Tokens      *int64                      `json:"tokens,omitempty"`
+	Ts          Optional[string]            `json:"ts,omitempty"`
+	SourceClass *string                     `json:"source_class,omitempty"`
+}
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = ConversationAppendOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput struct {
 	Org       string           `json:"org"`
@@ -4592,12 +4613,23 @@ type DefinitionClaim struct {
 	AppliesTo     *map[string]string `json:"applies_to,omitempty"`
 }
 
+// DefinitionConfirmation is a model used by Loom operations.
+type DefinitionConfirmation struct {
+	MemoryKeyA  string `json:"memory_key_a"`
+	MemoryKeyB  string `json:"memory_key_b"`
+	ConfirmedAt string `json:"confirmed_at"`
+	ConfirmedBy string `json:"confirmed_by"`
+	Reason      string `json:"reason"`
+	Current     bool   `json:"current"`
+}
+
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute struct {
-	Names      []string               `json:"names"`
-	Claims     []DefinitionClaim      `json:"claims"`
-	State      *string                `json:"state,omitempty"`
-	Exceptions *[]DefinitionException `json:"exceptions,omitempty"`
+	Names         []string                  `json:"names"`
+	Claims        []DefinitionClaim         `json:"claims"`
+	State         *string                   `json:"state,omitempty"`
+	Exceptions    *[]DefinitionException    `json:"exceptions,omitempty"`
+	Confirmations *[]DefinitionConfirmation `json:"confirmations,omitempty"`
 }
 
 // DefinitionDisputeDetail is a model used by Loom operations.
@@ -8516,11 +8548,12 @@ type MemoryCopyRuleListInput struct {
 
 // MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
 type MemoryCopyRuleListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rules       *[]CopyRule        `json:"rules,omitempty"`
+	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Rules                 *[]CopyRule        `json:"rules,omitempty"`
+	UnattendedRunsEnabled *bool              `json:"unattended_runs_enabled,omitempty"`
 }
 
 // MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
@@ -8535,26 +8568,29 @@ type MemoryCopyRuleRunInput struct {
 
 // MemoryCopyRuleRunOutput is the response from memory.copy_rule.run.
 type MemoryCopyRuleRunOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	RuleID           string             `json:"rule_id"`
-	Revision         int64              `json:"revision"`
-	FromNamespace    string             `json:"from_namespace"`
-	ConditionsSHA256 string             `json:"conditions_sha256"`
-	Matched          int64              `json:"matched"`
-	WouldApply       int64              `json:"would_apply"`
-	Noop             int64              `json:"noop"`
-	Refused          int64              `json:"refused"`
-	AlreadyCopied    int64              `json:"already_copied"`
-	Truncated        bool               `json:"truncated"`
-	Reasons          *map[string]int64  `json:"reasons,omitempty"`
-	Rows             *[]CopyRuleRow     `json:"rows,omitempty"`
-	DryRun           *bool              `json:"dry_run,omitempty"`
-	Applied          *int64             `json:"applied,omitempty"`
-	Failed           *int64             `json:"failed,omitempty"`
-	Pending          *int64             `json:"pending,omitempty"`
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	RuleID           string                     `json:"rule_id"`
+	Revision         int64                      `json:"revision"`
+	FromNamespace    string                     `json:"from_namespace"`
+	ConditionsSHA256 string                     `json:"conditions_sha256"`
+	SourceCounts     *string                    `json:"source_counts,omitempty"`
+	Matched          *int64                     `json:"matched"`
+	WouldApply       *int64                     `json:"would_apply"`
+	Noop             *int64                     `json:"noop"`
+	Refused          *int64                     `json:"refused"`
+	AlreadyCopied    *int64                     `json:"already_copied"`
+	Truncated        *bool                      `json:"truncated"`
+	Reasons          Optional[map[string]int64] `json:"reasons,omitempty"`
+	Rows             *[]CopyRuleRow             `json:"rows,omitempty"`
+	DryRun           *bool                      `json:"dry_run,omitempty"`
+	Applied          *int64                     `json:"applied,omitempty"`
+	Failed           *int64                     `json:"failed,omitempty"`
+	Pending          *int64                     `json:"pending,omitempty"`
+	Outcome          Optional[string]           `json:"outcome,omitempty"`
+	Reason           Optional[string]           `json:"reason,omitempty"`
 }
 
 // MemoryCopyRuleSetInput is the request to memory.copy_rule.set.
@@ -14430,6 +14466,44 @@ type SkillFileEntry struct {
 	Text   *string `json:"text,omitempty"`
 }
 
+// SkillForkInput is the request to skill.fork.
+type SkillForkInput struct {
+	Org              string  `json:"org"`
+	Namespace        string  `json:"namespace"`
+	FromNamespace    string  `json:"from_namespace"`
+	Name             string  `json:"name"`
+	ExpectedRevision *int64  `json:"expected_revision,omitempty"`
+	Note             *string `json:"note,omitempty"`
+}
+
+// SkillForkOutput is the response from skill.fork.
+type SkillForkOutput struct {
+	IgnoredArgs   *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                     `json:"mirrored,omitempty"`
+	Degraded      *[]string                 `json:"degraded,omitempty"`
+	Written       bool                      `json:"written"`
+	Conflict      *bool                     `json:"conflict,omitempty"`
+	Namespace     *string                   `json:"namespace,omitempty"`
+	Name          *string                   `json:"name,omitempty"`
+	Revision      *int64                    `json:"revision,omitempty"`
+	ContentSHA256 *string                   `json:"content_sha256,omitempty"`
+	RevisionState *string                   `json:"revision_state,omitempty"`
+	Refusals      *[]SkillNote              `json:"refusals,omitempty"`
+	Findings      *[]SkillNote              `json:"findings,omitempty"`
+	Operations    *[]SkillOperation         `json:"operations,omitempty"`
+	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
+	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
+}
+
+// SkillForkedFrom is a model used by Loom operations.
+type SkillForkedFrom struct {
+	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
+	Revision      int64  `json:"revision"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+
 // SkillGetInput is the request to skill.get.
 type SkillGetInput struct {
 	Org          string           `json:"org"`
@@ -14474,6 +14548,8 @@ type SkillGetOutput struct {
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`
+	Forked          *bool                       `json:"forked,omitempty"`
+	ForkedFrom      Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	History         *[]SkillHistoryEntry        `json:"history,omitempty"`
 	RecordedAt      Optional[string]            `json:"recorded_at,omitempty"`
 	Since           *string                     `json:"since,omitempty"`

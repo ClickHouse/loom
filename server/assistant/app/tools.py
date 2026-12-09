@@ -185,7 +185,8 @@ class Tools:
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=_app, raise_app_exceptions=False),
-            base_url="http://loom",
+            # A host the auth-off DNS-rebinding check accepts (`server.main.web_refusal`).
+            base_url="http://localhost",
             headers={
                 "Authorization": f"Bearer {self.token}",
                 "X-Loom-Run-Id": self.run_id,

@@ -2547,8 +2547,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      writer of the table first checks that every live replica, in every deployment on
      the store, runs that migration (`COPY_RULE_RUNS_MIGRATION`), and writes no row
      otherwise: no run row exists while N-1 can run an erasure. `memory.copy_rule.list`
-     is not gated, since it writes nothing. After a rollback the rows stay, counts and
-     codes with no memory value, unread until their namespace is erased on N
+     is not gated, since it writes nothing. A service account's `memory.copy_rule.run`
+     with `dry_run: false` is that writer: N answers it 503 `OVERLOADED` with
+     `retry_after_s: 30` until every live replica has the table, and a replica of a
+     build without it refuses the call with 403 and writes nothing, so a scheduler
+     retries until the rollout is done. The answer of `memory.copy_rule.run` gains
+     `source_counts`, `outcome` and `reason`, and its seven counts over the source can
+     be `null`, only for such a run by an account that does not read the source: a
+     preview and the owner's run answer every count as before. After a rollback the
+     rows stay, counts and codes with no memory value, unread until their namespace is
+     erased on N
      ([copy rules](copy-rules.md#rolling-upgrades)). `tests/unit/test_copy_rule_ops.py`
      ties the constant to the migration file, and the mixed-version gate does not
      check this rule.
@@ -2610,6 +2618,77 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
+143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
+     whoami lists, beside `roles` as minted, the flat roles the checks count, where a
+     `platform_admin` the token does not wield counts as `writer`
+     ([who wields platform_admin](security.md#who-wields-platform_admin)), and N's
+     dashboard decides its role checks on them. N-1 answers without the field, and N's
+     dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
+     whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
+     admin who wields the role keeps Health › Workers and every platform page through
+     the rollout. A token that holds `platform_admin` without wielding it (a scoped or
+     delegated token, or a third-party client's session) is offered those pages there,
+     and each of their requests answers 403, as before N. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. It lasts until the tab reads whoami again from an N replica (a
+     reload), and after a rollback for every tab still on N's bundle. The command line
+     and the SDKs read `roles` on both builds. N-1's dashboard ignores the field. No
+     gate holds the rollout. `tests/unit/test_auth_routes.py`,
+     `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
+     N's side, and the mixed-version gate does not check this rule.
+
+144. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
+     `conflicts.resolve`, `confirmations` on `memory.definitions.disputes`, migration
+     `163_conflict_allowlist_confirmed.sql`): N stores the content hash of each
+     definition in `loom.conflict_allowlist.confirmed_sha256_a` and
+     `confirmed_sha256_b` with both content hash columns `''`, serves the name as
+     `confirmed` while both hashes are the definitions' own, and leaves such a row out
+     of the pair read a write makes and out of `conflicts.allowlist_list`. N-1 refuses
+     `decision: "confirm"` as an unknown value (422). It reads no confirmed hash: its
+     dispute read serves the name as `suspected`, and its write check and its exception
+     list read a confirmation as a pair without hashes, so the two keys are exempt by
+     key there and the pair is listed. So N's `confirm` answers 503 `OVERLOADED` until
+     every live replica of every deployment on the store runs migration 163, and while
+     the fleet cannot be read. The columns are `String DEFAULT ''`, and a pair either
+     build writes without naming them confirms nothing: N-1's `allow` of the same two
+     definitions replaces a confirmation with a decision that both apply, as N's does,
+     and an `allow` of either build that resolves a conflict between rows under the
+     same two keys replaces it with an exception by key. After a rollback a confirmed
+     disagreement reads `suspected`, and N-1 treats its row as a pair without hashes
+     until `conflicts.allowlist_remove` withdraws it; the stored confirmations apply
+     again once N serves, and nothing is turned off first.
+     `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
+     migration's file name and the read a build one release behind makes; the
+     mixed-version gate does not check this rule.
+
+145. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
+     `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
+     migration): the reference is a value in the `evidence` array of
+     `loom.knowledge_reports`. N-1 does not know the reference kind: it refuses a
+     submit that cites one with a 422, serves a report that holds one without it, and
+     refuses `knowledge.reports.evidence` on such a report with a 422, since it checks
+     the stored list together with the added one. The refusal lasts while that replica
+     serves, and a retry that reaches a replica of N is served. N holds no write for
+     the fleet: nothing N-1 stores or erases depends on the value, and its erasure of a
+     report removes the reference with the row. A rollback needs nothing: N-1 serves
+     such a report without the reference
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). The mixed-version
+     gate checks it (`check_evidence_across`).
+
+146. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
+     `loom.skills` row, and `forked` and `forked_from` on `skill.get`; no migration):
+     N-1 serves no `skill.fork` and answers an unknown operation. It serves a fork to
+     the writers of its namespace as a draft, answers neither field on `skill.get`, and
+     refuses to publish a fork with 409, "this revision was saved by a newer build;
+     retry", because its set of known `origin` keys does not hold `forked_from`; the
+     retry reaches a replica of N. A save made through N-1 over a fork keeps the
+     lineage, which N reads from the fork's own row. A rollback to N-1 leaves the fork
+     rows in place: a draft is read by its namespace's writers and not published until
+     N serves again, and a fork N published stays served.
+     `tests/unit/test_skill_fork.py` checks that the older key set reports
+     `forked_from` as unknown and `tests/unit/test_skill_state_fold.py` the lineage;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2640,6 +2719,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- a report filed through this build that cites a schema check's result is served by
+  this build with the reference, and this build takes more evidence on it; a base build
+  that does not know the reference kind serves the report without the reference and
+  refuses more evidence on it with a 422, and a base build that knows the kind serves
+  the reference (rule 145; skipped where the base build has no report table);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

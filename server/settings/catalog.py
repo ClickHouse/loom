@@ -203,13 +203,14 @@ class AuthSettings(BaseModel):
         return {s.strip().lower() for s in (self.platform_admins or "").split(",") if s.strip()}
 
     # True: every operation requires a valid bearer JWT. False (laptop demos
-    # only): missing tokens are not rejected and the SPA synthesizes a local
-    # identity. identity_provider=single-user forces auth off regardless.
+    # only): missing tokens are not rejected, a call without one acts as the
+    # single user, and so does the dashboard. identity_provider=single-user
+    # forces auth off regardless.
     auth_required: bool = True
-    # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap,
-    # MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a
-    # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
-    # rejected.
+    # Where an auth-off call that names no namespace lands, and the namespace the
+    # dashboard opens by default (provisioned at boot). Ignored when auth is
+    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+    # and 24 hex digits) are reserved and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -1137,11 +1138,14 @@ class CodeSettings(BaseModel):
     code_sandbox_cpu_seconds: int = 7200
     # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
     # repository job may use, in MiB. Not address space: node reserves far more of
-    # that than it uses.
+    # that than it uses. Linux only: macOS refuses to lower the limit.
     code_sandbox_memory_mb: int = 16384
     # Processes and threads one job may run at once (RLIMIT_NPROC, set inside
     # the job's user namespace, so other jobs and the server do not count;
-    # Linux 5.14+, older kernels count the uid's tasks host-wide).
+    # Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes
+    # beyond those the uid runs when the job starts, at most half of what its limit
+    # (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job
+    # is refused when its share is under 64 (or under this value, when it is lower).
     code_sandbox_max_pids: int = 2048
     # Set by deployments that ship the sandbox profiles: a repository job
     # refuses to run rather than run unsandboxed, and /v1/health reports the
@@ -2360,6 +2364,10 @@ class ExtractionSettings(BaseModel):
     # (an agent transcript with tool results runs ~190K chars a session at the median).
     # 0 disables the character budget (turn budget only).
     memory_extract_size_segment_chars: Annotated[int, LIVE] = 60000
+    # --- transcript export import ---
+    # Maximum characters kept per imported turn from a Claude or ChatGPT data export
+    # after client-side secret redaction.
+    transcript_export_max_content_chars: int = Field(default=8000, ge=1)
     # --- observed events ---
     # Buffer threshold: a session whose un-distilled
     # observations reach this many characters is distilled even without an
@@ -3511,6 +3519,12 @@ class MemorySettings(BaseModel):
     # income, ethnicity, sexuality, politics). A label, never a gate; the
     # profile fold leaves such rows out.
     memory_attribute_tagging: bool = True
+    # ---- copy rules ----
+    # Scheduled and requested runs of copy rules: a run made with nobody signed in, on
+    # the authority of the rule's owner. Off refuses a service account's
+    # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
+    # owner still runs the rule by hand.
+    copy_rule_runs_enabled: Annotated[bool, LIVE] = True
     # ---- code-linked memories ----
     # Link memories to the code they name (symbols and files of the repository
     # their `repo:` tag or code namespace names) and keep the links current as the
@@ -4441,7 +4455,8 @@ class ModelSettings(BaseModel):
     # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
     assistant_model: str = ""
     # Price-table model used for assistant route aliases (for example a Bedrock
-    # inference profile). Empty uses assistant_model. The operator verifies its rate.
+    # inference profile). Empty uses assistant_model, or for the `local` provider on a
+    # server off the inference gateway the $0 `local` price. The operator verifies its rate.
     assistant_price_model: str = ""
     # Native streaming provider. Vertex uses Google Application Default Credentials.
     # Empty disables native model admission.
@@ -5186,8 +5201,8 @@ class ProviderSettings(ModelSettings):
     inference_token_scope: str = ""
     # Seconds one token exchange with the inference gateway may take.
     inference_token_exchange_timeout_s: float = Field(default=10.0, gt=0)
-    # Seconds a provider check (the dashboard's Models & keys validate and save) waits for
-    # its probe call before it reports `timeout`.
+    # Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits
+    # for its probe call before it reports `timeout`; a local embedding check has no deadline.
     provider_check_timeout_s: Annotated[float, LIVE] = Field(default=30.0, gt=0)
     # True: model calls and memory content go only to inference_gateway_hosts;
     # on whenever a workload token is sent (inference_token_url, or the bearer mode).
@@ -6727,6 +6742,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "context.pack": 600,
     # ~30 ms of writes + message and embedding-row waits.
     "conversation.append": 130,
+    "conversation.import": 130,
     # Dominated by the LLM round-trip.
     "conversation.compact": 3500,
     "conversation.create": 30,
@@ -7286,6 +7302,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.
     "skill.delete": 600,
+    # A save's cost, and before the claim two sequential reads of the original (its
+    # rows without text, then the served revision's text) and a second pass of the
+    # namespace rule over the files.
+    "skill.fork": 800,
     # The built-in skills are files of the image, read once per process. A namespace's
     # skill is one read of its rows without text and one of a revision's text, each
     # sequential for every reader, so each waits for a Keeper round trip; a listing is
@@ -7414,6 +7434,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "webhook": a webhook took the event (announce sent outbox rows), + its outbox-row wait.
     # "undo": memory.restore's Undo, + its audit-record wait.
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
+    "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
     # "bulk": references that name more than one namespace (two statements each under the
     # ClickHouse authority, four under the Postgres authority, for up to four namespaces),

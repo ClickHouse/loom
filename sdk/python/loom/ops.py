@@ -127,6 +127,7 @@ OpName = Literal[
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -439,6 +440,7 @@ OpName = Literal[
     "skill.check",
     "skill.decide",
     "skill.delete",
+    "skill.fork",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -585,6 +587,7 @@ OP_NAMES: tuple[str, ...] = (
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -897,6 +900,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.check",
     "skill.decide",
     "skill.delete",
+    "skill.fork",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -1967,6 +1971,18 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+    ),
+    "conversation.import": OpSpec(
+        "conversation.import",
+        "ConversationImportInput",
+        "ConversationImportBody",
+        "ConversationAppendOutput",
+        True,
+        "writer",
+        "experimental",
+        130,
+        False,
+        False,
     ),
     "conversation.list": OpSpec(
         "conversation.list",
@@ -5719,6 +5735,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "skill.fork": OpSpec(
+        "skill.fork",
+        "SkillForkInput",
+        "SkillForkBody",
+        "SkillForkOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
     "skill.get": OpSpec(
         "skill.get",
         "SkillGetInput",
@@ -7267,7 +7295,7 @@ class GuidanceFreshness(TypedDict, total=False):
 class DefinitionDisputeDetail(TypedDict, total=False):
     "The other live definitions of a served definition's names, in its namespace."
 
-    state: Required[Literal["suspected", "alternatives", "allowed"]]
+    state: Required[Literal["suspected", "alternatives", "allowed", "confirmed"]]
     names: Required[list[str]]
     applies_to: Required[dict[str, str]]
     others: Required[list["OtherClaim"]]
@@ -9925,7 +9953,7 @@ class ConflictsResolveInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -9937,7 +9965,7 @@ class ConflictsResolveBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -9947,7 +9975,7 @@ class ConflictsResolveBody(TypedDict, total=False):
 
 class ConflictsResolveOutput(TypedDict, total=False):
     resolved: Required[bool]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     affected_memory_ids: Required[list[str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
@@ -10434,6 +10462,44 @@ class ConversationEntry(TypedDict, total=False):
     metadata: Required[dict[str, Any]]
     tokens: Required[int]
     ts: Required[str]  # date-time as ISO-8601 text
+
+
+class ConversationImportInput(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
+
+
+class ConversationImportBody(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
 
 
 class ConversationListInput(TypedDict, total=False):
@@ -17655,6 +17721,7 @@ class MemoryCopyRuleListBody(TypedDict, total=False):
 
 class MemoryCopyRuleListOutput(TypedDict, total=False):
     rules: NotRequired[list["CopyRule"]]
+    unattended_runs_enabled: NotRequired[bool]
 
 
 class CopyRule(TypedDict, total=False):
@@ -17719,18 +17786,21 @@ class MemoryCopyRuleRunOutput(TypedDict, total=False):
     revision: Required[int]
     from_namespace: Required[str]
     conditions_sha256: Required[str]
-    matched: Required[int]
-    would_apply: Required[int]
-    noop: Required[int]
-    refused: Required[int]
-    already_copied: Required[int]
-    truncated: Required[bool]
-    reasons: NotRequired[dict[str, int]]
+    source_counts: NotRequired[Literal["served", "withheld"]]
+    matched: Required[Optional[int]]
+    would_apply: Required[Optional[int]]
+    noop: Required[Optional[int]]
+    refused: Required[Optional[int]]
+    already_copied: Required[Optional[int]]
+    truncated: Required[Optional[bool]]
+    reasons: NotRequired[Optional[dict[str, int]]]
     rows: NotRequired[list["CopyRuleRow"]]
     dry_run: NotRequired[bool]
     applied: NotRequired[int]
     failed: NotRequired[int]
     pending: NotRequired[int]
+    outcome: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 class CopyRuleRow(TypedDict, total=False):
@@ -17994,8 +18064,9 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
 class DefinitionDispute(TypedDict, total=False):
     names: Required[list[str]]
     claims: Required[list["DefinitionClaim"]]
-    state: NotRequired[Literal["suspected", "alternatives", "allowed"]]
+    state: NotRequired[Literal["suspected", "alternatives", "allowed", "confirmed"]]
     exceptions: NotRequired[list["DefinitionException"]]
+    confirmations: NotRequired[list["DefinitionConfirmation"]]
 
 
 class DefinitionClaim(TypedDict, total=False):
@@ -18018,6 +18089,17 @@ class DefinitionException(TypedDict, total=False):
     memory_key_b: Required[str]
     allowed_at: Required[str]  # date-time as ISO-8601 text
     allowed_by: Required[str]
+    reason: Required[str]
+    current: Required[bool]
+
+
+class DefinitionConfirmation(TypedDict, total=False):
+    "An administrator's record that two of a dispute's definitions disagree"
+
+    memory_key_a: Required[str]
+    memory_key_b: Required[str]
+    confirmed_at: Required[str]  # date-time as ISO-8601 text
+    confirmed_by: Required[str]
     reason: Required[str]
     current: Required[bool]
 
@@ -24804,6 +24886,57 @@ class SkillDeleteOutput(TypedDict, total=False):
     text_removed: Required[bool]
 
 
+class SkillForkInput(TypedDict, total=False):
+    "Copy another namespace's published skill into this namespace as its next draft."
+
+    org: Required[str]
+    namespace: Required[str]
+    from_namespace: Required[str]
+    name: Required[str]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+
+
+class SkillForkBody(TypedDict, total=False):
+    "Copy another namespace's published skill into this namespace as its next draft."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    from_namespace: Required[str]
+    name: Required[str]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+
+
+class SkillForkOutput(TypedDict, total=False):
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    refusals: NotRequired[list["SkillNote"]]
+    findings: NotRequired[list["SkillNote"]]
+    operations: NotRequired[list["SkillOperation"]]
+    current: NotRequired[Optional["SkillCurrent"]]
+    forked_from: NotRequired[Optional["SkillForkedFrom"]]
+
+
+class SkillCurrent(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+
+
+class SkillForkedFrom(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    revision: Required[int]
+    content_sha256: Required[str]
+
+
 class SkillGetInput(TypedDict, total=False):
     "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
 
@@ -24860,6 +24993,8 @@ class SkillGetOutput(TypedDict, total=False):
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
+    forked: NotRequired[bool]
+    forked_from: NotRequired[Optional["SkillForkedFrom"]]
     history: NotRequired[list["SkillHistoryEntry"]]
     recorded_at: NotRequired[Optional[str]]
     since: NotRequired[Literal["", "current", "changed", "deleted"]]
@@ -24996,11 +25131,6 @@ class SkillSaveOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
-
-
-class SkillCurrent(TypedDict, total=False):
-    revision: Required[int]
-    content_sha256: Required[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

@@ -26,6 +26,10 @@ A `skill.get` that answers the served text of a team skill notes a read receipt 
 kind `skill` (`read_receipts.note_skill`), unless the caller is an inspector
 (`INSPECTOR_CONSUMERS`): looking at a skill is not using it.
 
+A `skill.get` says whether the revision it answers is a fork (`forked`), read from
+the skill's rows (`skill_state.lineage_of`), and names the original (`forked_from`)
+only to a caller who may read the original's namespace (`_lineage_fields`).
+
 A `skill.get` with `known_as_of` answers the revision that was published at that
 record time (`_team_get_at`): the acts recorded by then are folded as today's are, and
 the caller's access is today's.
@@ -53,7 +57,7 @@ from server.auth.fanout import namespaces_to_search
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import PastTimeUnsupportedError
-from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
+from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
     SkillBinding,
@@ -61,6 +65,7 @@ from server.identity.api.models_skills import (
     SkillCheckOutput,
     SkillFile,
     SkillFileEntry,
+    SkillForkedFrom,
     SkillGetInput,
     SkillGetOutput,
     SkillHistoryEntry,
@@ -106,6 +111,7 @@ from server.identity.domain.skill_state import (
     Row,
     SkillState,
     fold,
+    lineage_of,
     serving_ended,
 )
 from server.identity.store import skills as repo
@@ -283,7 +289,7 @@ def _builtins() -> dict[str, _Builtin]:
     for name in _GUIDE_FILES:
         raw = (AGENT_GUIDE_DIR / name).read_bytes()
         guide.append(_File(name, len(raw), hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
-    found = [_builtin(AGENT_GUIDE_DIR.relative_to(REPO_ROOT).as_posix(), "guide", guide)]
+    found = [_builtin(AGENT_GUIDE_DIR.relative_to(SHIPPED_ROOT).as_posix(), "guide", guide)]
     entries, texts = shipped()
     for entry in entries:
         name = entry["frontmatter"]["name"]
@@ -686,6 +692,23 @@ def _revision_fields(
     }
 
 
+async def _lineage_fields(org: str, state: SkillState, revision: Revision) -> dict[str, Any]:
+    """`forked` and `forked_from` of an answered revision. The original is named only
+    to a caller who may read its namespace: any other reader of the fork is told that
+    it is one, and no namespace, name, number or hash of the original."""
+    lineage = lineage_of(state, revision.revision)
+    if lineage is None:
+        return {}
+    original = SkillForkedFrom(
+        namespace=str(lineage.get("namespace") or ""),
+        name=str(lineage.get("name") or ""),
+        revision=int(lineage.get("revision") or 0),
+        content_sha256=str(lineage.get("content_sha256") or ""),
+    )
+    readable, _, _ = await reach(org, [original.namespace])
+    return {"forked": True, "forked_from": original if readable else None}
+
+
 async def _team_get(input: SkillGetInput) -> SkillGetOutput:
     """A namespace's skill as the caller may read it: every revision for a writer of
     the namespace, what was published for any other reader. Every read that finds
@@ -738,7 +761,11 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         return SkillGetOutput()
     if revision.state == PUBLISHED:
         _note_fetch(input.namespace, input.name, revision)
-    return SkillGetOutput(**skill, **_revision_fields(input, state, revision, body, binding))
+    return SkillGetOutput(
+        **skill,
+        **_revision_fields(input, state, revision, body, binding),
+        **await _lineage_fields(input.org, state, revision),
+    )
 
 
 # What a read at a time answers as it is now: who may read, and the states.
@@ -825,6 +852,7 @@ async def _served_at(
         since="current" if current else "changed",
         superseded_at=ended["at"] if ended and not current else None,
         **_revision_fields(input, now, revision, body, binding),
+        **await _lineage_fields(input.org, now, revision),
     )
 
 

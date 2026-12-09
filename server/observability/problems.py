@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -751,14 +752,18 @@ def _drift_problems(state: HealthState) -> list[Problem]:
     ]
 
 
+# macOS's repository-job sandbox is Seatbelt, part of the system (code/app/index/sandbox.py).
+_SEATBELT_HOST = sys.platform == "darwin"
+
+
 def _layout_problems(state: HealthState) -> list[Problem]:
     """A host layout the sandbox refuses: jobs fail only where they would run
-    sandboxed. Before the first job probes, bwrap on PATH stands in for the probe
-    (no process is spawned from a health check)."""
+    sandboxed. Before the first job probes, macOS or bwrap on PATH stands in for the
+    probe (no process is spawned from a health check)."""
     if not state.repo_sandbox_refusal:
         return []
     sandboxed = state.repo_sandbox is True or (
-        state.repo_sandbox is None and shutil.which("bwrap") is not None
+        state.repo_sandbox is None and (_SEATBELT_HOST or shutil.which("bwrap") is not None)
     )
     fix = (
         "Move the data paths (LOOM_CODE_REPOS_ROOT, "

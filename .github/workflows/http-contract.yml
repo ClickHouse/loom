@@ -11,6 +11,7 @@ on:
       - server/memory/app/blacklist.py
       - tests/contracts/**
       - pyproject.toml
+      - hatch_build.py
       - uv.lock
       - .github/workflows/http-contract.yml
   push:
@@ -22,6 +23,7 @@ on:
       - server/memory/app/blacklist.py
       - tests/contracts/**
       - pyproject.toml
+      - hatch_build.py
       - uv.lock
       - .github/workflows/http-contract.yml
   schedule:
@@ -60,6 +62,7 @@ jobs:
             /LICENSE*
             /NOTICE*
             /pyproject.toml
+            /hatch_build.py
             /uv.lock
             /.gitignore
             /server/

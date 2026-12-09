@@ -267,6 +267,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "conversation.import": ("sdk_method",),
     "conversation.list": (
         "sdk_method",
         "dashboard",
@@ -577,10 +578,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.reports.evidence": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.list": (
@@ -589,6 +592,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.reports.submit": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.update": (
@@ -715,8 +719,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "knowledge.vector_search_set": ("sdk_method",),
-    "knowledge.vector_search_status": ("sdk_method",),
+    "knowledge.vector_search_set": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.vector_search_status": (
+        "sdk_method",
+        "dashboard",
+    ),
     "learnings.list": (
         "sdk_method",
         "dashboard",
@@ -1301,6 +1311,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "skill.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "skill.fork": (
         "sdk_method",
         "dashboard",
     ),
