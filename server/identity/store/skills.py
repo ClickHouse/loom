@@ -121,7 +121,7 @@ async def first_acts(
     read."""
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
-        "SELECT minOrNull(at) AS first, minIfOrNull(at, act = {act:String}) AS first_of_act "
+        "SELECT minOrNull(at) AS first, minOrNullIf(at, act = {act:String}) AS first_of_act "
         "FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String}",
         params={"org": org, "ns": namespace, "act": act},
     )

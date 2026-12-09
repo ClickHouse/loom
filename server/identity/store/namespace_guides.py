@@ -74,7 +74,7 @@ async def span(
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
         "SELECT minOrNull(updated_at) AS first, max(revision) AS newest, "
-        "minIfOrNull(updated_at, updated_at > {k:DateTime64(3)}) AS next_after, "
+        "minOrNullIf(updated_at, updated_at > {k:DateTime64(3)}) AS next_after, "
         "countIf(updated_at = {k:DateTime64(3)}) AS same_ms "
         "FROM loom.namespace_guides "
         "WHERE org = {org:String} AND namespace = {ns:String}",

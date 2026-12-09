@@ -88,12 +88,12 @@ def coverage(
     todays: tuple[str, ...] = ("access",),
 ) -> Coverage:
     """The block of a read of one skill or one guide at `instants`. `retained_from` is
-    the record time of the oldest row the caller may read of it, None when there is
-    none: a time asked before it, or with no row at all, is before the retained
-    history, since rows an erasure or a delete removed cannot be told from rows that
-    never were. `same_instant` says a row is recorded in the very second (a skill) or
-    millisecond (a guide) asked: it is counted, and may have been written after the
-    time asked."""
+    the record time the caller's history of it starts at: the oldest row they may read,
+    or a skill's newest `delete`; None when there is none: a time asked before it, or
+    with no row at all, is before the retained history, since rows an erasure or a
+    delete removed cannot be told from rows that never were. `same_instant` says a row
+    is recorded in the very second (a skill) or millisecond (a guide) asked: it is
+    counted, and may have been written after the time asked."""
     reasons: list[tuple[GapReason, int | None]] = []
     first = None if retained_from is None else as_aware_utc(retained_from)
     if first is None or first > bound_time(instants.record_ns):

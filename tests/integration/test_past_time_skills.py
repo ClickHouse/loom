@@ -516,6 +516,22 @@ def test_history_coverage_dates_skills_and_guides(
     assert _at(kinds(viewer)["skills"]["retained_from"]) == _hours_ago(7)
 
 
+def test_history_coverage_gives_a_viewer_no_skills_date_before_a_publish(
+    space: Space, skill: _Skill
+) -> None:
+    """A namespace whose skills were saved and never published dates `skills` for a
+    writer and not for a viewer: a date would say it holds acts the viewer may not
+    read."""
+    skill.act("save", 1, _hours_ago(9), "Deploy with the draft runbook.")
+
+    def skills(token: str) -> dict[str, Any]:
+        cover = space.ok("namespace.history_coverage", token)
+        return next(c for c in cover["coverage"]["kinds"] if c["kind"] == "skills")
+
+    assert _at(skills(space.token("sa:writer"))["retained_from"]) == _hours_ago(9)
+    assert skills(space.token("sa:viewer", "viewer"))["retained_from"] is None
+
+
 def test_receipt_only_for_the_published_revision(
     space: Space, skill: _Skill, ch_client: Any
 ) -> None:
