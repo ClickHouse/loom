@@ -39,6 +39,9 @@ class IdentityDirectory:
     def is_restricted_cached(self, org: str, namespace: str) -> bool:
         return namespace_classification.is_restricted_cached(org, namespace)
 
+    def may_be_closed(self, org: str, namespace: str) -> bool:
+        return namespace_classification.may_be_closed(org, namespace)
+
     def config_classification(self, org: str, namespace: str) -> str:
         return namespace_classification.config_classification(org, namespace)
 

@@ -183,6 +183,7 @@ def repository(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: entries.get((org, ns)))
     monkeypatch.setattr(repos, "configured_repos", lambda: list(entries.values()))
     monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
+    monkeypatch.setitem(classification._closed, HOME, frozenset())  # no row's rule is closed
 
 
 @pytest.mark.parametrize("site", list(SITES))

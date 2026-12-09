@@ -18,6 +18,7 @@ from loom_extractor.child import (
     LINUX_READS,
     import_roots,
     landlock_abi,
+    module_roots,
     no_dump,
     no_new_privileges,
     socket_filter,
@@ -101,10 +102,13 @@ def refuse_unconfinable(config: Config) -> None:
     macOS each child's Seatbelt profile must apply (`refuse_unsandboxed`). On Linux
     a private directory needs a kernel that can confine a child's reads
     (`child.restrict_reads`), and as Landlock only allows, it may not be at, above
-    or under a directory every child reads (`child.LINUX_READS`)."""
+    or under a directory every child reads (`child.LINUX_READS`), nor inside one it
+    imports modules from (`child.read_roots` leaves out such a root). Inside a prefix
+    alone is fine: no import reads a prefix outside its module directories."""
+    roots = sorted(import_roots(service._PACKAGE_ROOT))
     if config.private_dir:
         private = os.path.realpath(config.private_dir)
-        for root in sorted(import_roots(service._PACKAGE_ROOT)):
+        for root in roots:
             if os.path.commonpath([root, private]) == private:
                 raise SystemExit(
                     f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) holds {root}, which "
@@ -121,6 +125,13 @@ def refuse_unconfinable(config: Config) -> None:
             "in the kernel's lsm= list) to keep a parser from reading your files"
         )
     private = os.path.realpath(config.private_dir)
+    for root in sorted(module_roots(service._PACKAGE_ROOT)):
+        if os.path.commonpath([root, private]) == root:
+            raise SystemExit(
+                f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) lies inside {root}, which "
+                "every extraction loads Python from: Landlock cannot open that directory and "
+                "keep the private one closed; put the private data elsewhere"
+            )
     for read in LINUX_READS:
         held = os.path.realpath(read)
         if os.path.commonpath([private, held]) in (private, held):
