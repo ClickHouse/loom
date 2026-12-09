@@ -12,7 +12,8 @@ statements in file order unless the MODIFY QUERY already ran, then starts the
 view again. On a Shared (ClickHouse Cloud) or Replicated database any replica
 may run the refresh, and a plain PAUSE or STOP VIEW reaches only the replica it
 is sent to, so there it stops and starts the view on every replica and waits on
-all of them through `clusterAllReplicas`.
+all of them through `clusterAllReplicas`, or only on the connected server when
+`ch_cluster` is ''.
 
 A retry relies on nothing surviving a restart: each attempt stops, drains and
 reads the view's query again. When the query already outputs the new query's
@@ -50,9 +51,15 @@ def declared_view(sql: str) -> str | None:
     return views[0] if views else None
 
 
-def _modified_view(stmt: str) -> str | None:
+def _modify_query(stmt: str) -> tuple[str, str] | None:
+    """(view, select) of a MODIFY QUERY statement; None for any other."""
     m = _MODIFY_RE.match(stmt.strip())
-    return m.group(1) if m else None
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _modifies(stmt: str, view: str) -> bool:
+    parts = _modify_query(stmt)
+    return parts is not None and parts[0] == view
 
 
 def targets_in(sql: str, stmts: Iterable[str]) -> dict[str, str]:
@@ -62,11 +69,9 @@ def targets_in(sql: str, stmts: Iterable[str]) -> dict[str, str]:
     if view is None:
         return {}
     claimed = {
-        s: view
-        for s in stmts
-        if s.lstrip().upper().startswith("INSERT") or _modified_view(s) == view
+        s: view for s in stmts if s.lstrip().upper().startswith("INSERT") or _modifies(s, view)
     }
-    if not any(_modified_view(s) == view for s in claimed):
+    if not any(_modifies(s, view) for s in claimed):
         raise ValueError(f"the view-cutover of loom.{view} has no MODIFY QUERY of it")
     return claimed
 
@@ -148,8 +153,8 @@ def apply(
         stop, start = "PAUSE VIEW", "START VIEW"
     ch.command(f"SYSTEM {stop} loom.{view}")
     drain(ch, view, engine=engine, timeout_s=float(settings.migrate_view_drain_timeout_s))
-    modify = next(m for s in stmts if (m := _MODIFY_RE.match(s.strip())) and m.group(1) == view)
-    if query_ran(ch, view, modify.group(2)):
+    select = next(q for v, q in filter(None, map(_modify_query, stmts)) if v == view)
+    if query_ran(ch, view, select):
         print(f"    ~ loom.{view} already runs the new query; its statements are skipped")
     else:
         for stmt in stmts:

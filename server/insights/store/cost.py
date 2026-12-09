@@ -257,7 +257,7 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
     )
     # A sentinel groups apart from the data (`is_mark`, and its month), sorts
     # first and is kept whatever its counts, so neither HAVING nor LIMIT drops
-    # it: LIMIT leaves room for the window months' two.
+    # it; LIMIT adds room for the two window months' sentinels.
     group_by = ", ".join([*dims, "is_mark", "mark_month"])
     return f"""
         SELECT {select_dims + (", " if select_dims else "")}{base_select},
