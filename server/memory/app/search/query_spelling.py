@@ -13,7 +13,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from server.core.ch import get_client, statement_timeout
-from server.core.errors import EmbedTimeoutError
+from server.core.errors import EmbedTimeoutError, RateLimitedError
 from server.core.llm_free import reads_llm_free
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.filters import read_filters
@@ -102,6 +102,8 @@ async def _lookup(
                 rows = await spelling_rows(get_client(), q, tokens)
     except Exception as e:  # noqa: BLE001 — the spelling is a recall aid; the query embeds as typed
         degradations.partial("memory.search", "query_spellings_skipped", e)
+        if isinstance(e, RateLimitedError):
+            return None  # the org's full workload says nothing about this namespace's lookups
         # Read after the await. A failure recorded since this lookup started
         # (or a back-off begun) is the same slow moment, so it counts once.
         failures, retry_at = _failed.get(where, (0, 0.0))

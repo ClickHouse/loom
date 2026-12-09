@@ -8,12 +8,12 @@ leg of an unfiltered request reads a namespace's verified vector index where it 
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
+from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
@@ -222,10 +222,11 @@ async def hybrid_search(
         vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)
     rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
-    through, scanned = await asyncio.gather(
+    through, scanned = await gather_or_cancel(
         vector_index_read.page(q, plan.indexed, ch, rows=plan.rows),
         _scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
     )
+    assert scanned is not None  # the scan always answers a list
     if through is None:
         through = await _scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
         plan = plan.failed()

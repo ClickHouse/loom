@@ -7,10 +7,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import InitVar, dataclass, field
 from typing import Any
 
+from server.core import ch_workloads
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import to_naive_utc_second
 from server.core.diagnostics import private_work
-from server.core.errors import RateLimitedError
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -80,15 +80,15 @@ class Proofs:
                 return
             set_query_tag("knowledge.mirror.synthesis_proof")
             try:
-                with private_work(), sequential_reads():
+                # A renewal of what the request admitted: never refused for the org's load,
+                # which would read as lost access.
+                with private_work(), sequential_reads(), ch_workloads.search_workload(""):
                     await self._check()
                     if self.invalid:
                         raise LostCorpus()
             except LostCorpus:
                 self.invalid = True
                 raise
-            except RateLimitedError:
-                raise  # a full ClickHouse workload says nothing about the documents
             except Exception:  # noqa: BLE001 — conditional proof failures disclose no backend details
                 self.invalid = self.plan.failed = True
                 raise LostCorpus() from None

@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core.errors import caller_text
+from server.core.errors import RateLimitedError, caller_text
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
@@ -222,6 +222,8 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
             params={"org": org, "ns": sorted(set(namespaces))},
         )
         ents = frozenset(str(r.get("e") or "") for r in rows if r.get("e"))
+    except RateLimitedError:
+        raise  # a full ClickHouse workload is the search's 429, never a cached "none"
     except Exception as e:  # noqa: BLE001 — a failed vocabulary read disables the summary gate
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)

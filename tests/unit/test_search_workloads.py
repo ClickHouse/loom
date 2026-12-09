@@ -6,6 +6,7 @@ workload answers 429."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -225,9 +226,14 @@ async def test_a_refused_workload_is_dropped_and_the_read_runs_without_it(code: 
     assert not ch_workloads.sendable("gold") and ch_workloads.sendable("std")
 
 
-async def test_a_refused_slot_wait_is_dropped_and_the_read_runs_without_it() -> None:
+@pytest.mark.parametrize(
+    "refusal",
+    [_SLOT_WAIT_UNKNOWN, "DB::Exception: Unknown setting 'workload_admission_timeout_ms'"],
+    ids=["custom-prefixes", "no-custom-prefixes"],
+)
+async def test_a_refused_slot_wait_is_dropped_and_the_read_runs_without_it(refusal: str) -> None:
     _usable("gold")
-    c = _client([_error(115, _SLOT_WAIT_UNKNOWN), _OK])
+    c = _client([_error(115, refusal), _OK])
     with ch_workloads.search_workload("gold"):
         assert await c.query_all("SELECT k FROM t") == [{"k": "a"}]
     assert [s.get("workload_admission_timeout_ms") for s in c.sent] == [1000, None]
@@ -302,13 +308,19 @@ async def test_a_115_is_a_slot_wait_refusal_only_on_a_read_that_sent_the_wait() 
     assert len(c.sent) == 1
 
 
-async def test_a_misspelt_settings_hint_naming_the_slot_wait_is_raised() -> None:
-    _usable("gold")
-    hint = (
+@pytest.mark.parametrize(
+    "hint",
+    [
         "DB::Exception: Setting workload_admission_timeout_m is neither a builtin setting nor "
         "started with the prefix 'SQL_' registered for user-defined settings: Maybe you meant "
-        "['workload_admission_timeout_ms']."
-    )
+        "['workload_admission_timeout_ms'].",
+        "DB::Exception: Unknown setting 'workload_admission_timeout_m': Maybe you meant "
+        "['workload_admission_timeout_ms']",
+    ],
+    ids=["custom-prefixes", "no-custom-prefixes"],
+)
+async def test_a_misspelt_settings_hint_naming_the_slot_wait_is_raised(hint: str) -> None:
+    _usable("gold")
     c = _client([_error(115, hint)])
     with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
         await c.query_all("SELECT k FROM t")
@@ -328,6 +340,9 @@ async def test_the_orgs_slot_wait_replaces_a_traffic_classs(
         _usable("gold")
         with ch_workloads.search_workload("gold"):
             assert (await _sent())["workload_admission_timeout_ms"] == 1000
+        _usable("gold", slot_wait=False)  # the probe found a replica older than 26.9
+        with ch_workloads.search_workload("gold"):
+            assert "workload_admission_timeout_ms" not in await _sent()
     finally:
         ch_mod.traffic_class_var.reset(token)
 
@@ -720,15 +735,16 @@ class _FullWorkload:
         return [self.row]
 
 
-async def test_a_full_workload_caches_no_namespace_defaults() -> None:
+async def test_a_full_workload_caches_no_namespace_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.memory.app import namespace_retrieval_defaults as defaults
 
-    defaults.clear_cache()
+    monkeypatch.setattr(defaults, "_cache", {})
     ch = _FullWorkload({"retrieval_defaults": ""})
     with pytest.raises(RateLimitedError):
         await defaults.resolve("o", "ns", ch)
     assert await defaults.resolve("o", "ns", ch) == {} and ch.reads == 2
-    defaults.clear_cache()
 
 
 async def test_a_full_workload_caches_no_key_axis_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -753,7 +769,7 @@ async def test_a_full_workload_caches_no_namespace_calibration(
     assert calibration._ns_overrides == {}
 
 
-async def test_a_full_workload_does_not_turn_a_knowledge_read_to_scans(
+async def test_a_full_workload_does_not_turn_a_knowledge_read_into_scans(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.knowledge.app import vector_index_read
@@ -762,21 +778,20 @@ async def test_a_full_workload_does_not_turn_a_knowledge_read_to_scans(
         raise RateLimitedError("full")
 
     monkeypatch.setattr(vector_index_read, "_whole_page", full)
-    vector_index_read.reset_skips()
+    monkeypatch.setattr(vector_index_read, "_skip_until", {})
     q = SimpleNamespace(org="o", top_k=5)
     with pytest.raises(RateLimitedError):
         await vector_index_read.page(q, ("ns",), None)  # type: ignore[arg-type]
     assert not vector_index_read._skip_until
-    vector_index_read.reset_skips()
 
 
-async def test_a_full_workload_is_not_read_as_lost_document_access() -> None:
+async def test_a_mirrored_documents_access_check_runs_in_no_workload() -> None:
+    # A renewal refused for the org's load would read as lost access.
+    from server.knowledge.app import source_search_proofs
     from server.knowledge.app.source_corpus import Proofs
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    async def full(*args: Any) -> Any:
-        raise RateLimitedError("full")
-
+    seen: list[str] = []
     item = SimpleNamespace(
         candidate={
             "namespace": "ns",
@@ -786,14 +801,124 @@ async def test_a_full_workload_is_not_read_as_lost_document_access() -> None:
             "revision": 1,
         },
         namespace="ns",
-        document={"version": 1, "revision": 1, "ingested_at": datetime(2026, 1, 1)},
+        document={
+            "namespace": "ns",
+            "source_uri": "u",
+            "tags": [],
+            "version": 1,
+            "revision": 1,
+            "ingested_at": datetime(2026, 1, 1),
+        },
         serving=None,
+        access="",
+        canonical_owner="",
+        groups=(),
+        reader_emails=(),
     )
-    for proofs in (
-        lambda plan: Proofs(plan, (item,)),
-        lambda plan: SearchProofs(plan, "m", (item,)),
-    ):
-        plan = SimpleNamespace(org="o", failed=False, unread=False, check=full)
-        with pytest.raises(RateLimitedError):
-            await proofs(plan).check()
-        assert not plan.failed
+
+    async def check(rows: Any) -> Any:
+        seen.append(ch_workloads.WORKLOAD.get())
+        return [item]
+
+    async def chunk_keys(org: str, model: str, keys: Any, **kwargs: Any) -> Any:
+        seen.append(ch_workloads.WORKLOAD.get())
+        return keys
+
+    plan = SimpleNamespace(
+        org="o", failed=False, unread=False, check=check, current=lambda item: True
+    )
+    _usable("gold")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(source_search_proofs.store, "chunk_keys", chunk_keys)
+        with ch_workloads.search_workload("gold"):
+            await Proofs(plan, (item,)).check()  # type: ignore[arg-type]
+            await SearchProofs(plan, "m", (item,)).check()  # type: ignore[arg-type]
+    assert seen and set(seen) == {""}
+
+
+async def test_a_full_workload_caches_no_summary_entities(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.retrieval import summaries
+
+    monkeypatch.setattr(summaries, "_SUMMARY_ENTITY_CACHE", {})
+    ch = _FullWorkload({"e": "ada"})
+    with pytest.raises(RateLimitedError):
+        await summaries.summary_entities_present(ch, "o", ["ns"])
+    assert summaries._SUMMARY_ENTITY_CACHE == {}
+
+
+async def test_a_full_workload_caches_no_pending_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app import extraction_queue, pending_disclosure
+
+    async def full(**kwargs: Any) -> int:
+        raise RateLimitedError("full")
+
+    monkeypatch.setattr(pending_disclosure, "_cache", {})
+    monkeypatch.setattr(extraction_queue, "pending_count", full)
+    with pytest.raises(RateLimitedError):
+        await pending_disclosure.pending_extraction(
+            org="o", namespace="ns", agent=None, user_id=None
+        )
+    assert pending_disclosure._cache == {}
+
+
+async def test_a_full_workload_starts_no_spelling_back_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import query_spelling
+
+    async def full(*args: Any) -> Any:
+        raise RateLimitedError("full")
+
+    monkeypatch.setattr(query_spelling, "spelling_rows", full)
+    monkeypatch.setattr(query_spelling, "get_client", lambda: None)
+    monkeypatch.setattr(query_spelling, "_failed", query_spelling.OrderedDict())
+    q = SimpleNamespace(org="o", namespace="ns")
+    for _ in range(4):
+        assert await query_spelling._lookup(q, ["x"], ("ns", ("x",))) is None  # type: ignore[arg-type]
+    assert not query_spelling._failed
+
+
+async def test_the_scan_beside_a_refused_index_read_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import search, vector_index_read
+
+    scanning = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def plan(q: Any, ch: Any) -> Any:
+        return vector_index_read.Plan(indexed=("a",), skipped={})
+
+    async def page(*args: Any, **kwargs: Any) -> Any:
+        await scanning.wait()
+        raise RateLimitedError("full")
+
+    async def scan(q: Any, ch: Any) -> Any:
+        scanning.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(vector_index_read, "plan", plan)
+    monkeypatch.setattr(vector_index_read, "page", page)
+    monkeypatch.setattr(search, "_scan", scan)
+
+    @dataclasses.dataclass
+    class _Query:
+        namespaces: tuple[str, ...]
+
+    with pytest.raises(RateLimitedError):
+        await search.hybrid_search(_Query(("a", "b")), ch=object())  # type: ignore[arg-type]
+    assert cancelled == [True]
+
+
+async def test_an_uncounted_search_inside_a_scheduled_one_runs_in_no_workload() -> None:
+    seen: list[str] = []
+
+    @ch_workloads.scheduled
+    async def handler(input: Any) -> None:
+        seen.append(ch_workloads.WORKLOAD.get())
+
+    with ch_workloads.search_workload("gold"), tenant_slots.uncounted():
+        await handler(SimpleNamespace(org="gold-org"))
+    assert seen == [""]

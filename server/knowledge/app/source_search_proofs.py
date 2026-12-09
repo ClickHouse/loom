@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import InitVar, dataclass, field
 
+from server.core import ch_workloads
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
-from server.core.errors import RateLimitedError
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.store import source_candidates as store
@@ -69,7 +69,9 @@ class SearchProofs:
                 return
             set_query_tag("knowledge.mirror.search_proof")
             try:
-                with private_work(), sequential_reads():
+                # A renewal of what the request admitted: never refused for the org's load,
+                # which would read as lost access.
+                with private_work(), sequential_reads(), ch_workloads.search_workload(""):
                     await self._documents.check()
                     for start in range(0, len(self._keys), 64):
                         keys = list(self._keys[start : start + 64])
@@ -85,8 +87,6 @@ class SearchProofs:
             except LostCorpus:
                 self.invalid = True
                 raise
-            except RateLimitedError:
-                raise  # a full ClickHouse workload says nothing about the documents
             except Exception:  # noqa: BLE001 — conditional proof failures disclose no backend details
                 self.invalid = self.plan.failed = True
                 raise LostCorpus() from None

@@ -14,7 +14,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.errors import caller_text
+from server.core.errors import RateLimitedError, caller_text
 from server.observability import degradations
 from server.settings import settings
 
@@ -50,6 +50,8 @@ async def pending_extraction(
             n = await pending_count(
                 org=org, namespace=namespace, agent=agent, user_id=user_id, ch=ch
             )
+        except RateLimitedError:
+            raise  # a full ClickHouse workload is the read's 429, never a cached 0
         except Exception as e:  # noqa: BLE001 — a disclosure hint: fails quiet to 0
             log.debug("pending_extraction count failed (fail-quiet): %s", e)
             n, failure = 0, caller_text(e)

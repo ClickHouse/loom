@@ -90,9 +90,8 @@ def scheduled[**P, R](handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitab
 
     @functools.wraps(handler)
     async def run(*args: P.args, **kwargs: P.kwargs) -> R:
-        if not tenant_slots.counted():
-            return await handler(*args, **kwargs)
-        with search_workload(for_org(str(args[0].org))):  # type: ignore[attr-defined]
+        org = str(args[0].org)  # type: ignore[attr-defined]
+        with search_workload(for_org(org) if tenant_slots.counted() else ""):
             return await handler(*args, **kwargs)
 
     return run
