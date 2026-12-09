@@ -1071,6 +1071,7 @@ async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
     assert out.source == "precomputed" and repo.inserted == []
     assert out.build_ms == 4242  # the row read again, not the one the rebuild started from
     assert notes == served
+    assert out.complete is (notes == [])
 
 
 @pytest.mark.asyncio
@@ -1113,7 +1114,7 @@ async def test_a_stale_brief_is_never_complete(
     demo["repo"].stored = await _stale_row(demo, **(mark if case == "marked" else {}))
     if case == "refused":
         _impact_refused(monkeypatch, counted=False, error=OverloadedError(_BUSY, retry_after_s=1))
-    out, notes = await _read(store=False) if case == "not_stored" else await _read()
+    out, notes = await _read(**({"store": False} if case == "not_stored" else {}))
     assert out.source == "precomputed" and out.complete is False
     assert any(n.startswith("code.review_brief: stale_brief_served") for n in notes)
 

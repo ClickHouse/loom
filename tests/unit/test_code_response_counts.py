@@ -131,13 +131,3 @@ def test_delivery_counts_reach_the_existing_otel_span_without_io() -> None:
 def test_no_recording_span_is_a_noop() -> None:
     with trace.use_span(trace.INVALID_SPAN):
         record_response_counts({"out_source_chars": "3"})
-
-
-def test_only_the_review_brief_records_its_complete_flag() -> None:
-    brief = project_result({"complete": True}, op_name="code.review_brief")
-    assert brief["out_complete"] == "true"
-    assert project_result({"complete": False}, op_name="code.review_brief")["out_complete"] == (
-        "false"
-    )
-    # other ops' `complete` says something else, so it stays off their rows
-    assert "out_complete" not in project_result({"complete": True}, op_name="knowledge.query")

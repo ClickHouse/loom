@@ -103,6 +103,37 @@ def test_get_ledger_distinguishes_a_version_read_from_an_unchanged_poll(emitter:
     assert "first body" not in first_row.args.values()
 
 
+class _Complete:
+    def model_dump(self) -> dict[str, Any]:
+        return {"complete": True}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_the_review_brief_ledger_row_records_its_complete_flag(
+    emitter: _Emitter, complete: bool
+) -> None:
+    from server.code.api.models_review import CodeReviewBriefOutput
+
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    for op_name, result in (
+        ("code.review_brief", CodeReviewBriefOutput(complete=complete)),
+        ("knowledge.query", _Complete()),
+    ):
+        ledger.emit_agent_event(
+            op_name=op_name,
+            identity=identity,
+            request_id="req",
+            latency_ms=1,
+            success=True,
+            error_code="",
+            raw_args={},
+            result=result,
+        )
+    brief, other = emitter.events
+    assert brief.args["out_complete"] == str(complete).lower()
+    assert "out_complete" not in other.args  # another op's `complete` means something else
+
+
 def test_http_row_names_model_and_scope(emitter: _Emitter) -> None:
     _paid_ask()
     ledger.emit_agent_event(

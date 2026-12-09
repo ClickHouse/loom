@@ -13,10 +13,11 @@ from typing import Any
 import pytest
 
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
-from server.code.app.index import commit_coverage, gitrepo
+from server.code.app.index import commit_coverage, gitrepo, history_bound
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
+from server.observability import degradations
 from server.settings import settings
 
 PATH = "src/Storages/MergeTreeData.cpp"
@@ -275,8 +276,6 @@ def test_an_over_cap_source_file_the_diff_adds_lines_to_is_counted(
 def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index import history_bound
-
     async def tips(*a: Any) -> tuple[str, str, str]:
         return "a" * 40, "c" * 40, ""
 
@@ -307,6 +306,54 @@ def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
     )
     assert ov.ok and ov.parsed == [PATH] and ov.note == OVER_CAP
     assert caps == [4096, 4096]
+
+
+@pytest.mark.parametrize("failing", ["run", "diff_name_only"])
+def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    calls: list[str] = []
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        calls.append("run")
+        return DIFF
+
+    async def names(*a: Any) -> list[str]:
+        calls.append("diff_name_only")
+        return [PATH]
+
+    async def broken(*a: Any, **kw: Any) -> Any:
+        calls.append(failing)
+        raise gitrepo.GitError("bad pack", returncode=128)
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, failing, broken)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        degradations.begin()
+        ov = await po.load_pr_overlay(
+            _Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+        )
+        return ov, degradations.current()
+
+    effect = {"run": "overlay_diff_unread", "diff_name_only": "overlay_paths_unread"}[failing]
+    for _ in range(2):
+        ov, notes = asyncio.run(load())
+        assert ov.ok is (failing == "diff_name_only")
+        assert notes == [f"git_mirror: {effect} (GitError)"]
+    assert calls.count(failing) == 2  # the second load reads the mirror again
 
 
 # ---- code.review_brief, open PR ------------------------------------------------

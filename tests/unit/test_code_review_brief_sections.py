@@ -18,7 +18,7 @@ import pytest
 
 import server.code.app.review_brief as h
 from server.code.api.models_history import CodeSymbolHistoryInput
-from server.code.api.models_review import CodeReviewBriefInput
+from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, review_brief_sources
 from server.core.errors import caller_text
@@ -4176,45 +4176,79 @@ async def _tracker_unavailable(
     raise TrackerUnavailable("tracker down")
 
 
+def _fail_blame(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _Calls(fail={"code.blame_range"})
+
+
+def _note_ledger_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["call"] = _LedgerUnreadCalls()
+
+
+def _tracker_down(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    wired["tracker_rows"] = _tracker_unavailable
+
+
+def _trunk_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import memory_links
+
+    def _raise(org: str, ns: str) -> str:
+        raise RuntimeError("trunk unread")
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", _raise)
+
+
+def _cap_coverage(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
+
+
+def _capped(out: CodeReviewBriefOutput) -> bool:
+    return "not_claimed:1" in out.sections["tests"]["causes"]
+
+
+def _truncated(out: CodeReviewBriefOutput) -> bool:
+    return any(section["truncated"] for section in out.sections.values())
+
+
+_PR = {"pr_number": 117354}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("case", "complete"),
+    ("setup", "inp", "complete", "shows"),
     [
-        ("clean", True),
-        ("section_raised", False),
-        ("sub_op_note", False),
-        ("tracker_unavailable", False),
-        ("caps_only", True),
-        ("missing", False),
+        pytest.param(None, _PR, True, None, id="clean"),
+        pytest.param(_fail_blame, _PR, False, None, id="section_raised"),
+        pytest.param(_note_ledger_unread, _PR, False, None, id="sub_op_note"),
+        pytest.param(_tracker_down, _PR, False, None, id="tracker_unavailable"),
+        pytest.param(_trunk_unread, _PR, False, None, id="rationale_unread"),
+        pytest.param(_cap_coverage, _PR, True, _capped, id="caps_only"),
+        pytest.param(None, {**_PR, "token_budget": 50}, True, _truncated, id="token_cut"),
+        pytest.param(None, {"pr_number": 1}, False, None, id="missing"),
     ],
 )
-async def test_complete_is_true_only_when_nothing_degraded(
-    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str, complete: bool
+async def test_complete_is_true_only_when_a_brief_is_served_with_nothing_degraded(
+    wired: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    setup: Any,
+    inp: dict[str, Any],
+    complete: bool,
+    shows: Any,
 ) -> None:
-    """A fan-out cap is a limit, not a fallback; any degraded note, and no brief, is not
-    complete. The flag agrees with the response's `degraded` key."""
+    """A cap or a token cut is a limit, not a fallback; any degraded note, and no brief,
+    is not complete."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.arg_check import response_body
 
     wired["repo"] = _HandlerRepo(stored=None)
-    if case == "section_raised":
-        wired["call"] = _Calls(fail={"code.blame_range"})
-    elif case == "sub_op_note":
-        wired["call"] = _LedgerUnreadCalls()
-    elif case == "tracker_unavailable":
-        wired["tracker_rows"] = _tracker_unavailable
-    elif case == "caps_only":
-        monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
+    if setup is not None:
+        setup(wired, monkeypatch)
     degradations.begin()
-    inp = CodeReviewBriefInput(pr_number=1 if case == "missing" else 117354)
-    out = await h.handle_code_review_brief(inp)
+    out = await h.handle_code_review_brief(CodeReviewBriefInput(**inp))
     body = response_body(OPERATIONS_BY_NAME["code.review_brief"], {}, out)
     assert out.complete is complete and body["complete"] is complete
-    assert (out.source == "missing") is (case == "missing")
-    if case != "missing":
-        assert complete is ("degraded" not in body)
-    if case == "caps_only":
-        assert "not_claimed:1" in out.sections["tests"]["causes"]
+    assert complete is (out.source != "missing" and "degraded" not in body)
+    if shows is not None:
+        assert shows(out)
 
 
 def test_input_validates_names_and_the_key_rule_is_the_handlers() -> None:
