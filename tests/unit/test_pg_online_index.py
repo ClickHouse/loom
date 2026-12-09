@@ -6,6 +6,7 @@ import contextlib
 
 import pytest
 
+from server.core import pg
 from server.core.schema import pg_online_index
 
 SQL = """-- loom:online-index loom_router.placements_by_cell_org ON loom_router.placements (cell, org)
@@ -153,7 +154,7 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg_online_index.pg, "sleep", _no_sleep)
+    monkeypatch.setattr(pg, "sleep", _no_sleep)
     index = pg_online_index.parse(_partial("NOT settled"))
     assert index is not None
     conn = _BusyTable(busy, _catalog_row())
@@ -163,6 +164,54 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
         with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
             await pg_online_index.ready(conn, index)
     assert conn.prints == 5
+
+
+class _BusyBuild:
+    """A connection whose concurrent build waits past `lock_timeout` the first `busy`
+    times, leaving an invalid index each time."""
+
+    def __init__(self, busy: int) -> None:
+        self.busy = busy
+        self.row: dict | None = None
+        self.executed: list[str] = []
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+    async def execute(self, sql, *args):
+        import asyncpg
+
+        self.executed.append(sql)
+        if sql.startswith("CREATE INDEX CONCURRENTLY"):
+            valid = not self.busy
+            self.row = _catalog_row(
+                table_schema="loom_router",
+                table_name="placements",
+                columns=["cell", "org"],
+                collatable=[True, True],
+                collations=["C", "C"],
+                predicate=None,
+                indisvalid=valid,
+            )
+            if not valid:
+                self.busy -= 1
+                raise asyncpg.exceptions.LockNotAvailableError("55P03")
+
+
+@pytest.mark.asyncio
+async def test_a_build_waiting_on_a_lock_drops_its_invalid_index_and_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "sleep", _no_sleep)
+    index = pg_online_index.parse(SQL)
+    assert index is not None
+    conn = _BusyBuild(1)
+    await pg_online_index.build(conn, index, recorded=False)
+    drop = 'DROP INDEX CONCURRENTLY IF EXISTS "loom_router"."placements_by_cell_org"'
+    assert conn.executed == [drop, index.sql] * 2
 
 
 @pytest.mark.asyncio

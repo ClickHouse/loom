@@ -173,8 +173,13 @@ async def build(conn: Any, index: OnlineIndex, *, recorded: bool) -> None:
         raise ValueError(f"recorded online-index {index.qualified} is absent or invalid")
     if state is True:
         return
-    if state is False:
-        await conn.execute(f"DROP INDEX CONCURRENTLY {index.qualified}")
-    await conn.execute(index.sql)
+
+    async def _create() -> None:
+        # The build waits for the table's writers and older snapshots under `lock_timeout`;
+        # a try that waits too long leaves an invalid index, which the next try drops.
+        await conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {index.qualified}")
+        await conn.execute(index.sql)
+
+    await pg.retry_lock_waits(f"online-index {index.qualified}", _create)
     if await ready(conn, index) is not True:
         raise ValueError(f"online-index {index.qualified} did not become valid and ready")

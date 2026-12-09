@@ -117,12 +117,13 @@ synchronous_standby_names = 'FIRST 1 (loom_standby)'
 | Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                         |
 | Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated)) |
 
-A migration file, or the check of a partial index's predicate, waits at most 5 s for a
-table lock and is tried five times. A boot that logs `... waited too long for a lock`
-four times for one of them and then fails with `LockNotAvailableError` found a long
-transaction holding the table: end it (`pg_stat_activity` names it) and start again. A
-boot that finds another boot migrating waits for it, without a limit, and starts once
-its migrations are done.
+A migration file, the check of a partial index's predicate, and a concurrent index build
+each wait at most 5 s for a lock and are tried five times. A build also waits for every
+transaction that writes its table or is older than the build, whatever table that
+transaction reads. A boot that logs `... waited too long for a lock` four times for one
+of them and then fails with `LockNotAvailableError` found a long transaction: end it
+(`pg_stat_activity` names it) and start again. A boot that finds another boot migrating
+waits for it, without a limit, and starts once its migrations are done.
 
 Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
 default. The boot warns when fewer standbys are attached than a commit waits for, and

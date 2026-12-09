@@ -231,6 +231,36 @@ async def test_cancelled_build_leaves_a_matching_invalid_index_and_retry_repairs
     assert await _migrate(connect) == []
 
 
+async def test_a_build_waiting_past_lock_timeout_on_an_old_snapshot_is_retried(
+    database, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, connect = database
+    await _migrate(connect, _prefix(tmp_path))
+    backoffs: list[float] = []
+    async with connect() as snapshot:
+        tx = snapshot.transaction(isolation="repeatable_read")
+        await tx.start()
+        await snapshot.fetchval("SELECT count(*) FROM loom_router.placements")
+
+        async def _end_snapshot(seconds: float) -> None:
+            # The build's first lock wait has failed: the retry finds no old snapshot.
+            backoffs.append(seconds)
+            if len(backoffs) == 1:
+                await tx.rollback()
+
+        monkeypatch.setattr(pg, "sleep", _end_snapshot)
+        try:
+            assert await asyncio.wait_for(_migrate(connect), 20) == _after_prefix()
+        finally:
+            if not backoffs:
+                await tx.rollback()
+    assert backoffs == [1]
+    index = pg_online_index.parse(
+        (ROUTER_MIGRATIONS_DIR / "004_placements_by_cell_org.sql").read_text()
+    )
+    assert index is not None and await pg_online_index.ready(conn, index) is True
+
+
 @pytest.mark.parametrize(
     "definition",
     [
