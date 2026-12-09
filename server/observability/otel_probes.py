@@ -446,7 +446,7 @@ _RETENTION_SQL = f"""
                             OR {LAST_RECALLED_AT} < now() - INTERVAL {{stale:UInt32}} DAY))
                    AS stale_candidates
         FROM loom.memory FINAL
-        {usage_join("1")}
+        {usage_join("all")}
         WHERE tombstoned_at IS NULL AND status = 'active'
         GROUP BY org
         SETTINGS {_FINAL_SINGLE_PASS}

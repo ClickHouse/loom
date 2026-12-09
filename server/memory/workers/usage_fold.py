@@ -58,6 +58,14 @@ with empty digests. A cold start resumes from that saved cursor, so a new
 leader folds what the last one had not reached, a retraction included
 (every usage event, a compensation too, bumps its memory's totals). Digests
 keep supported identity sizes within its cursor limit.
+
+A usage event carries the time it was recorded as `ts`. One that lands after
+the watermark passed that time (a flush requeued while ClickHouse refused
+inserts) moves its memory's totals but leaves their `bumped_at` at or below
+the watermark, so no pass reads the memory for it: the memory's
+reinforcement and, under the Postgres authority, its counter row take the
+event at the memory's next usage event. ClickHouse's reads of the three
+counters sum the totals at query time and never lag.
 """
 
 from __future__ import annotations
@@ -82,7 +90,7 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 # Memories per write statement (a Postgres counter fold, a reinforcement insert).
-UPDATE_CHUNK_ROWS = 500
+WRITE_CHUNK_ROWS = 500
 
 _UINT32_MAX = 2**32 - 1
 
@@ -133,7 +141,7 @@ class UsageFoldConfig:
     pass_time_budget_seconds: float = field(
         default_factory=lambda: settings.memory_usage_fold_pass_time_budget_s
     )
-    update_chunk_rows: int = UPDATE_CHUNK_ROWS
+    write_chunk_rows: int = WRITE_CHUNK_ROWS
 
 
 @dataclass
@@ -260,8 +268,8 @@ def _scope_params(keys: list[tuple[str, str, str]]) -> dict[str, Any]:
 
 
 def _counters(row: dict[str, Any]) -> tuple[int, int, datetime | None]:
-    """A totals row's evidence_count, recall_count and last_recalled_at, None when never
-    recalled. Both stores take their counters from here."""
+    """A totals row's counters as the Postgres counter rows take them: evidence_count,
+    recall_count and last_recalled_at, None when never recalled."""
     last_recalled = _utc(row.get("last_recalled"))
     return (
         _u32(1 + int(row.get("evidence_total") or 0)),
@@ -499,7 +507,7 @@ async def _fold_batch(
     # watermark, and the next pass folds the batch into both again (a fixed point).
     pg_failure: Exception | None = None
     try:
-        await _fold_postgres_counters(rows, cfg.update_chunk_rows)
+        await _fold_postgres_counters(rows, cfg.write_chunk_rows)
     except Exception as e:  # noqa: BLE001 — ClickHouse still folds the batch; raised below
         pg_failure = e
 
@@ -517,7 +525,7 @@ async def _fold_batch(
     result.skipped_no_memory += skipped
 
     if targets:
-        result.statements += await _fold_reinforcement_rows(ch, targets, cfg.update_chunk_rows)
+        result.statements += await _fold_reinforcement_rows(ch, targets, cfg.write_chunk_rows)
         result.folded += len(rows) - skipped
     if pg_failure is not None:
         raise pg_failure

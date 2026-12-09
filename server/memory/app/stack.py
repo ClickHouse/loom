@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import server.memory.store as memory_repo
 from server.core import usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
@@ -135,10 +136,6 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
-# The usage totals a stack section reads: its namespace's.
-_NAMESPACE_USAGE = "org = {org:String} AND namespace = {ns:String}"
-
-
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 2: pinned memories."""
     params: dict[str, Any] = {
@@ -152,13 +149,12 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     scope = scope_and(request_scope(), params)
     pinned_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, {usage_counters.COUNTERS}, actor,
+        SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
-        {usage_counters.usage_join(_NAMESPACE_USAGE)}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}
@@ -173,6 +169,12 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         """,
         params=params,
     )
+    # Neither the WHERE nor the ORDER BY reads the counters: raise only the rows served.
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in pinned_rows], ch=ch
+    )
+    for r in pinned_rows:
+        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
     pinned_rows = await current_file_rows(input.org, pinned_rows)
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
@@ -227,7 +229,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
-        {usage_counters.usage_join(_NAMESPACE_USAGE)}
+        {usage_counters.usage_join("namespace")}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}

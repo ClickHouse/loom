@@ -1,13 +1,15 @@
-"""The usage counters a ClickHouse read of `loom.memory` serves.
+"""The usage counters a read of `loom.memory` serves.
 
 A `loom.memory` row's `evidence_count`, `recall_count` and `last_recalled_at` are what
 its write left there: the defaults, what a revision carried from the row before it, or
 what a bulk import seeded. The usage since lives in `loom.memory_usage_totals`, which the
 usage events' materialized view sums per (org, namespace, memory_id); a memory keeps its
-id across revisions, so the totals cover every version of it. A read serves each counter
-as the greater of the two, the rule the usage fold applies to Postgres's counter rows
-(`usage_fold._counters`): evidence counts the first write plus each evidence event,
-recall each recall credit, and the last recall is the later time.
+id across revisions, so the totals cover every version of it. Every read serves each
+counter as the greater of the two, the rule the usage fold applies to Postgres's counter
+rows: evidence counts the first write plus each evidence event, recall each recall
+credit, and the last recall is the later time. A statement takes the rule as SQL
+(`COUNTERS` with `usage_join`), a read that has the rows already as Python (`raised`
+over `TOTALS_BY_ID`).
 
 The statement reads `loom.memory` without a table alias and joins `usage_join(...)`; the
 expressions below name the row's own columns through the table (`memory.`), so a select
@@ -17,27 +19,40 @@ them.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any, Literal
+
+from server.core.datetimes import to_naive_utc
+
 _EPOCH = "toDateTime(0)"
 
-EVIDENCE_COUNT = "greatest(memory.evidence_count, 1 + ifNull(usage_evidence, 0))"
-RECALL_COUNT = "greatest(memory.recall_count, ifNull(usage_recalls, 0))"
-# The totals hold the epoch for a memory never recalled; the column holds NULL.
-LAST_RECALLED_AT = (
-    f"nullIf(greatest(ifNull(memory.last_recalled_at, {_EPOCH}), "
-    f"ifNull(usage_last_recalled, {_EPOCH})), {_EPOCH})"
-)
+# Each counter's expression, by column name.
+COUNTER_COLUMNS = {
+    "evidence_count": "greatest(memory.evidence_count, 1 + ifNull(usage_evidence, 0))",
+    "recall_count": "greatest(memory.recall_count, ifNull(usage_recalls, 0))",
+    # The totals hold the epoch for a memory never recalled; the column holds NULL.
+    "last_recalled_at": (
+        f"nullIf(greatest(ifNull(memory.last_recalled_at, {_EPOCH}), "
+        f"ifNull(usage_last_recalled, {_EPOCH})), {_EPOCH})"
+    ),
+}
+RECALL_COUNT = COUNTER_COLUMNS["recall_count"]
+LAST_RECALLED_AT = COUNTER_COLUMNS["last_recalled_at"]
 # The three under their column names, for a select list.
-COUNTERS = (
-    f"{EVIDENCE_COUNT} AS evidence_count, {RECALL_COUNT} AS recall_count, "
-    f"{LAST_RECALLED_AT} AS last_recalled_at"
-)
+COUNTERS = ", ".join(f"{expr} AS {name}" for name, expr in COUNTER_COLUMNS.items())
+
+# The totals a statement joins, by the parameters it already binds: `org` (and `ns`).
+_SCOPES = {
+    "namespace": "org = {org:String} AND namespace = {ns:String}",
+    "org": "org = {org:String}",
+    "all": "1",
+}
 
 
-def usage_join(where: str) -> str:
-    """LEFT JOIN each `loom.memory` row to its memory's summed usage. `where` scopes the
-    totals read (by org, and by namespace where the statement reads one) with the
-    statement's own parameters; the totals' columns come out as `usage_*`, so none
-    shadows a `loom.memory` column."""
+def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
+    """LEFT JOIN each `loom.memory` row to its memory's summed usage, reading the totals
+    of the statement's namespace, its org, or every org. The totals' columns come out as
+    `usage_*`, so none shadows a `loom.memory` column."""
     return f"""
         LEFT JOIN (
             SELECT org AS usage_org, namespace AS usage_namespace, memory_id AS usage_mid,
@@ -45,8 +60,41 @@ def usage_join(where: str) -> str:
                    sum(recall_count) AS usage_recalls,
                    max(last_recalled_at) AS usage_last_recalled
             FROM loom.memory_usage_totals
-            WHERE {where}
+            WHERE {_SCOPES[scope]}
             GROUP BY org, namespace, memory_id
         ) AS usage
           ON usage.usage_org = memory.org AND usage.usage_namespace = memory.namespace
          AND usage.usage_mid = memory.memory_id"""
+
+
+# The summed usage of some memories of one namespace, a primary-key read: what `raised`
+# takes for rows read without the join.
+TOTALS_BY_ID = """
+    SELECT memory_id,
+           sum(evidence_count) AS evidence_count,
+           sum(recall_count) AS recall_count,
+           -- Events other than recalls carry the epoch here.
+           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+    FROM loom.memory_usage_totals
+    WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}
+    GROUP BY memory_id
+"""
+
+
+def raised(row: Mapping[str, Any], totals: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`row`'s three counters as `COUNTERS` serves them, from its memory's `TOTALS_BY_ID`
+    row (None when it has none)."""
+    totals = totals or {}
+    last = row.get("last_recalled_at")
+    used = totals.get("last_recalled_at")
+    if used is not None and (last is None or to_naive_utc(used) > to_naive_utc(last)):
+        last = used
+    return {
+        "evidence_count": max(
+            int(row.get("evidence_count") or 0), 1 + int(totals.get("evidence_count") or 0)
+        ),
+        "recall_count": max(
+            int(row.get("recall_count") or 0), int(totals.get("recall_count") or 0)
+        ),
+        "last_recalled_at": last,
+    }

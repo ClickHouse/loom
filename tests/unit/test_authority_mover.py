@@ -288,6 +288,36 @@ async def _drain(pages: Any) -> list[Any]:
     return [page async for page in pages]
 
 
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_copied_head_carries_the_counters_a_read_serves() -> None:
+    """Fails when a head is copied with the counters of its last write: the usage fold
+    does not raise them on `loom.memory`, so a Postgres-served export would lose them."""
+    used, seeded = (f"00000000-0000-0000-0000-00000000000{i}" for i in (1, 2))
+    recalled = datetime(2026, 1, 6)
+    ch = LocalCH(
+        "USE loom",
+        ddl("memory"),
+        ddl("memory_usage_totals"),
+        _insert(_row("used", 1, memory_id=used), _row("seeded", 1, memory_id=seeded)),
+        "ALTER TABLE loom.memory UPDATE evidence_count = 7 WHERE memory_key = 'seeded' "
+        "SETTINGS mutations_sync = 2",
+        "INSERT INTO loom.memory_usage_totals (memory_id, org, namespace, evidence_count, "
+        f"recall_count, last_recalled_at) VALUES ('{used}', 'o', 'n', 2, 50, '{recalled}'), "
+        # The same id in another namespace counts for nothing here.
+        f"('{seeded}', 'o', 'other', 40, 40, '{recalled}')",
+    )
+    [page] = await _drain(
+        mover._pages(ch, "memory", ("o", "n"), mover.HEAD_ORDER, 1, mover.ServerPin())
+    )
+    heads = await mover._counted(ch, ("o", "n"), page, 1)
+    # clickhouse-local answers a time as its text.
+    assert {
+        r["memory_key"]: (r["evidence_count"], r["recall_count"], r["last_recalled_at"])
+        for r in heads
+    } == {"used": (3, 50, str(recalled)), "seeded": (7, 0, None)}
+
+
 class _CappedLater(LocalCH):
     """The last page's read capped below the scope's rows: ClickHouse refuses it when
     its index analysis leaves the whole scope to read."""

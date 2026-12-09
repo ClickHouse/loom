@@ -243,6 +243,13 @@ cursor, so the next pass, or a new leader starting from that cursor, folds the b
 both again. The fold writes no `loom.memory` row: ClickHouse's readers take the three
 counters from the row and the usage totals themselves (`server/core/usage_counters.py`).
 
+A counter row lags its totals for a usage event that lands after the fold's watermark has
+passed the time it was recorded (a flush requeued while ClickHouse refused inserts): the
+totals change but their `bumped_at` stays at or below the watermark, so the row takes the
+event at the memory's next usage event, as the reinforcement boost does. A heads read under
+the Postgres authority serves the row as it stands; `memory.get` and the other reads that
+lay the totals over a head (`reads.overlay_usage_totals_many`) do not lag.
+
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
 Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read

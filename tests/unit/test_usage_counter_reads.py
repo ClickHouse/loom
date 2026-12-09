@@ -81,12 +81,20 @@ def _served(rows: list[dict[str, Any]]) -> dict[str, tuple[int, int, Any]]:
     }
 
 
+async def _same_rows(_org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return rows
+
+
+async def _no_guidance(_org: str, rows: list[dict[str, Any]]) -> list[None]:
+    return [None] * len(rows)
+
+
 async def test_the_counters_are_the_row_raised_to_its_own_usage_totals(kept: KeptCH) -> None:
     """A select list that renames memory_id still joins each row to its own memory."""
     rows = await kept.query_all(
         f"SELECT toString(memory_id) AS memory_id, memory_key, {usage_counters.COUNTERS} "
         "FROM loom.memory FINAL "
-        f"{usage_counters.usage_join('org = {org:String} AND namespace = {ns:String}')} "
+        f"{usage_counters.usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String}",
         {"org": ORG, "ns": NS},
     )
@@ -94,13 +102,14 @@ async def test_the_counters_are_the_row_raised_to_its_own_usage_totals(kept: Kep
 
 
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
+    """`memory.get`, `memory.list` and the bulk get serve the counters the statements do."""
     from server.memory.store import reads
     from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
 
     stored = await kept.query_all(
         f"{_MEMORY_FINAL_PROJECTION} WHERE org = {{org:String}}", {"org": ORG}
     )
-    raised = await reads.raise_to_usage_totals(
+    raised = await reads.overlay_usage_totals_many(
         [reads._hydrate(r) for r in stored],
         ch=kept,  # type: ignore[arg-type]
     )
@@ -134,13 +143,7 @@ async def test_the_stacks_recent_recall_finds_rows_by_their_raised_counters(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def _same(_org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return rows
-
-    async def _no_guidance(_org: str, rows: list[dict[str, Any]]) -> list[None]:
-        return [None] * len(rows)
-
-    monkeypatch.setattr(stack, "current_file_rows", _same)
+    monkeypatch.setattr(stack, "current_file_rows", _same_rows)
     monkeypatch.setattr(stack, "recall_guidance_for_rows", _no_guidance)
     fill = stack._StackFill(budget=4000)
     await stack._stack_recent(kept, MemoryStackInput(org=ORG, namespace=NS, agent="x"), fill)
@@ -148,6 +151,25 @@ async def test_the_stacks_recent_recall_finds_rows_by_their_raised_counters(
         ("seeded", 9, RECALLED),
         ("used", 3, RECALLED),
     ]
+
+
+async def test_the_stacks_pinned_rows_serve_their_raised_counters(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pinned rows, chosen without the counters, are raised once chosen."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    await kept.execute(
+        "ALTER TABLE loom.memory UPDATE pinned = 1 WHERE 1 SETTINGS mutations_sync = 2"
+    )
+    monkeypatch.setattr(stack, "current_file_rows", _same_rows)
+    monkeypatch.setattr(stack, "recall_guidance_for_rows", _no_guidance)
+    fill = stack._StackFill(budget=4000)
+    await stack._stack_pinned(kept, MemoryStackInput(org=ORG, namespace=NS, agent="x"), fill)
+    assert {e.memory_key: (e.recall_count, e.last_recalled_at) for e in fill.entries} == {
+        key: (recall, recalled) for key, (_, recall, recalled) in SERVED.items()
+    }
 
 
 async def test_a_snapshot_keeps_the_raised_counters(kept: KeptCH) -> None:

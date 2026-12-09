@@ -162,7 +162,7 @@ async def _gc_candidates(
                countIf({RECALL_COUNT} > 0) AS recalled_rows,
                countIf(tombstoned_at IS NULL) AS live_rows
         FROM loom.memory FINAL
-        {usage_join("org = {org:String}")}
+        {usage_join("org")}
         WHERE org = {{org:String}} {live_pred} AND ({name_pred})
           {registered_pred} {exclude_pred}
         GROUP BY namespace

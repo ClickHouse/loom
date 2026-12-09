@@ -444,7 +444,7 @@ async def test_update_chunk_bounds_the_arrays() -> None:
             _ident_row(memory_id=MID2, memory_key="b"),
         ],
     )
-    await run_pass(cfg=UsageFoldConfig(update_chunk_rows=1), ch=ch)
+    await run_pass(cfg=UsageFoldConfig(write_chunk_rows=1), ch=ch)
     assert len(_reinf_batches(ch)) == 2
 
 

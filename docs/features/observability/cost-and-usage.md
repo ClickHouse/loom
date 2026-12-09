@@ -252,8 +252,9 @@ id across revisions, so its totals cover every version.
 
 `evidence_count`, `recall_count` and `last_recalled_at` on a `loom.memory` row are the
 counts of its write: the defaults, what a revision carried, or what a bulk import seeded.
-Every read of them (`memory.list`'s score order, `memory.stack`, snapshots and instance
-exports, the retention census) takes each as the greater of the row's and its totals':
+Every read of them (`memory.get`, `memory.list`, `memory.stack`, `memory.search`'s
+evidence count, snapshots and instance exports, the retention census) takes each as the
+greater of the row's and its totals':
 evidence is 1 for the first write plus each evidence event, recall the recall credits, and
 the last recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row
 for them.

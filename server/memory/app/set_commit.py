@@ -869,7 +869,7 @@ async def _set_merge(
         existing, merged_into_id = None, ""
     if existing is not None:
         # Its evidence count with the evidence events of earlier merges.
-        [existing] = await memory_repo.raise_to_usage_totals([existing], ch=ch)
+        [existing] = await memory_repo.overlay_usage_totals_many([existing], ch=ch)
     existing_sha = (
         served_content_sha256(existing.value)
         if existing is not None and existing.value is not None

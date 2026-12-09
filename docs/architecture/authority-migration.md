@@ -81,10 +81,10 @@ Every table the Postgres migrations create has a class, and a unit test
 | ------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `authority`                           | mover record                   | `migrating` from the first pre-copy, then `postgres` at the switch                                                                                                                                                                                                                                    |
 | `scope_generations`                   | derived at the switch          | each namespace's row is its highest seq; each org's `'*'` row and the global `''` row are 0                                                                                                                                                                                                           |
-| `memory_current`                      | copied, scope unit             | `loom.memory FINAL` heads, live and deleted, every column; `seq` points at the head's revision                                                                                                                                                                                                        |
+| `memory_current`                      | copied, scope unit             | `loom.memory FINAL` heads, live and deleted, every column, the usage counters raised to the usage totals; `seq` points at the head's revision                                                                                                                                                         |
 | `memory_revisions`                    | copied, scope unit             | `loom.memory_versions FINAL`, `seq` 1..n per namespace in `(version, memory_id, agent, user_id, session_id, memory_key)` order; `committed_at` from the version's time; `audit` `{"migrated": true}`; the payload kept only where `CLEARABLE` excludes the row; the typed metadata columns always set |
 | `memory_deliveries`                   | empty by design                | a delivered revision has no row                                                                                                                                                                                                                                                                       |
-| `memory_usage_counters`               | empty by design                | the usage fold writes it under the Postgres authority only; reads raise each copied head's counts to its usage totals                                                                                                                                                                                 |
+| `memory_usage_counters`               | empty by design                | the usage fold writes it under the Postgres authority only; each copied head carries its counts                                                                                                                                                                                                       |
 | `idempotency`                         | copied in the window           | rows unexpired at the read                                                                                                                                                                                                                                                                            |
 | `idempotency_fences`                  | empty by design                |                                                                                                                                                                                                                                                                                                       |
 | `erased_memories`, `erased_documents` | empty by design                | every writer is stopped and fenced before the switch, so no removal of the Postgres authority has run                                                                                                                                                                                                 |
@@ -141,9 +141,14 @@ read. A write landing between the two then shows as a change on the next pass.
 their own, `patch-<hash>-<partition>`, and leaves the data partition's parts as they
 were. The part set of a partition counts its patch parts, so the partition is read
 again. The fingerprint leaves out `evidence_count`, `recall_count` and
-`last_recalled_at`, which reads change without a new version: the copy's counters can
-lag ClickHouse's, the usage fold brings them up to date after the switch, and the answer
-check before the switch leaves them out.
+`last_recalled_at`, which usage changes without a new version.
+
+**The usage counters.** The usage fold does not write them to `loom.memory`; a read
+raises the row's to the usage totals (`server/core/usage_counters.py`). The copy does
+the same for each head it reads, so a Postgres head carries the counts ClickHouse served
+at the copy. Usage after a scope's last copy is not in them: a memory's counter row takes
+it at the memory's next usage event under the Postgres authority, when the usage fold
+folds its totals. The answer check before the switch leaves the counters out.
 
 **Within a copy**, the mover reads the scope's heads before its revisions. A write's
 revision lands with its head, through `loom.memory_versions_mv`, so on the server that

@@ -8,6 +8,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import usage_counters
 from server.core.datetimes import naive_utc_now
 from server.core.naming import named
 from server.embedding.documents import document_vectors
@@ -178,20 +179,14 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     # next negative outcome over the threshold quarantines the key.
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
 
+    # The evidence count memory.get serves: the row's raised to its usage totals.
     usage = await ch.query_one(
-        """
-        SELECT sum(evidence_count) AS evidence_count
-        FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_id = {mid:String}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "mid": memory_id,
-        },
+        usage_counters.TOTALS_BY_ID,
+        params={"org": input.org, "ns": input.namespace, "ids": [memory_id]},
     )
-    evidence_count = int((usage or {}).get("evidence_count") or 0)
+    evidence_count = usage_counters.raised({"evidence_count": row.evidence_count}, usage)[
+        "evidence_count"
+    ]
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes loops

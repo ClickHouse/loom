@@ -436,7 +436,8 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
     """A namespace's live heads: from the authority under Postgres (ClickHouse may lag a
     committed delete), one streamed read of ClickHouse otherwise."""
     from server.core import pg
-    from server.memory.app.snapshot_rows import SNAPSHOT_SELECT, SNAPSHOT_USAGE
+    from server.core.usage_counters import usage_join
+    from server.memory.app.snapshot_rows import SNAPSHOT_SELECT
     from server.memory.store import pg_memory
     from server.memory.store.rows import identity_key
 
@@ -452,7 +453,7 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
     async for r in stream_rows(
         ch,
         f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "
-        f"{SNAPSHOT_USAGE} "
+        f"{usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns},
     ):

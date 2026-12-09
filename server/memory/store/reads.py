@@ -10,8 +10,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
-from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core import pg, usage_counters
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
@@ -1770,121 +1770,45 @@ async def count_by_namespace(
 
 
 async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
-    """Overlay append-only usage counters when the totals table has data.
-
-    Hot paths write `memory_usage_events`; the SummingMergeTree totals
-    become authoritative over the row's own counters once non-zero. A failed read
-    keeps the row's own counters and is noted (`memory: usage_totals_unread`): every
-    caller answers a read (`memory.get`, `memory.get_by_id`, `memory.list`, the bulk get).
-    """
-    try:
-        totals = await ch.query_one(
-            """
-            SELECT
-                sum(evidence_count) AS evidence_count,
-                sum(recall_count) AS recall_count,
-                -- Events other than recalls carry the epoch here.
-                nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
-            FROM loom.memory_usage_totals
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND memory_id = {mid:UUID}
-            """,
-            params={
-                "org": row.org,
-                "ns": row.namespace,
-                "mid": row.memory_id,
-            },
-        )
-    except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the row
-        degradations.partial("memory", "usage_totals_unread", e)
-        return row
-    return _with_usage(row, totals)
+    """The row with its usage counters raised to its usage totals (`usage_counters`). A
+    failed read keeps the row's own counters and is noted (`memory: usage_totals_unread`):
+    every caller answers a read (`memory.get`, `memory.get_by_id`, `memory.list`, the bulk
+    get)."""
+    [raised] = await overlay_usage_totals_many([row], ch=ch)
+    return raised
 
 
 async def overlay_usage_totals_many(
     rows: list[MemoryRow], *, ch: _CHClient | None = None
 ) -> list[MemoryRow]:
     """`_overlay_usage_totals` for rows of one namespace, in one statement."""
-    by_id = await _usage_totals_by_id(rows, ch or _default_client())
-    return [_with_usage(r, by_id.get(str(r.memory_id))) for r in rows]
-
-
-async def raise_to_usage_totals(
-    rows: list[MemoryRow], *, ch: _CHClient | None = None
-) -> list[MemoryRow]:
-    """Rows of one namespace with each usage counter as a read of loom.memory serves it
-    (`server.core.usage_counters`): the row's own, raised to its usage totals."""
-    by_id = await _usage_totals_by_id(rows, ch or _default_client())
-    return [_raised_to_usage(r, by_id.get(str(r.memory_id))) for r in rows]
-
-
-async def _usage_totals_by_id(rows: list[MemoryRow], ch: _CHClient) -> dict[str, dict[str, Any]]:
-    """The summed usage totals of each row's memory, by memory_id; none when the read
-    fails (noted as `memory: usage_totals_unread`)."""
     if not rows:
+        return rows
+    by_id = await usage_totals_by_id(
+        rows[0].org, rows[0].namespace, [str(r.memory_id) for r in rows], ch=ch
+    )
+    return [
+        r.model_copy(update=usage_counters.raised(dict(r), by_id.get(str(r.memory_id))))
+        for r in rows
+    ]
+
+
+async def usage_totals_by_id(
+    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The summed usage totals of the namespace's `memory_ids`, by memory_id, as
+    `usage_counters.raised` takes them; none when the read fails (noted as
+    `memory: usage_totals_unread`)."""
+    if not memory_ids:
         return {}
     try:
-        totals = await ch.query_all(
-            """
-            SELECT
-                memory_id,
-                sum(evidence_count) AS evidence_count,
-                sum(recall_count) AS recall_count,
-                -- Events other than recalls carry the epoch here.
-                nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
-            FROM loom.memory_usage_totals
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND memory_id IN {mids:Array(UUID)}
-            GROUP BY memory_id
-            """,
-            params={
-                "org": rows[0].org,
-                "ns": rows[0].namespace,
-                "mids": [str(r.memory_id) for r in rows],
-            },
+        totals = await (ch or _default_client()).query_all(
+            usage_counters.TOTALS_BY_ID, params={"org": org, "ns": namespace, "ids": memory_ids}
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
         return {}
     return {str(t["memory_id"]): t for t in totals}
-
-
-def _with_usage(row: MemoryRow, totals: dict[str, Any] | None) -> MemoryRow:
-    """The row with the usage totals' counters where they are non-zero."""
-    if not totals:
-        return row
-    updates: dict[str, Any] = {}
-    usage_evidence = int(totals.get("evidence_count") or 0)
-    usage_recall = int(totals.get("recall_count") or 0)
-    usage_last_recalled = totals.get("last_recalled_at")
-    if usage_evidence > 0:
-        updates["evidence_count"] = usage_evidence
-    if usage_recall > 0:
-        updates["recall_count"] = usage_recall
-    if usage_last_recalled:
-        updates["last_recalled_at"] = usage_last_recalled
-    return row.model_copy(update=updates) if updates else row
-
-
-def _raised_to_usage(row: MemoryRow, totals: dict[str, Any] | None) -> MemoryRow:
-    """The row with each usage counter raised to its totals: evidence to the first write
-    plus each evidence event, recall to the recall credits, the last recall to the later
-    time (`server.core.usage_counters`, in Python)."""
-    if not totals:
-        return row
-    last = totals.get("last_recalled_at")
-    mine = row.last_recalled_at
-    if mine is not None and (last is None or to_naive_utc(mine) > to_naive_utc(last)):
-        last = mine
-    return row.model_copy(
-        update={
-            "evidence_count": max(row.evidence_count, 1 + int(totals.get("evidence_count") or 0)),
-            "recall_count": max(row.recall_count, int(totals.get("recall_count") or 0)),
-            "last_recalled_at": last,
-        }
-    )
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status

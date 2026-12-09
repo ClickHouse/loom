@@ -553,7 +553,7 @@ async def _list_by_score(
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
-        {usage_counters.usage_join("org = {org:String} AND namespace = {ns:String}")}
+        {usage_counters.usage_join("namespace")}
         WHERE {" AND ".join(where)}
         ORDER BY (evidence_count + recall_count * 0.5) DESC, created_at DESC
         LIMIT {{lim:UInt64}}

@@ -327,6 +327,52 @@ async def test_a_precopy_serves_what_clickhouse_served(
 
 
 @pytest.mark.asyncio
+async def test_an_export_right_after_a_move_keeps_the_usage_counts(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the copy takes a head's counters as its write left them: the usage fold
+    does not raise `loom.memory`'s, and Postgres has no counter row for the memory until
+    its next usage event, so the export and the snapshot would serve the write's counts."""
+    from server.cli import instance_export
+    from server.memory.app import snapshot_rows
+
+    org, ns = unique_org("mover"), NAMESPACES[0]
+    written = await handle_memory_set(_set(org, ns, "recalled", "a fact agents recall"))
+    await handle_memory_set(_set(org, ns, "quiet", "a fact nobody recalls"))
+    recalled = datetime(2030, 1, 2, 3, 4, 5)
+    await stores.insert(
+        "loom.memory_usage_totals",
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                "memory_id": written.memory_id,
+                "evidence_count": 2,
+                "recall_count": 50,
+                "last_recalled_at": recalled,
+                "bumped_at": recalled,
+            }
+        ],
+    )
+    await _pass(stores)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "storage_authority", "postgres")
+        exported = [r async for r in instance_export.memory_heads(stores, org, ns)]
+        snapshot = await snapshot_rows.read_namespace(stores, org=org, namespace=ns)
+    expected = {"recalled": (3, 50, recalled), "quiet": (1, 0, None)}
+    for rows in (exported, snapshot):
+        assert {
+            r["memory_key"]: (
+                r["evidence_count"],
+                r["recall_count"],
+                r["last_recalled_at"] and _instant(r["last_recalled_at"]).replace(tzinfo=None),
+            )
+            for r in rows
+        } == expected
+
+
+@pytest.mark.asyncio
 async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

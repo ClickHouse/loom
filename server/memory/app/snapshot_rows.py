@@ -37,30 +37,19 @@ def persisted_columns() -> tuple[str, ...]:
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c for c in persisted_columns() if c not in ("org", "namespace", "memory_id")
 )
-# A snapshot keeps the usage counters a read serves: each raised to the usage totals.
-_COUNTED = {
-    "evidence_count": usage_counters.EVIDENCE_COUNT,
-    "recall_count": usage_counters.RECALL_COUNT,
-    "last_recalled_at": usage_counters.LAST_RECALLED_AT,
+# Columns a snapshot selects as other than themselves: the usage counters a read serves
+# (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
+_SELECTED_AS = {
+    **{c: f"{expr} AS {c}" for c, expr in usage_counters.COUNTER_COLUMNS.items()},
+    "cross_promoted_from_memory_id": (
+        "toString(cross_promoted_from_memory_id) AS cross_promoted_from_memory_id"
+    ),
+    "conflict_with": "arrayMap(x -> toString(x), conflict_with) AS conflict_with",
+    # The JSON column comes back as a dict from the client; the payload carries its text,
+    # as the repository projection does (`toString(value_json)`).
+    "value_json": "toString(value_json) AS value_json",
 }
-SNAPSHOT_SELECT = ",\n            ".join(
-    (
-        f"{_COUNTED[c]} AS {c}"
-        if c in _COUNTED
-        else "toString(cross_promoted_from_memory_id) AS cross_promoted_from_memory_id"
-        if c == "cross_promoted_from_memory_id"
-        else "arrayMap(x -> toString(x), conflict_with) AS conflict_with"
-        if c == "conflict_with"
-        # The JSON column comes back as a dict from the client; the payload carries its text,
-        # as the repository projection does (`toString(value_json)`).
-        else "toString(value_json) AS value_json"
-        if c == "value_json"
-        else c
-    )
-    for c in SNAPSHOT_COLUMNS
-)
-# What SNAPSHOT_SELECT's counters join, in a read of one namespace of loom.memory.
-SNAPSHOT_USAGE = usage_counters.usage_join("org = {org:String} AND namespace = {ns:String}")
+SNAPSHOT_SELECT = ",\n            ".join(_SELECTED_AS.get(c, c) for c in SNAPSHOT_COLUMNS)
 # Columns a restore sets itself; the rest are the source row's.
 RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -100,7 +89,7 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
                 toString(memory_id) AS memory_id,
                 {SNAPSHOT_SELECT}
             FROM loom.memory FINAL
-            {SNAPSHOT_USAGE}
+            {usage_counters.usage_join("namespace")}
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL

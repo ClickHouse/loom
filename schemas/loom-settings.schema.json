@@ -7821,7 +7821,7 @@
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Fold loom.memory_usage_totals onto the ranking columns (reinforcement boost, memory.list sort_by=score, auto-promote gate); off, they freeze at write-time values."
+          "description": "Fold loom.memory_usage_totals onto the search reinforcement boost and, under the Postgres authority, the usage counter rows; off, those freeze at their last fold. Reads of loom.memory's usage counters take the totals either way."
         },
         "usage_fold_interval_seconds": {
           "default": 300,
