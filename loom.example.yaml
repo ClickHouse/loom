@@ -737,9 +737,10 @@ settings:
   # [restart]
   # oidc_client_id: ""
 
-  # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
-  # Empty uses the issuer directly; browser redirects and bot-trust key fetches are
-  # unchanged. [restart]
+  # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host
+  # and its scheme and host (with its port, when the issuer URL has one) as
+  # X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser
+  # redirects and bot-trust key fetches are unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
