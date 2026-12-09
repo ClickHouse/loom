@@ -89,6 +89,12 @@ export function chatOff(): boolean {
   return window.__LOOM_ASSISTANT === false;
 }
 
+/** A reason, or a readiness check, that clears without the reader doing anything: the
+ *  configuration failing or the token state out of date. Readiness reads again until it
+ *  clears, and the header search keeps its answer card. Here, not beside AssistantReason
+ *  (./assistantLayout.ts), because the header's placeholder asks it from the shell. */
+export const settingUp = (k?: string): k is "failing" | "token_state" => k === "failing" || k === "token_state";
+
 // Chat off is known from the first paint; the token's claims are read when the panel's
 // behaviour loads, and the rest when it opens.
 const seed: AssistantReason | null = chatOff() ? { kind: "not_configured" } : null;
