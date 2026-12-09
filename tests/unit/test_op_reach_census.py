@@ -252,6 +252,16 @@ def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_th
     assert "namespace.worklist" not in NOT_IN_DASHBOARD
 
 
+def test_the_audit_card_reads_the_findings_history_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The Ask AI panel's audit card posts `namespace.findings_history` for its "Over
+    time" table (frontend/src/api/assistant.ts). Fails when the op still names a reason
+    for having no dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.findings_history")
+    assert "namespace.findings_history" not in NOT_IN_DASHBOARD
+
+
 def test_the_reports_tab_reads_reports_so_they_give_no_reason_to_be_off_the_dashboard():
     """The Review queue's Reports tab lists reports and opens one
     (frontend/src/api/reports.ts). Fails when either read still names a reason for having

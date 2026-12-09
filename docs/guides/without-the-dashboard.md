@@ -99,6 +99,7 @@ are on `agent.account` and `agent.deployment`.
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
 | Copy rule schedule                | `loom copy-rule schedule <id> --every <n>h --revision <n>`, or `--off`; `loom copy-rule list` ([schedule](../architecture/copy-rules.md#schedule))   | `agent.client.memory.copy_rule_set({..., "schedule_hours": ..., "schedule_revision": ...})`, with the rule as stored; `.copy_rule_list(...)` reads it    |
+| Copy rule run from a scheduler    | `loom copy-rule run <id> --namespace <ns> --apply`, as a service account ([each call](#run-a-scheduled-copy-rule-from-a-scheduler))                  | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False})`, with a service account's token                                                  |
 | Copy rule last run                | `loom copy-rule list` prints each rule's last unattended run and when it is next due ([run record](../architecture/copy-rules.md#run-record))        | `agent.client.memory.copy_rule_list(...)`: `last_run` and `next_due` on each rule                                                                        |
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                               | `agent.audit.list(...)`, `agent.profile.*`                                                                                                               |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                 | `agent.cost.summary(...)`                                                                                                                                |
@@ -373,6 +374,54 @@ $ loom call task.list --namespace support inbox=support-reviews kinds:='["namesp
 A writer on the namespace closes a reminder with `task.wont_do` or `task.cancel` once
 the reviews are recorded; it is not posted again in its week
 ([reminders](../architecture/stewardship.md#reminders)).
+
+## Run a scheduled copy rule from a scheduler
+
+A copy rule whose owner consented to a
+[schedule](../architecture/copy-rules.md#schedule) is run by a job with a service
+account's token ([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the
+namespace that keeps the rule. The job needs no revision and no person signed in:
+
+```console
+$ loom copy-rule run runbooks --namespace team --apply
+copy rule runbooks revision 3, from alice-notes: run, source counts withheld
+applied 1, failed 0; 2 undecided before this call
+outcome: ran
+  applied: runbook/deploy
+```
+
+The run is made on the owner's authority: each new match becomes a proposal under the
+owner's name, for another administrator of the namespace to decide, and the account is
+named on the audit rows. The account cannot run a rule nobody scheduled, run one early,
+or change what it copies
+([runs with nobody present](../architecture/copy-rules.md#runs-with-nobody-present)).
+
+The server refuses a call that makes no run, and the command prints the refusal and
+exits 1:
+
+| Refusal                                    | What to do                                                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| 403, the rule has no live schedule         | The owner enables the rule and consents to the revision it is at: `loom copy-rule schedule`.                  |
+| 409, the rule is not due before a time     | Call again at `next_due`, which the refusal's detail and `loom copy-rule list` both give.                     |
+| 409, runs are turned off on the deployment | An operator sets `LOOM_COPY_RULE_RUNS_ENABLED`; `unattended_runs_enabled` on `memory.copy_rule.list` says so. |
+
+A 503 is a retry: another run of the rule is writing, or a rolling upgrade is under way
+(`retry_after_s`).
+
+A run that was made answers 200 and is recorded, and the job reads its `outcome`:
+
+- `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
+- `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
+  The reviewers of the namespace decide some.
+- `refused`: the owner lost a grant or was revoked, the source or the destination became
+  restricted, the rule became too wide, or this server cannot evaluate its conditions;
+  exit 1. The owner or an administrator changes that state.
+- `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
+
+An account that also reads the rule's source is printed every count and the `reason`.
+One that does not is printed `source counts withheld`, the proposals written and no
+reason: the counts over a namespace are that namespace's data
+([what a requester reads](../architecture/copy-rules.md#what-a-requester-reads)).
 
 ## Regression suites
 
