@@ -203,19 +203,6 @@ def test_an_unverified_answer_is_a_server_row_with_an_empty_code(
         assert not any("success" in a for a, _ in _points(reader, name))
 
 
-def test_a_name_no_op_has_is_counted_as_unregistered(reader: Any) -> None:
-    otel.record_op(
-        "tool-the-caller-made-up",
-        transport="sse",
-        slo_class="read",
-        status_class="ok",
-        duration_ms=1,
-    )
-    ((attrs, _),) = _points(reader, "loom.requests")
-    assert attrs["loom.operation"] == "unregistered"
-    assert attrs["loom.transport"] == "other"
-
-
 # ---------------------------------------------------------------- codes
 
 
@@ -230,6 +217,31 @@ class _Out(BaseModel):
 
 def _coded(status: int, code: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": "no"})
+
+
+def _mcp_failure(error: Exception, op: Operation) -> str:
+    """MCP's answer to a handler that raised `error`, as the code the caller reads."""
+    from server.transport import mcp_outcome
+
+    try:
+        raise error
+    except Exception as e:  # noqa: BLE001 — the handler's failure, as MCP catches it
+        answer = mcp_outcome._handler_failed(
+            e,
+            1,
+            "loom_probe",
+            op,
+            {"org": "acme", "namespace": "shop"},
+            _In(),
+            None,
+            "r",
+            "",
+            rl_ns="shop",
+            elapsed_ms=1,
+        )
+    if "error" in answer:
+        return str(answer["error"]["data"]["code"])
+    return str(answer["result"]["structuredContent"]["code"])
 
 
 _RAISED = [
@@ -272,22 +284,7 @@ def test_both_transports_record_one_code_for_one_failure(
     app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
     TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
     monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
-    try:
-        raise raise_()
-    except Exception as e:  # noqa: BLE001 — the handler's failure, as MCP catches it
-        mcp_outcome._handler_failed(
-            e,
-            1,
-            "loom_probe",
-            op,
-            {"org": "acme", "namespace": "shop"},
-            _In(),
-            None,
-            "r",
-            "",
-            rl_ns="shop",
-            elapsed_ms=1,
-        )
+    assert _mcp_failure(raise_(), op) == code
     errors = sorted(
         (a["loom.transport"], a["loom.error_code"], a["loom.status_class"])
         for a, _ in _points(reader, "loom.request.errors")
@@ -302,27 +299,22 @@ def test_both_transports_record_one_code_for_one_failure(
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.request.duration"))
 
 
-def test_an_mcp_handler_401_with_a_code_is_recorded_under_it(
-    reader: Any, emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("raise_", "code"),
+    [
+        (lambda: _coded(401, "AUTH_INVALID"), "AUTH_INVALID"),
+        (lambda: HTTPException(401, "who are you"), "INTERNAL_ERROR"),
+    ],
+)
+def test_an_mcp_handler_401_is_recorded_under_the_code_it_answers(
+    reader: Any, emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, raise_: Any, code: str
 ) -> None:
     from server.transport import mcp_outcome
 
     monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
-    op = OPERATIONS_BY_NAME["memory.get"]
-    mcp_outcome._handler_failed(
-        _coded(401, "AUTH_INVALID"),
-        1,
-        "loom_memory_get",
-        op,
-        {},
-        None,
-        None,
-        "r",
-        "",
-        rl_ns="shop",
-        elapsed_ms=1,
-    )
-    assert [(e.error_code, e.status_class) for e in emitter.rows] == [("AUTH_INVALID", "client")]
+    assert _mcp_failure(raise_(), OPERATIONS_BY_NAME["memory.get"]) == code
+    assert [(e.error_code, e.status_class) for e in emitter.rows] == [(code, "client")]
+    assert [a["loom.error_code"] for a, _ in _points(reader, "loom.request.errors")] == [code]
 
 
 def test_a_paid_failure_counts_by_op_alone(reader: Any) -> None:
@@ -583,7 +575,7 @@ def test_every_op_on_both_transports_stays_in_its_bound(reader: Any, emitter: _E
     requests = _points(reader, "loom.requests")
     assert len(requests) == len(OPERATIONS_BY_NAME) * 2 * 3
     assert len(_points(reader, "loom.request.duration")) == len(requests)
-    assert not any(a["loom.operation"] == "unregistered" for a, _ in requests)
+    assert {a["loom.operation"] for a, _ in requests} == set(OPERATIONS_BY_NAME)
     errors = _points(reader, "loom.request.errors")
     assert all(set(a) == _ERROR_KEYS for a, _ in errors)
     for attrs, _ in requests + errors:

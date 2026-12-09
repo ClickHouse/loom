@@ -319,24 +319,18 @@ def emit_agent_event(
 
 def _record_request(event: AgentEvent, error: BaseException | str | None) -> None:
     """Tick the request metrics for a row `sli_minute` counts, so the two agree. The
-    error code is the one the caller was answered under (`errors.wire_code`)."""
+    error code is the one MCP answers the failure under (`errors.wire_code`)."""
     from server.core.errors import wire_code
     from server.observability import otel
 
-    try:
-        # HTTP's row for a handler's HTTPException holds a note chained to it.
-        if event.error_code == "HANDLER_HTTP_ERROR" and isinstance(error, BaseException):
-            error = error.__cause__ or error
-        otel.record_op(
-            event.operation,
-            transport=event.transport,
-            slo_class=event.slo_class,
-            status_class=event.status_class,
-            duration_ms=event.latency_ms,
-            error_code="" if event.success else wire_code(error, event.error_code),
-        )
-    except Exception:  # noqa: BLE001 — request metrics must never fail a request
-        pass
+    otel.record_op(
+        event.operation,
+        transport=event.transport,
+        slo_class=event.slo_class,
+        status_class=event.status_class,
+        duration_ms=event.latency_ms,
+        error_code="" if event.success else wire_code(error, event.error_code),
+    )
 
 
 def _add_request_work(args: dict[str, str]) -> None:

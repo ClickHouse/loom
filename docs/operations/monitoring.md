@@ -333,8 +333,8 @@ gives:
   `PROCESS_STOPPING` is the drain of every rolling restart and is left out by name, so a
   code added later counts as a fault until this page says otherwise.
 - Refusals without a ledger row have no SLO class, so per-class panels leave them out.
-- Latency panels read `loom_request_duration` at `loom_status_class="ok"`: refusals are
-  recorded too, at their real latency.
+- Latency panels read `loom_request_duration_milliseconds` at `loom_status_class="ok"`:
+  every refusal made before dispatch is recorded too, at 0 ms.
 - During a rolling upgrade, the build before this one exports `loom.requests` with
   `success` and no `loom.status_class`, refusals without `loom.surface`, and no
   `loom.process.refusals`. The selectors above match none of its series, so the ratio

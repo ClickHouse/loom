@@ -196,12 +196,12 @@ def _handler_failed(
 ) -> dict[str, Any]:
     """The handler raised. A 4xx refusal (LOCKED, PINNED,
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
-    result carrying its structured body, recorded under its own code. A 5xx the
-    server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
+    result carrying its structured body, recorded under its own code. A 401 or a 5xx
+    the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
     HTTP's body and is recorded under its code. An unexpected exception is
     logged with its traceback and returns guidance tied to the request id."""
-    from server.core.errors import classified, handler_failure_detail, wire_code
+    from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
 
@@ -213,12 +213,12 @@ def _handler_failed(
     if refused is not None:
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
-    elif failure is not None:  # the raiser logged its cause; no traceback for a named 5xx
-        log.warning("mcp.unavailable %s request_id=%s: %s", op.name, request_id, failure["code"])
+    elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
+        log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
         # The exception can include SQL or credentials. Keep it in the server log.
         log.exception("mcp.internal_error %s request_id=%s: %s", op.name, request_id, e)
-    error_code = wire_code(e, "INTERNAL_ERROR")
+    error_code = str((refused or failure or {}).get("code") or "INTERNAL_ERROR")
     _emit_mcp_event(
         op.name,
         arguments,

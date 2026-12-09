@@ -31,6 +31,7 @@ from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
 from server.core.naming import org_or_sentinel
 from server.observability import invocation
+from server.observability.metrics import TRANSPORTS
 from server.observability.otel_exporters import (
     _SPAN_SCHEDULE_DELAY_MS,
     _make_clickhouse_log_exporter,
@@ -473,17 +474,15 @@ def record_op(
     disabled.
 
     Every attribute is closed, so the series are bounded by the registry: ops x 3
-    transports x 3 status classes (the SLO class is a function of the op). The error code
-    sits on its own instrument, without the op, so however many codes the server raises an
-    overflow can never reach the status-class counts the server-fault SLO reads. A name no
-    op has is counted as `unregistered`.
+    transports x 3 status classes (the SLO class is a function of the op). The ledger ticks
+    only a row with an SLO class, which only a registered op has. The error code sits on
+    its own instrument, without the op, so however many codes the server raises an overflow
+    can never reach the status-class counts the server-fault SLO reads.
     """
     try:
-        from server.operations.registry import OPERATIONS_BY_NAME
-
-        transport = transport if transport in ("http", "mcp") else "other"
+        transport = transport if transport in TRANSPORTS else "other"
         attrs = {
-            "loom.operation": op_name if op_name in OPERATIONS_BY_NAME else "unregistered",
+            "loom.operation": op_name,
             "loom.transport": transport,
             "loom.slo_class": slo_class,
             "loom.status_class": status_class,

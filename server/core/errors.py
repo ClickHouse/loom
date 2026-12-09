@@ -1029,19 +1029,34 @@ def default_code(status: int) -> str:
     }.get(status, f"HTTP_{status}")
 
 
+def status_and_detail(e: BaseException) -> tuple[int, Any, dict[str, str]] | None:
+    """The status, detail and headers of a LoomServerError or an HTTPException; None for
+    any other error."""
+    if isinstance(e, LoomServerError):
+        return int(e.status_code), e.to_detail(), {}
+    status = getattr(e, "status_code", None)
+    if isinstance(status, int) and hasattr(e, "detail"):  # fastapi/starlette HTTPException
+        return status, getattr(e, "detail", None), dict(getattr(e, "headers", None) or {})
+    return None
+
+
 def wire_code(error: BaseException | str | None, row_code: str) -> str:
-    """The code a caller is answered under for `error`, as MCP records it: a LoomServerError's
-    detail code (a `code=` extra overrides the class's), an HTTPException's detail code, else
-    the default code of its 4xx or INTERNAL_ERROR for its 5xx; `row_code` for anything else."""
-    if isinstance(error, LoomServerError):
-        return str(error.to_detail().get("code") or error.code)
-    status = getattr(error, "status_code", None)
-    if not isinstance(status, int) or not hasattr(error, "detail"):
+    """The code MCP answers `error` under, which the request metrics carry for it on both
+    transports: the detail's own code, the default code of a 4xx refusal, else
+    INTERNAL_ERROR (a 401 with no code included: MCP does not treat it as a refusal).
+    `row_code` for an error with no status. HTTP's ledger note for a handler's
+    HTTPException is read through to the original it is chained to."""
+    if not isinstance(error, BaseException) or (got := status_and_detail(error)) is None:
         return row_code
-    detail = getattr(error, "detail", None)
+    status, detail, _ = got
+    cause = error.__cause__
+    if not isinstance(detail, dict) and cause is not None:
+        original = status_and_detail(cause)
+        if original is not None and original[0] == status:
+            return wire_code(cause, row_code)
     if isinstance(detail, dict) and detail.get("code"):
         return str(detail["code"])
-    return default_code(status) if 400 <= status < 500 else "INTERNAL_ERROR"
+    return default_code(status) if 400 <= status < 500 and status != 401 else "INTERNAL_ERROR"
 
 
 def handler_failure_detail(detail: Any, status: int, idempotent: bool) -> Any:

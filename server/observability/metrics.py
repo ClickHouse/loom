@@ -33,6 +33,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from itertools import product
 from typing import Any
 
 from server.core.diagnostics import public_only
@@ -389,28 +390,14 @@ def _init_auth_instruments(meter: Any) -> None:
         unit="1",
     )
     # A zero for every attribute set, so the first refusal after a start moves rate().
-    for transport in AUTH_REFUSAL_TRANSPORTS:
-        for reason in AUTH_REFUSAL_REASONS:
-            for surface in SURFACES:
-                _auth_refusals.add(
-                    0,
-                    attributes={
-                        "reason": reason,
-                        "loom.transport": transport,
-                        "loom.surface": surface,
-                    },
-                )
-    for transport in ("http", "mcp", "other"):
-        for code in PROCESS_REFUSAL_CODES:
-            for surface in SURFACES:
-                _process_refusals.add(
-                    0,
-                    attributes={
-                        "loom.error_code": code,
-                        "loom.transport": transport,
-                        "loom.surface": surface,
-                    },
-                )
+    for transport, reason, surface in product(
+        AUTH_REFUSAL_TRANSPORTS, AUTH_REFUSAL_REASONS, SURFACES
+    ):
+        attrs = {"reason": reason, "loom.transport": transport, "loom.surface": surface}
+        _auth_refusals.add(0, attributes=attrs)
+    for transport, code, surface in product(TRANSPORTS, PROCESS_REFUSAL_CODES, SURFACES):
+        attrs = {"loom.error_code": code, "loom.transport": transport, "loom.surface": surface}
+        _process_refusals.add(0, attributes=attrs)
     # A leaked issuer key or a runaway control plane names new agents without
     # end: each one costs a namespace, and the trust stops at --max-agents.
     # Trusts are registered by an operator, so `loom.trust` stays bounded.
@@ -427,6 +414,8 @@ def _init_auth_instruments(meter: Any) -> None:
 
 AUTH_REFUSAL_REASONS = ("missing", "malformed", "expired", "revoked", "invalid", "unavailable")
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
+# The transports of a request metric; anything else is counted as the last.
+TRANSPORTS = ("http", "mcp", "other")
 # `op`: a request whose verified twin writes a ledger row the request metrics count.
 SURFACES = ("op", "other")
 # The 503s ModelMaintenanceMiddleware and RetirementMiddleware answer with.
@@ -468,6 +457,7 @@ def record_auth_refusal(
         pass
 
 
+@public_only
 def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
     """One tick of `loom.process.refusals`. Never raises."""
     if _process_refusals is None:
@@ -477,8 +467,8 @@ def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
             1,
             attributes={
                 "loom.error_code": code,
-                "loom.transport": transport,
-                "loom.surface": surface,
+                "loom.transport": transport if transport in TRANSPORTS else "other",
+                "loom.surface": surface if surface in SURFACES else "other",
             },
         )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller

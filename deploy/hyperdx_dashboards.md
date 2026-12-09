@@ -338,8 +338,7 @@ with it), `loom.ch.mutations_pending` (a stuck `ALTER`),
 ### Spend and token burn
 
 ```sql
-SELECT Attributes['loom.namespace'] AS ns,
-       Attributes['loom.operation'] AS op,
+SELECT Attributes['loom.operation'] AS op,
        round(sum(d), 6) AS cost_usd
 FROM (
     -- per-series step: reads cumulative and delta rows alike
@@ -352,8 +351,12 @@ FROM (
       AND TimeUnix > now() - INTERVAL 24 HOUR
     WINDOW w AS (PARTITION BY ResourceAttributes, Attributes, StartTimeUnix ORDER BY TimeUnix)
 )
-GROUP BY ns, op HAVING cost_usd > 0 ORDER BY cost_usd DESC
+GROUP BY op HAVING cost_usd > 0 ORDER BY cost_usd DESC
 ```
+
+The spend metrics carry no namespace. Spend per tenant is `cost.summary`, which reads
+`loom.agent_cost_rollup_daily`
+([cost and usage](../docs/features/observability/cost-and-usage.md#costsummary)).
 
 Swap `loom.cost.usd` for `loom.tokens` and group by `Attributes['kind']`
 (`embed` / `llm_input` / `llm_output`). `loom.agent_events.upstream_cost_usd`
