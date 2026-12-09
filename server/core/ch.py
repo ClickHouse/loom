@@ -200,6 +200,8 @@ _WORKLOAD_UNUSABLE = (672, 673)
 _WORKLOAD_FULL = (745, 1019)
 _UNKNOWN_SETTING = 115
 _SLOT_WAIT = "workload_admission_timeout_ms"
+# How a server refuses the slot wait it does not know; a misspelt setting's hint names it too.
+_SLOT_WAIT_REFUSAL = f"Setting {_SLOT_WAIT} is neither"
 
 
 def _sent_workload(sql: str) -> str:
@@ -1723,7 +1725,7 @@ class CHClient:
                     ) from e
                 if code in _WORKLOAD_UNUSABLE:
                     ch_workloads.refused(workload, e)
-                elif wait_ms and code == _UNKNOWN_SETTING and _SLOT_WAIT in str(e):
+                elif wait_ms and code == _UNKNOWN_SETTING and _SLOT_WAIT_REFUSAL in str(e):
                     ch_workloads.slot_wait_refused(e)
                 else:
                     raise

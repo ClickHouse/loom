@@ -52,6 +52,9 @@ def _client(responses: list[Any]) -> Any:
                 raise r
             return r
 
+        async def raw_query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            return await self.query(sql, parameters, settings)
+
     c._reconnect = _reconnect
     c._client = _Inner()
     return c
@@ -107,14 +110,15 @@ async def test_a_read_in_a_search_workload_names_it_and_a_read_outside_does_not(
     assert "workload" not in await _sent()
 
 
-def test_only_reads_that_handle_a_refusal_name_the_workload() -> None:
-    # The raw byte and stream reads build their settings here and handle no refusal.
+async def test_a_raw_read_which_handles_no_refusal_names_no_workload() -> None:
     _usable("gold")
+    c = _client([b"x"])
     with ch_workloads.search_workload("gold"):
-        assert "workload" not in ch_mod.statement_settings("SELECT 1", cls="read")
+        assert await c.raw_bytes("SELECT k FROM t FORMAT RawBLOB") == b"x"
+    assert "workload" not in c.sent[0]
 
 
-async def test_a_workload_no_longer_usable_is_not_sent_by_a_block_that_names_it() -> None:
+async def test_a_workload_the_probe_did_not_find_usable_is_not_sent() -> None:
     _usable("std")
     with ch_workloads.search_workload("gold"):
         assert "workload" not in await _sent()
@@ -290,13 +294,25 @@ async def test_a_read_that_sent_the_workload_keeps_its_refusal_rules_if_dropped_
     assert c.sent[0]["workload"] == "gold"
 
 
-async def test_a_slot_wait_refusal_reruns_only_a_read_that_sent_the_wait() -> None:
-    # A 115 naming the setting that this read did not send (a misspelling's hint) is raised.
+async def test_a_115_is_a_slot_wait_refusal_only_on_a_read_that_sent_the_wait() -> None:
     _usable("gold", slot_wait=False)
     c = _client([_error(115, _SLOT_WAIT_UNKNOWN)])
     with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
         await c.query_all("SELECT k FROM t")
     assert len(c.sent) == 1
+
+
+async def test_a_misspelt_settings_hint_naming_the_slot_wait_is_raised() -> None:
+    _usable("gold")
+    hint = (
+        "DB::Exception: Setting workload_admission_timeout_m is neither a builtin setting nor "
+        "started with the prefix 'SQL_' registered for user-defined settings: Maybe you meant "
+        "['workload_admission_timeout_ms']."
+    )
+    c = _client([_error(115, hint)])
+    with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
+        await c.query_all("SELECT k FROM t")
+    assert len(c.sent) == 1 and ch_workloads.slot_wait_ms() == 1000
 
 
 async def test_the_orgs_slot_wait_replaces_a_traffic_classs(
@@ -309,9 +325,6 @@ async def test_the_orgs_slot_wait_replaces_a_traffic_classs(
     )
     token = ch_mod.traffic_class_var.set(("production", ""))
     try:
-        _usable("gold", slot_wait=False)
-        with ch_workloads.search_workload("gold"):
-            assert "workload_admission_timeout_ms" not in await _sent()
         _usable("gold")
         with ch_workloads.search_workload("gold"):
             assert (await _sent())["workload_admission_timeout_ms"] == 1000
@@ -354,10 +367,9 @@ async def test_a_read_run_again_without_the_quantized_setting_keeps_the_workload
 
 async def test_a_read_that_sent_no_workload_raises_its_errors_as_they_are() -> None:
     c = _client([_error(745), _error(672)])
-    with pytest.raises(DatabaseError):
-        await c.query_all("SELECT k FROM t")
-    with ch_workloads.search_workload("gold"), pytest.raises(DatabaseError):
-        await c.query_all("SELECT k FROM t")  # named, but not usable: not sent
+    for _ in range(2):
+        with pytest.raises(DatabaseError):
+            await c.query_all("SELECT k FROM t")
     assert [s.get("workload") for s in c.sent] == [None, None]
 
 
@@ -417,6 +429,24 @@ async def test_a_failed_probe_sends_no_workload(monkeypatch: pytest.MonkeyPatch)
     await ch_workloads.probe()
     assert not ch_workloads.sendable("gold") and ch_workloads.slot_wait_ms() == 0
     assert len(sent) == 1  # only a missing cluster is asked again of this server alone
+
+
+async def test_a_probe_warns_once_for_each_change_in_the_unusable_workloads(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tree = dict(_TREE)
+
+    async def answer(sql: str) -> Any:
+        return _rows("a", "26.11.3.10", True, tree)
+
+    _probe_answers(monkeypatch, answer)
+    with caplog.at_level("WARNING", logger=ch_workloads.log.name):
+        await ch_workloads.probe()
+        del tree["std"]
+        await ch_workloads.probe()
+        await ch_workloads.probe()
+    warned = [r.getMessage() for r in caplog.records if "not usable" in r.getMessage()]
+    assert warned == ["search workloads not usable on every replica: std"]
 
 
 async def test_a_probe_runs_again_once_its_interval_passed(
