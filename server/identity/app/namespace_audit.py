@@ -343,8 +343,9 @@ _CONTRACT: dict[str, RuleContract] = {
         exceptions=(
             "Reads of rows whose type is structured by design are not counted "
             "(intentional_exact_key_reads), nor are reads of a repository's test cost row "
-            "(`repo:<id>/test-cost/pytest`) and command conventions row "
-            "(`repo:<id>/command-flags/shell`), which a coding-agent plugin's prompt hook reads "
+            "(`repo:<id>/test-cost/pytest`), command conventions row "
+            "(`repo:<id>/command-flags/shell`) and command cost row "
+            "(`repo:<id>/command-cost/shell`), which a coding-agent plugin's prompt hook reads "
             "by their keys in a session: such a read is matched by its key, whoever sent it."
         ),
         uncertainty=(
