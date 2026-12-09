@@ -42,7 +42,10 @@ CHECKOUT=$(absolute_dir "${1:?checkout path}")
 SCIP_TYPESCRIPT=${SCIP_TYPESCRIPT:-scip-typescript}
 NODE_HEAP_MB=${NODE_HEAP_MB:-8192}
 SCIP_TS_PATHS=${SCIP_TS_PATHS:-1}
-TS_GLOBS=('*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs')
+# the window: every suffix compiler_tiers.SUFFIXES gives this tier, in any case as
+# owns_path reads one, since the tier's watermark vouches for them
+TS_GLOBS=('*.[tT][sS]' '*.[tT][sS][xX]' '*.[mM][tT][sS]' '*.[cC][tT][sS]'
+  '*.[jJ][sS]' '*.[jJ][sS][xX]' '*.[mM][jJ][sS]' '*.[cC][jJ][sS]')
 
 PROJECTS=()
 if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then

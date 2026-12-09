@@ -125,8 +125,9 @@ run_module() {
     window=1
     # A window — the module's changed and deleted Go files
     # between BASE and HEAD (repository-relative; the converter strips the
-    # prefix), so the delta tombstones what the window removed
-    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$prefix/}*.go")
+    # prefix), so the delta tombstones what the window removed. The suffix matches in
+    # any case, as compiler_tiers.owns_path reads it; the module's directory exactly.
+    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$prefix/}*.[gG][oO]")
     if [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
       echo "skip $(dir_token "$dir") (no Go change in window)"
       return 0

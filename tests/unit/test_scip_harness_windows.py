@@ -207,9 +207,18 @@ def test_a_delete_only_window_tombstones_without_indexing(tmp_path: Path, tier: 
     assert delta["files"] == [] and delta["deleted_files"] == [w.path("b")]
 
 
-@pytest.mark.parametrize(("tier", "suffix"), [(t, s) for t in sorted(_TIERS) for s in SUFFIXES[t]])
+@pytest.mark.parametrize(
+    ("tier", "suffix"),
+    [
+        (t, spell(s))
+        for t in sorted(_TIERS)
+        for s in SUFFIXES[t]
+        for spell in (str, str.upper, str.title)
+    ],
+)
 def test_a_window_reads_every_file_its_tier_owns(tmp_path: Path, tier: str, suffix: str) -> None:
-    # the tier's watermark vouches for every file `SUFFIXES` gives it (`scip_stale_paths`)
+    # the tier's watermark vouches for every file `SUFFIXES` gives it, in any case
+    # (`owns_path`, `scip_stale_paths`)
     w = _Window(tmp_path, tier)
     path = f"src/c{suffix}"
     (w.repo / path).write_text("x_c = 1\n")

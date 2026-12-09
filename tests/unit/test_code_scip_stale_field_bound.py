@@ -1,7 +1,7 @@
 """A staleness read for a round of long paths stays inside one ClickHouse form field.
 
-`scip_stale_paths` binds the asked paths and, per path, a mark under each of the four
-tiers: 800 strings for a 200-path round. ClickHouse refuses a bound HTTP form field over
+`scip_stale_paths` binds the asked paths, each path's watermark key and, per path, a
+mark under each of the four tiers: 1,200 strings for a 200-path round. ClickHouse refuses a bound HTTP form field over
 `http_max_field_value_size` (128 KiB by default), and the driver sends every parameter
 longer than 4 KiB as such a field, so an unbounded read fails the whole statement — and
 what answers it falls open to "every asked path is stale" for every walk of that size.
@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.domain.index.compiler_tiers import TIERS
+from server.code.domain.index.compiler_tiers import TIERS, path_watermark_key
 from server.code.store.index import CodeRepo
 
 # The server's refusal, and the budget the statement is written to: half of it, for the
@@ -76,8 +76,9 @@ async def test_a_round_of_long_paths_never_renders_a_field_past_the_bound() -> N
         for name, value in params.items():
             assert len(format_bind_value(value).encode()) <= FIELD_BUDGET, name
         asked = {str(p) for p in params["paths"]}
-        # The two lists are one statement's: a path's mark cannot be bound apart from
-        # the path, or this statement reads it fresh.
+        # The lists are one statement's: a path's key or mark cannot be bound apart from
+        # the path, or this statement reads it against another tier, or fresh.
+        assert params["watermarks"] == [path_watermark_key(p) for p in params["paths"]]
         assert {str(m) for m in params["marks"]} == {
             f"scip_stale:{t.producer}:{p}" for t in TIERS for p in asked
         }
