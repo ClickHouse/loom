@@ -394,7 +394,7 @@ to a search:
   field and does not read at another time at level `none`, with the reason
   `this search does not read this kind at a past time`: documents, conversations and
   tracker records on `search.query`. A read of the kind itself may answer at another
-  level. The sentence says that only this namespace was searched.
+  level. The coverage sentence says that only this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
