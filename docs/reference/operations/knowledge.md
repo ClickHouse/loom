@@ -1861,4 +1861,75 @@ Same fields as knowledge.add.
 | `namespace` | `str` | Echo the JWT-bound namespace so agents cite it instead of guessing. |
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 
+## `knowledge.vector_search_set`
+
+Set a namespace's document vector search method.
+
+`POST /v1/knowledge.vector_search_set` · MCP `loom_knowledge_vector_search_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `method` | `Literal['brute_force', 'hnsw']` | required | 'brute_force' is never refused. 'hnsw' is refused, with the sentence in the error, while the status answers `eligible: false`. |
+| `dry_run` | `bool` | `False` | True changes nothing and answers the status, with the estimate, the reference figures and the refusal a real call would get. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
+| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
+| `embedding_model` | `str` | The embedding model the build is of, or would be. |
+| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
+| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_indexed` | `int` | The rows the index holds. |
+| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
+| `parts` | `int` | The parts the index is stored in. |
+| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
+| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
+| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
+| `index_bytes` | `int` | The index's bytes on disk. |
+| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
+| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
+| `eligible` | `bool` | Whether 'hnsw' may be set now. |
+| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+| `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
+
+## `knowledge.vector_search_status`
+
+Read a namespace's document vector search method and the status of its index.
+
+`POST /v1/knowledge.vector_search_status` · MCP `loom_knowledge_vector_search_status` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
+| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
+| `embedding_model` | `str` | The embedding model the build is of, or would be. |
+| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
+| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_indexed` | `int` | The rows the index holds. |
+| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
+| `parts` | `int` | The parts the index is stored in. |
+| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
+| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
+| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
+| `index_bytes` | `int` | The index's bytes on disk. |
+| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
+| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
+| `eligible` | `bool` | Whether 'hnsw' may be set now. |
+| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+
 <!-- prettier-ignore-end -->

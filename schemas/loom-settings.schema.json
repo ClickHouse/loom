@@ -4023,6 +4023,18 @@
           "type": "integer",
           "description": "Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after."
         },
+        "knowledge_vector_index_max_namespaces_per_org": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index."
+        },
+        "knowledge_vector_index_min_chunks": {
+          "default": 200000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast."
+        },
         "langfuse_capture_io_level": {
           "default": "off",
           "enum": [
@@ -6215,7 +6227,7 @@
         "oidc_backchannel_base_url": {
           "default": "",
           "type": "string",
-          "description": "Origin used for server-side sign-in calls to the issuer, preserving its Host header. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged."
+          "description": "Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged."
         },
         "oidc_client_id": {
           "default": "",

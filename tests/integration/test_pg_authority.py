@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -311,6 +312,76 @@ async def test_a_write_is_listed_and_rolled_back_right_after_it_answers(
     plan = await call("namespace.rollback", {"namespace": ns, "as_of": as_of.isoformat()})
     assert plan.status_code == 200, plan.text
     assert [a["memory_key"] for a in plan.json()["sample"]] == ["born"], plan.text
+
+
+def _pg_statements(response: httpx.Response) -> int:
+    """The statements the request ran on pooled Postgres connections, from its
+    `Server-Timing`."""
+    timing = response.headers["Server-Timing"]
+    # Not split on ", ": the `ch` metric's description holds one.
+    match = re.search(r'pg;dur=[0-9.]+;desc="([0-9]+) statement', timing)
+    assert match, timing
+    return int(match.group(1))
+
+
+async def test_releasing_a_pooled_connection_sends_nothing(
+    pg_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session's last statement after a release is still the block's own: the pool
+    sent no reset. A block that left a transaction open is rolled back on release (the
+    driver does it before the pool's reset), so the next checkout starts outside it."""
+    from server.core import pg
+    from server.settings import settings
+
+    # One connection, so every block below gets the same one.
+    monkeypatch.setattr(settings, "pg_pool_min_size", 1)
+    monkeypatch.setattr(settings, "pg_pool_max_size", 1)
+    await pg.close_pool()
+    activity = "SELECT state, query FROM pg_stat_activity WHERE pid = $1"
+    try:
+        async with pg.connection() as conn:
+            pid = conn.get_server_pid()
+            await conn.execute("SELECT 1")
+        assert tuple(await pg_conn.fetchrow(activity, pid)) == ("idle", "SELECT 1")
+
+        async with pg.connection() as conn:
+            assert conn.get_server_pid() == pid
+            await conn.execute("BEGIN")
+        assert tuple(await pg_conn.fetchrow(activity, pid)) == ("idle", "ROLLBACK")
+
+        async with pg.connection() as conn:
+            assert conn.get_server_pid() == pid
+            assert not conn.is_in_transaction()
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
+    """memory.set reads the head, the policy generations and the namespace's watermark,
+    then commits; an Idempotency-Key adds its claim. Each counted write waits for the last
+    one's publication, so its commit finds no gap to read. A connection's first run of a
+    statement can add the driver's type lookups, and the server's processes and pooled
+    connections are not all warm, so the count pinned is the fewest a write took."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    # The namespace's first write also checks its registration.
+    assert (await call("memory.set", _set(ns, "first", "the first fact"))).status_code == 200
+    counts: dict[bool, list[int]] = {False: [], True: []}
+    for i in range(10):
+        keyed = i % 2 == 1  # the SDKs send a key
+        await _published(pg_conn, org)
+        r = await call(
+            "memory.set",
+            _set(ns, "k", f"the deploy window is day {i}", pinned=i >= 6),
+            **({"Idempotency-Key": f"set-{uuid.uuid4().hex}"} if keyed else {}),
+        )
+        assert r.status_code == 200, r.text
+        counts[keyed].append(_pg_statements(r))
+    assert min(counts[False]) == 19, counts
+    assert min(counts[True]) == 25, counts
+    got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    assert got.json()["value"] == "the deploy window is day 9", got.text
+    assert got.json()["pinned"] is True, got.text
 
 
 @pytest.mark.usefixtures("pg_authority")

@@ -1240,6 +1240,14 @@
             "upsert": [
               "body",
               "options"
+            ],
+            "vector_search_set": [
+              "body",
+              "options"
+            ],
+            "vector_search_status": [
+              "body",
+              "options"
             ]
           }
         },

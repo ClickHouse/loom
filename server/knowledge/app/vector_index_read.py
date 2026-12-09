@@ -177,6 +177,29 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     return Plan(tuple(indexed), skipped, rows)
 
 
+async def default_search_skip(
+    org: str, namespace: str, *, model: str, width: int, ch: search._CHClient
+) -> str:
+    """Why a search of the namespace that sets no field but its query is ranked by
+    brute force now; '' when it reads the index. The answer is `plan`'s for the rows
+    that search asks its vector leg for, so the status of an index and a search decide
+    by one function."""
+    # Here, not at the top: `knowledge_search` imports this module.
+    from server.knowledge.app.knowledge_search import default_vector_leg_rows
+
+    q = search.HybridSearchQuery(
+        org=org,
+        namespaces=(namespace,),
+        embedding_model=model,
+        query_vec=[0.0] * width,
+        top_k=default_vector_leg_rows(org, namespace),
+    )
+    found = await plan(q, ch)
+    if namespace in found.indexed:
+        return ""
+    return found.skipped.get(namespace, vi.SKIP_BUILDING)
+
+
 def record(plan: Plan, namespaces: tuple[str, ...]) -> None:
     """Record how a vector leg over `namespaces` was ranked, in the request's report:
     `hnsw` for a namespace read through its index, `brute_force` for a scanned one,

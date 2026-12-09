@@ -159,8 +159,8 @@ async def test_the_watermark_capture_reads_the_owed_deliveries_through_their_ind
     conn, generations = seeded
     # The watermark stops below the first owed revision; "b" owes only its audit row.
     settled, parked, _ = _DELIVERIES[ORG]["a"]
-    assert (await pg_memory.capture(ORG, "a"))[ORG, "a"] == settled + parked
-    assert (await pg_memory.capture(ORG, "b"))[ORG, "b"] == generations[ORG, "b"]
+    assert (await pg_memory.capture(ORG, "a"))[0][ORG, "a"] == settled + parked
+    assert (await pg_memory.capture(ORG, "b"))[0][ORG, "b"] == generations[ORG, "b"]
     await _read_through_the_index(conn, sent)
 
 

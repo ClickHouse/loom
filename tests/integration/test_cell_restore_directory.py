@@ -403,9 +403,17 @@ async def test_full_restore_restarts_count_growth_without_losing_its_session(sto
 
 
 @pytest.fixture
-async def command_loop():
+async def command_loop(monkeypatch):
+    """The session's loop, with no graph-mark flush pending or armed while the test runs:
+    an earlier in-process test's unrecorded marks retry every second, and a flush that
+    fires while the CLI runs here writes `graph_projections` statements into the patched
+    `get_client` stand-in, whose writes these tests assert are none."""
     import asyncio
 
+    from server.memory.app import graph_write_marks
+
+    graph_write_marks._reset_for_tests()
+    monkeypatch.setattr(graph_write_marks, "_arm", lambda delay_s: None)
     return asyncio.get_running_loop()
 
 

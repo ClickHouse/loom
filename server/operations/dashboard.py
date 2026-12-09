@@ -276,6 +276,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an admin attaches a check through the API or the CLI; the dashboard has no "
             "attach dialog yet"
         ),
+        "knowledge.vector_search_set": (
+            "an admin sets the method through the API, the SDKs or the CLI; the "
+            "dashboard has no control for it yet"
+        ),
+        "knowledge.vector_search_status": (
+            "read through the API, the SDKs or the CLI; no dashboard page calls it yet"
+        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

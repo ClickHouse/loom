@@ -150,7 +150,12 @@ async def _link_repository(
     result: link_pass.PassResult,
 ) -> tuple[list[LinkRow], list[str]]:
     """Link one repository's `memories`: the `*` markers of those that must wait, and the
-    ids of those linked."""
+    ids of those linked. On a host without the repository's mirror they all wait behind
+    the marker, for a pass on a host that has it, and `result` names the repository and
+    why: no failure of the pass."""
+    if gap := await code.mirror_gap(org, cns):
+        result.skip(f"link {org}/{cns}", gap)
+        return [_awaiting(r, cns) for r in memories], []
     files = link_pass.RepoReads(org, cns)
     try:
         rows_out, gone, unparsed = await link_each(org, cns, memories, existing, files)
