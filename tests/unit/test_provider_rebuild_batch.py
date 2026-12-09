@@ -205,7 +205,7 @@ async def test_invalid_provider_output_cannot_be_published(target, vectors, code
 
 
 @pytest.mark.asyncio
-async def test_provider_failure_is_safe_and_does_not_modify_source(target):
+async def test_provider_failure_is_safe_and_does_not_modify_source(target, caplog):
     target.embed_many.side_effect = RuntimeError("provider body containing a secret")
     row = row_for("chunks")
     before = deepcopy(row)
@@ -213,6 +213,9 @@ async def test_provider_failure_is_safe_and_does_not_modify_source(target):
         await rebuild_batch("chunks", [row], target)
     assert str(error.value) == "embedding_provider_failed"
     assert row == before
+    # The log names the provider error's type for the operator, never its text.
+    assert "rebuild batch (builtins.RuntimeError)" in caplog.text
+    assert "secret" not in caplog.text
 
 
 @pytest.mark.asyncio

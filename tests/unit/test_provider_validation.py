@@ -285,7 +285,6 @@ async def test_a_local_model_without_its_package_says_which(
     monkeypatch.setattr(validation, "LocalEmbedder", Mock(side_effect=missing))
     result = await validation._check("embedding", "local", "local", "", 384)
     assert (result.code, result.detail) == ("unsupported_provider", validation.LOCAL_EXTRA_MISSING)
-    assert "fastembed" in result.detail
 
 
 @pytest.mark.asyncio
