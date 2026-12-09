@@ -834,6 +834,15 @@ class ConversationOps:
             await self._agent.call("conversation.get", body, **options),
         )
 
+    async def import_(
+        self, body: _ops.ConversationImportBody | None = None, /, **options: Any
+    ) -> _ops.ConversationAppendOutput:
+        """`conversation.import`."""
+        return cast(
+            "_ops.ConversationAppendOutput",
+            await self._agent.call("conversation.import", body, **options),
+        )
+
     async def list(
         self, body: _ops.ConversationListBody | None = None, /, **options: Any
     ) -> _ops.ConversationListOutput:
@@ -3757,6 +3766,12 @@ class SkillOps:
         return cast(
             "_ops.SkillDeleteOutput", await self._agent.call("skill.delete", body, **options)
         )
+
+    async def fork(
+        self, body: _ops.SkillForkBody | None = None, /, **options: Any
+    ) -> _ops.SkillForkOutput:
+        """`skill.fork`."""
+        return cast("_ops.SkillForkOutput", await self._agent.call("skill.fork", body, **options))
 
     async def get(
         self, body: _ops.SkillGetBody | None = None, /, **options: Any

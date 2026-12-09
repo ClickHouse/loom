@@ -151,7 +151,7 @@
         "assistant_price_model": {
           "default": "",
           "type": "string",
-          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model. The operator verifies its rate."
+          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
         "assistant_provider": {
           "default": "",
@@ -7813,6 +7813,12 @@
           "default": 300,
           "type": "integer",
           "description": "How long a namespace's registry class is kept in the process cache."
+        },
+        "transcript_export_max_content_chars": {
+          "default": 8000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction."
         },
         "trusted_callers": {
           "default": "",

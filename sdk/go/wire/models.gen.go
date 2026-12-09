@@ -3511,6 +3511,27 @@ type ConversationHit struct {
 	Namespace      *string `json:"namespace,omitempty"`
 }
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput struct {
+	Org         string                      `json:"org"`
+	Namespace   string                      `json:"namespace"`
+	Agent       string                      `json:"agent"`
+	ThreadID    string                      `json:"thread_id"`
+	MsgID       *string                     `json:"msg_id,omitempty"`
+	Role        string                      `json:"role"`
+	Content     string                      `json:"content"`
+	Reasoning   *string                     `json:"reasoning,omitempty"`
+	UserID      *string                     `json:"user_id,omitempty"`
+	RunID       *string                     `json:"run_id,omitempty"`
+	Metadata    *map[string]json.RawMessage `json:"metadata,omitempty"`
+	Tokens      *int64                      `json:"tokens,omitempty"`
+	Ts          Optional[string]            `json:"ts,omitempty"`
+	SourceClass *string                     `json:"source_class,omitempty"`
+}
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = ConversationAppendOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput struct {
 	Org       string           `json:"org"`
@@ -14445,6 +14466,44 @@ type SkillFileEntry struct {
 	Text   *string `json:"text,omitempty"`
 }
 
+// SkillForkInput is the request to skill.fork.
+type SkillForkInput struct {
+	Org              string  `json:"org"`
+	Namespace        string  `json:"namespace"`
+	FromNamespace    string  `json:"from_namespace"`
+	Name             string  `json:"name"`
+	ExpectedRevision *int64  `json:"expected_revision,omitempty"`
+	Note             *string `json:"note,omitempty"`
+}
+
+// SkillForkOutput is the response from skill.fork.
+type SkillForkOutput struct {
+	IgnoredArgs   *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                     `json:"mirrored,omitempty"`
+	Degraded      *[]string                 `json:"degraded,omitempty"`
+	Written       bool                      `json:"written"`
+	Conflict      *bool                     `json:"conflict,omitempty"`
+	Namespace     *string                   `json:"namespace,omitempty"`
+	Name          *string                   `json:"name,omitempty"`
+	Revision      *int64                    `json:"revision,omitempty"`
+	ContentSHA256 *string                   `json:"content_sha256,omitempty"`
+	RevisionState *string                   `json:"revision_state,omitempty"`
+	Refusals      *[]SkillNote              `json:"refusals,omitempty"`
+	Findings      *[]SkillNote              `json:"findings,omitempty"`
+	Operations    *[]SkillOperation         `json:"operations,omitempty"`
+	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
+	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
+}
+
+// SkillForkedFrom is a model used by Loom operations.
+type SkillForkedFrom struct {
+	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
+	Revision      int64  `json:"revision"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+
 // SkillGetInput is the request to skill.get.
 type SkillGetInput struct {
 	Org          string           `json:"org"`
@@ -14489,6 +14548,8 @@ type SkillGetOutput struct {
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`
+	Forked          *bool                       `json:"forked,omitempty"`
+	ForkedFrom      Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	History         *[]SkillHistoryEntry        `json:"history,omitempty"`
 	RecordedAt      Optional[string]            `json:"recorded_at,omitempty"`
 	Since           *string                     `json:"since,omitempty"`
@@ -14978,8 +15039,9 @@ type SuiteHead struct {
 
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin struct {
-	Namespace string `json:"namespace"`
-	RunID     string `json:"run_id"`
+	Namespace string  `json:"namespace"`
+	RunID     *string `json:"run_id,omitempty"`
+	ReportID  *string `json:"report_id,omitempty"`
 }
 
 // SyncedFrom is a model used by Loom operations.

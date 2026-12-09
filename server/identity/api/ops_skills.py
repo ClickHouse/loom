@@ -9,6 +9,8 @@ from server.identity.api.models_skills import (
     SkillDecideOutput,
     SkillDeleteInput,
     SkillDeleteOutput,
+    SkillForkInput,
+    SkillForkOutput,
     SkillGetInput,
     SkillGetOutput,
     SkillListInput,
@@ -20,6 +22,7 @@ from server.identity.api.models_skills import (
 )
 from server.identity.app.skill_decide import handle_skill_decide
 from server.identity.app.skill_delete import handle_skill_delete
+from server.identity.app.skill_fork import fork_audit_subject, handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save, save_audit_subject
 from server.identity.app.skill_usage import handle_skill_usage
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
@@ -72,6 +75,20 @@ skill_save = Operation(
     audit_subject=save_audit_subject,
 )
 
+skill_fork = Operation(
+    name="skill.fork",
+    maturity="experimental",
+    input_model=SkillForkInput,
+    output_model=SkillForkOutput,
+    handler=handle_skill_fork,
+    # A retry of a fork that landed finds the files and the original recorded on the
+    # latest revision and writes nothing.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=fork_audit_subject,
+)
+
 skill_delete = Operation(
     name="skill.delete",
     maturity="experimental",
@@ -117,6 +134,7 @@ OPERATIONS: list[Operation] = [
     skill_list,
     skill_get,
     skill_save,
+    skill_fork,
     skill_delete,
     skill_decide,
     skill_usage,

@@ -782,6 +782,12 @@ type ConversationGetOutput = wire.ConversationGetOutput
 // ConversationHit is a model used by Loom operations.
 type ConversationHit = wire.ConversationHit
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput = wire.ConversationImportInput
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = wire.ConversationImportOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput = wire.ConversationListInput
 
@@ -3602,6 +3608,15 @@ type SkillFile = wire.SkillFile
 // SkillFileEntry is a model used by Loom operations.
 type SkillFileEntry = wire.SkillFileEntry
 
+// SkillForkInput is the request to skill.fork.
+type SkillForkInput = wire.SkillForkInput
+
+// SkillForkOutput is the response from skill.fork.
+type SkillForkOutput = wire.SkillForkOutput
+
+// SkillForkedFrom is a model used by Loom operations.
+type SkillForkedFrom = wire.SkillForkedFrom
+
 // SkillGetInput is the request to skill.get.
 type SkillGetInput = wire.SkillGetInput
 
@@ -5724,6 +5739,20 @@ func (s ConversationService) Get(ctx context.Context, threadID string, opts ...O
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConversationGetOutput](s.client, ctx, "conversation.get", in)
+}
+
+// Import calls conversation.import.
+func (s ConversationService) Import(ctx context.Context, in ConversationImportInput) (*ConversationImportOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationImportOutput](s.client, ctx, "conversation.import", in)
 }
 
 // List calls conversation.list.
@@ -9893,6 +9922,17 @@ func (s SkillService) Delete(ctx context.Context, name string, opts ...Option[Sk
 	return callOperation[SkillDeleteOutput](s.client, ctx, "skill.delete", in)
 }
 
+// Fork calls skill.fork.
+func (s SkillService) Fork(ctx context.Context, in SkillForkInput) (*SkillForkOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillForkOutput](s.client, ctx, "skill.fork", in)
+}
+
 // Get calls skill.get.
 // Use WithInput to supply additional request fields.
 func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
@@ -10814,6 +10854,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.create":                {idempotent: true, readOnly: false},
 	"conversation.delete":                {idempotent: true, readOnly: false},
 	"conversation.get":                   {idempotent: true, readOnly: true},
+	"conversation.import":                {idempotent: true, readOnly: false},
 	"conversation.list":                  {idempotent: true, readOnly: true},
 	"conversation.list_saved_messages":   {idempotent: true, readOnly: true},
 	"conversation.save_message":          {idempotent: true, readOnly: false},
@@ -11126,6 +11167,7 @@ var operationPolicies = map[string]operationPolicy{
 	"skill.check":                        {idempotent: true, readOnly: true},
 	"skill.decide":                       {idempotent: true, readOnly: false},
 	"skill.delete":                       {idempotent: true, readOnly: false},
+	"skill.fork":                         {idempotent: true, readOnly: false},
 	"skill.get":                          {idempotent: true, readOnly: true},
 	"skill.list":                         {idempotent: true, readOnly: true},
 	"skill.save":                         {idempotent: true, readOnly: false},
