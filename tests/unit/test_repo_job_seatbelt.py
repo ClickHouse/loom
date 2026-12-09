@@ -1,0 +1,210 @@
+"""The repository-job sandbox on macOS: the Seatbelt profile a job gets, the launcher
+that applies it with the job's rlimits, and real jobs under it (macOS only). The
+hostile suite (test_repo_job_sandbox_hostile.py) runs on macOS too."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from server.code.app.index import gitrepo, sandbox, seatbelt_exec
+from tests.unit.git_repo import git
+
+darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's")
+ENV = {"PATH": "/usr/bin:/bin"}
+
+
+def _rules(profile: str) -> list[str]:
+    return [line for line in profile.splitlines() if line.startswith("(")]
+
+
+def test_the_profile_shows_loom_data_only_where_the_jobs_own_paths_lie_inside_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Parents before children, a read-only path last at equal depth: the checkout under
+    the repos root is the job's, the repos root around it stays hidden, and a read-only
+    .git inside the writable checkout stays read-only."""
+    from server.settings import settings
+
+    root = tmp_path / "repos"
+    checkout = root / "checkout-x"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    rules = _rules(sandbox._seatbelt_profile([checkout], [checkout / ".git"], None))
+    q = sandbox._quoted
+
+    def at(rule: str, path: Path) -> int:
+        return rules.index(f"{rule} (subpath {q(str(path))}))")
+
+    reads = "file-read-data file-read-xattr"
+    hidden = at(f"(deny {reads} file-write*", root)
+    mine = at(f"(allow {reads} file-write*", checkout)
+    no_write = at("(deny file-write*", checkout / ".git")
+    assert hidden < mine < no_write
+    assert f"(allow {reads} (subpath {q(str(checkout / '.git'))}))" in rules
+
+
+def test_the_profile_refuses_the_network_unless_the_job_has_it(tmp_path: Path) -> None:
+    plain = sandbox._seatbelt_profile([tmp_path], [], None)
+    assert "(deny network*)" in plain and "network-outbound" not in plain
+    sock = tmp_path / "egress" / "proxy.sock"
+    networked = sandbox._seatbelt_profile([tmp_path], [], (40123, str(sock)))
+    assert '(remote ip "localhost:40123")' in networked
+    assert f"(path-literal {sandbox._quoted(str(sock.resolve()))})" in networked
+    for refused in (
+        "(deny mach-lookup)",
+        "(deny signal)",
+        "(deny process-info*)",
+        "(deny ipc-posix-shm* ipc-sysv*)",
+        "(deny iokit-open)",
+    ):
+        assert refused in networked
+    assert '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))' in networked
+
+
+def test_a_path_is_quoted_for_the_profile() -> None:
+    assert sandbox._quoted('/a "b"\\c') == '"/a \\"b\\"\\\\c"'
+
+
+def test_the_launcher_carries_the_jobs_rlimits(monkeypatch) -> None:
+    """No prlimit on macOS: the launcher sets CPU, file size and the process budget, and
+    no Python of the server's runs between fork and exec."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sandbox_cpu_seconds", 60)
+    monkeypatch.setattr(settings, "code_sandbox_max_file_mb", 2)
+    monkeypatch.setattr(settings, "code_sandbox_max_pids", 99)
+    argv = sandbox._seatbelt_argv(["git", "fetch"], "(version 1)")
+    assert argv[:3] == [sys.executable, "-I", str(sandbox._SEATBELT_EXEC)]
+    assert json.loads(argv[3]) == {"cpu": 60, "fsize": 2 * 1024 * 1024, "nproc": 99}
+    assert argv[4:] == ["(version 1)", "--", "git", "fetch"]
+
+
+@pytest.mark.parametrize(
+    ("chosen", "readable"),
+    [("Xcode.app/Contents/Developer", "Xcode.app"), ("CommandLineTools", "CommandLineTools")],
+)
+def test_the_chosen_xcode_is_readable_as_its_bundle(
+    tmp_path: Path, monkeypatch, chosen: str, readable: str
+) -> None:
+    """The link `xcode-select` keeps, and the Xcode bundle it points into, named as the
+    bundle itself; a target outside a bundle (the command line tools) as it is."""
+    (tmp_path / chosen).mkdir(parents=True)
+    link = tmp_path / "xcode_select_link"
+    link.symlink_to(tmp_path / chosen)
+    monkeypatch.setattr(sandbox, "_XCODE_SELECT_LINK", str(link))
+    expected = [str(link), os.path.realpath(tmp_path / readable)]
+    assert sandbox._developer_dirs() == expected
+
+
+@pytest.mark.parametrize(
+    ("remote", "refused"),
+    [
+        ("git@github.com:acme/widgets.git", True),
+        ("ssh://git@git.example.com/acme/widgets.git", True),
+        ("https://github.com/acme/widgets.git", False),
+        ("/srv/mirrors/widgets.git", False),
+    ],
+)
+@pytest.mark.parametrize("seatbelt", [True, False], ids=["macos", "linux"])
+def test_only_the_macos_sandbox_refuses_an_ssh_remote(
+    monkeypatch, remote: str, refused: bool, seatbelt: bool
+) -> None:
+    monkeypatch.setattr(sandbox, "_SEATBELT", seatbelt)
+    monkeypatch.setattr(sandbox, "_available", True)
+    expected = sandbox.SEATBELT_SSH_REFUSAL if refused and seatbelt else ""
+    assert sandbox.remote_refusal(remote) == expected
+    monkeypatch.setattr(sandbox, "_available", False)  # plain processes: ssh runs
+    assert sandbox.remote_refusal(remote) == ""
+
+
+def test_the_launcher_looks_a_program_up_before_it_confines(monkeypatch) -> None:
+    monkeypatch.setenv("PATH", "/bin")
+    assert seatbelt_exec.program("/bin/sh") == "/bin/sh"
+    assert seatbelt_exec.program("sh") == "/bin/sh"
+    assert seatbelt_exec.program("no-such-program-loom") == "no-such-program-loom"
+
+
+@darwin_only
+def test_macos_runs_repository_jobs_in_the_sandbox() -> None:
+    assert sandbox._probe() is True
+
+
+@darwin_only
+async def test_a_job_writes_only_its_own_paths_and_reports_its_status(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(sandbox, "_available", True)
+    mine, other = tmp_path / "mine", tmp_path / "other"
+    mine.mkdir()
+    other.mkdir()
+    done = await sandbox.run_sandboxed(
+        ["sh", "-c", f"echo a > {mine}/f; echo b > {other}/f; echo c > ~/f; exit 3"],
+        env=ENV,
+        timeout_s=20,
+        writable=[mine],
+        merge_stderr=True,
+    )
+    assert done.returncode == 3, done.stdout
+    assert (mine / "f").read_text() == "a\n"
+    assert not (other / "f").exists()
+    killed = await sandbox.run_sandboxed(["sh", "-c", "kill -9 $$"], env=ENV, timeout_s=20)
+    assert killed.returncode == 128 + 9
+
+
+@darwin_only
+async def test_a_network_job_gets_the_relay_on_its_own_port(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(sandbox, "_available", True)
+    monkeypatch.setattr(settings, "code_egress_idle_timeout_s", 42.0)
+    seen: list[str] = []
+    real_exec = sandbox.asyncio.create_subprocess_exec
+
+    async def capture(*argv, **kw):
+        seen.extend(argv)
+        return await real_exec(*argv, **kw)
+
+    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", capture)
+    done = await sandbox.run_sandboxed(
+        ["sh", "-c", "echo $HTTPS_PROXY"], env=ENV, timeout_s=20, network=True
+    )
+    port = int(done.stdout.decode().strip().rsplit(":", 1)[1])
+    assert port > 0
+    serve = seen.index("serve-fd")
+    assert seen[serve + 3 : serve + 5] == ["42.0", "--"]
+    assert f'(remote ip "localhost:{port}")' in seen[seen.index("--") - 1]
+
+
+@darwin_only
+async def test_a_fetch_from_a_local_mirror_runs_in_the_sandbox(tmp_path: Path, monkeypatch) -> None:
+    """The ingest pass's git job for a repository on this disk: the source mounted
+    read-only, the mirror the one writable path."""
+    monkeypatch.setattr(sandbox, "_available", True)
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    (source / "main.py").write_text("print('ok')\n")
+    git(source, "add", "main.py")
+    git(source, "commit", "-qm", "initial")
+    mirror = tmp_path / "mirror.git"
+    git(tmp_path, "init", "-q", "--bare", str(mirror))
+    await gitrepo.fetch(str(mirror), str(source), "main")
+    head = git(source, "rev-parse", "HEAD").strip()
+    assert git(mirror, "rev-parse", "refs/heads/main").strip() == head
+
+
+@darwin_only
+async def test_adding_a_repository_from_the_page_passes_the_sandbox_check(monkeypatch) -> None:
+    """code.repo.add and add_branch need the repository-job sandbox; macOS has one, so
+    neither needs LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED."""
+    from server.code.app import repo_admin
+    from server.settings import settings
+
+    monkeypatch.setattr(sandbox, "_available", None)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    await repo_admin._require_sandbox()
+    assert sandbox.sandbox_state() is True

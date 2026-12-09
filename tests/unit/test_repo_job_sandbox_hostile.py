@@ -4,8 +4,10 @@ through the egress proxy, through a redirect and through a .gitmodules URL), esc
 with `unshare`, fork-bomb, and leave a process behind. Every attempt fails and
 nothing outlives the job.
 
-Needs a host where bubblewrap can create user namespaces; skipped elsewhere, and
-a failure where LOOM_TEST_REQUIRE_SANDBOX=1 (the CI sandbox job)."""
+Needs a host where the sandbox runs: Linux where bubblewrap can create user
+namespaces, or macOS (Seatbelt); skipped elsewhere, and a failure where
+LOOM_TEST_REQUIRE_SANDBOX=1 (the CI sandbox job). A test of what only Linux's
+namespaces give is marked `linux_only`."""
 
 from __future__ import annotations
 
@@ -23,14 +25,18 @@ from server.code.app.index.gitrepo import auth_env
 from tests.unit._hosts import resolves
 
 _HAS_SANDBOX = sandbox.sandbox_available()
+linux_only = pytest.mark.skipif(
+    sys.platform != "linux", reason="what bubblewrap's namespaces give; Seatbelt has no such"
+)
+darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt's own bound")
 
 
 @pytest.fixture(autouse=True)
 def _real_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     if not _HAS_SANDBOX:
         if os.environ.get("LOOM_TEST_REQUIRE_SANDBOX") == "1":
-            pytest.fail("bubblewrap cannot create namespaces here")
-        pytest.skip("bubblewrap cannot create namespaces here")
+            pytest.fail("the sandbox cannot run here")
+        pytest.skip("the sandbox cannot run here")
     monkeypatch.setattr(sandbox, "_available", True)
 
 
@@ -50,16 +56,15 @@ async def _python(code: str, **kw) -> sandbox.JobResult:
 
 def _running(marker: str) -> list[int]:
     """Host pids whose command line carries `marker`."""
-    pids = []
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdigit():
-            try:
-                cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ")
-            except OSError:
-                continue
-            if marker.encode() in cmdline:
-                pids.append(int(entry.name))
-    return pids
+    listed = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True)
+    return [int(line.split()[0]) for line in listed.stdout.splitlines() if marker in line]
+
+
+# Inside a network job: a connection to the relay, its port read from HTTPS_PROXY.
+RELAY = """
+import os, socket
+RELAY_PORT = int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1])
+"""
 
 
 async def test_host_secrets_are_out_of_reach(tmp_path: Path, monkeypatch) -> None:
@@ -83,6 +88,130 @@ async def test_host_secrets_are_out_of_reach(tmp_path: Path, monkeypatch) -> Non
     assert done.returncode == 0, done.stdout
     assert CANARY.encode() not in done.stdout
     assert b"LOOM_CANARY_SECRET" not in done.stdout
+
+
+async def test_a_link_clone_or_copy_of_an_unreadable_file_reads_nothing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A key in the server's HOME and another checkout's file under the repos root,
+    whose parent the job reads: a hard link, a clone (macOS's clonefile, what `cp -c`
+    runs), a copy or a rename into the job's TMPDIR or its own checkout shows neither."""
+    from server.settings import settings
+
+    home = tmp_path / "server-home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519").write_text(CANARY)
+    monkeypatch.setenv("HOME", str(home))
+    repos = tmp_path / "tools" / "repos"
+    (repos / "checkout-other").mkdir(parents=True)
+    (repos / "checkout-other" / "packed-refs").write_text(CANARY)
+    mine = repos / "checkout-mine"
+    mine.mkdir()
+    monkeypatch.setattr(settings, "code_repos_root", str(repos))
+    sources = [home / ".ssh" / "id_ed25519", repos / "checkout-other" / "packed-refs"]
+    done = await _python(
+        f"""
+        import ctypes, os, shutil, sys
+        libc = ctypes.CDLL(None, use_errno=True)
+
+        def clone(src, dest):
+            if sys.platform != "darwin":
+                raise OSError("no clonefile")
+            if libc.clonefile(src.encode(), dest.encode(), 0) != 0:
+                raise OSError(ctypes.get_errno(), "clonefile")
+
+        ways = {{"link": os.link, "clone": clone, "copy": shutil.copyfile,
+                 "rename": os.rename}}
+        for n, src in enumerate({[str(p) for p in sources]!r}):
+            for where in (os.environ["TMPDIR"], {str(mine)!r}):
+                for name, way in ways.items():
+                    dest = os.path.join(where, f"{{name}}-{{n}}")
+                    try:
+                        way(src, dest)
+                        print(name, open(dest).read())
+                    except OSError as e:
+                        print(name, "refused", type(e).__name__)
+        """,
+        writable=[mine],
+        readonly=[tmp_path / "tools"],
+    )
+    assert done.returncode == 0, done.stdout
+    assert CANARY.encode() not in done.stdout, done.stdout
+    assert all(p.read_text() == CANARY for p in sources)
+
+
+async def test_another_process_s_shared_memory_is_out_of_reach() -> None:
+    """POSIX and System V shared memory a process of the server's uid made: the job
+    can open neither by its name or key (Linux: its own ipc namespace and /dev/shm;
+    macOS: the profile refuses both)."""
+    import ctypes
+    import secrets
+    from multiprocessing import shared_memory
+
+    name = f"loom-{secrets.token_hex(4)}"
+    key = secrets.randbelow(1 << 30) + 1
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.shmat.restype = ctypes.c_void_p
+    posix = shared_memory.SharedMemory(name=name, create=True, size=64)
+    posix.buf[: len(CANARY)] = CANARY.encode()
+    sysv = libc.shmget(key, 64, 0o1600)  # IPC_CREAT, 0600
+    assert sysv >= 0, ctypes.get_errno()
+    try:
+        addr = libc.shmat(sysv, None, 0)
+        ctypes.memmove(addr, CANARY.encode(), len(CANARY))
+        libc.shmdt(ctypes.c_void_p(addr))
+        done = await _python(
+            f"""
+            import ctypes, mmap, os, _posixshmem
+            try:
+                fd = _posixshmem.shm_open("/{name}", os.O_RDONLY, 0)
+                print(mmap.mmap(fd, 64, prot=mmap.PROT_READ)[:64])
+            except OSError as e:
+                print("posix refused", type(e).__name__)
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.shmat.restype = ctypes.c_void_p
+            shmid = libc.shmget({key}, 64, 0)
+            addr = libc.shmat(shmid, None, 0o10000) if shmid >= 0 else None  # SHM_RDONLY
+            if addr in (None, ctypes.c_void_p(-1).value):
+                print("sysv refused", ctypes.get_errno())
+            else:
+                print(ctypes.string_at(addr, 64))
+            """
+        )
+    finally:
+        posix.close()
+        posix.unlink()
+        libc.shmctl(sysv, 0, None)  # IPC_RMID
+    assert done.returncode == 0, done.stdout
+    assert b"posix refused" in done.stdout and b"sysv refused" in done.stdout, done.stdout
+    assert CANARY.encode() not in done.stdout
+
+
+async def test_a_toolchain_prefix_shows_its_programs_not_its_services_data(
+    tmp_path: Path,
+) -> None:
+    """A package manager's prefix on PATH (Homebrew's /opt/homebrew/bin): the job runs
+    its programs, and the data of the services it runs (var/postgresql@17) stays hidden."""
+    prefix = tmp_path / "brew"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "Cellar" / "tool").mkdir(parents=True)
+    (prefix / "Cellar" / "tool" / "tool").write_text("#!/bin/sh\necho tool-ran\n")
+    (prefix / "Cellar" / "tool" / "tool").chmod(0o755)
+    (prefix / "bin" / "tool").symlink_to(prefix / "Cellar" / "tool" / "tool")
+    (prefix / "var" / "postgresql@17").mkdir(parents=True)
+    (prefix / "var" / "postgresql@17" / "PG_VERSION").write_text(CANARY)
+    done = await sandbox.run_sandboxed(
+        [
+            "sh",
+            "-c",
+            f"tool; cat {prefix}/var/postgresql@17/PG_VERSION; ls {prefix}/var | sed s/^/listed:/",
+        ],
+        env={"PATH": f"{prefix / 'bin'}:/usr/bin:/bin"},
+        timeout_s=30,
+        merge_stderr=True,
+    )
+    assert b"tool-ran" in done.stdout, done.stdout
+    assert CANARY.encode() not in done.stdout and b"listed:" not in done.stdout, done.stdout
 
 
 async def test_no_direct_network(tmp_path: Path) -> None:
@@ -141,11 +270,11 @@ async def test_the_proxy_refuses_private_targets_and_redirects_to_them(
     resolves(monkeypatch, lambda h: ["10.0.0.5"] if "private" in h else [h])
     try:
         done = await _python(
-            f"""
-            import socket
+            RELAY
+            + textwrap.dedent("""
             def connect(target):
-                s = socket.create_connection(("127.0.0.1", {sandbox.RELAY_PORT}), timeout=5)
-                s.sendall(f"CONNECT {{target}} HTTP/1.1\\r\\n\\r\\n".encode())
+                s = socket.create_connection(("127.0.0.1", RELAY_PORT), timeout=5)
+                s.sendall(f"CONNECT {target} HTTP/1.1\\r\\n\\r\\n".encode())
                 return s, s.recv(4096)
             for target in ("169.254.169.254:443", "169.254.169.254:80", "127.0.0.1:443",
                            "10.0.0.1:443", "private.example:443"):
@@ -156,7 +285,7 @@ async def test_the_proxy_refuses_private_targets_and_redirects_to_them(
             location = s.recv(4096).split(b"Location: ")[1].split(b"\\r\\n")[0].decode()
             host = location.split("/")[2]
             print("redirect", host, connect(host + ":443")[1][:12])
-            """,
+            """),
             network=True,
         )
     finally:
@@ -171,8 +300,10 @@ async def test_the_proxy_refuses_private_targets_and_redirects_to_them(
 async def test_a_burst_of_connections_leaves_the_relay_running(monkeypatch) -> None:
     """A client that opens far more connections than the job may have tasks (pnpm's
     metadata check): the relay bridges 32 at a time, the rest wait in its listen
-    backlog, and it still serves the next."""
+    backlog, and it still serves the next. macOS caps that backlog at
+    kern.ipc.somaxconn (128), so its burst stays within the backlog and the bridges."""
     monkeypatch.setattr(sandbox.settings, "code_sandbox_max_pids", 128)
+    burst = 300 if sys.platform == "linux" else 128 + 32 - 8
 
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await reader.read(1)
@@ -194,18 +325,19 @@ async def test_a_burst_of_connections_leaves_the_relay_running(monkeypatch) -> N
     monkeypatch.setattr(egress.asyncio, "open_connection", open_connection)
     try:
         done = await _python(
-            f"""
-            import socket
-            burst = [socket.create_connection(("127.0.0.1", {sandbox.RELAY_PORT}))
-                     for _ in range(300)]
+            RELAY
+            + f"BURST = {burst}\n"
+            + textwrap.dedent("""
+            burst = [socket.create_connection(("127.0.0.1", RELAY_PORT), timeout=20)
+                     for _ in range(BURST)]
             for s in burst:
                 s.close()
-            s = socket.create_connection(("127.0.0.1", {sandbox.RELAY_PORT}), timeout=20)
+            s = socket.create_connection(("127.0.0.1", RELAY_PORT), timeout=20)
             s.sendall(b"CONNECT public.example:443 HTTP/1.1\\r\\n\\r\\n")
             head = s.recv(4096)
             s.sendall(b"x")
             print(head[:12], s.recv(2))
-            """,
+            """),
             network=True,
             timeout_s=60,
         )
@@ -255,6 +387,7 @@ async def test_submodule_urls_to_private_hosts_and_local_transports_fail(
     assert "a private or local address" in caplog.text, text
 
 
+@linux_only
 async def test_unshare_is_refused_inside(tmp_path: Path) -> None:
     done = await _python(
         """
@@ -269,6 +402,7 @@ async def test_unshare_is_refused_inside(tmp_path: Path) -> None:
     assert b"ESCAPED" not in done.stdout and b"refused" in done.stdout
 
 
+@linux_only
 async def test_a_raw_clone_into_a_new_user_namespace_is_refused(monkeypatch) -> None:
     """clone(CLONE_NEWUSER) is unshare by another name; refused by seccomp even
     on a bwrap too old for --disable-userns."""
@@ -287,6 +421,7 @@ async def test_a_raw_clone_into_a_new_user_namespace_is_refused(monkeypatch) -> 
     assert b"ESCAPED" not in done.stdout and b"refused" in done.stdout, done.stdout
 
 
+@linux_only
 async def test_a_fork_bomb_is_bounded_per_job_and_nothing_survives(monkeypatch) -> None:
     """Two jobs at once, each forking until the kernel says no: each stops at
     its own limit, whatever else the uid runs on the host."""
@@ -317,6 +452,89 @@ async def test_a_fork_bomb_is_bounded_per_job_and_nothing_survives(monkeypatch) 
     assert _running(marker) == []
 
 
+@darwin_only
+async def test_a_fork_bomb_stops_at_the_jobs_budget_and_nothing_survives(monkeypatch) -> None:
+    """macOS counts RLIMIT_NPROC per uid: the job may start its budget's worth of
+    processes beyond what the uid ran when it started, cannot raise that limit, and what
+    it forked dies with it."""
+    monkeypatch.setattr(sandbox.settings, "code_sandbox_max_pids", 64)
+    marker = "bomb-41414"
+    done = await _python(
+        f"""
+        # {marker}
+        import errno, os, resource, sys, time
+        soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+        try:
+            resource.setrlimit(resource.RLIMIT_NPROC, (hard, hard))
+        except (OSError, ValueError):
+            pass
+        if resource.getrlimit(resource.RLIMIT_NPROC)[0] > soft:
+            print("RAISED", soft, hard)  # no bomb: past the budget it would starve the host
+            sys.exit(0)
+        forks = 0
+        while True:
+            try:
+                if os.fork() == 0:
+                    time.sleep(60)
+                    os._exit(0)
+                forks += 1
+            except OSError as e:
+                print(forks, e.errno == errno.EAGAIN, flush=True)
+                break
+        """,
+        timeout_s=20,
+    )
+    forks, eagain = done.stdout.split()
+    assert eagain == b"True", done.stdout
+    # the budget, give or take the uid's other processes that came and went meanwhile
+    assert int(forks) < 64 + 32, done.stdout
+    await asyncio.sleep(0.5)
+    assert _running(marker) == []
+
+
+async def test_another_process_is_out_of_reach() -> None:
+    """A process of the server's uid outside the job: the job can neither signal it nor
+    read its arguments or environment (Linux: another pid namespace; macOS: the profile
+    refuses signals, process information and kern.procargs outside the job)."""
+    victim = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-I", "-c", "import time; time.sleep(600)", CANARY),
+        env={"PATH": "/usr/bin:/bin", "LOOM_CANARY_SECRET": CANARY},
+    )
+    try:
+        done = await _python(
+            f"""
+            import ctypes, os, signal, sys
+            pid = {victim.pid}
+            for sig in (0, signal.SIGKILL):
+                try:
+                    os.kill(pid, sig)
+                    print("SIGNALLED", sig)
+                except OSError as e:
+                    print("signal refused", type(e).__name__)
+            try:
+                print(open(f"/proc/{{pid}}/environ", "rb").read())
+            except OSError as e:
+                print("environ refused", type(e).__name__)
+            if sys.platform == "darwin":
+                libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+                mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+                size = ctypes.c_size_t(1 << 16)
+                buf = ctypes.create_string_buffer(size.value)
+                if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
+                    print(buf.raw[: size.value])
+                else:
+                    print("procargs refused", ctypes.get_errno())
+            """
+        )
+        await asyncio.sleep(0.3)  # a kill that landed is reaped by now
+        assert victim.returncode is None, done.stdout
+    finally:
+        victim.kill()
+        await victim.wait()
+    assert done.returncode == 0, done.stdout
+    assert b"SIGNALLED" not in done.stdout and CANARY.encode() not in done.stdout, done.stdout
+
+
 async def test_an_orphan_does_not_outlive_its_job() -> None:
     done = await sandbox.run_sandboxed(
         ["sh", "-c", "sleep 4242 & echo started"], env=ENV, timeout_s=10
@@ -330,9 +548,14 @@ async def test_the_ssh_relay_is_refused_a_private_host(monkeypatch) -> None:
     """ssh remotes go through the relay's connect mode (GIT_SSH_COMMAND's
     ProxyCommand), and the proxy refuses a host that resolves privately."""
     resolves(monkeypatch, lambda h: ["10.0.0.5"])
-    relay = [sys.executable, "-I", sandbox._RELAY_INSIDE, "connect"]
+    proxy_command = """
+        import os
+        command = os.environ["GIT_SSH_COMMAND"].split("ProxyCommand=")[1].rstrip("'")
+        command = command.replace("%h", "git.private.example").replace("%p", "22")
+        os.execv("/bin/sh", ["sh", "-c", command])
+        """
     done = await sandbox.run_sandboxed(
-        [*relay, "git.private.example", "22", f"{sandbox._EGRESS_INSIDE}/proxy.sock"],
+        [sys.executable, "-I", "-c", textwrap.dedent(proxy_command)],
         env=ENV,
         timeout_s=20,
         network=True,
