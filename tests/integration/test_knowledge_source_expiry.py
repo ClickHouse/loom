@@ -437,7 +437,11 @@ async def test_a_pass_records_its_three_counts_on_its_status_row(
     assert found == ("ok", TRIGGER, "", 1, 0)
     # The list answers the same sources: two lost their copies, one is silent.
     listed = _listed(base, worker, org)
-    assert listed["copy_counts"] == {"expired_sources_week": 2, "silent_sources": 1}
+    assert listed["copy_counts"] == {
+        "expired_sources_week": 2,
+        "silent_sources": 1,
+        "withheld_sources": 1,
+    }
     assert {s["name"] for s in listed["sources"] if s["sync"]["silent"]} == {"quiet-notes"}
 
 
@@ -613,7 +617,7 @@ def test_the_list_counts_sources_whose_copies_expired_this_week(
         at = (now - timedelta(days=days)).isoformat()
         _left(ch_client, org, name, "ok", timedelta(hours=1), copies_expired_at=at)
     counts = _listed(base, worker, org)["copy_counts"]
-    assert counts == {"expired_sources_week": 1, "silent_sources": 0}
+    assert counts == {"expired_sources_week": 1, "silent_sources": 0, "withheld_sources": 0}
 
 
 async def test_an_owner_only_source_is_never_counted(
@@ -650,7 +654,11 @@ async def test_an_owner_only_source_is_never_counted(
     assert ctx.public_counts == dict.fromkeys(KEYS, 0)
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     listed = _listed(control_plane_url, reader, org)
-    assert listed["copy_counts"] == {"expired_sources_week": 1, "silent_sources": 0}
+    assert listed["copy_counts"] == {
+        "expired_sources_week": 1,
+        "silent_sources": 0,
+        "withheld_sources": 1,
+    }
     assert not any(s["sync"]["silent"] for s in listed["sources"])
 
 
@@ -666,10 +674,14 @@ def test_a_reader_of_another_namespace_sees_no_count_of_this_one(
     other = mint_test_token(org=org, namespaces=["other-team"], roles=["viewer"], subject="omar")
     elsewhere = _listed(base, other, org, "other-team")
     assert elsewhere["sources"] == []
-    assert elsewhere["copy_counts"] == {"expired_sources_week": 0, "silent_sources": 0}
+    assert elsewhere["copy_counts"] == {
+        "expired_sources_week": 0,
+        "silent_sources": 0,
+        "withheld_sources": 0,
+    }
     # The sentinel: the source's own namespace counts it.
     here = _listed(base, worker, org)["copy_counts"]
-    assert here == {"expired_sources_week": 1, "silent_sources": 1}
+    assert here == {"expired_sources_week": 1, "silent_sources": 1, "withheld_sources": 1}
 
 
 async def test_the_route_is_refused_to_a_namespace_admin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -820,7 +832,7 @@ async def test_the_status_store_is_down_during_a_pass(
     assert line in [r.getMessage() for r in caplog.records if r.name == cleanup.log.name]
     assert _stored(ch_client, label) == []
     counts = _listed(base, worker, org)["copy_counts"]
-    assert counts == {"expired_sources_week": 1, "silent_sources": 1}
+    assert counts == {"expired_sources_week": 1, "silent_sources": 1, "withheld_sources": 1}
     # The next pass writes its row, with what that pass counted and nothing carried over.
     again = await _recorded_pass(entry, label)
     assert again == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}

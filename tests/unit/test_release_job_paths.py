@@ -36,10 +36,11 @@ def _upstream(name: str) -> set[str]:
     return seen
 
 
-def _evaluate(expression: str, context: dict[str, object]) -> bool:
-    """The expression as Python: `&&`, `||`, `!`, `==`/`!=` on strings, the
-    contexts as lookups. A missing output reads as '' and inputs on a push as
-    None, as on GitHub."""
+def expression_value(expression: str, context: dict[str, object]) -> object:
+    """The expression's value, worked out as Python: `&&`, `||`, `!`, `==`/`!=` on
+    strings, the contexts as lookups. `&&` and `||` answer one of their operands, as
+    on GitHub. A missing output reads as '' and inputs on a push as None, as on
+    GitHub."""
     text = expression.strip()
     if text.startswith("${{"):
         text = text[3:].removesuffix("}}")
@@ -52,7 +53,11 @@ def _evaluate(expression: str, context: dict[str, object]) -> bool:
     text = text.replace("cancelled()", "False").replace("&&", " and ").replace("||", " or ")
     text = re.sub(r"!(?!=)", " not ", text)
     # eval of our own workflow file's expressions, rewritten to Python above.
-    return bool(eval(text, {"N": context["N"], "C": context["C"]}))
+    return eval(text, {"N": context["N"], "C": context["C"]})
+
+
+def _evaluate(expression: str, context: dict[str, object]) -> bool:
+    return bool(expression_value(expression, context))
 
 
 def run(
@@ -192,6 +197,13 @@ def test_before_lites_engine_is_published_a_final_publishes_no_lite_and_holds_no
     ran = run(event="push", dry_run=None, published=False, engine="false")
     assert "pypi-lite" not in ran
     assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {"pypi-lite"}
+
+
+def test_a_failed_lite_before_its_engine_is_published_holds_only_lite() -> None:
+    # lite's engine job answered false, so the SDK does not wait on a Lite that no
+    # final publishes yet, whichever later lite.yml job failed.
+    ran = run(event="push", dry_run=None, published=False, engine="false", fail=frozenset({"lite"}))
+    assert {"pypi", "sdk-check"} <= ran and "pypi-lite" not in ran
 
 
 def test_when_pypi_did_not_say_whether_lites_engine_is_out_a_final_holds_its_sdk() -> None:

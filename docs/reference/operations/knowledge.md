@@ -1101,7 +1101,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
-| `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, and how many lost their copies to the age bound this week; zeros in a namespace with none. |
+| `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |

@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,6 +33,21 @@ KeyInNamespace = tuple[str, str, str, str]
 
 
 IDENTITY_COLUMNS = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+
+
+# The most ids one `live_heads` read takes: a caller with more reads in batches.
+# not a setting: the size of one statement's id list, which callers' batches are cut to
+LIVE_HEADS_IDS_MAX = 1000
+
+
+class IdHead(NamedTuple):
+    """The newest row of one key that carries a memory id (`live_heads`)."""
+
+    namespace: str
+    memory_id: str
+    tombstoned_at: datetime | None
+    status: str
+    redacted: bool
 
 
 def row_field(row: Any, name: str) -> Any:

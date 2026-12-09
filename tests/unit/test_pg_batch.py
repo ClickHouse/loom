@@ -753,11 +753,16 @@ async def test_a_flush_runs_in_a_context_of_its_own(monkeypatch: pytest.MonkeyPa
     ],
 )
 def test_only_a_first_write_with_no_relations_answers_before_its_flush(
-    first: bool, relations: list[Any], sensitivity: str, answers: bool
+    first: bool,
+    relations: list[Any],
+    sensitivity: str,
+    answers: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A revision fences its edges on its new row, a write with relations its facts and a
-    'high' row its fence: each reads ClickHouse, so they wait for their flush; a first
-    write's only graph work runs beside its answer."""
+    """A revision and a write with relations wait for their flush, since every edge close
+    judges a pair by the rows in `loom.memory`, and a 'high' row's fence rechecks the head
+    in ClickHouse; a first write's only graph work runs beside its answer. On ClickHouse
+    none answers before its row is in."""
     from server.memory.app import set_commit
 
     w = SimpleNamespace(
@@ -765,6 +770,8 @@ def test_only_a_first_write_with_no_relations_answers_before_its_flush(
         input=SimpleNamespace(relations=relations),
         memory_row={"sensitivity": sensitivity},
     )
+    assert set_commit._answers_at_commit(w) is False  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     assert set_commit._answers_at_commit(w) is answers  # type: ignore[arg-type]
 
 

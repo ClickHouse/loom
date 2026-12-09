@@ -89,7 +89,7 @@ async def _threshold_from(
     return float(threshold)
 
 
-async def _dup_threshold_from(ns_row: Mapping[str, Any], org: str, namespace: str) -> float:
+async def duplicate_threshold_from(ns_row: Mapping[str, Any], org: str, namespace: str) -> float:
     """Duplicate-tier threshold precedence: namespace > embedder calibration.
     It sits above the conflict threshold."""
     dup = ns_row.get("duplicate_threshold")
@@ -102,27 +102,32 @@ async def _dup_threshold_from(ns_row: Mapping[str, Any], org: str, namespace: st
     return float(dup)
 
 
-def _policy_from(ns_row: Mapping[str, Any]) -> str:
+def policy_from(ns_row: Mapping[str, Any]) -> str:
+    """The namespace row's conflict policy, or the default when unset."""
     return str(ns_row.get("default_conflict_policy") or DEFAULT_CONFLICT_POLICY)
 
 
-async def _resolve_threshold(org: str, namespace: str, memory_type: str | None = None) -> float:
+async def _resolve_threshold(
+    org: str,
+    namespace: str,
+    memory_type: str | None = None,
+    *,
+    ns_row: Mapping[str, Any] | None = None,
+) -> float:
     """The conflict threshold for one type, read on its own (a write that did
-    not prefetch its `WriteConfig`)."""
+    not prefetch its `WriteConfig`). `ns_row`: the namespace row the caller read;
+    without it, read here."""
     from server.memory.app.namespace_types import get_type_config
 
     type_cfg = await get_type_config(org, namespace, memory_type or "")
-    return await _threshold_from(
-        type_cfg,
-        await _conflicts_repo.namespace_write_row(org, namespace, ch=get_client()),
-        org,
-        namespace,
-    )
+    if ns_row is None:
+        ns_row = await _conflicts_repo.namespace_write_row(org, namespace, ch=get_client())
+    return await _threshold_from(type_cfg, ns_row, org, namespace)
 
 
 async def _resolve_duplicate_threshold(org: str, namespace: str) -> float:
     row = await _conflicts_repo.namespace_write_row(org, namespace, ch=get_client())
-    return await _dup_threshold_from(row, org, namespace)
+    return await duplicate_threshold_from(row, org, namespace)
 
 
 async def _allowlisted_keys(org: str, namespace: str, my_key: str) -> dict[str, tuple[str, str]]:
@@ -206,11 +211,13 @@ async def same_key_mark(
     return OWED_MARK if str(memory_row.get("memory_key") or "") in held else None
 
 
-async def resolve_conflict_floor(org: str, namespace: str, memory_type: str) -> tuple[float, float]:
+async def resolve_conflict_floor(
+    org: str, namespace: str, memory_type: str, *, ns_row: Mapping[str, Any] | None = None
+) -> tuple[float, float]:
     """(threshold, max_distance) for one namespace and memory_type, as `check_on_commit`
     resolves them: for a caller that reads them once for many checks, or needs them
-    without one."""
-    threshold = await _resolve_threshold(org, namespace, memory_type=memory_type)
+    without one. `ns_row`: the namespace row the caller read, read here when None."""
+    threshold = await _resolve_threshold(org, namespace, memory_type, ns_row=ns_row)
     return threshold, _peer_query_distance(threshold)
 
 
@@ -729,7 +736,7 @@ async def check_on_commit(
 
 async def namespace_conflict_policy(org: str, namespace: str, *, ch: Any) -> str:
     """The namespace's `default_conflict_policy`, or the default when unset."""
-    return _policy_from(await _conflicts_repo.namespace_write_row(org, namespace, ch=ch))
+    return policy_from(await _conflicts_repo.namespace_write_row(org, namespace, ch=ch))
 
 
 async def prefetch_write_config(
@@ -737,7 +744,7 @@ async def prefetch_write_config(
 ) -> WriteConfig:
     """The type row, the namespace row and the allowlist for this key in one
     concurrent round trip, resolved by the same `_threshold_from` /
-    `_dup_threshold_from` / `_policy_from` the per-read helpers use. Never
+    `duplicate_threshold_from` / `policy_from` the per-read helpers use. Never
     raises: a failed prefetch returns an empty `WriteConfig` and the write
     reads each value it needs on its own."""
     import asyncio
@@ -751,11 +758,11 @@ async def prefetch_write_config(
             _allowlisted_keys(org, namespace, memory_key),
         )
         threshold = await _threshold_from(type_cfg, ns_row, org, namespace)
-        dup = await _dup_threshold_from(ns_row, org, namespace)
+        dup = await duplicate_threshold_from(ns_row, org, namespace)
     except Exception as e:  # noqa: BLE001 — the write reads per statement instead
         log.warning("write config prefetch failed (per-read fallback): %s", e)
         return WriteConfig()
-    return WriteConfig(threshold, dup, _policy_from(ns_row), dict(allow), type_cfg, memory_type)
+    return WriteConfig(threshold, dup, policy_from(ns_row), dict(allow), type_cfg, memory_type)
 
 
 def start_write_config(org: str, namespace: str, memory_type: str, memory_key: str) -> Any:

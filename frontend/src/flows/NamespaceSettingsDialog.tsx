@@ -25,6 +25,7 @@ import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
+import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
 import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 
@@ -465,6 +466,12 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     locked={locked}
                     save={save}
                   />
+                )}
+
+                {/* Read-only, and only for a caller the dialog judges able to manage the
+                namespace: anyone else would send a read the server refuses. */}
+                {(ns.kind ?? "memory") === "memory" && canManage && (
+                  <NamespaceExtractionRules key={`${key}:${open}`} org={org} namespace={namespace} />
                 )}
 
                 {/* Builds and removes the index with its own calls, never through `save`. */}

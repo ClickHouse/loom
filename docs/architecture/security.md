@@ -560,6 +560,14 @@ the row, on one of two paths:
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
+One row-scoped op carries a `namespace` field: `extraction_policy.get`. Its `scope`
+field, not `namespace`, says whether the org's row or a namespace's is meant (a transport
+may fill `namespace` from the caller's session), so the transport cannot authorize the
+namespace and the op declares both `skip_namespace_authz=True` and `row_scoped=True`.
+Its handler authorizes the namespace the scope names
+([extraction policy](#extraction-policy)) and answers every refused caller with the same
+403, which is the answer a namespace that does not exist gets.
+
 **Why not 403.** A 403 confirms the id exists in another tenant. "Not found" makes a
 foreign row and a missing row look the same.
 
@@ -968,17 +976,40 @@ through `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. The OAuth server:
   account is active and re-derives its roles.
 
 **Sessions.** Each sign-in starts a session family. Its access tokens (one hour) carry the
-family as their `sid` claim, and its refresh tokens rotate within it. Revoking the family in
-`loom.revoked_tokens` ends every token of the session: on logout (`/oauth/revoke`), when the
-provider refuses the user at a refresh, and when a spent refresh token, code or device code
-comes back (RFC 9700 reuse detection). A spent credential coming back means a copy is in
-other hands, or a client lost the answer that spent it; rotation cannot tell the two apart,
-so it does what is safe for both: the session ends, and its owner signs in again. That
-verdict reaches no further: tokens minted from a `loom login` or dashboard SSO session, the
-person's other sessions and the subject are never touched by it (a third-party MCP client's
-minted tokens end with its session, below), and nothing automatic writes a subject-wide
-revocation (which could replace an operator's outright ban). A subject revoked outright is
-issued nothing.
+family as their `sid` claim, and its refresh tokens rotate within it. Ending the session
+ends every token of it: on logout (`/oauth/revoke`), when the provider refuses the user at
+a refresh, and when a spent refresh token, code or device code comes back (RFC 9700 reuse
+detection). A spent credential coming back means a copy is in other hands, or a client
+lost the answer that spent it; rotation cannot tell the two apart, so it does what is safe
+for both: the session ends, and its owner signs in again. That verdict reaches no further:
+tokens minted from a `loom login` or dashboard SSO session, the person's other sessions and
+the subject are never touched by it (a third-party MCP client's minted tokens end with its
+session, below), and nothing automatic writes a subject-wide revocation (which could
+replace an operator's outright ban). A subject revoked outright is issued nothing.
+
+**How a session ends.** The family's key in Keeper (below) moves one generation past its
+current refresh token and records when the session ended. That move is never undone, so the
+key refuses every refresh token of the session for as long as one could live. A revocation
+of the family in `loom.revoked_tokens` stops its access tokens. It lasts about a day: the
+longest an access token can live and the clock leeway, both at their setting caps, plus the
+clock skew between replicas, a device grant put back and redeemed late, and an issue in
+flight. When the key cannot be ended, the revocation lasts as long as the refresh tokens
+can (30 days). A key that reads as absent is created ended: a code or device grant
+presented again while its first issue runs ends a key that is not there yet, so that issue's
+refresh token never becomes current and is never handed out, and a read a moment behind
+Keeper meets the key in the insert and reads it again. A key a replay creates lasts as long
+as a refresh token can. One an access-token logout creates lasts as long as the revocation,
+which covers a session that never had a key (dashboard SSO). Ending the key revokes the
+identity provider's token that the session's current refresh token holds, so a client that
+never comes back leaves no live provider token. A refresh that fails or is cancelled after
+the provider rotated its token, in a session ended meanwhile, revokes the rotated token when
+it puts its refresh token back. While a token of the session may still verify, a credential
+of the ended session writes the revocation if it is missing (the first end answered 503) and
+revokes the provider token it holds. Once the provider accepts a revocation, a mark in
+Keeper records it, so a client retrying a dead token, or a second path that ends the
+session, calls the provider no more. A call the provider refused or never answered leaves no
+mark, and the next path asks again. Later the key answers alone, with no write and no call
+to the identity provider.
 
 Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's SSO
 sign-in; the access token's `fps` claim) are not clipped to the session's hour, and they
@@ -1015,12 +1046,13 @@ not a lease's: no timing or replica lag can let two requests through. Codes and 
 grants are the Keeper value itself; a refresh token's grant is a `loom.oauth_state` row
 written before the token is handed out and read with sequential consistency. Each key
 carries its credential's expiry and is swept once it passes. Starting a sign-in writes
-nothing on the server, so only an authenticated callback, a device sign-in start or a code
-adds a key. Sign-in starts are limited per address (an IPv6 /64 counts as one), and the
-table's key limit is the backstop: past it new sign-ins answer 503 and `/v1/health` reports
-`oauth_signin_state_full`. When Keeper fails mid-change, the change is undone before the
-client is told to retry, so its retry is not taken for a replay. A refresh token without a
-family is refused, so its owner signs in again.
+nothing on the server, so every key is created by a credential (an authenticated callback, a
+device sign-in start, a code) or by a sign-out, and expires with it. Sign-in starts are
+limited per address (an IPv6 /64 counts as one), and the table's key limit is the backstop:
+past it new sign-ins answer 503 and `/v1/health` reports `oauth_signin_state_full`. When
+Keeper fails mid-change, the change is undone before the client is told to retry, so its
+retry is not taken for a replay; a session's end is kept, since another request may already
+have acted on it. A refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -1062,7 +1094,7 @@ the tab would store unasked.
 
 **A revocation that cannot be written is owed.** When ending a session cannot write
 `loom.revoked_tokens`, a `revocation_owed` row in `loom.oauth_state` stands in for it for
-as long as a session revocation lasts (30 days): the process that wrote it refuses the
+30 days, the longest a session revocation lasts: the process that wrote it refuses the
 session at once, and the revocation snapshot every process loads (at boot and on its
 refresh cadence) counts the family as revoked, after any restart. A refresh asks storage
 itself whether its session ended, so it never waits for a snapshot. When neither write
@@ -1258,10 +1290,9 @@ settings above cannot see such a relay, and these are the cases:
 
 The frontend's dev server (`npm run dev`, `frontend/vite.config.ts`) adds the header, so
 a caller that reaches `vite --host` from another host is that host to the server while
-`LOOM_TRUSTED_PROXIES` includes `127.0.0.1`, its default; with no proxy trusted the
-header is ignored and that caller is the user. An
-operator who runs a single-user server does not forward its port, and runs no container
-on the machine that should not act as the user.
+`LOOM_TRUSTED_PROXIES` includes `127.0.0.1`, its default; otherwise uvicorn ignores the
+header and that caller is the user. An operator who runs a single-user server does not
+forward its port, and runs no container on the machine that should not act as the user.
 
 On any other server (sign-in on, a bind, listen or public address others can reach, a
 trusted proxy beyond loopback, a call on a local address other than loopback, a call with
@@ -1269,8 +1300,9 @@ a token) none of this applies and these ops refuse a call without a person. That
 includes the container stack (`compose.yaml`, the image), which publishes the port on
 loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every
 peer on its network reaches it: it runs as plain auth off, and the person's decisions
-need a server listening on loopback (`loom serve`, `make server`). The dashboard offers the decisions only on a page this machine loaded
-from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
+need a server listening on loopback (`loom serve`, `make server`). The dashboard offers
+the decisions only on a page this machine loaded from a single-user server it alone
+reaches (`window.__LOOM_SINGLE_USER`).
 
 ### What a new name may claim
 
@@ -1480,8 +1512,27 @@ statement drafted beside true quotes, and the review is the control for that.
 
 An org admin sets rules for what extraction never stores, once for the org and
 optionally added to for a namespace (`extraction_policy.set`, audited, `org_admin` of
-that org only; an end-user token holds `viewer` and cannot set, clear or read one). The
-rows live in `loom.extraction_policies`; every server keeps a copy, read at most every
+that org only; an end-user token holds `viewer` and cannot set, clear or read one).
+
+Reading follows who answers for the scope. `extraction_policy.get` is decided by its
+handler (`extraction_policy.reads_rules`): the org's admin reads the org's rules, the
+list of namespaces that hold a policy, and any namespace's; an admin of a namespace reads
+the rules that namespace runs under (the org's text, what was added for the namespace
+and both in force) and nothing of another namespace. The admin check on the namespace
+is the one every namespace-scoped op makes (a live grant, a scoped token's entry or a
+claim that covers the namespace, with the restricted-namespace rules), and an admitted
+read of a restricted namespace's rules leaves that namespace's access audit row. The
+org's admin is admitted on the org alone, so the handler reads the namespace's
+classification itself before it writes that row. Every
+other caller gets one refusal, 403 `AUTH_INSUFFICIENT` with one message for both scopes
+and every namespace named, so it never confirms that a namespace exists or holds a
+policy. A grant or a classification that could not be read refuses the same way and
+counts as the server's
+failure. `memory.inspect` and `namespace.tune` show the policy in force by the same
+check. Writing stays with the org's admin: the person who answers for a namespace reads
+the rule that governs it and cannot change it.
+
+The rows live in `loom.extraction_policies`; every server keeps a copy, read at most every
 `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS` and trusted for no longer than
 `LOOM_MODEL_CALLS_POLICY_MAX_STALE_SECONDS`. Past that it fails closed: inline
 extraction answers 503, and queued requests and worker passes wait. A replica of a build

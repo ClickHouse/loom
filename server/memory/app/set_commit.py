@@ -49,7 +49,7 @@ from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_publish
+from server.memory.store import pg_batch, pg_publish
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -196,6 +196,7 @@ async def _project_set_entities_fail_open(
     ents: list[str] | None = None,
     content_sha256: str,
     high: bool = False,
+    answered_at_commit: bool = False,
 ) -> None:
     """Deterministic LLM-free entity-graph projection for a committed
     `memory.set`. A point write carries no `entities` column, so without
@@ -205,10 +206,15 @@ async def _project_set_entities_fail_open(
     beside the response) returns only once its edges are readable. `ents`: the
     entities the caller already extracted. `content_sha256`: the value projected, so
     a projection landing after a revision of the row leaves no edge.
+    `answered_at_commit`: the write answered before its flush, so its edges go in once
+    that flush lands or its lease ends (`pg_batch.own_write_published`), since every
+    edge close judges a pair by the rows in `loom.memory`.
     """
     try:
         from server.memory.app.edge_links import project_memory_set_entities
 
+        if answered_at_commit:
+            await pg_batch.own_write_published()
         await project_memory_set_entities(
             input,
             memory_key=input.memory_key,
@@ -439,7 +445,8 @@ def _answers_at_commit(w: _SetWrite) -> bool:
     row wait for their flush, so what follows them reads their row in ClickHouse; past their
     lease they answer PUBLICATION_PENDING."""
     return (
-        not w.had_existing_row
+        pg.enabled()
+        and not w.had_existing_row
         and not w.input.relations
         and w.memory_row.get("sensitivity") != "high"
     )
@@ -659,6 +666,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
                 revised=had_existing_row,
                 ents=declared,
                 high=high,
+                answered_at_commit=_answers_at_commit(w),
             )
         )
     if high and had_existing_row and owes_undeclared_drop(w.existing, declared or []):
@@ -868,6 +876,7 @@ async def _set_merge(
         fresh=True,
         strong=True,  # the conflict check just saw it; read the latest head
         scope=WHOLE_NAMESPACE,
+        include_usage_totals=True,  # earlier merges' evidence events count
     )
     # A row outside the caller's read scope (or one a bounded read could not
     # check) still absorbs the write, but the answer names no id, hash or key of it.
@@ -879,9 +888,8 @@ async def _set_merge(
         if existing is not None and existing.value is not None
         else new_sha
     )
-    # A merge the store has seen before: the row was already reinforced — by a same-key
-    # restatement or by the usage fold carrying an earlier merge's evidence event onto it.
-    # The fold runs on its own cadence, so this can lag one pass.
+    # A merge the store has seen before: the row was already reinforced, by a same-key
+    # restatement or by an earlier merge's evidence event.
     repeated_merge = bool(
         existing is not None
         and (
@@ -1238,12 +1246,11 @@ async def _set_post_insert(
     Same-key supersession changes which rows a read serves (its record awaited, its
     graph follow left in `follows` for after the write's relations), and the hash-only
     audit row is the write's receipt: both stay awaited, in ONE round trip, not two.
-    The entity-graph projection is a fail-open side effect nothing on this path reads (the
-    entity_extractor worker re-projects a row it missed): it is written beside the response
-    instead of in it, because its canonical read + insert + edge inserts would be the serial
-    tail of every set (5–6 s when inserts are slow). A revision (`revised`) awaits it with
-    the tail: the close of what it dropped runs next, and keeps an edge open only for a
-    value whose edge links are in."""
+    The entity-graph projection is a fail-open side effect nothing on this path reads: it
+    is written beside the response instead of in it, because its canonical read + insert +
+    edge inserts would be the serial tail of every set (5–6 s when inserts are slow). A
+    revision (`revised`) awaits it with the tail: the close of what it dropped runs next,
+    and keeps an edge open only for a value whose edge links are in."""
     from server.memory.app.key_supersession import supersede_same_key_rows
     from server.observability.otel import traced
 
@@ -1265,7 +1272,11 @@ async def _set_post_insert(
         _supersession(),
         _receipt_for_set(w, ch, verdict),
         *_entity_projection_tail(
-            input, memory_id=memory_id, content_sha256=w.new_sha, revised=w.had_existing_row
+            input,
+            memory_id=memory_id,
+            content_sha256=w.new_sha,
+            revised=w.had_existing_row,
+            answered_at_commit=_answers_at_commit(w),
         ),
     ]
     with traced("memory.set.post_insert", concurrent=len(tail)):
@@ -1280,6 +1291,7 @@ def _entity_projection_tail(
     revised: bool,
     ents: list[str] | None = None,
     high: bool = False,
+    answered_at_commit: bool = False,
 ) -> list[Awaitable[Any]]:
     """The entity-graph projection of a committed point write, as what its tail awaits.
 
@@ -1300,6 +1312,7 @@ def _entity_projection_tail(
         ents=ents,
         content_sha256=content_sha256,
         high=high,
+        answered_at_commit=answered_at_commit,
     )
     if revised:
         # Its edges flushed before the close runs and before the write answers, so a walk

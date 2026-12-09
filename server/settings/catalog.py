@@ -475,8 +475,8 @@ class AuthSettings(BaseModel):
     # bits). Loom's own keys live in loom.signing_keys.
     jwt_public_keys_json: str = ""
     # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
-    # tokens, seconds; small enough to give replay no useful post-exp window.
-    jwt_leeway_seconds: int = 30
+    # tokens, seconds; at most 300; an ended session's revocation is sized for this cap.
+    jwt_leeway_seconds: int = Field(default=30, le=300)
 
     # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both
     # jti and sub against it, so a revocation takes effect on other processes
@@ -2113,10 +2113,9 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
-    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
-    # time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch,
-    # and 64 is what its `diff_batch` budget prices.
-    code_edit_context_diff_names: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
+    # Files a `diff` code.edit_context takes, and the definitions and the runs in no
+    # definition it answers per call; 8 to 64, the most the `diff_batch` budget prices.
+    code_edit_context_diff_reads: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty. A code.grep
@@ -3250,9 +3249,9 @@ class MemorySettings(BaseModel):
     # Recorded projection failures one pass retries (at least 1).
     projection_repair_max_failures_per_pass: int = Field(default=25, ge=1)
 
-    # Fold loom.memory_usage_totals onto the ranking columns (reinforcement
-    # boost, memory.list sort_by=score, auto-promote gate); off, they freeze at
-    # write-time values.
+    # Fold loom.memory_usage_totals onto the search reinforcement boost and, under
+    # the Postgres authority, the usage counter rows; off, those freeze at their
+    # last fold. Reads of loom.memory's usage counters take the totals either way.
     usage_fold_enabled: bool = True
     # Seconds between usage-fold passes.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
@@ -3695,11 +3694,6 @@ class MemorySettings(BaseModel):
     # Most exposure rows one usage-fold pass reads to credit acted-on memories; the
     # watermark holds until a pass drains below it.
     memory_usage_fold_acted_max_rows_per_pass: int = Field(default=5000, ge=1)
-    # Backpressure: a pass is skipped — watermark untouched — while the destination table
-    # already carries this many unfinished mutations on the connected replica. Every
-    # lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending
-    # on a large table can expire replicas' Keeper sessions and leave them read-only.
-    memory_usage_fold_max_pending_mutations: int = Field(default=20, ge=1)
 
     # ===== MemoryAsk ==============================================================
 
@@ -7126,14 +7120,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
-    # for an org admin, the extraction policy: about 27 statements.
+    # for a caller who reads it, the extraction policy: about 27 statements.
     "memory.inspect": 3000,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue
     # match, and for a bot's rule its supporter count (one candidate's rows).
     "memory.lineage": 150,
-    "memory.link": 60,
+    # One insert + the edge row's wait.
+    "memory.link": 110,
     # Covers both recency (ORDER BY memory_key) and the wider score path.
     "memory.list": 150,
     "memory.lock": 40,
@@ -7313,7 +7308,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
-    "session.brief_delete": 200,
+    # One read and one insert + the tombstone row's wait.
+    "session.brief_delete": 250,
     "session.brief_get": 200,
     "session.brief_list": 200,
     # The deterministic builder and an agent-written overlay are one read and
@@ -7432,11 +7428,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
     # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
-    # unmeasured. "diff_batch": a `diff`'s runs of changed lines, up to
-    # `code_edit_context_diff_names` (64), read eight at a time: priced as eight
-    # `named_batch` reads one after another, unmeasured. It prices the 64-name case, so a
-    # diff of nine to a few dozen names is priced loose.
-    "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
+    # unmeasured. "diff_batch": a `diff`'s batch, every run of up to
+    # `code_edit_context_diff_reads` files with up to that many definitions and that many
+    # runs in no definition answered, read eight at a time: about 2 x the 9.9 s maximum
+    # measured with the setting at its largest (64), `at_commit` and lessons.
+    "code.edit_context": {"diff_batch": 19200, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.

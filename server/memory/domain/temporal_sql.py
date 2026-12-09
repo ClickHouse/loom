@@ -79,13 +79,15 @@ EDGE_HOLDER_SQL = (
 # (`graph_holders.holds_graph_facts`) of the row it just wrote.
 GRAPH_HOLDER_SQL = EDGE_HOLDER_SQL + " AND sensitivity != 'high'"
 
+# The statuses of a row that holds its value: live, or proposed.
+VALUE_STATUSES: tuple[str, ...] = (*LIVE_STATUSES, PROPOSED_STATUS)
+
 # A row that still holds the value it was written with, for the edges of its declared
 # entities: not deleted and not retired (superseded, rejected or tombstoned), which keep
 # the row's value, so the columns tell. No validity or expiry test, so a proposal or a
 # fact dated in the past still counts.
 EDGE_HOLDS_VALUE_SQL = (
-    "tombstoned_at IS NULL"
-    f" AND status IN ({', '.join(repr(s) for s in (*LIVE_STATUSES, PROPOSED_STATUS))})"
+    f"tombstoned_at IS NULL AND status IN ({', '.join(repr(s) for s in VALUE_STATUSES)})"
 )
 
 # The same, not counting a row re-set as 'high': it holds none of its value's graph facts.

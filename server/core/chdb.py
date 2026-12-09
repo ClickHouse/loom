@@ -72,7 +72,7 @@ NOTHING_TO_KILL = 785
 # The custom setting that carries a statement's id: chDB drops `query_id`.
 QUERY_ID = "loom_query_id"
 # How often a kill looks again for a statement that has not shown in system.processes.
-_KILL_RETRY_S = 0.05
+_KILL_RETRY_S = 0.05  # not a setting: a pause inside one cancel, which ends when the statement does
 _KILL_SQL = f"KILL QUERY WHERE Settings['{QUERY_ID}'] = {{id:String}} ASYNC"
 
 # The directory this process's temporary files go to, once a connection holds the engine.

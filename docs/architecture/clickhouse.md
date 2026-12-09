@@ -132,9 +132,11 @@ two groups:
   turn, the turn `conversation.save_message` rewrites when deduplication dropped its
   first write, the `conversation_embeddings` rows (`conversation.append`,
   `conversation.save_message`, `conversation.compact`; under the width rule below), the
-  `agent_events` flush, `memory_webhook_outbox`, `memory_evidence` and
-  `memory_belief_sources`. `memory_webhook_attempts` stays committed: one worker writes it
-  twice a pass, one insert after the other, so batching would save no parts.
+  `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`, `memory_belief_sources`,
+  `policy_decisions`, `operator_edges` and `session_briefs` (with the
+  `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
+  committed: one worker writes it twice a pass, one insert after the other, so batching
+  would save no parts.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the
   policy witness's `agent_events` and `memory_exposures` rows,
   `memory_projection_failures`, the graph Undo markers, the `namespace_write_marks`
@@ -222,8 +224,13 @@ These tables stay committed:
   each process sends every commit queued since its last flush in one committed insert per
   table, at most 1000 / `pg_publish_interval_ms` a second, a part for each partition its
   rows span ([publication](storage-authority.md#publication)).
-- **`entity_canonical_map`**: it is partitioned by `org`, so a shared flush that spans
-  more than `max_partitions_per_insert_block` orgs would fail every insert waiting on it.
+- **`entity_canonical_map`, `user_state`, `namespace_visits`** (partitioned by `org`) and
+  **`working_memory`** (by `org` and `namespace`): a shared flush still makes a part per
+  partition, and one that spans more than `max_partitions_per_insert_block` partitions would
+  fail every insert waiting on it.
+- **`memory_ask_precedents`**: a precedent's answer quotes memory content, and it is written
+  after the request returns, where no erasure waits for it. A batch wait would widen the
+  window in which a precedent lands after an erasure removed its sources.
 - **Rows with a `Quantized`-coded vector** (`entity_vectors`, `memory_chunks`): the codec
   refuses a vector of another width when the part is written (code 190), so one
   mis-sized row would fail every other insert in its flush.
@@ -496,7 +503,7 @@ flowchart LR
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
   UF --> R[(memory_reinforcement)]
-  UF --> M
+  UT -. "read with memory" .-> M
 ```
 
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
@@ -1465,31 +1472,31 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   erasure reached, and the worker's pass over what a run cut off left. A part is up to
   4 MiB, so the bundle is never rewritten in place.
 
-- **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
-  `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
-  targets, with per-row values as parallel arrays through `transform()`
-  (`server/memory/workers/usage_fold.py`). On ClickHouse Cloud each statement is a patch part and
-  a Keeper entry, so cost is per statement. A pass is skipped while the table has too many
-  unfinished mutations. Only "lightweight update unsupported" errors fall back to
-  `ALTER TABLE … UPDATE`; a transient error is retried next pass. Every batch retains
-  its boundary second because `bumped_at` has second resolution. A cursor ordered by
-  `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
-  ties. Fixed-width digests fit supported identity sizes within the cursor limit.
+- **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
+  counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
+  usage fold only inserts `memory_reinforcement` rows
+  (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
+  reached ClickHouse, so an event that lands late is still folded on the next pass. Every
+  batch retains its boundary second because `bumped_at` has second resolution. A cursor
+  ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages
+  through ties. Fixed-width digests fit supported identity sizes within the cursor limit.
   `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass that pending mutations did not skip stores its watermark as
-  `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
-  table is empty, and an empty cursor tells the supervisor to keep its previous value. A
-  cold start resumes from the earlier of the earliest discrepancy and the saved watermark.
+  pass stores its watermark as `(watermark + 1 s, "", "", "")`. A cold start resumes from
+  the saved cursor.
 
-  A full-version insert can carry counters read before a fold and replace its result.
-  Every pass therefore compares the absolute totals and last-recall time with the live
-  rows, even when the usage high-water mark is unchanged, and rewinds to the earliest
-  discrepancy. Comparisons use the same UInt32 saturation as the counter writes, so
-  an unattainable total cannot keep rewinding the scan. This adds an aggregate join
-  per nonempty pass. Repair is eventual once
-  the competing writes are visible; a read followed by an insert is not atomic. Absolute
-  targets and `greatest` make counter repair idempotent across replicas. The usage events
-  remain authoritative; the counters on `memory` are a derived projection.
+  The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
+  the namespace's totals. A statement that orders or filters one writer's rows by the
+  counters (`memory.list` by score, the stack's recent section) joins the totals the fold
+  last copied into the writer's `memory_reinforcement` rows instead, a read of that writer's
+  prefix of the table's key. Its order follows the fold, and it raises only the rows it
+  serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
+  of a key one writer holds in two sessions, only the memory the fold wrote last takes the
+  folded totals. The other keeps its own row's counters, its write's values, so the stack's
+  recent section leaves it out and the score list ranks it at its write's counts.
+
+  A row's counters are those of its last write, so a full-version insert cannot undo a
+  fold, and there is nothing to repair. The usage events remain authoritative; the
+  totals are their sum.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
   chunk, summary and evidence tables, and read receipts) a purge uses lightweight

@@ -320,7 +320,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "memory.apply",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
@@ -1226,7 +1226,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     (
         "extraction_policy.get",
         true,
-        false,
+        true,
         &["namespace", "org"],
         &[],
     ),
@@ -11081,6 +11081,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_budget: Option<Integer>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -11103,6 +11109,7 @@ impl CodeEditContextInput {
             include_related_source: None,
             at_commit: None,
             diff: None,
+            token_budget: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -11158,6 +11165,10 @@ impl CodeEditContextInput {
     }
     pub fn diff(mut self, diff: impl Into<String>) -> Self {
         self.diff = Some(diff.into());
+        self
+    }
+    pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
+        self.token_budget = Some(token_budget.into());
         self
     }
     pub async fn send(
@@ -12454,6 +12465,8 @@ pub struct CodeImpactOutput {
     pub blast_radius_score: f64,
     #[serde(default = "default_code_impact_output_touched_symbols")]
     pub touched_symbols: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_impact_output_touched_source_left_out")]
+    pub touched_source_left_out: Integer,
     #[serde(default = "default_code_impact_output_co_change_missing")]
     pub co_change_missing: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_impact_output_owners")]
@@ -12627,6 +12640,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub new_side_sha: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub touched_ids: Option<bool>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -12658,6 +12677,7 @@ impl CodeImpactInput {
             offset: None,
             pr_number: None,
             new_side_sha: None,
+            touched_ids: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -12752,6 +12772,10 @@ impl CodeImpactInput {
     }
     pub fn new_side_sha(mut self, new_side_sha: impl Into<String>) -> Self {
         self.new_side_sha = Some(new_side_sha.into());
+        self
+    }
+    pub fn touched_ids(mut self, touched_ids: bool) -> Self {
+        self.touched_ids = Some(touched_ids);
         self
     }
     pub async fn send(
@@ -23753,6 +23777,8 @@ pub struct ExtractionPolicyOutput {
     pub updated_by: String,
     #[serde(default = "default_extraction_policy_output_updated_at")]
     pub updated_at: Option<String>,
+    #[serde(default = "default_extraction_policy_output_org_policy")]
+    pub org_policy: String,
     #[serde(default = "default_extraction_policy_output_effective")]
     pub effective: String,
     #[serde(default = "default_extraction_policy_output_namespace_policies")]
@@ -33702,6 +33728,12 @@ pub struct KnowledgeSourceSync {
     pub copies_expired_at: String,
     #[serde(default = "default_knowledge_source_sync_silent")]
     pub silent: bool,
+    #[serde(default = "default_knowledge_source_sync_copies_withheld_at")]
+    pub copies_withheld_at: String,
+    #[serde(default = "default_knowledge_source_sync_copies_delete_at")]
+    pub copies_delete_at: String,
+    #[serde(default = "default_knowledge_source_sync_copies_withheld")]
+    pub copies_withheld: Option<Integer>,
     #[serde(default = "default_knowledge_source_sync_next_due_at")]
     pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
@@ -33918,6 +33950,8 @@ pub struct KnowledgeSourceCopyCounts {
     pub expired_sources_week: Integer,
     #[serde(default = "default_knowledge_source_copy_counts_silent_sources")]
     pub silent_sources: Integer,
+    #[serde(default = "default_knowledge_source_copy_counts_withheld_sources")]
+    pub withheld_sources: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38998,6 +39032,8 @@ pub struct ApplyRow {
     pub status: ApplyRowStatus,
     #[serde(default = "default_apply_row_version")]
     pub version: Option<Integer>,
+    #[serde(default = "default_apply_row_version_text")]
+    pub version_text: String,
     #[serde(default = "default_apply_row_detail")]
     pub detail: String,
     #[serde(default = "default_apply_row_pinned")]
@@ -39235,6 +39271,42 @@ impl ApplySearch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ApplyRowRefVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for ApplyRowRefVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ApplyRowRefVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ApplyRowRef {
+    pub memory_key: String,
+    pub version: ApplyRowRefVersion,
+}
+impl ApplyRowRef {
+    pub fn new(memory_key: impl Into<String>, version: ApplyRowRefVersion) -> Self {
+        Self {
+            memory_key: memory_key.into(),
+            version,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ApplyTarget {
@@ -39256,6 +39328,12 @@ pub struct ApplyTarget {
         deserialize_with = "present_nullable"
     )]
     pub search: Option<Option<ApplySearch>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rows: Option<Option<Vec<ApplyRowRef>>>,
 }
 impl Default for ApplyTarget {
     fn default() -> Self {
@@ -39268,6 +39346,7 @@ impl ApplyTarget {
             keys: None,
             filter: None,
             search: None,
+            rows: None,
         }
     }
     pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -39292,6 +39371,14 @@ impl ApplyTarget {
     }
     pub fn search_null(mut self) -> Self {
         self.search = Some(None);
+        self
+    }
+    pub fn rows(mut self, rows: Vec<ApplyRowRef>) -> Self {
+        self.rows = Some(Some(rows));
+        self
+    }
+    pub fn rows_null(mut self) -> Self {
+        self.rows = Some(None);
         self
     }
 }
@@ -68285,6 +68372,8 @@ pub struct SkillDecideOutput {
     pub revision_state: SkillDecideOutputRevisionState,
     #[serde(default = "default_skill_decide_output_published_revision")]
     pub published_revision: Integer,
+    #[serde(default = "default_skill_decide_output_operations")]
+    pub operations: Vec<SkillOperation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77080,6 +77169,9 @@ fn default_code_impact_output_blast_radius_score() -> f64 {
 fn default_code_impact_output_touched_symbols() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_impact_output_touched_source_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_code_impact_output_co_change_missing() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -78579,6 +78671,9 @@ fn default_extraction_policy_output_updated_by() -> String {
 fn default_extraction_policy_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_extraction_policy_output_org_policy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_extraction_policy_output_effective() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -79827,6 +79922,15 @@ fn default_knowledge_source_sync_copies_expired_at() -> String {
 fn default_knowledge_source_sync_silent() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_sync_copies_withheld_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_copies_delete_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_copies_withheld() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_sync_next_due_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -79871,7 +79975,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -79961,7 +80065,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -79996,8 +80100,11 @@ fn default_knowledge_source_copy_counts_expired_sources_week() -> Integer {
 fn default_knowledge_source_copy_counts_silent_sources() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_copy_counts_withheld_sources() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_list_output_copy_counts() -> KnowledgeSourceCopyCounts {
-    serde_json::from_str("{\"expired_sources_week\":0,\"silent_sources\":0}")
+    serde_json::from_str("{\"expired_sources_week\":0,\"silent_sources\":0,\"withheld_sources\":0}")
         .expect("schema default")
 }
 fn default_knowledge_source_list_output_enabled() -> bool {
@@ -80631,6 +80738,9 @@ fn default_apply_row_session_id() -> String {
 }
 fn default_apply_row_version() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_apply_row_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_apply_row_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -84304,6 +84414,9 @@ fn default_skill_decide_output_revision_state() -> SkillDecideOutputRevisionStat
 }
 fn default_skill_decide_output_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_fork_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")

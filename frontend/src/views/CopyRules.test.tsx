@@ -3,9 +3,18 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { listAuditLog, type AuditEntry } from "../api/audit";
-import { deleteCopyRule, listCopyRules, runCopyRule, setCopyRule, type CopyRule } from "../api/copyRules";
+import {
+  deleteCopyRule,
+  listCopyRules,
+  runCopyRule,
+  setCopyRule,
+  type CopyRule,
+  type CopyRuleLastRun,
+  type CopyRuleRun,
+} from "../api/copyRules";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ToastViewport } from "../components/Toast";
+import { listTime } from "../lib/format";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -173,7 +182,7 @@ describe("CopyRules", () => {
       within(await table())
         .getAllByRole("columnheader")
         .map((h) => h.textContent),
-    ).toEqual(["Rule", "From", "Selects", "Owner", "Revision", "Enabled", "Actions"]);
+    ).toEqual(["Rule", "From", "Selects", "Owner", "Revision", "Schedule", "Enabled", "Actions"]);
     expect(within(runbooks).getByText("ops")).toBeInTheDocument();
     expect(
       within(runbooks).getByText("key starts with runbooks/; has all of: reviewed, public; pinned"),
@@ -265,7 +274,7 @@ describe("CopyRules", () => {
     const user = userEvent.setup();
     page();
     // Olga owns runbooks: its switch, and Revise opens the dialog.
-    expect(within(await rowOf("runbooks")).getByRole("switch")).toBeInTheDocument();
+    expect(within(await rowOf("runbooks")).getByRole("switch", { name: "runbooks enabled" })).toBeInTheDocument();
     // Pavel owns decisions: Olga, a writer too, reads its state and cannot revise it.
     const decisions = await rowOf("decisions");
     expect(within(decisions).queryByRole("switch")).toBeNull();
@@ -448,6 +457,440 @@ describe("CopyRules", () => {
     await user.click(asViewer);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The Schedule column: the owner's switch and its consent in the preview, what every viewer
+// reads of a rule's schedule, its last unattended run and its due time, and what the page
+// says when the deployment makes no scheduled run.
+
+const DAILY = { every_hours: 24, revision: 3, consented_at: "2026-03-05T10:00:00", live: true };
+/** Times around now: the page words a time by its distance from the clock. */
+const AGO = () => new Date(Date.now() - 2.5 * 3_600_000).toISOString();
+const AHEAD = () => new Date(Date.now() + 3 * 86_400_000).toISOString();
+
+/** Olga's rule, scheduled daily and never run. */
+const scheduledRule = (over: Partial<CopyRule> = {}): CopyRule => ({
+  ...RUNBOOKS,
+  schedule: DAILY,
+  last_run: null,
+  next_due: AHEAD(),
+  ...over,
+});
+
+const lastRun = (over: Partial<CopyRuleLastRun> = {}): CopyRuleLastRun => ({
+  revision: 3,
+  trigger: "schedule",
+  started_at: AGO(),
+  finished_at: AGO(),
+  outcome: "ran",
+  reason: "",
+  applied: 3,
+  failed: 0,
+  pending: 7,
+  ...over,
+});
+
+const PREVIEW: CopyRuleRun = {
+  rule_id: "runbooks",
+  revision: 3,
+  from_namespace: "ops",
+  conditions_sha256: "c".repeat(64),
+  matched: 2,
+  would_apply: 2,
+  noop: 0,
+  refused: 0,
+  already_copied: 0,
+  truncated: false,
+  reasons: {},
+  rows: [],
+  dry_run: true,
+  applied: 0,
+  failed: 0,
+  pending: 0,
+};
+
+const scheduleSwitch = async (name = "runbooks") =>
+  within(await rowOf(name)).getByRole("switch", { name: `Run daily: ${name}` });
+
+/** The lines of a rule's Schedule cell, each without the absolute time a screen reader is
+ *  told beside the relative one. */
+const scheduleLines = async (name = "runbooks") =>
+  [
+    ...within(await rowOf(name))
+      .getAllByRole("cell")[5]
+      .querySelectorAll("p"),
+  ].map((p) => (p.textContent ?? "").replace(/ \([^)]*UTC\)/, ""));
+
+const HINT = "Runs propose; someone other than you accepts";
+
+describe("CopyRules: schedule", () => {
+  beforeEach(() => {
+    resetNamespaceRoleCache();
+    seed(OLGA, "writer");
+    vi.mocked(listMine).mockResolvedValue([]);
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [DECISIONS, RUNBOOKS], unattended_runs_enabled: true });
+    vi.mocked(runCopyRule).mockResolvedValue(PREVIEW);
+    vi.mocked(setCopyRule).mockImplementation(async (_id, body) => ({
+      rule: { ...RUNBOOKS, enabled: body.enabled, schedule: body.schedule_hours ? DAILY : null },
+      revised: false,
+    }));
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
+  // Fails when the switch saves without the preview, runs the rule, sends another revision
+  // than the preview answered, or leaves the row unscheduled after the save.
+  it("turning the switch on saves the schedule with the revision previewed", async () => {
+    // The preview answers a revision ahead of the row: the answer's is consented to.
+    vi.mocked(runCopyRule).mockResolvedValue({ ...PREVIEW, revision: 4 });
+    const user = userEvent.setup();
+    const { container } = page();
+    const toggle = await scheduleSwitch();
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(HINT);
+    expect(await scheduleLines()).toEqual([HINT]);
+    expect(await axeViolations(container)).toEqual([]);
+    await user.click(toggle);
+    // Nothing is saved before the owner has seen the preview.
+    const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
+    expect(await within(dialog).findByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+    expect(within(dialog).queryByRole("button", { name: /^Propose/ })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Schedule daily" }));
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      {
+        rule_id: "runbooks",
+        from_namespace: "ops",
+        conditions: RUNBOOKS.conditions,
+        enabled: true,
+        schedule_hours: 24,
+        schedule_revision: 4,
+      },
+    ]);
+    // The dialog closes on the stored rule, and no run was sent: one preview, no revision.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(async () => expect(await scheduleSwitch()).toBeChecked());
+    expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runCopyRule).mock.calls[0][1]).toEqual({ ruleId: "runbooks", limit: 200 });
+    expect(vi.mocked(listCopyRules)).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when turning the schedule off asks for a preview, names a revision, sends
+  // anything but zero, or leaves the switch off after a save the server refused.
+  it("turning it off sends zero", async () => {
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule({ last_run: lastRun() })] });
+    const user = userEvent.setup();
+    page();
+    const toggle = await scheduleSwitch();
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    const body = vi.mocked(setCopyRule).mock.calls[0][1];
+    expect(body).toEqual({
+      rule_id: "runbooks",
+      from_namespace: "ops",
+      conditions: RUNBOOKS.conditions,
+      enabled: true,
+      schedule_hours: 0,
+    });
+    expect(Object.keys(body)).not.toContain("schedule_revision");
+    expect(body.conditions).toBe(RUNBOOKS.conditions);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(runCopyRule)).not.toHaveBeenCalled();
+    await waitFor(async () => expect(await scheduleSwitch()).not.toBeChecked());
+    // The save's answer carries no last run: the row keeps the one it listed, with no due time.
+    expect(await scheduleLines()).toEqual([HINT, `Last run ${listTime(AGO())}: proposed 3`, "Undecided: 7"]);
+
+    // A refused save puts the row back and says why.
+    cleanup();
+    vi.mocked(setCopyRule).mockRejectedValue(refused());
+    page();
+    await user.click(await scheduleSwitch());
+    expect(await screen.findByText(/Couldn't turn off the schedule of runbooks/)).toBeInTheDocument();
+    expect(screen.getByText(/another person owns this copy rule/)).toBeInTheDocument();
+    await waitFor(async () => expect(await scheduleSwitch()).toBeChecked());
+  });
+
+  // Fails when a pause or a resume names a schedule: the server keeps the stored one, with
+  // its consent, only for a save that leaves it out.
+  it("the Enabled switch sends no schedule", async () => {
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule()] });
+    const user = userEvent.setup();
+    page();
+    await user.click(within(await rowOf("runbooks")).getByRole("switch", { name: "runbooks enabled" }));
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(Object.keys(vi.mocked(setCopyRule).mock.calls[0][1]).sort()).toEqual([
+      "conditions",
+      "enabled",
+      "from_namespace",
+      "rule_id",
+    ]);
+    expect(vi.mocked(setCopyRule).mock.calls[0][1].enabled).toBe(false);
+  });
+
+  // Fails when a paused rule's schedule can be switched, reads as running, shows a due
+  // time, or loses its last run line.
+  it("a scheduled, paused rule reads Scheduled daily; paused and its switch is disabled", async () => {
+    const paused = scheduledRule({
+      enabled: false,
+      schedule: { ...DAILY, live: false },
+      last_run: lastRun(),
+      next_due: null,
+    });
+    const idle: CopyRule = { ...RUNBOOKS, rule_id: "idle", enabled: false };
+    const hourly = { ...paused, rule_id: "hourly", owner: PAVEL, schedule: { ...DAILY, every_hours: 6, live: false } };
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [hourly, idle, paused] });
+    const { container } = page();
+    const toggle = await scheduleSwitch();
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription(`Scheduled daily; paused ${HINT}`);
+    expect(await scheduleLines()).toEqual([
+      "Scheduled daily; paused",
+      HINT,
+      `Last run ${listTime(AGO())}: proposed 3`,
+      "Undecided: 7",
+    ]);
+    // A paused rule with no schedule says what its owner does first.
+    const off = await scheduleSwitch("idle");
+    expect(off).not.toBeChecked();
+    expect(off).toBeDisabled();
+    expect(await scheduleLines("idle")).toEqual(["Enable the rule to schedule it.", HINT]);
+    // Another person's paused rule reads the same in words.
+    expect((await scheduleLines("hourly"))[0]).toBe("Runs every 6 hours; paused");
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a scheduled rule that never ran shows a last run, or hides when it is due.
+  it("a rule never run reads Not run yet with its due time", async () => {
+    const due = AHEAD();
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule({ next_due: due })] });
+    page();
+    expect(await scheduleLines()).toEqual([HINT, `Not run yet; due ${listTime(due)}`]);
+    const time = within(await rowOf("runbooks"))
+      .getAllByRole("cell")[5]
+      .querySelector("time");
+    expect(time).toHaveAttribute("datetime", due);
+    // An answer that names no switch of the deployment reads as one that makes the runs.
+    expect(screen.queryByText(/Scheduled runs are turned off/)).toBeNull();
+  });
+
+  // Fails when a due time that has passed is printed as a time ago.
+  it("a due time in the past reads due now", async () => {
+    const ran = scheduledRule({ rule_id: "ran", last_run: lastRun(), next_due: AGO() });
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [ran, scheduledRule({ next_due: AGO() })] });
+    page();
+    expect(await scheduleLines()).toEqual([HINT, "Not run yet; due now"]);
+    expect(await scheduleLines("ran")).toEqual([
+      HINT,
+      `Last run ${listTime(AGO())}: proposed 3`,
+      "Undecided: 7",
+      "Next run: due now",
+    ]);
+  });
+
+  // Fails when an interval the page does not offer reads as daily or as no schedule, or its
+  // switch reads as off.
+  it("an interval set elsewhere reads Runs every N hours", async () => {
+    const six = scheduledRule({ schedule: { ...DAILY, every_hours: 6 } });
+    const one = scheduledRule({ rule_id: "hourly", owner: PAVEL, schedule: { ...DAILY, every_hours: 1 } });
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [one, six] });
+    page();
+    expect(await scheduleSwitch()).toBeChecked();
+    expect((await scheduleLines()).slice(0, 2)).toEqual(["Runs every 6 hours", HINT]);
+    expect((await scheduleLines("hourly"))[0]).toBe("Runs every hour");
+  });
+
+  // Fails when a run that waited for room reads as one that stopped, or hides the count.
+  it("shows Waiting: 25 proposals undecided", async () => {
+    const due = AHEAD();
+    const waiting = lastRun({ outcome: "waiting", reason: "deferred", applied: 0, pending: 25 });
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule({ last_run: waiting, next_due: due })] });
+    page();
+    expect(await scheduleLines()).toEqual([
+      HINT,
+      `Last run ${listTime(AGO())}: proposed 0`,
+      "Undecided: 25",
+      "Waiting: 25 proposals undecided. Decide some and the next run proposes more.",
+      `Next run ${listTime(due)}`,
+    ]);
+  });
+
+  // Fails when the last run's proposals, its failed writes or the undecided are missing.
+  it("a last run that proposed shows the count and the undecided", async () => {
+    const due = AHEAD();
+    vi.mocked(listCopyRules).mockResolvedValue({
+      rules: [scheduledRule({ last_run: lastRun({ applied: 3, failed: 1 }), next_due: due })],
+    });
+    const { container } = page();
+    expect(await scheduleLines()).toEqual([
+      HINT,
+      `Last run ${listTime(AGO())}: proposed 3, 1 could not be written`,
+      "Undecided: 7",
+      `Next run ${listTime(due)}`,
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when anyone but the owner can switch a schedule, or cannot read it.
+  it("a person who is not the owner sees the schedule and no switch", async () => {
+    const due = AHEAD();
+    vi.mocked(listCopyRules).mockResolvedValue({
+      rules: [DECISIONS, scheduledRule({ last_run: lastRun(), next_due: due })],
+    });
+    seed(PAVEL, "admin");
+    page();
+    const runbooks = await rowOf("runbooks");
+    expect(within(runbooks).queryByRole("switch")).toBeNull();
+    // In words, with what the last run did and when the next is due, and no owner's hint.
+    expect(await scheduleLines()).toEqual([
+      "Scheduled daily",
+      `Last run ${listTime(AGO())}: proposed 3`,
+      "Undecided: 7",
+      `Next run ${listTime(due)}`,
+    ]);
+    // Pavel's own rule, paused and with no schedule, has his switch.
+    expect(await scheduleSwitch("decisions")).not.toBeChecked();
+    // A viewer who owns the rule reads it too.
+    cleanup();
+    seed(OLGA, "viewer");
+    page();
+    expect(within(await rowOf("runbooks")).queryByRole("switch")).toBeNull();
+    expect((await scheduleLines())[0]).toBe("Scheduled daily");
+    // A rule this server cannot read shows its schedule as text, to its owner too.
+    cleanup();
+    seed(OLGA, "writer");
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [{ ...LATER, schedule: DAILY }, RUNBOOKS] });
+    page();
+    expect(within(await rowOf("later")).queryByRole("switch")).toBeNull();
+    expect(await scheduleLines("later")).toEqual(["Scheduled daily", "Not run yet"]);
+    expect(await scheduleLines()).toEqual([HINT]);
+  });
+
+  // Fails when a reason the server withheld is guessed from the outcome, or a stopped run
+  // prints counts it never made.
+  it("a last run with no reason says who can read it", async () => {
+    const stopped = scheduledRule({ last_run: lastRun({ outcome: "refused", reason: null, applied: 0, pending: 0 }) });
+    const known = scheduledRule({
+      rule_id: "known",
+      last_run: lastRun({ outcome: "refused", reason: "owner_lost_access", applied: 0, pending: 0 }),
+    });
+    const later = scheduledRule({
+      rule_id: "newer",
+      last_run: lastRun({ outcome: "refused", reason: "later_code", applied: 0, pending: 0 }),
+    });
+    const failed = scheduledRule({
+      rule_id: "failed",
+      last_run: lastRun({ outcome: "failed", reason: "error", applied: 0, pending: 0 }),
+    });
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [failed, known, later, stopped] });
+    seed(PAVEL, "viewer");
+    page();
+    const said = async (name: string) => (await scheduleLines(name)).slice(1, 3);
+    expect(await said("runbooks")).toEqual([
+      `Last run ${listTime(AGO())}`,
+      "Stopped. The reason is shown to the rule's owner and to readers of the source.",
+    ]);
+    expect((await said("known"))[1]).toBe("Stopped: the owner no longer reads the source or writes here by a grant.");
+    expect((await said("newer"))[1]).toBe("Stopped for a reason this dashboard does not know (later_code).");
+    expect((await said("failed"))[1]).toBe("Failed. It is tried again within the hour.");
+    expect(within(await table()).queryByText(/Undecided/)).toBeNull();
+  });
+
+  // Fails when a save a replica of the earlier build answered reads as a stored schedule.
+  it("a server that ignores the schedule leaves the switch off and says so", async () => {
+    vi.mocked(setCopyRule).mockResolvedValue({
+      rule: RUNBOOKS,
+      revised: false,
+      ignored_args: ["schedule_hours", "schedule_revision"],
+    });
+    const user = userEvent.setup();
+    page();
+    await user.click(await scheduleSwitch());
+    const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
+    await user.click(await within(dialog).findByRole("button", { name: "Schedule daily" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /^Nothing was scheduled: this server does not store schedules yet\. Try again in a moment\.$/,
+    );
+    // The dialog stays, with its button, so the owner can try again.
+    expect(within(dialog).getByRole("button", { name: "Schedule daily" })).toBeEnabled();
+    await user.click(within(dialog).getAllByRole("button", { name: "Close" })[1]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await scheduleSwitch()).not.toBeChecked();
+    // A rule a server lists without a schedule reads as not scheduled.
+    seed(PAVEL, "viewer");
+    expect(await scheduleLines()).toEqual(["Not scheduled"]);
+  });
+
+  // Fails when a consent the server refused reads as stored, or is said in other words
+  // than the server's.
+  it("a refused save leaves the switch off and shows the server's reason", async () => {
+    const refusals: Array<[number, string, string, Record<string, unknown>?]> = [
+      [
+        403,
+        "AUTH_INSUFFICIENT",
+        "a scheduled run reads with its owner's grants: olga@example.com needs a viewer grant",
+        { reason: "owner_lost_access" },
+      ],
+      [422, "VALIDATION_FAILED", "a scheduled run never reads a restricted namespace", { reason: "restricted" }],
+      [503, "OVERLOADED", "the owner's access could not be checked", { reason: "unverified" }],
+      [409, "PRECONDITION_FAILED", "copy rule 'runbooks' is at revision 5: preview it and consent to that"],
+      // No preview changes whether the deployment requires sign-in.
+      [409, "PRECONDITION_FAILED", "a schedule needs a deployment that requires sign-in", { reason: "unverified" }],
+    ];
+    const user = userEvent.setup();
+    for (const [status, code, message, detail] of refusals) {
+      const again = status === 409 && detail?.reason !== "unverified";
+      vi.mocked(setCopyRule).mockRejectedValue(new ApiError({ status, code, message, detail }));
+      page();
+      await user.click(await scheduleSwitch());
+      const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
+      await user.click(await within(dialog).findByRole("button", { name: "Schedule daily" }));
+      expect(await within(dialog).findByRole("alert"), message).toHaveTextContent(message);
+      // The preview stays on screen. A rule that changed is previewed again before a consent.
+      expect(within(dialog).getByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Schedule daily" }) === null, message).toBe(again);
+      expect(within(dialog).queryByRole("button", { name: "Preview again" }) !== null, message).toBe(again);
+      await user.click(within(dialog).getAllByRole("button", { name: "Close" })[1]);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(await scheduleSwitch(), message).not.toBeChecked();
+      cleanup();
+    }
+  });
+
+  // Fails when a deployment that makes no scheduled run prints a due time, hides that it
+  // makes none, or stops taking a consent.
+  it("scheduled runs turned off shows the banner and no due time", async () => {
+    const ran = scheduledRule({ rule_id: "ran", last_run: lastRun(), next_due: AHEAD() });
+    vi.mocked(listCopyRules).mockResolvedValue({
+      rules: [DECISIONS, ran, scheduledRule(), { ...RUNBOOKS, rule_id: "plain" }],
+      unattended_runs_enabled: false,
+    });
+    const user = userEvent.setup();
+    const { container } = page();
+    const banner = await screen.findByText("Scheduled runs are turned off on this deployment. Schedules are kept.");
+    expect(banner.closest('[role="status"]')).not.toBeNull();
+    // Above the rules.
+    expect(banner.compareDocumentPosition(await table()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await scheduleLines()).toEqual([HINT, "Not run yet"]);
+    expect(await scheduleLines("ran")).toEqual([HINT, `Last run ${listTime(AGO())}: proposed 3`, "Undecided: 7"]);
+    expect(await axeViolations(container)).toEqual([]);
+    // The switch still takes a consent, which takes effect when runs are turned on.
+    const toggle = await scheduleSwitch("plain");
+    expect(toggle).toBeEnabled();
+    await user.click(toggle);
+    const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
+    await user.click(await within(dialog).findByRole("button", { name: "Schedule daily" }));
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toMatchObject({ rule_id: "plain", schedule_hours: 24 });
   });
 });
 
@@ -647,6 +1090,73 @@ describe("CopyRules: past runs", () => {
     expect((await pastRows()).at(-1)).toEqual(["runbooks revision 2", OLGA, "Preview", "1 would be", "4", "0"]);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
     await waitFor(() => expect(toggle).toHaveFocus());
+  });
+
+  // Fails when a run the schedule started reads as a person's own run, or By names the
+  // identity that made the call in place of the owner on whose authority it ran.
+  it("Past runs names the authorizer and says Scheduled", async () => {
+    const ran = { ...SUBJECT, dry_run: false, would_apply: 0, applied: 4, applied_rows: [] };
+    vi.mocked(listAuditLog).mockResolvedValueOnce({
+      rows: [
+        record("2026-03-05T12:00:00", "loom-worker", { ...ran, trigger: "schedule", authorized_by: OLGA }),
+        record("2026-03-05T11:00:00", OLGA, { ...ran, trigger: "manual", authorized_by: OLGA }),
+        // A record that names neither is a person's own run, by who made the call.
+        record("2026-03-05T10:00:00", PAVEL, ran),
+        // A preview is a preview, by who asked for it.
+        record("2026-03-05T09:00:00", PAVEL, SUBJECT),
+      ],
+      next_cursor: null,
+    });
+    const user = userEvent.setup();
+    const { container } = page();
+    await openPast(user);
+    expect(await pastRows()).toEqual([
+      ["runbooks revision 3", OLGA, "Scheduled", "4", "4", "0"],
+      ["runbooks revision 3", OLGA, "Run", "4", "4", "0"],
+      ["runbooks revision 3", PAVEL, "Run", "4", "4", "0"],
+      ["runbooks revision 3", PAVEL, "Preview", "4 would be", "4", "0"],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a run a service account asked for hides the account, names it as the
+  // authority, or loses both with the source's counts.
+  it("a requested run names who asked", async () => {
+    const asked = {
+      rule_id: "runbooks",
+      revision: 3,
+      conditions_sha256: "c".repeat(64),
+      from_namespace: "ops",
+      dry_run: false,
+      applied: 2,
+      failed: 0,
+      pending: 1,
+      applied_rows: [],
+      trigger: "request",
+      authorized_by: OLGA,
+    };
+    vi.mocked(listAuditLog).mockResolvedValueOnce({
+      rows: [
+        record("2026-03-05T12:00:00", "svc-sync", { ...SUBJECT, ...asked }),
+        // The same record as a reader without the rule's source gets it.
+        record("2026-03-05T11:00:00", "svc-sync", { ...asked, source_counts: "withheld" }),
+      ],
+      next_cursor: null,
+    });
+    const user = userEvent.setup();
+    const { container } = page();
+    await openPast(user);
+    expect(await pastRows()).toEqual([
+      ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "4", "0"],
+      ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "withheld", "0"],
+    ]);
+    // The account is on a line of its own, which starts with its words: the comma closes
+    // the owner's line.
+    const asker = within(await screen.findByRole("table", { name: "Past runs" })).getAllByText(/requested by/)[0];
+    expect(asker.textContent).toBe("requested by ");
+    expect(asker.parentElement?.textContent).toBe("requested by svc-sync");
+    expect(asker.parentElement?.previousElementSibling?.textContent).toBe(`${OLGA}, `);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   // Fails when an empty answer renders a table, or a refusal reads as no runs.

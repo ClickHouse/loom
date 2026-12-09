@@ -1091,12 +1091,12 @@
           "type": "number",
           "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples."
         },
-        "code_edit_context_diff_names": {
+        "code_edit_context_diff_reads": {
           "default": 64,
           "maximum": 64,
           "minimum": 8,
           "type": "integer",
-          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
+          "description": "Files a `diff` code.edit_context takes, and the definitions and the runs in no definition it answers per call; 8 to 64, the most the `diff_batch` budget prices."
         },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
@@ -3426,8 +3426,9 @@
         },
         "jwt_leeway_seconds": {
           "default": 30,
+          "maximum": 300,
           "type": "integer",
-          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window."
+          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; at most 300; an ended session's revocation is sized for this cap."
         },
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
@@ -5873,12 +5874,6 @@
           "type": "integer",
           "description": "Most memories one usage-fold pass folds."
         },
-        "memory_usage_fold_max_pending_mutations": {
-          "default": 20,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Backpressure: a pass is skipped — watermark untouched — while the destination table already carries this many unfinished mutations on the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending on a large table can expire replicas' Keeper sessions and leave them read-only."
-        },
         "memory_usage_fold_pass_time_budget_s": {
           "default": 120.0,
           "exclusiveMinimum": 0,
@@ -7852,7 +7847,7 @@
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Fold loom.memory_usage_totals onto the ranking columns (reinforcement boost, memory.list sort_by=score, auto-promote gate); off, they freeze at write-time values."
+          "description": "Fold loom.memory_usage_totals onto the search reinforcement boost and, under the Postgres authority, the usage counter rows; off, those freeze at their last fold. Reads of loom.memory's usage counters take the totals either way."
         },
         "usage_fold_interval_seconds": {
           "default": 300,

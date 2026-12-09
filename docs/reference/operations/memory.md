@@ -121,7 +121,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 
 One scope grammar for every write that can touch more than one row.
 
-`POST /v1/memory.apply` · MCP `loom_memory_apply` · role `writer` · write · audited
+`POST /v1/memory.apply` · MCP `loom_memory_apply` · role `writer` · idempotent · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -131,11 +131,11 @@ One scope grammar for every write that can touch more than one row.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `target` | `ApplyTarget` | required | Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed; its `pinned`, `verified` and `has_files` only narrow what the others select) or `search` (a query, optional `min_score`). |
+| `target` | `ApplyTarget` | required | Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed; its `pinned`, `verified` and `has_files` only narrow what the others select), `search` (a query, optional `min_score`) or `rows` (up to 1000 previewed rows, each… |
 | `action` | `Literal['delete', 'expire', 'lock', 'label', 'demote']` | required | What to do to each row; every action but `delete` needs its block below. |
 | `reason` | `str` | required | Why (1..512 chars, and for `expire` not starting with `blacklist.sweep:`); stored as lock_reason / expire_reason where the action has such a column. |
-| `limit` | `int \| None` | `None` | Row cap for a `filter` or `search` target, where it is required; unused for `keys`. |
-| `dry_run` | `bool` | `True` | True (the default) reports `would_apply` rows without writing; false writes. |
+| `limit` | `int \| None` | `None` | Row cap for a `filter` or `search` target, where it is required; unused for `keys` and `rows`. |
+| `dry_run` | `bool` | `True` | True (the default) reports `would_apply` rows without writing; false writes, and is accepted only with `target.rows`. |
 | `expire` | `ApplyExpire \| None` | `None` | For `expire`: `ttl_seconds` or `until`, and an optional `on_expire`. |
 | `lock` | `ApplyLock \| None` | `None` | For `lock`: `mode` (`read_only` / `no_delete`), optional `until` / `ttl_seconds`. |
 | `label` | `ApplyLabel \| None` | `None` | For `label`: the `tags` and the `mode` — `add`, `replace` or `remove`. |
@@ -145,7 +145,7 @@ One scope grammar for every write that can touch more than one row.
 | --- | --- | --- |
 | `action` | `str` | Echo of the request's action. |
 | `dry_run` | `bool` | Echo of the request's `dry_run`. |
-| `target` | `str` | keys \| filter \| search |
+| `target` | `str` | keys \| filter \| search \| rows |
 | `matched` | `int` | Rows the target resolved to; a key with no live row is not counted. |
 | `applied` | `int` | rows written (0 under dry_run) |
 | `would_apply` | `int` | rows that would be written (dry_run) |
@@ -154,7 +154,7 @@ One scope grammar for every write that can touch more than one row.
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
 | `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
-| `rows` | `list[ApplyRow]` | One entry per matched row: its identity, status, new version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
+| `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
 
 ## `memory.ask`
 

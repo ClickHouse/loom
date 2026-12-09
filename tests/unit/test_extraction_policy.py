@@ -590,8 +590,11 @@ def test_a_policy_is_at_most_4096_characters() -> None:
         ExtractionPolicySetInput(org="acme", scope="org", policy="x" * 4097)
 
 
-async def test_only_an_org_admin_of_the_org_calls_the_ops() -> None:
-    from server.auth.authz import check_authorized
+async def test_set_and_clear_are_the_org_admins_and_get_is_decided_by_its_handler() -> None:
+    """Fails when set or clear opens below the org's admin, when get's gate refuses a
+    caller its handler would admit (or stops authorizing the namespace in the handler),
+    or when a token of another org passes any of the three gates."""
+    from server.auth.authz import check_authorized, scope_flags
     from server.auth.jwt import AuthInfo
     from server.memory.api import ops_extraction_policy as ops
     from server.operations.base import Role
@@ -599,17 +602,35 @@ async def test_only_an_org_admin_of_the_org_calls_the_ops() -> None:
     def who(org: str, *role: Role, ns: tuple[str, ...] = ()) -> AuthInfo:
         return AuthInfo(subject="s", org=org, namespaces=ns, roles=role, is_service_account=False)
 
-    refused = [
+    below = [
         who("acme", Role.VIEWER),  # what an end-user token carries
         who("acme", Role.WRITER, ns=("chat",)),
         who("acme", Role.ADMIN, ns=("chat",)),
-        who("beta", Role.ORG_ADMIN),
     ]
-    for op in ops.OPERATIONS:
+    scoped_admin = AuthInfo(
+        subject="s",
+        org="acme",
+        namespaces=("chat",),
+        roles=(),
+        is_service_account=False,
+        ns_roles=(("chat", "admin"),),
+    )
+    for op in (ops.extraction_policy_set, ops.extraction_policy_clear):
         assert op.required_role is Role.ORG_ADMIN and op.skip_namespace_authz
-        for auth in refused:
+        assert not op.row_scoped
+        for auth in below:
             with pytest.raises(PermissionError):
-                await check_authorized(auth, op.required_role, "acme", None)
+                await check_authorized(auth, op.required_role, "acme", None, **scope_flags(op))
+    get = ops.extraction_policy_get
+    assert get.required_role is Role.VIEWER and get.skip_namespace_authz and get.row_scoped
+    # The gate lets a caller of the org through, a scoped token on its best role: the
+    # handler decides.
+    for auth in (*below, scoped_admin):
+        await check_authorized(auth, get.required_role, "acme", None, **scope_flags(get))
+    for op in ops.OPERATIONS:
+        for other in (who("beta", Role.ORG_ADMIN), who("beta", Role.VIEWER)):
+            with pytest.raises(PermissionError):
+                await check_authorized(other, op.required_role, "acme", None, **scope_flags(op))
     await check_authorized(who("acme", Role.ORG_ADMIN), Role.ORG_ADMIN, "acme", None)
     assert [op.audit for op in ops.OPERATIONS] == [True, False, True]
 

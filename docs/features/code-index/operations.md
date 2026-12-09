@@ -283,23 +283,59 @@ removes or rewrites, or the line that added lines follow (line 1 at the top of t
 and a name on a decorator whose `@` line the hunk shows, that line or a line of its call,
 moves down past the decorators the hunk shows to the definition they decorate. The old side
 is the revision the index holds, as for a working tree's diff, or `at_commit`, such as a
-merged PR's merge base. The first `LOOM_CODE_EDIT_CONTEXT_DIFF_NAMES` names (64, live) are
-read in one call, as one batch of `names`, so names of one definition share a read; the
-batch reads at most eight names, files, git diffs and caller lessons at a time; the caller
-lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's reads, so a
-batch that reads longer than that serves none. Its read sources are read for each eight
-targets in order, one round after another, each with the caps and bound one call of eight
-names has; a definition an earlier round read is not read again. A batch of more than eight
-names is priced by its `diff_batch` budget (12,800 ms), one of eight or fewer by
-`named_batch`. The response's `names_not_read` lists any past the setting, up to 256, to
-send as `names`, eight per call, with the same `at_commit`; `names_not_listed` counts any
-past the 256 it lists. As in a batch of `names`, a name whose read fails (a git diff under
-`at_commit` that times out, a file it refuses) fails the whole call. A file the diff adds,
-copies or deletes names no line, and neither does a file the index reads no definitions
-from, such as docs or plain config (by the language the index recorded for the file, or by
-its path alone for a file it does not hold or whose last ingest failed), or a path that a
-`path:line` name cannot spell, such as `Makefile`, so the reads go to source files. `diff`
-with `name`, `names` or `clues` is refused, and so is a diff that names no line.
+merged PR's merge base. The names are answered in one call, as one batch of `names`,
+under two bounds: `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live; "the bound" below) and
+the 256 names a response lists.
+
+- Taken: every run of the first files the diff names, up to the bound. The call reads
+  each such file's definitions once and, under `at_commit`, runs one git diff per file,
+  whatever the file's run count.
+- Read: the first definitions the runs taken reach, up to the bound, each answered once
+  in `edit_targets` by its first changed line, which stands for all of its runs wherever
+  they fall in the diff. A run in a nested function, such as a lambda, reads it with the
+  function around it, a read apart from that function's own. Under `at_commit`, a file
+  the head no longer holds is answered once too, `not_found`, by its first run; only the
+  runs the answer reads or lists keep an `at_commit.names` entry. The definitions carry
+  head spans, so under `at_commit` a run that stands for later runs has an entry whose
+  `last` is the last of them, which places them without another read.
+- Answered without a read: the first runs taken in no definition, up to the bound, such
+  as an include or a top-level registration. Each is `not_found` with the definitions
+  near its line as `candidates`, as a `names` item is, from the read of its file.
+- Listed: `names_not_read` holds, in the diff's order, one name for each definition past
+  the bound (its first changed line, which stands for all of its runs) and each run of a
+  file past the ones taken, at most 256 names. Send them as `names`, eight per call,
+  with the same `at_commit` and `token_budget`. `names_not_listed` counts the names past
+  them and the runs taken in no definition past the bound, which a `names` item would
+  only answer with candidates. A file past the ones taken is listed run by run, since the
+  call reads none of its definitions to group them; its runs cost fewer calls sent as
+  another `diff` of those files' hunks, which takes up to the bound of files and reads
+  each definition once.
+- Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
+  definitions and candidates answered, in the diff's order, a definition two reads return
+  counted once. The first read is answered whatever its size, so a name sent back always
+  gets an answer. The answer ends at the first read after it that does not fit, and the
+  reads past it are listed in `names_not_read` with the others. Caller lessons and read
+  sources are not counted (`include_related_source: false` leaves the read sources out),
+  and every read up to the bound still runs. A `names` batch takes `token_budget` the
+  same way; with `name` or `clues` it is refused. A name past the cut that shares a kept
+  name's read and has no candidates is answered with that read's definitions; the other
+  names past the cut are listed in `names_not_read`.
+
+The batch reads at most eight names, files, git diffs and caller lessons at a time; the
+caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's
+reads, so a batch that reads longer than that serves none. Its read sources are read in
+rounds of eight targets that bring new definitions, one round after another, each with the
+caps and bound one call of eight names has. A batch of more than eight names is priced by
+its `diff_batch` budget (19,200 ms), one of eight or fewer by `named_batch`. As in a batch
+of `names`, a name whose read fails (a git diff under `at_commit` that times out, a file
+it refuses) fails the whole call.
+
+A file the diff adds, copies or deletes names no line, and neither does a file the index
+reads no definitions from, such as docs or plain config (by the language the index
+recorded for the file, or by its path alone for a file it does not hold or whose last
+ingest failed), or a path that a `path:line` name cannot spell, such as `Makefile`, so the
+reads go to source files. `diff` with `name`, `names` or `clues` is refused, and so is a
+diff that names no line.
 
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
@@ -724,7 +760,9 @@ PRs](history-and-prs.md)) sits in no function, and so does each line of a hunk s
 its header alone that replaces lines: `causes` holds `unmapped_changes` and `epistemic`
 is `lower_bound`. A member line of a C++ or Python class body and a C++ prototype are
 placed on the class and the function they declare instead, which join `touched_symbols`
-and seed the radius ([history and PRs](history-and-prs.md) lists the rules).
+and seed the radius ([history and PRs](history-and-prs.md) lists the rules). A
+`touched_symbols` list cut at its cap keeps source rows before test rows, one per file
+before a second, and `touched_source_left_out` counts the source rows it leaves out.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
 name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At
