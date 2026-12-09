@@ -11,6 +11,7 @@ Each test runs in a database of its own (`_pg_database`); needs only LOOM_PG_DSN
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -265,8 +266,6 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
 async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asyncio
-
     async with _authority(monkeypatch, pg_statement_timeout_ms=100) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 1_000_000)
         await admin.execute("VACUUM ANALYZE loom.idempotency")
@@ -321,8 +320,6 @@ async def test_a_rescan_cut_by_the_statement_timeout_is_noted_and_the_sweep_goes
 async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_the_rescan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asyncio
-
     import asyncpg
 
     async with _authority(monkeypatch) as (dsn, admin):
@@ -353,6 +350,9 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
         )
         deleted = sum(r.deleted["expired_keys"] for r, _ in runs[:2])
         jobs = sum(r.deleted["expired_jobs"] for r, _ in runs[2:])
+        # Each copy deleted rows, so neither swept the whole table alone.
+        assert all(r.deleted["expired_keys"] for r, _ in runs[:2])
+        assert all(r.deleted["expired_jobs"] for r, _ in runs[2:])
         rest, cursor = await _until_idle(memory_worker, runs[0][1].cursor)
         more, _ = await _until_idle(knowledge_worker, runs[2][1].cursor)
         assert deleted + rest["expired_keys"] == 20_000
@@ -401,8 +401,6 @@ async def _role_without_stats(admin: Any, dsn: str) -> AsyncIterator[Any]:
 async def test_the_horizon_read_needs_no_grant_and_leaves_a_running_vacuum_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asyncio
-
     import asyncpg
 
     async with _authority(monkeypatch) as (dsn, admin):
@@ -490,8 +488,6 @@ async def test_the_swept_tables_vacuum_as_queues_with_no_cost_settings(
 async def test_a_migrate_behind_a_vacuums_lock_fails_at_that_file_and_resumes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import asyncio
-
     import asyncpg
 
     from tests.integration._pg_database import create_database, drop_database
