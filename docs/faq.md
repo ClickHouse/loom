@@ -22,7 +22,7 @@ namespace ([software factory memory](use-cases/multi-agent.md)). On one machine,
 local server has a single namespace and no login.
 
 The server mirrors each repository and indexes each configured branch once per merge.
-The agents read that index instead of each parsing the repository. A lesson one agent
+Agents with access read that same index. A lesson one agent
 saves in the repository's code namespace, or with that repository's tag in a namespace
 the next agent can read, comes back when the next agent looks up the definition. A token
 narrowed to one user or one session reads no such lessons

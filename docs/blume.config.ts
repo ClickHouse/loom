@@ -42,7 +42,7 @@ export default defineConfig({
   agents: {
     llmsTxt: {
       details:
-        "A team of coding agents shares one codebase's context by connecting to one ClickHouse Loom server. The server indexes each configured branch once per merge, and a lesson one agent saves where the others can read it comes back with the definition it names: [code index](https://loom.clickhouse.com/docs/features/code-index/overview), [memory linked to code](https://loom.clickhouse.com/docs/use-cases/memory-linked-to-code).\n\n" +
+        "A team of coding agents shares one codebase's context by connecting to one ClickHouse Loom server. The server indexes each configured branch once per merge. A lesson saved with the repository's tag, or in its code namespace, comes back with the definition it names for an agent that can read that namespace: [code index](https://loom.clickhouse.com/docs/features/code-index/overview), [memory linked to code](https://loom.clickhouse.com/docs/use-cases/memory-linked-to-code).\n\n" +
         "For one coding agent, use [Claude Code](https://loom.clickhouse.com/docs/features/integrations/claude-code), [Codex](https://loom.clickhouse.com/docs/features/integrations/codex), [Cursor](https://loom.clickhouse.com/docs/features/integrations/cursor) or [Gemini CLI](https://loom.clickhouse.com/docs/features/integrations/gemini-cli).\n\n" +
         "Use the [MCP installation runbook](https://loom.clickhouse.com/docs/llms-install.md) to install Loom for Cline or another MCP client.\n\n" +
         "Use the [coding-agent memory selector](https://loom.clickhouse.com/agent-memory-selector) to compare memory setups and copy an evaluation checklist.\n\n" +

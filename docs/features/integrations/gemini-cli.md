@@ -8,7 +8,8 @@ seo:
 
 Gemini CLI shares a team's memories and code index by connecting to the same Loom server
 over MCP. A memory another client saved in a namespace this token can read is searchable
-here, and a lesson saved here is readable by those clients.
+here. A lesson saved from Gemini CLI is readable by a client whose token can read the
+namespace it was saved in.
 
 Gemini CLI has no capture hooks. A memory is written when the agent calls a save tool.
 To store a finished transcript, wire a
