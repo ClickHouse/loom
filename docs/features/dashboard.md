@@ -1046,10 +1046,10 @@ configuration does.
 **Why it cannot answer** is said for the person reading it, with a link only for someone who
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
 (`/v1/health/ready`'s `assistant` check, read when the panel opens and every 10 s while its
-configuration fails or its token state is out of date; a read that takes over 10 s counts as failed, and the chat route's refusal
-then decides), and the chat route's refusals by their `detail.reason`: an org-wide
-or narrowed token (also read from the token's own claims), a token that expires before an
-answer could finish, and model calls switched off for the org (see [the
+configuration fails or its token state is out of date; a read that takes over 10 s counts as
+failed, and the chat route's refusal then decides), and the chat route's refusals by their
+`detail.reason`: an org-wide or narrowed token (also read from the token's own claims), a token
+that expires before an answer could finish, and model calls switched off for the org (see [the
 assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
 reads readiness again and asks a refused question again once nothing refuses it, with what
 the chip shows then; when the chip's line would make it longer than the route accepts it

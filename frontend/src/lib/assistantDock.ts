@@ -89,6 +89,14 @@ export function chatOff(): boolean {
   return window.__LOOM_ASSISTANT === false;
 }
 
+/** A reason, or a readiness check, that readiness reads again until it clears: the
+ *  configuration failing or the token state out of date; the header search keeps its
+ *  answer card. Typed by AssistantReason's kinds, so renaming either fails the type check.
+ *  Here, not beside AssistantReason (./assistantLayout.ts), because the header's
+ *  placeholder asks it from the shell. */
+export const settingUp = (k?: AssistantReason["kind"] | "ready"): k is "failing" | "token_state" =>
+  k === "failing" || k === "token_state";
+
 // Chat off is known from the first paint; the token's claims are read when the panel's
 // behaviour loads, and the rest when it opens.
 const seed: AssistantReason | null = chatOff() ? { kind: "not_configured" } : null;
