@@ -400,6 +400,8 @@ async def _create_token(
     if capture_origin:
         if capture_origin not in {"claude-code", "codex"}:
             raise _invalid("capture_origin must be claude-code or codex")
+        if parent.capture_origin or parent.requires_capture_support:
+            raise _invalid("capture credential descendants cannot claim capture origin")
         explicit_names = [ns for ns in requested_role if ns != "*"]
         if (
             personal

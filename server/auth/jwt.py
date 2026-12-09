@@ -416,6 +416,8 @@ def mint_token(
         payload["consumer"] = c
     _add_capture_origin_claim(payload, capture_origin)
     if requires_capture_support:
+        if capture_origin:
+            raise TokenError("capture credential descendants cannot claim capture origin")
         if not is_service_account or not parents:
             raise TokenError("capture credential descendants must carry service-account ancestry")
         payload["requires_capture_support"] = True
@@ -521,7 +523,9 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     requires_capture_support = bool(capture_origin) or capture_descendant
     if "capture_origin" in decoded and not capture_origin:
         raise TokenError("invalid capture credential")
-    if capture_descendant and not _str_list(decoded, "parents"):
+    # A newly approved integration credential can carry an administrator's
+    # revocation ancestry. The signed descendant claim identifies capture ancestry.
+    if capture_descendant and (capture_origin or not _str_list(decoded, "parents")):
         raise TokenError("invalid capture credential")
     roles = _roles_claim(decoded, requires_capture_support=requires_capture_support)
 
@@ -699,7 +703,6 @@ def _verify_end_user(token: str, issuer: str, spec: EndUserIssuer, public_key: A
         agent_principal=agent,
         token_id=token_id_of(token, decoded.get("jti")),
         consumer=_consumer_claim(decoded.get("consumer")),
-        capture_origin=_capture_origin_claim(decoded.get("capture_origin")),
         issued_at=iat,
         expires_at=int(exp),
     )

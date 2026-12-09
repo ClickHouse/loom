@@ -22,21 +22,30 @@ def test_writer_actor_kind_comes_from_the_token() -> None:
     assert writer_actor(fallback="process:consolidation") == "process:consolidation"
 
 
-def test_capture_origin_is_signed_and_first_write_ignores_body_value(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.asyncio
+@pytest.mark.parametrize("descendant", [False, True])
+async def test_capture_origin_is_signed_and_first_write_ignores_body_value(
+    monkeypatch: pytest.MonkeyPatch, descendant: bool
 ) -> None:
     from datetime import UTC, datetime
 
     from server.auth.jwt import TokenError, mint_token, verify_token
-    from server.core import instances
-    from server.memory.app.provenance import capture_origin
+    from server.memory.app import provenance
     from server.memory.store.rows import build_first_version_row
 
+    expected_origin = "" if descendant else "claude-code"
     token = mint_token(
-        "sa:claude", "o", ["n"], ["writer"], capture_origin="claude-code", secret="s3" * 16
+        "sa:claude",
+        "o",
+        ["n"],
+        ["writer"],
+        capture_origin=expected_origin or None,
+        requires_capture_support=descendant,
+        parents=["capture-parent"] if descendant else None,
+        secret="s3" * 16,
     )
     auth = verify_token(token, secret="s3" * 16)
-    assert auth.capture_origin == "claude-code"
+    assert auth.capture_origin == expected_origin
     with pytest.raises(TokenError):
         mint_token("sa:claude", "o", ["n"], ["writer"], capture_origin="fake", secret="s3" * 16)
     with pytest.raises(TokenError, match="service-account"):
@@ -51,8 +60,13 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value(
         )
 
     set_current_auth(auth)
-    monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
-    assert capture_origin() == "claude-code"
+
+    async def fleet_support() -> None:
+        assert not descendant
+
+    monkeypatch.setattr(provenance, "require_capture_resolver_support", fleet_support)
+    origin = await provenance.capture_origin_for_write()
+    assert origin == expected_origin
     at = datetime(2026, 1, 1, tzinfo=UTC)
     row = build_first_version_row(
         {
@@ -71,9 +85,9 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value(
             "capture_origin": "codex",
         },
         now=at,
-        capture_origin="claude-code",
+        capture_origin=origin,
     )
-    assert row["capture_origin"] == "claude-code"
+    assert row["capture_origin"] == expected_origin
     set_current_auth(None)
 
 
@@ -96,7 +110,25 @@ def test_capture_credential_marker_is_rejected_as_a_role_by_the_preceding_verifi
     assert auth.capture_origin == "codex"
 
 
-@pytest.mark.parametrize("change", ["no-marker", "two-markers", "no-origin", "user-token"])
+def test_mint_token_refuses_a_descendant_with_capture_origin() -> None:
+    from server.auth.jwt import TokenError, mint_token
+
+    with pytest.raises(TokenError, match="descendants cannot claim capture origin"):
+        mint_token(
+            "sa:codex",
+            "o",
+            ["n"],
+            ["writer"],
+            parents=["capture-parent"],
+            capture_origin="codex",
+            requires_capture_support=True,
+            secret="s3" * 16,
+        )
+
+
+@pytest.mark.parametrize(
+    "change", ["no-marker", "two-markers", "no-origin", "user-token", "both", "no-parents"]
+)
 def test_capture_credential_refuses_inconsistent_signed_claims(change: str) -> None:
     import jwt
 
@@ -111,8 +143,14 @@ def test_capture_credential_refuses_inconsistent_signed_claims(change: str) -> N
         claims["roles"].append(claims["roles"][-1])
     elif change == "no-origin":
         del claims["capture_origin"]
-    else:
+    elif change == "user-token":
         claims["sa"] = False
+    elif change == "both":
+        claims["parents"] = ["capture-parent"]
+        claims["requires_capture_support"] = True
+    else:
+        del claims["capture_origin"]
+        claims["requires_capture_support"] = True
 
     inconsistent = jwt.encode(claims, secret, algorithm="HS256")
     with pytest.raises(TokenError, match="invalid capture credential"):
