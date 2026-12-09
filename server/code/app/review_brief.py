@@ -651,7 +651,9 @@ async def _build_open(
 ) -> dict[str, Any] | None:
     """The brief of an open PR's head against its merge-base, title and author from the
     items ledger when it has the number and does not record it as merged after the indexed
-    head (`gh_pr_head`), whether the head is the mirror's or a posted post-image."""
+    head (`gh_pr_head`), whether the head is the mirror's or a posted post-image. A host
+    without the mirror builds a posted post-image's brief with no git read and no clone
+    started for it, and the brief names why (`gap`)."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -659,10 +661,10 @@ async def _build_open(
     if cfg is None:
         return None
     img = po.posted(pr_number)
+    git_dir, gap = await history_dir(cfg, clone=img is None)
     if img is not None:
         base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
     else:
-        git_dir, _gap = await history_dir(cfg)
         branch = f"refs/heads/{cfg.git_branch}"
         base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
         if not base:
@@ -679,12 +681,13 @@ async def _build_open(
         store = False  # a brief built without its items row is served, not kept
     try:
         if img is None:
-            files = await gitrepo.diff_name_only(cfg.git_dir, base, head_sha)
+            files = await gitrepo.diff_name_only(git_dir, base, head_sha)
         payload = await review_brief_build.build_for_open(
             repo,
             org,
             ns,
-            git_dir=cfg.git_dir,
+            git_dir=git_dir,
+            gap=gap,
             pr_number=pr_number,
             title=title,
             head_sha=head_sha,
@@ -720,7 +723,8 @@ async def _build_on_miss(
     ledger row (the PR predates the backfill horizon) the files, and the title when the
     tracker record has none, come from the mirror at the named merge commit, else at the
     merge its first-parent chain names for the PR number, and the reviewers from the
-    tracker record.
+    tracker record. A PR the ledger names is briefed on a host without the mirror too,
+    from the ledger's facts with no git read: that brief names why and is not stored.
     (None, "missing") when neither names the PR inside the indexed head, or the namespace
     has no mirror."""
     from server.code.domain.index.repos import repo_for_namespace
@@ -738,12 +742,14 @@ async def _build_on_miss(
             return None, "missing"
         source = "built_from_mirror"
         provenance = await review_brief_sources.mirror_provenance(org, ns, facts)
+    git_dir, gap = await history_dir(cfg, clone=False)
     try:
         payload = await review_brief_build.build_for_merge(
             repo,
             org,
             ns,
-            git_dir=cfg.git_dir,
+            git_dir=git_dir,
+            gap=gap,
             pr_number=int(facts["pr_number"]),
             title=str(facts.get("title") or ""),
             merge_sha=sha_text(facts.get("merge_sha")),

@@ -1145,7 +1145,8 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "than a link pass may take: a memory linked there reads `fresh`, `changed` or "
             "`missing` as of an older commit.",
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
-            "a failed leg names the repository, and a pass cut at its deadline needs a "
+            "a failed leg names the repository, `skipped` names one whose git mirror is "
+            "not on the worker's host and why, and a pass cut at its deadline needs a "
             "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS "
             "(loom.memory.code_link_lag_commits says how far each repository trails).",
             source="workers",
