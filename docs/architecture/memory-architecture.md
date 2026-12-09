@@ -1626,9 +1626,10 @@ when the history holds no version of its key at or before T, or when the head's 
 version is at or before T: its history is gone, and its `created_at` is at or before T.
 That `created_at` is the key's first write for a row a write op stored. A row that
 `namespace.restore` or an import wrote carries its source's `created_at`, and a head a
-rollback reinstated from an earlier life of its key carries that life's, so the plan
-leaves such a key once that `created_at` is past the window, even if the row reached the
-namespace after T.
+rollback reinstated from an earlier life of its key carries that life's, so once that
+`created_at` is past the window the plan leaves such a key when the history retains no
+version of it at or before T, even if the row reached the namespace after T. With a
+retained version, the plan reinstates that version.
 Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).

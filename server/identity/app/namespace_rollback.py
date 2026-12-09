@@ -58,7 +58,9 @@ async def handle_namespace_rollback(
     # has a `created_at` at or before every `as_of` let through here. The plan takes that
     # `created_at` for the key's first write and leaves the key. A row a restore or an
     # import wrote, and a head a rollback reinstated from an earlier life of its key,
-    # carry an older `created_at` than their write: the plan leaves such a key too.
+    # carry an older `created_at` than their write: the plan leaves such a key too when
+    # the history retains no version of it at or before `as_of`, and reinstates the
+    # retained version of one written after `as_of`.
     retention_days = await past_time.window_days(input.org, input.namespace)
     if retention_days and as_of < (window_start := now - timedelta(days=retention_days)):
         raise ValidationError(
