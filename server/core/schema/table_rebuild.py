@@ -17,13 +17,16 @@ What the runner does with each declared table:
   ran the tool first): nothing, and the file records;
 - it is empty (a fresh install): a twin with the target DDL is exchanged in and
   the old, empty table dropped, which is instant;
-- it holds rows: the file fails, naming the tool. A boot never copies rows.
+- it holds rows: the file fails, naming the tool. A boot never copies rows,
+  except on chDB (Loom Lite): one process opens the store and nothing else
+  writes while it boots, so the runner copies the rows into the twin itself.
 
 The target must restate the live table's columns exactly (names, types,
 defaults, codecs): the swap changes where rows sit, not what a serving build
 reads or writes, so it stays additive. Both the runner and the tool check it
-against the live table before any exchange. A vector column is the one the
-install decides: the twin's is coded as the live table's is (`twin_ddl`).
+against the live table before any exchange. The target states a vector column
+plain; the twin takes the live column's type and codec (`twin_ddl`), which the
+install decided.
 """
 
 from __future__ import annotations
@@ -44,8 +47,8 @@ from server.core.schema.vector_codec_ddl import (
     CODEC_SETTINGS_SQL,
     CODED_TABLES,
     CodecSettings,
-    codec_width,
-    rewrite_statement,
+    statement_settings,
+    vector_column_re,
 )
 
 TWIN_SUFFIX = "_rebuild"
@@ -140,27 +143,22 @@ def twin_statement(stmt: str, table: str, twin: str) -> str:
 
 def twin_ddl(ch: Any, table: str, stmt: str) -> tuple[str, dict[str, int]]:
     """The statement creating `loom.<table>_rebuild` from the target, and the
-    settings to send with it. A vector column of the live table that is coded
-    keeps its codec and width in the twin: the runner codes it at install time
-    where the server allows (`vector_codec_ddl`), so the file cannot state it."""
-    width = live_vector_width(ch, table)
+    settings to send with it. Each vector column takes the live column's type
+    and codec: the runner codes it at install time where the server allows
+    (`vector_codec_ddl`), so the file cannot state it."""
+    if table in CODED_TABLES:
+        live = columns(ch, table)
+        for name in CODED_TABLES[table][0]:
+            found = vector_column_re(name).search(stmt)
+            if found and name in live:
+                col_type, codec = live[name][0], live[name][3]
+                restated = f"`{name}` {col_type}{found.group(1)}" + (f" {codec}" if codec else "")
+                stmt = stmt[: found.start()] + restated + stmt[found.end() :]
     settings: dict[str, int] = {}
-    if width is not None:
-        codec = CodecSettings.from_rows(ch.query(CODEC_SETTINGS_SQL).result_rows)
-        stmt, settings = codec.statement(rewrite_statement(stmt, width) or stmt)
+    if "Quantized(" in stmt:
+        rows = ch.query(CODEC_SETTINGS_SQL).result_rows
+        settings = statement_settings(stmt, CodecSettings.from_rows(rows))
     return twin_statement(stmt, table, table + TWIN_SUFFIX), settings
-
-
-def live_vector_width(ch: Any, table: str) -> int | None:
-    """The width the live table's coded vector columns hold, None when it has none."""
-    if table not in CODED_TABLES:
-        return None
-    live = columns(ch, table)
-    for name in CODED_TABLES[table][0]:
-        width = codec_width(str(live[name][3])) if name in live else None
-        if width is not None:
-            return width
-    return None
 
 
 def find_target(table: str, mig_dir: Path = MIGRATIONS_DIR) -> tuple[str, str]:
@@ -251,10 +249,12 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
     if missing:
         raise ValueError(f"rebuild-if-empty without a `CREATE TABLE loom.<t>` target: {missing}")
     states = {t: state(ch, t, targets[t]) for t in tables}
+    copies = copies_at_boot()
     for t, (s, n) in states.items():
-        print(f"    · loom.{t}: " + _STATE_TEXT[s].format(n=n))
+        copied = "; copied into the target layout now (chDB)" if s == "blocked" and copies else ""
+        print(f"    · loom.{t}: " + _STATE_TEXT[s].format(n=n) + copied)
     blocked = {t: n for t, (s, n) in states.items() if s == "blocked"}
-    if blocked:
+    if blocked and not copies:
         raise RebuildBlocked(
             "these tables hold rows in the old layout: "
             + ", ".join(f"loom.{t} ({n} rows)" for t, n in blocked.items())
@@ -273,29 +273,43 @@ _STATE_TEXT = {
 }
 
 
+def copies_at_boot() -> bool:
+    """chDB (Loom Lite): one process opens the store, there is no replica and no
+    rolling deploy, and nothing writes while it boots, so the runner copies a
+    declared table's rows itself. Lite ships no operator tool to run first."""
+    from server.settings import settings
+
+    return settings.storage == "chdb"
+
+
 def apply(ch: Any, table: str, stmt: str) -> None:
-    """Bring one declared table to its target layout without copying rows."""
+    """Bring one declared table to its target layout. Only on chDB does it copy
+    rows (`copies_at_boot`)."""
     kind, _ = state(ch, table, stmt)
     if kind == "matches":
         return
     if kind == "missing":
         ch.command(stmt)
         return
-    if kind == "blocked":
+    copies = copies_at_boot()
+    if kind == "blocked" and not copies:
         raise RebuildBlocked(
             f"loom.{table} holds rows; run {TOOL} --table {table} --dry-run, then --yes, first"
         )
     twin = table + TWIN_SUFFIX
     if live_layout(ch, twin) is not None:
-        if row_count(ch, twin):
+        # On chDB that twin is the copy of a boot that stopped before its exchange.
+        if row_count(ch, twin) and not copies:
             raise RebuildBlocked(f"loom.{twin} holds rows: a {TOOL} run is in progress")
         ch.command(f"DROP TABLE loom.{twin} SYNC")
     create, settings = twin_ddl(ch, table, stmt)
     ch.command(create, settings=settings or None)
     same_columns(ch, table, twin)
+    if kind == "blocked":
+        ch.command(copy_sql(table, twin, insertable_columns(ch, table)))
     ch.command(f"EXCHANGE TABLES loom.{table} AND loom.{twin}")
-    # A write that raced the exchange sits in the old table; move it over.
-    if row_count(ch, twin):
+    # A write that raced the exchange of an empty table sits in the old one; move it over.
+    if kind == "empty" and row_count(ch, twin):
         ch.command(copy_sql(twin, table, insertable_columns(ch, table)))
     ch.command(f"DROP TABLE loom.{twin} SYNC")
 

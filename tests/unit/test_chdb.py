@@ -515,3 +515,29 @@ async def test_inserts_write_their_temporary_files_inside_the_data_directory(
     assert [p.parent for p in removed if p.suffix == ".native"] == [tmp]
     assert tmp.stat().st_mode & 0o777 == 0o700
     assert not (tmp / _LEFT_BEHIND).exists()
+
+
+@_REAL_ENGINE
+def test_a_boot_copies_rows_a_rebuild_finds_in_the_old_layout(engine: Path, tmp_path: Path) -> None:
+    """Lite ships no rebuild tool, so its boot copies the rows of a table a migration
+    rebuilds (`-- loom: rebuild-if-empty`) and comes up on the target layout."""
+    from server.core.schema import migrate, table_rebuild
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    ch = migrate.client()
+    ch.command(
+        "CREATE TABLE loom.rebuilt (k String, path String, version UInt64) "
+        "ENGINE = ReplacingMergeTree(version) PARTITION BY k ORDER BY (k, path)"
+    )
+    ch.command("INSERT INTO loom.rebuilt VALUES ('a', 'x', 1), ('a', 'y', 1), ('b', 'x', 2)")
+    path = tmp_path / "999_unpartitioned.sql"
+    path.write_text(
+        "-- loom: rebuild-if-empty rebuilt\n\nCREATE TABLE loom.rebuilt\n(\n"
+        "    `k` String,\n    `path` String,\n    `version` UInt64\n)\n"
+        "ENGINE = ReplacingMergeTree(version)\nORDER BY (k, path);\n"
+    )
+    migrate._apply_file(ch, path, dry=False)
+    assert table_rebuild.live_layout(ch, "rebuilt") == table_rebuild.Layout("k, path", "")
+    rows = ch.query("SELECT k, path, version FROM loom.rebuilt ORDER BY k, path").result_rows
+    assert rows == [("a", "x", 1), ("a", "y", 1), ("b", "x", 2)]
+    assert table_rebuild.live_layout(ch, "rebuilt_rebuild") is None

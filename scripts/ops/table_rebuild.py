@@ -395,8 +395,8 @@ class Rebuild:
         """Create the twin; why not, or ''."""
         if self.exists(self.twin):  # refuse() let it through: --restart
             self.ch.command(f"DROP TABLE loom.{self.twin} SYNC")
+        create, settings = tr.twin_ddl(self.ch, self.t, self.stmt)
         try:
-            create, settings = tr.twin_ddl(self.ch, self.t, self.stmt)
             self.ch.command(create, settings=settings or None)
         except Exception as e:  # noqa: BLE001 - a lost CREATE race is a refusal, anything else too
             return f"could not create loom.{self.twin} (another run?): {str(e)[:160]}"

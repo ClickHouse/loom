@@ -407,7 +407,11 @@ Most time-series tables are `PARTITION BY toYYYYMM(<time column>)`. Tenant direc
 namespace parts that never merge with another's: at thousands of indexed namespaces each
 erasure mutation would walk thousands of parts, and an insert block could span at most
 `max_partitions_per_insert_block` (100) namespaces. A read or a purge of one index selects
-its rows by the sort key, which leads with `(org, namespace)`.
+its rows by the sort key, which leads with `(org, namespace)`. The two text indexes keep one
+index granule per part, so the posting lists of a merged part cover every namespace in it;
+the lexical leg, the literal leg and `code.grep` read the granules the sort key selects for
+the namespace, and with 2,400 namespaces in one part they read about the bytes they read
+with 100.
 
 `chunk_vectors` is partitioned by `(org, namespace, embedding_model)`, so a part holds one
 namespace's vectors of one model, and an erasure removes a namespace by `DROP PARTITION`

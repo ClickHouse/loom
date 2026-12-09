@@ -12,7 +12,8 @@
 -- A partition key is CREATE-only, so the table is rebuilt, not altered. On a
 -- database whose code_chunks holds rows, run scripts/ops/table_rebuild.py
 -- --table code_chunks before deploying this file; the runner then finds the
--- target layout and records the file.
+-- target layout and records the file. On chDB (Loom Lite) the boot copies the
+-- rows itself.
 --
 -- loom: rebuild-if-empty code_chunks
 

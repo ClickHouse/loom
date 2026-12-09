@@ -132,12 +132,15 @@ rebuilt, never altered:
 CREATE TABLE loom.code_test_facets ( ...every column, unchanged... ) ... ORDER BY (...);
 ```
 
-That statement is the only copy of the target DDL. The runner (`server/core/schema/table_rebuild.py`)
-compares the live table's `sorting_key` and `partition_key` with it: a match records the
-file, an empty table (a fresh install) is exchanged for a twin with the target DDL on the
-spot, and a table with rows fails the boot with a message naming the tool. A boot never
-copies rows. On a deployment with data, the operator runs the tool first, one table at a
-time:
+That statement is the only copy of the target DDL. The runner
+(`server/core/schema/table_rebuild.py`) compares the live table's `sorting_key` and
+`partition_key` with it: a match records the file, an empty table (a fresh install) is
+exchanged for a twin with the target DDL on the spot, and a table with rows fails the boot
+with a message naming the tool. A boot never copies rows, except on chDB
+([Loom Lite](../architecture/loom-lite.md)), which ships no tool: one process opens the
+store and nothing else writes while it boots, so the runner copies the rows into the twin
+and swaps it in. On a deployment with data, the operator runs the tool first, one table at
+a time:
 
 ```bash
 python -P -m scripts.ops.table_rebuild --table code_test_facets --dry-run
@@ -160,12 +163,19 @@ rerun with `--restart`. It also refuses a table no migration declares.
 layout, so the deploy preflight catches a skipped step.
 
 The target keeps the table's columns (so the swap is additive), and its sort key keeps the
-old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on. A
-vector column is restated as the table's `CREATE` declares it: the install decides whether
-it is coded and at what width, so the twin takes the live column's codec
-(`table_rebuild.twin_ddl`). A key with other columns merges other rows and is listed with
-its reason in `tests/unit/test_migrations_additive.py`. Name the rebuild in the release
-notes as an operator step ([release process](./release-process.md#release-notes)).
+old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on. The
+target states a vector column plain; the twin takes the live column's type and codec
+(`table_rebuild.twin_ddl`), which the install decided. A key with other columns merges other
+rows and is listed with its reason in `tests/unit/test_migrations_additive.py`. Name the
+rebuild in the release notes as an operator step
+([release process](./release-process.md#release-notes)).
+
+A rebuild of a `code_*` table stalls repository retirements from the start of the copy until
+the rollback copy is dropped. `code_index.purge` deletes from every `code_*` table keyed by
+org and namespace, the twin and the rollback copy included. A purge's delete on the live
+table during the copy makes the tool refuse the swap (exit 6) after the whole copy. After
+the swap the purge's mutation on `<t>_pre_rebuild` does not run while that copy's merges are
+stopped, so the erasure waits until `--drop-pre-rebuild`. Say so in the release notes too.
 
 ## Postgres migrations
 

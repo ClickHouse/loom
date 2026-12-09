@@ -35,9 +35,10 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
   stops the boot with the file named in the log.
-- **Key changes.** A migration that changes a sort or partition key rebuilds an empty
-  table itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py`
-  for that table before the deploy; the strict dry run catches it.
+- **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
+  itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
+  table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
+  instead.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
