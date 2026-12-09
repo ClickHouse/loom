@@ -76,4 +76,4 @@ async def test_a_failed_read_still_counts_as_a_mark_and_is_named() -> None:
     ch = _CH(fail=True)
     degradations.begin()
     assert await _marked_stale(CodeRepo(ch), "o", "n") == {MARKS_UNREAD}  # type: ignore[arg-type]
-    assert [n.split(" (")[0] for n in degradations.current()] == ["code_index: stale_marks_unread"]
+    assert degradations.current() == ["code_index: stale_marks_unread (RuntimeError)"]
