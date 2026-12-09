@@ -243,22 +243,22 @@ failure never skips Postgres, and a Postgres failure stops that batch's ClickHou
 too. A mutation backlog on ClickHouse's `loom.memory` skips the whole pass and holds its
 watermark; the first pass after the backlog clears folds both stores.
 
-Every head read but the three named below takes the greater of each counter and the head's
-own: it reads the counter row beside the stored row, which Postgres sends unchanged, and
-takes the greater in Python (`pg_memory._counted`). A read that picks one head of a key or
-id among several copies joins the counters after the pick (`pg_memory._counted_pick`), so a
-read costs one primary-key lookup more per head it serves, whatever the row's size. A
-republished revision sends its row as committed, a cleared one the head's stored row, and
-the fold raises ClickHouse's counts again on its next pass, as for any `loom.memory` count
-below the totals (`usage_fold._derive_watermark`). The write paths' head reads take the
-counters, so a revision built from a head carries them into its row and into `loom.memory`,
-where ClickHouse's readers take them. Three reads take the row as stored: the commit's lock,
-a redaction, which rewrites the row in place, and the restore reconcile's page of every head
-(`pg_memory.head_page`), which reads no counter. The fold never creates or raises a counter
-row for a memory with no live head. An erasure deletes a namespace's counter rows, and in a
-user's scope those of each memory id it removed, locking them in key order as the fold does.
-A fold that raced the erasure can add one back after it; the sweep of the id's deletion
-evidence deletes that row (`pg_memory.sweep_erasure_evidence`).
+A read that serves a head's counters or builds a revision from a head takes the greater of
+each counter and the head's own: it reads the counter row beside the stored row, which
+Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read
+that picks one head of a key or id among several copies joins the counters after the pick
+(`pg_memory._counted_pick`), so a read costs one primary-key lookup more per head it serves,
+whatever the row's size. A republished revision sends its row as committed, a cleared one
+the head's stored row, and the fold raises ClickHouse's counts again on its next pass, as
+for any `loom.memory` count below the totals (`usage_fold._derive_watermark`). The write
+paths' head reads take the counters, so a revision built from a head carries them into its
+row and into `loom.memory`, where ClickHouse's readers take them. The commit's lock, a
+redaction, which rewrites the row in place, the restore reconcile's page of every head
+(`pg_memory.head_page`) and a republish take the row as stored. The fold never creates or
+raises a counter row for a memory with no live head. An erasure deletes a namespace's
+counter rows, and in a user's scope those of each memory id it removed, locking them in key
+order as the fold does. A fold that raced the erasure can add one back after it; the sweep
+of the id's deletion evidence deletes that row (`pg_memory.sweep_erasure_evidence`).
 
 ### Revision metadata
 

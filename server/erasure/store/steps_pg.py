@@ -187,9 +187,9 @@ async def _erase_once(
             scope_counters = f"FROM loom.memory_usage_counters u WHERE {where_c}"
         else:
             scope_counters = (
-                "FROM loom.memory_usage_counters u JOIN loom.memory_revisions r "
-                "ON (r.org, r.namespace, r.memory_id) = (u.org, u.namespace, u.memory_id) "
-                f"WHERE {where_r}"
+                "FROM loom.memory_usage_counters u WHERE EXISTS (SELECT 1 "
+                "FROM loom.memory_revisions r WHERE r.org = u.org AND r.namespace = u.namespace "
+                f"AND r.memory_id = u.memory_id AND {where_r})"
             )
         await conn.execute(
             "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("
