@@ -309,6 +309,29 @@ def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
     assert caps == [4096, 4096]
 
 
+def test_a_mirror_without_the_branch_has_no_merge_base_and_no_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "", ""  # the pull head, and no branch tip
+
+    async def base(*a: Any) -> str:
+        raise AssertionError("no branch to read a merge base against")
+
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+    monkeypatch.setattr(gitrepo, "merge_base", base)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        degradations.begin()
+        ov = await po.load_pr_overlay(
+            _Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+        )
+        return ov, degradations.current()
+
+    ov, notes = asyncio.run(load())
+    assert ov.reason == po.NO_MERGE_BASE and notes == []
+
+
 @pytest.mark.parametrize("failing", ["merge_base", "run", "diff_name_only"])
 def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
     monkeypatch: pytest.MonkeyPatch, failing: str
@@ -1239,7 +1262,7 @@ def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def head(git_dir: str, *refs: str) -> dict[str, str]:
-        return {refs[0]: "cd" * 20}
+        return {refs[0]: "cd" * 20, refs[-1]: "ab" * 20}  # the pull head, the branch tip
 
     async def base(git_dir: str, head: str, ref: str) -> str:
         return "ef" * 20
@@ -1292,7 +1315,7 @@ def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
             return {}
 
     async def head(git_dir: str, *refs: str) -> dict[str, str]:
-        return {refs[0]: "cd" * 20}
+        return {refs[0]: "cd" * 20, refs[-1]: "ab" * 20}  # the pull head, the branch tip
 
     async def base(git_dir: str, head: str, ref: str) -> str:
         return "ef" * 20

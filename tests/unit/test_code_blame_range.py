@@ -352,7 +352,7 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
-    monkeypatch.setattr(h.gitrepo, "run", git)
+    monkeypatch.setattr(h.gitrepo, "_git", git)  # `run` and the module's readers
     cfgs = [_Cfg(NS, "master"), _Cfg("code-clickhouse-26-3", "26.3")]
     import server.code.domain.index.repos as repos
 
@@ -630,7 +630,7 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
                 to_version="26.3",
             )
         )
-        assert degradations.current() == ["git_mirror: blame_unread (GitError)"]
+        assert degradations.current() == []  # a timeout is a limit, not a failed read
     assert out.verdict == "candidates" and out.causes == ["blame_failed"]
     assert out.epistemic == "lower_bound" and out.candidates[0]["evidence"] == "ledger"
     assert out.legs["blame"]["status"] == "timeout" and out.latest_pr == 0
@@ -644,17 +644,19 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
 
     state["src"] = _Down()
     git.blame_error = ""
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=10,
-            end_line=12,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == ["tracker: blame_facts_unread (TrackerUnavailable)"]
     assert (
         out.verdict == "candidates"
         and out.causes == ["tracker_unavailable"]
@@ -700,21 +702,28 @@ async def test_unresolved_window_and_ledger_failure_are_named(wired) -> None:
 
 
 _WINDOW_UNREAD = "git_mirror: window_unread (GitError)"
+_BAD = GitError("bad pack", 128)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("cmd", "from_sha", "error", "notes"),
+    ("cmd", "from_sha", "error", "notes", "cause"),
     [
-        ("merge-base", "", GitError("bad pack", 128), [_WINDOW_UNREAD]),
-        ("for-each-ref", "", GitError("bad pack", 128), [_WINDOW_UNREAD]),
-        ("rev-parse", "a" * 40, GitError("bad pack", 128), [_WINDOW_UNREAD]),
-        ("rev-parse", "a" * 40, GitError("", 1), []),  # 1 is git's answer: no such commit
+        ("merge-base", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        ("for-each-ref", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        ("rev-parse", "a" * 40, _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        # git's own answers: no such commit, unrelated histories
+        ("rev-parse", "a" * 40, GitError("", 1), [], "window_unresolved"),
+        ("merge-base", "", GitError("", 1), [], "window_unresolved"),
+        ("blame", "", _BAD, ["git_mirror: blame_unread (GitError)"], "blame_failed"),
     ],
 )
-async def test_a_failed_git_read_of_the_window_is_noted(wired, cmd, from_sha, error, notes) -> None:
-    """A window that git could not read does not resolve, as one whose ref is absent does,
-    and `degraded` names the read."""
+async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
+    wired, cmd, from_sha, error, notes, cause
+) -> None:
+    """A window git could not read does not resolve, as one whose ref is absent does, and
+    a blame git could not read falls back to the ledger, as a timed-out one does; either
+    failure is named in `degraded`."""
     _repo, git, _ = wired
     git.fail[cmd] = error
     with degradations.unit():
@@ -730,8 +739,8 @@ async def test_a_failed_git_read_of_the_window_is_noted(wired, cmd, from_sha, er
                 to_version="26.3",
             )
         )
-        assert sorted(set(degradations.current())) == notes
-    assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
+        assert degradations.current() == notes
+    assert out.verdict == "unknown" and out.causes == [cause]
 
 
 @pytest.mark.asyncio

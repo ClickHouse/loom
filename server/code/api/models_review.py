@@ -172,7 +172,7 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`, or
-    # `error` when a mirror read failed, which `degraded` names);
+    # `error` when the head read failed, which `degraded` names);
     # when one was served, '', why its overlay was off (the same reasons), or how many
     # changed files its overlay did not fully read (a brief whose overlay was off, left
     # files unreached or parsed another head is not stored; one that left unparsed a file

@@ -62,7 +62,7 @@ NOT_REACHED = "not reached"
 # host that keeps none (LOOM_GIT_HISTORY=none).
 NO_GIT_MIRROR = "no_git_mirror"
 NO_GIT_HISTORY = "no_git_history"
-# The overlay raised as it loaded (`symbol.edges._pr_overlay`).
+# The overlay could not be read: a mirror or store read failed, or its load raised.
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
@@ -474,8 +474,11 @@ async def load_pr_overlay(
     if hit is not None:
         return hit
     ov.head_sha = head
+    if not tip:  # the mirror lacks the branch
+        ov.reason = NO_MERGE_BASE
+        return ov
     try:
-        base = await gitrepo.merge_base(git_dir, head, tip or f"refs/heads/{branch}")
+        base = await gitrepo.merge_base(git_dir, head, tip)
     except gitrepo.GitError as e:
         logger.info("pr_overlay: merge base of PR %s not read: %s", pr_number, e)
         degradations.partial("git_mirror", "merge_base_unread", e)

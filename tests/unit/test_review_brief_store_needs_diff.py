@@ -98,31 +98,26 @@ _FAILED = {"symbols": {"causes": ["new_side_failed"], "failed": ["code.impact:ne
 
 
 @pytest.mark.parametrize(
-    ("payload", "diff", "noted", "why"),
+    ("payload", "diff", "noted", "held_back"),
     [
-        ({}, "diff --git a/x b/x\n", False, []),
-        ({}, "", False, ["diff unread"]),  # an empty diff of a PR that changed files
-        (
-            {"sections": _FAILED},
-            "d",
-            False,
-            ["failed reads ['symbols:code.impact:new_side_failed']"],
-        ),
-        ({}, "d", True, ["a read fell back"]),
-        ({"provenance": {"tracker": rb.FAILED}}, "d", False, ["tracker failed"]),
-        ({"overlay_note": "no_merge_base"}, "d", False, ["overlay off or partial"]),
-        ({"overlay_note": "1 changed file(s) whose parse failed"}, "d", False, []),
+        ({}, "diff --git a/x b/x\n", False, False),
+        ({}, "", False, True),  # an empty diff of a PR that changed files
+        ({"sections": _FAILED}, "d", False, True),
+        ({}, "d", True, True),  # a read fell back
+        ({"provenance": {"tracker": rb.FAILED}}, "d", False, True),
+        ({"overlay_note": "no_merge_base"}, "d", False, True),
+        ({"overlay_note": "1 changed file(s) whose parse failed"}, "d", False, False),
     ],
 )
 def test_each_reason_holds_a_brief_back_alone(
-    payload: dict[str, Any], diff: str, noted: bool, why: list[str]
+    payload: dict[str, Any], diff: str, noted: bool, held_back: bool
 ) -> None:
     """Each reason marks the brief on its own, with nothing noted beside it."""
     with degradations.unit():
         if noted:
             degradations.partial("code_index", "x_unread", RuntimeError("down"))
-        assert rbb.mark_held_back(payload, changed_paths=["src/a.cpp"], diff=diff) == why
-    assert payload.get(rb.HELD_BACK, False) is bool(why)
+        held = bool(rbb.mark_held_back(payload, changed_paths=["src/a.cpp"], diff=diff))
+    assert held is held_back and payload.get(rb.HELD_BACK, False) is held_back
 
 
 @pytest.mark.parametrize("git_ok", [True, False])

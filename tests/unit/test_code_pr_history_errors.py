@@ -275,3 +275,32 @@ async def test_pass_cancelled_inside_an_entry_resumes_after_it() -> None:
     assert seen == ["code-a", "code-b"]
     # One entry that outlasts the deadline must not stall the others.
     assert ctx.cursor == "code-c"
+
+
+@pytest.mark.asyncio
+async def test_a_pr_the_mirror_cannot_read_is_left_to_github_and_the_others_fill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One PR's failed merge-base read leaves that row to the GitHub fill and fills the
+    rest from the mirror; it never writes a row with no base."""
+    from datetime import datetime
+
+    from server.code.app.index import gitrepo
+
+    broken, fine = "1" * 40, "2" * 40
+
+    async def merge_base(git_dir: str, tip: str, ref: str) -> str:
+        if tip == broken:
+            raise gitrepo.GitError("bad pack", 128)
+        return "b" * 40
+
+    async def names(git_dir: str, base: str, tip: str) -> list[str]:
+        return ["src/a.cpp"]
+
+    monkeypatch.setattr(gitrepo, "merge_base", merge_base)
+    monkeypatch.setattr(gitrepo, "diff_name_only", names)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = [{"number": n, "updated_at": now, "opened_at": now} for n in (1, 2)]
+    filled, missing = await w._fill_from_mirror(_Cfg(), "/g", rows, {1: broken, 2: fine})
+    assert [r["number"] for r in filled] == [2] and filled[0]["base_sha"] == "b" * 40
+    assert [r["number"] for r in missing] == [1]

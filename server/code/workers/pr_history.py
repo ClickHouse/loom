@@ -538,7 +538,8 @@ async def _fill_from_mirror(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(rewritten rows, rows the mirror cannot serve). A row is rewritten
     only when the mirror's tip differs from its `head_sha`: base = the
-    merge-base with the entry's branch, files = the range's paths."""
+    merge-base with the entry's branch, files = the range's paths. A row
+    whose read fails is one the mirror cannot serve."""
     from server.code.app.index import gitrepo
 
     out: list[dict[str, Any]] = []
@@ -552,8 +553,13 @@ async def _fill_from_mirror(
             continue
         if str(it.get("head_sha") or "") == tip and it.get("files"):
             continue  # filled from this very head already
-        base = await gitrepo.merge_base(git_dir, tip, branch_ref)
-        files = await gitrepo.diff_name_only(git_dir, base, tip) if base else []
+        try:
+            base = await gitrepo.merge_base(git_dir, tip, branch_ref)
+            files = await gitrepo.diff_name_only(git_dir, base, tip) if base else []
+        except gitrepo.GitError as e:
+            logger.info("code_gh_items: PR %d not read from the mirror: %s", n, e)
+            missing.append(it)
+            continue
         out.append(
             _row_from_item(cfg.org, cfg.namespace, it, head_sha=tip, base_sha=base, files=files)
         )

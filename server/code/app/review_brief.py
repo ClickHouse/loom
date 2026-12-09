@@ -673,7 +673,9 @@ async def _build_open(
     else:
         branch = f"refs/heads/{cfg.git_branch}"
         try:
-            base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
+            # a mirror without the branch has no base to read, which is no failed read
+            tip = (await gitrepo.ref_tips(git_dir, branch)).get(branch, "") if git_dir else ""
+            base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
         except gitrepo.GitError as e:
             degradations.partial("git_mirror", "merge_base_unread", e)
             return None

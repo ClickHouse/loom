@@ -1478,11 +1478,15 @@ def _wire_open_build(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> N
     async def _merge_base(git_dir: str, a: str, b: str) -> str:
         return DEMO_PARENT
 
+    async def _tips(git_dir: str, *refs: str) -> dict[str, str]:
+        return dict.fromkeys(refs, "b" * 40)
+
     async def _names(git_dir: str, base: str, head: str, **kw: Any) -> list[str]:
         return list(DEMO_FACTS["files"])
 
     monkeypatch.setattr(h, "history_dir", _history_dir)
     monkeypatch.setattr(gitrepo_mod, "merge_base", _merge_base)
+    monkeypatch.setattr(gitrepo_mod, "ref_tips", _tips)
     monkeypatch.setattr(gitrepo_mod, "diff_name_only", _names)
 
 

@@ -150,8 +150,8 @@ async def _placed(
     repo: CodeRepo, org: str, ns: str, git_dir: str, branch: str, src: Source
 ) -> bool | None:
     """`history_bound.placed` for the caller's `head_sha`; None when the branch tip, the
-    state or the record read fails, which places nothing: the head is not read, and neither is
-    another commit in its stead."""
+    state or the record read fails, which places nothing: the head is not read, and
+    neither is another commit in its stead."""
     ref = f"refs/heads/{branch}"
     try:
         tip = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")

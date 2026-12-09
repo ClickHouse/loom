@@ -278,11 +278,12 @@ async def _resolve_window(
         w.to_sha = await view.head()
         w.sources["to"] = "namespace_head"
         if not w.to_sha:  # nothing indexed yet: the mirror's branch
+            ref = f"refs/heads/{cfg.git_branch}"
             try:
-                w.to_sha = await gitrepo.head_sha(git_dir, cfg.git_branch)
+                w.to_sha = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
                 w.sources["to"] = "mirror_ref"
-            except gitrepo.GitError:
-                w.to_sha = ""
+            except gitrepo.GitError as e:
+                degradations.partial("git_mirror", "window_unread", e)
     if not w.to_sha:
         w.error = f"to did not resolve: {w.to_ref or '(namespace head)'}"
         return w
@@ -302,7 +303,10 @@ async def _resolve_window(
         w.error = f"from did not resolve: {w.from_ref or '(no release cut known)'}"
         return w
     try:
-        w.base_sha = (await gitrepo.run(git_dir, "merge-base", w.from_sha, w.to_sha)).strip()
+        w.base_sha = await gitrepo.merge_base(git_dir, w.from_sha, w.to_sha)
+        if not w.base_sha:
+            w.error = "from and to share no history"
+            return w
         times = await gitrepo.run(
             git_dir, "log", "--no-walk", "--format=%H %ct", w.base_sha, w.to_sha
         )
@@ -429,7 +433,8 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
             leg.error = "no_such_path"
         else:
             leg.error = "timeout" if "timed out" in msg else "git_error"
-            degradations.partial("git_mirror", "blame_unread", e)
+            if leg.error == "git_error":  # a timeout is a limit: the same blame runs out again
+                degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
     leg.ms = int((time.monotonic() - t0) * 1000)
     return leg
@@ -505,6 +510,7 @@ async def _tracker_side(
         )
     except TrackerUnavailable as e:
         logger.info("blame_range: qa unavailable on %s (%s)", tracker_ns, e)
+        degradations.partial("tracker", "blame_facts_unread", e)
         return {}, [], tracker_ns, False
     return facts, edges, tracker_ns, True
 
