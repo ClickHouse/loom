@@ -77,10 +77,12 @@ def test_the_reader_profile_caps_equal_the_caller_shaped_defaults(
     assert float(profile.findtext(f"constraints/{ch_setting}/min") or "nan") == min_
 
 
-# The logs the file bounds: two that can quote a statement's values, and the trace,
-# part, metric and error logs, which the image also keeps with no TTL.
+# The logs the file bounds: two that can quote a statement's values, and the others a
+# Loom server writes to as it runs, which the image also keeps with no TTL.
 SYSTEM_LOGS = (
     "query_log",
+    "query_views_log",
+    "query_metric_log",
     "text_log",
     "trace_log",
     "part_log",
@@ -99,7 +101,8 @@ def _canonical_system_logs(xml: str | None = None) -> str:
 
 def test_each_bounded_log_keeps_30_days() -> None:
     """A refused statement's error can quote a metadata value, and erasure reaches
-    neither query_log nor text_log; the others grow by the second or by the part.
+    neither query_log nor text_log; the others grow by the statement, the second or
+    the part.
     A block turns its log on where it was off, so the file names no other log."""
     root = ET.parse(CFG / "system_logs.xml").getroot()
     ttls = {log.tag: log.findtext("ttl") for log in root}

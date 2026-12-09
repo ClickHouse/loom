@@ -654,10 +654,13 @@ ClickHouse records each statement in `system.query_log` and its server log in
 `system.text_log`. A refused statement's error can quote the value it failed on, such as
 a memory key, a title or a user id, and [erasure](../features/memory/retention-and-erasure.md)
 reaches neither log. ClickHouse's default configuration keeps both logs' rows with no TTL,
-and those of `system.trace_log`, `system.part_log`, `system.metric_log`,
-`system.asynchronous_metric_log` and `system.error_log`, which grow by the second or by
-the part while the server runs. `system.text_log` takes every level the server logs: at
-the default trace level nearly every row is Trace or Debug, several for each statement.
+as it does for the other logs a Loom server writes to as it runs:
+`system.query_views_log` takes a row for each materialized view an insert feeds,
+`system.query_metric_log` rows for a long statement, and `system.trace_log`,
+`system.part_log`, `system.metric_log`, `system.asynchronous_metric_log` and
+`system.error_log` grow by the second or by the part. `system.text_log` takes every level
+the server logs: at the default trace level nearly every row is Trace or Debug, several
+for each statement.
 
 The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each of these
 logs, and `system.text_log` from Information up, from
@@ -674,6 +677,12 @@ the same file in `/etc/clickhouse-server/config.d/` and restart the server:
     <query_log>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </query_log>
+    <query_views_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </query_views_log>
+    <query_metric_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </query_metric_log>
     <text_log>
         <level>information</level>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
@@ -708,7 +717,7 @@ keeps those rows until you drop them. List the renamed tables, their size and th
 statement that drops each:
 
 ```sql
-SELECT name, formatReadableSize(total_bytes) AS size,
+SELECT name, formatReadableDecimalSize(total_bytes) AS size,
        concat('DROP TABLE system.', name) AS drop_statement
 FROM system.tables
 WHERE database = 'system' AND match(name, '_log_[0-9]+$')

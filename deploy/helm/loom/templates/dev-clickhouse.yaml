@@ -37,6 +37,8 @@ data:
   system_logs.xml: |
     <clickhouse>
       <query_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></query_log>
+      <query_views_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></query_views_log>
+      <query_metric_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></query_metric_log>
       <text_log><level>information</level><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></text_log>
       <trace_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></trace_log>
       <part_log><ttl>event_date + INTERVAL 30 DAY DELETE</ttl></part_log>

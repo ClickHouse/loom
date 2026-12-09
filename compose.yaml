@@ -38,8 +38,7 @@ services:
       - ./deploy/clickhouse-config/keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro
       # A user with no row policy on a table reads none of it.
       - ./deploy/clickhouse-config/access_control.xml:/etc/clickhouse-server/config.d/access_control.xml:ro
-      # The query, text, trace, part, metric and error logs keep 30 days; text_log
-      # from Information up.
+      # The system logs Loom writes to keep 30 days; text_log from Information up.
       - ./deploy/clickhouse-config/system_logs.xml:/etc/clickhouse-server/config.d/system_logs.xml:ro
       # Named collections for the SQL ai* functions; defines none as shipped.
       # Git-ignored, so `make bootstrap` makes it: a missing file is an error,
