@@ -48,6 +48,7 @@ UNPROJECTED: dict[str, str] = {
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "ErasureListInput": "an admin history list read whole",
     "FactsListInput": "graph rows read whole by the explorer",
+    "GrantsListInvitesInput": "seven short fields per open invitation; a page is read whole",
     "KnowledgeDedupListInput": "an admin list read whole",
     "LearningsListInput": "SDK-only",
     "MemoryDedupListInput": "an admin list read whole",
