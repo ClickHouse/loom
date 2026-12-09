@@ -13,17 +13,17 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient
 from server.core.ch_errors import error_code
 from server.core.ch_writes import committed_insert_settings, mirrored_insert_settings
 from server.memory import store as M
 from tests.integration._resources import unique_org
+from tests.integration.test_erasure_ledger_actor_ch import ch as ch
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -34,14 +34,6 @@ TABLES = ("memory", "memory_versions", "memory_code_link_queue")
 LEVEL_WITH_THE_SETTING_OFF = "26.1"
 # ClickHouse's VIOLATED_CONSTRAINT.
 VIOLATED_CONSTRAINT = 469
-
-
-@pytest.fixture
-async def ch() -> AsyncIterator[CHClient]:
-    c = get_client()
-    await c.connect()
-    yield c
-    await c.disconnect()
 
 
 def _one_batch(ch: CHClient, monkeypatch: pytest.MonkeyPatch, level: str = "") -> CHClient:
@@ -136,6 +128,7 @@ async def test_a_retry_on_a_profile_with_the_setting_off_leaves_one_row_each(
     assert await _held(setting_off, row) == ONCE
 
 
+@pytest.mark.destructive
 async def test_a_failed_history_write_is_completed_by_its_retry_on_that_profile(
     setting_off: CHClient,
 ) -> None:
@@ -174,8 +167,9 @@ async def test_the_profile_really_is_off(setting_off: CHClient) -> None:
     """The control of the two tests above: the same three attempts with the committed
     settings alone, which do not name the view setting, write the code-link queue row
     three times. Fails when the client's default for the setting is not 0, in which case
-    those tests prove nothing. The queue is the witness: it is a plain MergeTree, where
-    a merge can fold the history's equal rows before they are counted."""
+    those tests prove nothing. The queue is the witness: it is a plain MergeTree, while
+    the history is a ReplacingMergeTree whose merge can fold equal rows before they are
+    counted."""
     row = _row(unique_org("mirror-retry"))
     for _ in range(3):
         await setting_off.insert("loom.memory", [dict(row)], settings=committed_insert_settings())
