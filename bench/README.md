@@ -355,6 +355,18 @@ Latency, throughput and storage at scale.
   providers. Writes go under a per-run org (`write-rate-<run>`); the in-process
   run deletes its conversation rows at the end, the server run keeps its rows,
   so point it at a private ClickHouse.
+- **`write_parity.py`** — write latency of the working tree against its base
+  (`git merge-base HEAD origin/main`, or `--base`), per op and mode: both builds
+  run from source on copies of one store of 250,000 keys with ten versions each
+  (`write_parity_store.py` builds it with `scale_load.py`'s generator). Three
+  pairs of the base against itself come first; the rig is valid when their spread
+  is at most 5% for p50 and 10% for p95. Then six interleaved pairs: the median
+  ratio of a hot path may reach 1.03 for p50 and 1.05 for p95, of `memory.promote`
+  and `memory.demote` 1.25, and an op whose ratio from `system.query_log`
+  disagrees by more than 0.02 is `inconclusive`. Free with the fake providers;
+  it starts and removes its own ClickHouse container (docker).
+  `make write-parity [BASE=<rev>] [OUT=<file>]`; `--noise-only`, `--keys`,
+  `--versions-per-key` and `--calls-divisor` make a smaller run.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or

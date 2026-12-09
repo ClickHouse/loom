@@ -22,11 +22,11 @@ Two shapes:
   (tenant `t` of `T` holds `ln((t + 2) / (t + 1)) / ln(T + 1)` of the rows, about
   `1 / ((t + 1.5) ln T)`).
 
-Each key gets 1 to 4 versions (2.4 on average, the harness's choice);
-the head is the newest. `created_at` spreads over `--months` months, so the memory
-tables get a partition for each month the window touches (13 for 12 months). Rows land
-under org names that start with `scale-`; point the harness only at a ClickHouse and a
-Postgres of your own.
+Each key gets 1 to 4 versions (2.4 on average, the harness's choice), or exactly
+`--versions` of them; the head is the newest. `created_at` spreads over `--months`
+months, so the memory tables get a partition for each month the window touches (13 for
+12 months). Rows land under org names that start with `scale-`; point the harness only
+at a ClickHouse and a Postgres of your own.
 
     PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py load-ch --shape single --rows 1000000
     PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py load-pg
@@ -131,12 +131,14 @@ def _key_cte(
     count: int,
     agents: int,
     users: int,
+    versions: int = 0,
 ) -> str:
     org, ns = tenant_sql(shape, tenants, orgs)
     user = f"concat('u', toString(cityHash64(n, 'user') % {users}))" if users else "'-'"
     words = _words_literal()
     nw = len(WORDS)
-    # versions per key: n % 5 -> 4, 3, 2, 2, 1 (2.4 on average)
+    # versions per key: `versions` of them, or n % 5 -> 4, 3, 2, 2, 1 (2.4 on average)
+    nversions = str(int(versions)) if versions else "arrayElement([4, 3, 2, 2, 1], 1 + n % 5)"
     return f"""
     WITH {words} AS w
     SELECT
@@ -149,7 +151,7 @@ def _key_cte(
         concat('k/', toString(n)) AS memory_key,
         reinterpretAsUUID(reverse(unhex(substring(hex(MD5(toString(n))), 1, 32)))) AS memory_id,
         toDateTime({BASE_TS} - (n * 7919) % ({months} * {MONTH_S})) AS created_at,
-        arrayElement([4, 3, 2, 2, 1], 1 + n % 5) AS nversions,
+        {nversions} AS nversions,
         arrayStringConcat(arrayMap(j -> w[1 + (n * (j * 2 + 3) + j * 31) % {nw}], range(14)), ' ')
             AS text
     FROM numbers({start}, {count})
@@ -181,15 +183,25 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def load_ch(args: argparse.Namespace) -> None:
-    ch = ch_client(_env(args.env))
+def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
+    """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
+    place of the one the env file names."""
+    ch = ch or ch_client(_env(args.env))
     own_stores(ch)
     batch = args.batch
     t0 = time.monotonic()
     for start in range(args.offset, args.offset + args.rows, batch):
         count = min(batch, args.offset + args.rows - start)
         keys = _key_cte(
-            args.shape, args.tenants, args.orgs, args.months, start, count, args.agents, args.users
+            args.shape,
+            args.tenants,
+            args.orgs,
+            args.months,
+            start,
+            count,
+            args.agents,
+            args.users,
+            args.versions,
         )
         # One row per version into loom.memory; memory_versions_mv copies each.
         ch.command(
@@ -1169,6 +1181,9 @@ def main(argv: list[str] | None = None) -> int:
     lc.add_argument("--agents", type=int, default=1, help="agents per tenant")
     lc.add_argument(
         "--users", type=int, default=0, help="users per tenant (0: every row's user_id is '-')"
+    )
+    lc.add_argument(
+        "--versions", type=int, default=0, help="versions of every key (0: 1 to 4, by key)"
     )
     lc.add_argument("--batch", type=int, default=250_000)
     lc.add_argument("--min-free-gb", type=float, default=15.0)

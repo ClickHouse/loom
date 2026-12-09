@@ -6,6 +6,7 @@
 | `tests/unit/snapshots/`, `tests/unit/sdk_typing/`, `tests/unit/fixtures/` | pinned surfaces, type-contract cases, recorded inputs                                        |                                                      | `unit`                |
 | `tests/integration/`                                                      | real serialization, auth, ClickHouse semantics, transports, workers                          | a control plane (`LOOM_BASE_URL`) and its ClickHouse | `integration`         |
 | `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                | `integration`         |
+| `tests/snapshots/`                                                        | the ClickHouse statements of each write and present-time read, a file an op and authority    | `make write-shapes` rewrites them                    | `integration`         |
 | `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                              | `unit`                |
 | `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                  | `unit`                |
 

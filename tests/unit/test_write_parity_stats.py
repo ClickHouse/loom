@@ -1,0 +1,132 @@
+"""The write-parity rig's statistics and the statement-shape lines, on made-up rounds."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from bench.write_parity import (
+    compare,
+    pair_ratios,
+    round_order,
+    shape_counts,
+    shape_lines,
+    verdict,
+)
+
+SLOT = "memory.set/sequential"
+
+
+def _round(p50: float, p95: float = 20.0, *, server: float | None = None) -> dict[str, Any]:
+    """One round of one slot: its client-side figures and, unless given, the same
+    figures from the server side."""
+    return {
+        SLOT: {
+            "client": {"p50": p50, "p95": p95, "p99": p95, "n": 100},
+            "server": {"p50": p50 if server is None else server, "p95": p95},
+            "ms": [p50] * 100,
+        }
+    }
+
+
+class _Rounds:
+    """A stand-in for the rig: each build's rounds in the order they are asked for."""
+
+    def __init__(self, a: list[dict[str, Any]], b: list[dict[str, Any]]) -> None:
+        self.left = {"A": list(a), "B": list(b)}
+        self.asked: list[str] = []
+
+    def __call__(self, build: str, schema: str) -> dict[str, Any]:
+        self.asked.append(build)
+        return self.left[build].pop(0)
+
+
+def test_pairs_are_interleaved_a_b_b_a() -> None:
+    # Fails when the round order is not A B B A A B B A A B B A.
+    assert round_order(6) == "ABBAABBAABBA"
+    rounds = _Rounds([_round(10.0)] * 12, [_round(10.0)] * 6)
+    compare(rounds)
+    assert "".join(rounds.asked) == "AAAAAA" + "ABBAABBAABBA"
+
+
+def test_bar_uses_median_of_pair_ratios() -> None:
+    # Fails when the verdict is computed from pooled calls or from one pair. Three slow
+    # rounds of A lift A's pooled p50 above B's, yet B is 4% slower in every pair.
+    a = [10.0, 10.0, 10.0, 30.0, 30.0, 30.0]
+    pairs = [(_round(p), _round(p * 1.04)) for p in a]
+    client = pair_ratios(pairs, SLOT, "client")
+    assert sum(p * 1.04 for p in a[:3]) < sum(a[3:]), "the pooled figures favour B"
+    over = verdict("memory.set", client, pair_ratios(pairs, SLOT, "server"))
+    assert over["verdict"] == "fail" and over["p50"] == "over"
+    assert over["bar"] == "hot path" and round(over["median"]["p50"], 2) == 1.04
+
+    # One outlier pair among six does not fail a run.
+    pairs = [(_round(10.0), _round(10.0))] * 5 + [(_round(10.0), _round(25.0))]
+    inside = verdict(
+        "memory.set", pair_ratios(pairs, SLOT, "client"), pair_ratios(pairs, SLOT, "server")
+    )
+    assert (inside["verdict"], inside["p50"], inside["p95"]) == ("pass", "inside", "inside")
+
+
+def test_an_administrative_act_is_held_to_its_own_bar() -> None:
+    # Fails when promote and demote are held to the hot-path bar, or a hot path to theirs.
+    pairs = [(_round(10.0), _round(12.0))] * 6
+    client, server = pair_ratios(pairs, SLOT, "client"), pair_ratios(pairs, SLOT, "server")
+    assert verdict("memory.promote", client, server)["verdict"] == "pass"
+    assert verdict("memory.promote", client, server)["bar"] == "administrative act"
+    assert verdict("memory.update", client, server)["verdict"] == "fail"
+
+
+def test_rig_invalid_when_noise_over_limit() -> None:
+    # Fails when a rig whose spread between rounds of one build exceeds 5% (p50) or 10%
+    # (p95) reports a pass or measures a branch.
+    for noisy in (_round(10.6), _round(10.0, p95=22.1)):
+        rounds = _Rounds([_round(10.0)] * 5 + [noisy], [_round(10.0)] * 6)
+        report = compare(rounds)
+        assert report["exit_code"] != 0 and report["noise"]["valid"] is False
+        assert "B" not in rounds.asked and "comparison" not in report
+    quiet = _Rounds([_round(10.0)] * 5 + [_round(10.4, p95=21.9)] + [_round(10.0)] * 6, [])
+    quiet.left["B"] = [_round(10.0)] * 6
+    report = compare(quiet)
+    assert report["noise"]["valid"] is True and report["exit_code"] == 0
+    assert report["comparison"]["verdicts"][SLOT]["verdict"] == "pass"
+
+
+def test_query_log_cross_check() -> None:
+    # Fails when the client-side and server-side median ratios differ by more than 0.02
+    # and the run still passes: the client sees no change, the statements took 3% longer.
+    rounds = _Rounds([_round(10.0)] * 12, [_round(10.0, server=10.3)] * 6)
+    report = compare(rounds)
+    assert report["comparison"]["verdicts"][SLOT]["verdict"] == "inconclusive"
+    assert report["exit_code"] != 0
+    agreeing = _Rounds([_round(10.0)] * 12, [_round(10.1, server=10.2)] * 6)
+    assert compare(agreeing)["comparison"]["verdicts"][SLOT]["verdict"] == "pass"
+
+
+def _statement(shape: str, **settings: str) -> dict[str, Any]:
+    return {
+        "query_kind": "Insert",
+        "tables": ["loom.memory_versions", "loom.memory"],
+        "written_rows": 1,
+        "views": ["loom.memory_versions_mv:1"],
+        "settings": settings,
+        "query": f"INSERT INTO loom.memory ({shape}) FORMAT Native",
+    }
+
+
+def test_shape_lines_are_sorted_and_masked() -> None:
+    # Fails when a deduplication token or a request id reaches a snapshot line, or when
+    # two orders of the same statements give two files.
+    rows = [
+        _statement("b", log_comment="memory.set req-1234", insert_deduplication_token="tok-1"),
+        _statement("a", log_comment="memory.set req-1234", wait_for_async_insert="1"),
+        _statement("b", log_comment="memory.set req-1234", insert_deduplication_token="tok-2"),
+    ]
+    lines = shape_lines(shape_counts(rows))
+    assert lines == shape_lines(shape_counts(rows[::-1])) == sorted(lines) and len(lines) == 2
+    text = "\n".join(lines)
+    assert "req-1234" not in text and "tok-" not in text
+    assert "settings=[insert_deduplication_token=*, log_comment=*]" in text
+    assert "settings=[log_comment=*, wait_for_async_insert=1]" in text
+    assert "tables=[loom.memory, loom.memory_versions]" in text
+    assert "views=[loom.memory_versions_mv:1]" in text and "written_rows=1" in text
+    assert [line.endswith(" x2") for line in lines].count(True) == 1

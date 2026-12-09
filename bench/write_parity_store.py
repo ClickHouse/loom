@@ -1,0 +1,196 @@
+"""The store the write-parity rig measures on, kept as a ClickHouse data folder.
+
+One org, one namespace, `--keys` keys with `--versions-per-key` versions each (250,000
+keys of ten versions by default: 2.5 million rows of `loom.memory_versions`) and one
+embedding row a key, generated inside ClickHouse by `bench/scale_load.py`. The builder
+starts a ClickHouse of its own on an empty folder, boots this checkout's server once so
+the folder holds this checkout's schema, loads the rows, waits until no merge runs and
+no mutation is unfinished, and stops ClickHouse. The folder that remains is the
+snapshot: a round of `bench/write_parity.py` copies it and starts a new container on
+the copy, so every round begins on the same parts. Free: fake providers, no model call.
+
+    PYTHONPATH=$PWD .venv/bin/python bench/write_parity_store.py --out /tmp/write-parity-store \\
+        [--keys 250000] [--versions-per-key 10]
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:  # run as a file: this checkout's modules
+    sys.path.insert(0, str(ROOT))
+
+from bench import scale_load  # noqa: E402
+from scripts.gates import mixed_version as gate  # noqa: E402
+
+KEYS = 250_000
+VERSIONS = 10
+# Keys an insert generates: one batch holds its keys' vectors in ClickHouse's memory.
+LOAD_BATCH = 50_000
+# How long ClickHouse may take to start on a data folder, and to finish its merges.
+START_S = 180.0
+SETTLE_S = 3600.0
+
+
+def docker_reachable() -> bool:
+    if not shutil.which("docker"):
+        return False
+    return subprocess.run(["docker", "version"], capture_output=True).returncode == 0
+
+
+def container_name() -> str:
+    """`LOOM_CH_CONTAINER`, or a name of this process: the one container a run starts."""
+    return os.environ.get("LOOM_CH_CONTAINER") or f"loom-write-parity-{os.getpid()}"
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class Clickhouse:
+    """One ClickHouse container named exactly `name`, its data in the host folder
+    `data`. It runs as the calling user, so the folder can be copied and removed."""
+
+    def __init__(self, name: str, data: Path) -> None:
+        self.name, self.data, self.port = name, data, free_port()
+
+    def start(self) -> None:
+        cfg = ROOT / "deploy" / "clickhouse-config"
+        mounts = [
+            (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
+            (cfg / "lemmatizers.xml", "/etc/clickhouse-server/config.d/lemmatizers.xml"),
+            (cfg / "nlp_user_settings.xml", "/etc/clickhouse-server/users.d/nlp_user_settings.xml"),
+            (cfg / "keeper.xml", "/etc/clickhouse-server/config.d/keeper.xml"),
+        ]
+        cmd = ["docker", "run", "-d", "--name", self.name, "--user", f"{os.getuid()}:{os.getgid()}"]
+        cmd += ["-p", f"127.0.0.1:{self.port}:8123", "--ulimit", "nofile=262144:262144"]
+        cmd += ["-e", "CLICKHOUSE_DB=loom", "-e", "CLICKHOUSE_USER=loom"]
+        cmd += ["-e", f"CLICKHOUSE_PASSWORD={gate.CH_PASSWORD}"]
+        cmd += ["-e", "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1"]
+        cmd += ["-v", f"{self.data}:/var/lib/clickhouse"]
+        for src, dst in mounts:
+            cmd += ["-v", f"{src}:{dst}:ro"]
+        subprocess.run([*cmd, gate.CH_IMAGE], check=True, capture_output=True)
+        deadline = time.monotonic() + START_S
+        while time.monotonic() < deadline:
+            with contextlib.suppress(httpx.HTTPError):
+                if httpx.get(f"http://127.0.0.1:{self.port}/ping", timeout=2).status_code == 200:
+                    return
+            time.sleep(1)
+        raise RuntimeError(f"ClickHouse did not start on {self.data}")
+
+    def client(self) -> Any:
+        return scale_load.ch_client({"LOOM_CH_HOST": "127.0.0.1", "LOOM_CH_PORT": str(self.port)})
+
+    def stop(self) -> None:
+        """A clean shutdown, so the folder holds every part, then the container's removal."""
+        subprocess.run(["docker", "stop", "-t", "120", self.name], capture_output=True)
+        self.remove()
+
+    def remove(self) -> None:
+        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+
+
+class BuildServer(gate.Server):
+    """One build from source on the rig's ClickHouse: the fake providers, the store's
+    embedding model, no auth and no background worker."""
+
+    def env(self) -> dict[str, str]:
+        env = super().env()
+        for name in ("LOOM_CONFLICT_THRESHOLD", "LOOM_CH_ANALYSIS_PROBE_INTERVAL_S"):
+            del env[name]
+        env.update(
+            LOOM_AUTH_REQUIRED="false",
+            LOOM_OAUTH_ENABLED="false",
+            LOOM_EMBEDDING_MODEL=scale_load.EMBED_MODEL,
+            LOOM_INSTANCE_LABEL=f"bench:write-parity-{self.name}",
+        )
+        return env
+
+
+def settle(ch: Any) -> None:
+    """Wait until `system.merges` is empty and no mutation is unfinished."""
+    deadline = time.monotonic() + SETTLE_S
+    busy = (
+        "SELECT (SELECT count() FROM system.merges) "
+        "+ (SELECT count() FROM system.mutations WHERE NOT is_done)"
+    )
+    while int(ch.query(busy).result_rows[0][0]):
+        if time.monotonic() > deadline:
+            raise SystemExit(f"merges or mutations still run after {SETTLE_S:.0f} s")
+        time.sleep(2)
+
+
+def build(
+    snapshot: Path, *, name: str, tree: Path, logs: Path, keys: int = KEYS, versions: int = VERSIONS
+) -> None:
+    """Fill the empty folder `snapshot` with a ClickHouse data folder on `tree`'s
+    schema that holds `keys` keys of `versions` versions each."""
+    snapshot.mkdir(parents=True)
+    ch = Clickhouse(name, snapshot)
+    ch.start()
+    try:
+        server = BuildServer("schema", tree, ch.port, logs)
+        try:
+            server.start()  # an empty database replays the tree's migrations at boot
+        finally:
+            server.stop()
+        client = ch.client()
+        load = argparse.Namespace(shape="single", rows=keys, offset=0, tenants=1, orgs=1)
+        load.months, load.agents, load.users, load.versions = 12, 1, 0, versions
+        load.batch, load.min_free_gb = LOAD_BATCH, 15.0
+        scale_load.load_ch(load, client)
+        settle(client)
+        client.close()
+    finally:
+        ch.stop()
+
+
+def restore(snapshot: Path, data: Path) -> None:
+    """Replace the folder `data` by a copy of `snapshot`."""
+    shutil.rmtree(data, ignore_errors=True)
+    shutil.copytree(snapshot, data, symlinks=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--out", required=True, help="the snapshot folder; it must not exist")
+    p.add_argument("--keys", type=int, default=KEYS)
+    p.add_argument("--versions-per-key", type=int, default=VERSIONS)
+    args = p.parse_args(argv)
+    if not docker_reachable():
+        print("the store builder cannot run: docker is not reachable")
+        return 2
+    logs = Path(tempfile.mkdtemp(prefix="loom-write-parity-store-"))
+    try:
+        build(
+            Path(args.out).resolve(),
+            name=container_name(),
+            tree=ROOT,
+            logs=logs,
+            keys=args.keys,
+            versions=args.versions_per_key,
+        )
+    finally:
+        shutil.rmtree(logs, ignore_errors=True)
+    print(f"snapshot of {args.keys:,} keys x {args.versions_per_key} versions in {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
