@@ -1181,7 +1181,6 @@ async def _set_after_write(
             return 0
         return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
 
-    chunks_written: int
     _, chunks_written = await _await_point_followups([_projections(), _chunks()])
     # The insert happened either way; the verdict says what kind of row it is.
     count_write(
