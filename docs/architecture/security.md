@@ -318,7 +318,13 @@ and the repository read authority adds a repository's read.
 
 No refusal tells what a namespace is to a caller that cannot read it, except the
 restricted gate's note (below). The gate's other refusals decide the note on the kind,
-which their join hint tells anyway (`_access_hint`, after the note where both apply). A handler that takes a yes or no from
+which their join hint tells anyway (`_access_hint`, after the note where both apply). A
+closed repository gets no join hint, and a token whose claim does not cover it is
+refused in a missing name's words, since `namespace.join` and `code.repos` answer it as
+absent to a caller with no grant or request there. The gate reads the rule from the
+org's classification snapshot, read before the refusal, which notes each closed row
+(`directory().may_be_closed`); with no snapshot held, no refusal has the hint. A handler
+that takes a yes or no from
 `authz.row_in_scope` and refuses in its own words (`authz.scope_refusal`), and the MCP
 refusal of a code or tracker index, which replaces the gate's message, decide it on the
 kind only where the caller reads the namespace (`authz.wielding_admits_read`); over MCP

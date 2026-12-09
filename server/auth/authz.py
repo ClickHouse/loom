@@ -571,8 +571,9 @@ def _unnamed_message(
     that has no repository entry or grant row, which is how a name that does not exist is
     refused: a delegated token's generic refusal (`_check_delegated`), a scoped token's
     role refusal (`_scoped_refusal`), else the uncovered claim's (`_claims_refusal`), with
-    no join hint. The restricted gate refuses a token whose claim does not cover its
-    namespace in them, so for that token the message does not tell the two apart."""
+    no join hint. The restricted gate, and `_claims_refusal` on a closed repository, refuse
+    a token whose claim does not cover its namespace in them, so for that token the message
+    does not tell the two apart."""
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
@@ -637,6 +638,11 @@ def _claims_refusal(
             noted,
         )
     if not covered:
+        # A closed repository answers a caller with no grant or request there as an absent
+        # name does (`namespace.join`, `code.repos`), so its refusal says what a name that
+        # does not exist gets.
+        if _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace):
+            return _refusal(_unnamed_message(auth, required_role, org, namespace), noted)
         # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
             _uncovered_message(auth, org, namespace),
@@ -1367,9 +1373,8 @@ def _access_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
     creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
     names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
     subject is most often a bot's or an agent's, which holds no other token: a maintainer's
-    grant to the subject admits it, on a closed repository too. grants.create takes any
-    subject's spelling. A closed repository takes no join, and its rule is not read here
-    (`_refused` reads nothing), so each join hint says so."""
+    grant to the subject admits it. grants.create takes any subject's spelling. A closed
+    repository gets no hint (`_refused`)."""
     if auth.has_ns_roles() and not auth.creator:
         role = "viewer" if reader else "admin"
         return (
@@ -1381,7 +1386,7 @@ def _access_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
         how = f"the account that created this token can {how}"
     elif reader:
         how += ", or call code.repos to see what you can join"
-    return f" This is a repository namespace: unless it is closed, {how}."
+    return f" This is a repository namespace: {how}."
 
 
 def _refused(
@@ -1390,13 +1395,20 @@ def _refused(
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an
     invitation the caller could not see. A refusal a join or grant would not lift passes
-    no hint, or is raised without this. The kind comes from the in-memory repo
-    config this path already consults (`_is_code_namespace`): no directory read, no CH, so
-    the scoped-resolve path stays CH-free. The error class, and so the AUTH_INSUFFICIENT
-    code the transport maps it to, is unchanged; `noted` puts the note before the hint
-    (`UnwieldedRefusal`)."""
+    no hint, or is raised without this. A closed repository gets none: it takes no join, and
+    `namespace.join` and `code.repos` answer it as an absent name to a caller with no grant
+    or request there, which the hint would tell otherwise. The kind comes from the
+    in-memory repo config (`_is_code_namespace`) and the rule from the org's classification
+    snapshot, which the gate read before refusing (`may_be_restricted`; with none, no
+    hint): no CH, so the scoped-resolve path stays CH-free. The error class, and so the
+    AUTH_INSUFFICIENT code the transport maps it to, is unchanged; `noted` puts the note
+    before the hint (`UnwieldedRefusal`)."""
     message = unwielded_note(message, noted)
-    if hint and _is_code_namespace(org, namespace):
+    if (
+        hint
+        and _is_code_namespace(org, namespace)
+        and not directory().may_be_closed(org, namespace)
+    ):
         message += ("" if message.endswith(".") else ".") + hint
     return (UnwieldedRefusal if noted else PermissionError)(message)
 

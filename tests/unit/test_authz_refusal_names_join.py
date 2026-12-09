@@ -37,9 +37,9 @@ MEMORY_NS = "team-notes"
 # The hints a refusal on a repository ends with, word for word: the caller's own join, and
 # a scoped token's, which cannot call namespace.join: a maintainer's grant to its subject.
 JOIN = (
-    " This is a repository namespace: unless it is closed, join it with namespace.join and role "
-    "viewer, or from the dashboard's Repositories page while no request waits on it, or call "
-    "code.repos to see what you can join."
+    " This is a repository namespace: join it with namespace.join and role viewer, or from the "
+    "dashboard's Repositories page while no request waits on it, or call code.repos to see "
+    "what you can join."
 )
 SCOPED_GRANT = (
     " This is a repository namespace: a maintainer of it can grant the token's subject viewer "
@@ -61,20 +61,20 @@ NO_WRITE_HOW = (
 )
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
-    " This is a repository namespace: unless it is closed, ask the repository's maintainers for "
-    "maintainer access with namespace.join and role admin, or from the dashboard's Repositories "
-    "page while no request waits on any of its branches."
+    " This is a repository namespace: ask the repository's maintainers for maintainer access "
+    "with namespace.join and role admin, or from the dashboard's Repositories page while no "
+    "request waits on any of its branches."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
 CREATOR_JOIN = (
-    "unless it is closed, the account that created this token can join it with namespace.join "
-    "and role viewer, or from the dashboard's Repositories page while no request waits on it."
+    "the account that created this token can join it with namespace.join and role viewer, or "
+    "from the dashboard's Repositories page while no request waits on it."
 )
 CREATOR_ASK = (
-    "unless it is closed, the account that created this token can ask the repository's "
-    "maintainers for maintainer access with namespace.join and role admin, or from the "
-    "dashboard's Repositories page while no request waits on any of its branches."
+    "the account that created this token can ask the repository's maintainers for maintainer "
+    "access with namespace.join and role admin, or from the dashboard's Repositories page "
+    "while no request waits on any of its branches."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
@@ -117,11 +117,13 @@ def _flat_viewer(namespace: str = "personal") -> AuthInfo:
 @pytest.fixture
 def plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """`code-clickhouse` is the one configured repository; nobody holds a
-    grant; nothing is restricted; ClickHouse is unreachable on purpose, and a test that
-    reached it fails at teardown, since the reads that catch the error only mark the
-    refusal unverified."""
+    grant; nothing is restricted or closed (the org's classification snapshot, which the
+    gate reads before refusing, lists no row); ClickHouse is unreachable on purpose, and a
+    test that reached it fails at teardown, since the reads that catch the error only mark
+    the refusal unverified."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch
+    from server.identity.app import namespace_classification
 
     class _Cfg:
         org_readable = False
@@ -141,6 +143,7 @@ def plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
     monkeypatch.setattr(authz, "may_be_restricted", _not_restricted)
+    monkeypatch.setitem(namespace_classification._closed, ORG, frozenset())
 
     reads: list[None] = []
 
@@ -1177,3 +1180,40 @@ async def test_a_refusal_below_the_role_reads_no_grant(
         f"principal {subject!r} has VIEWER on {ORG}/{MEMORY_NS} through a grant, which does "
         "not allow WRITER. An admin of the namespace can raise the grant."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auth",
+    [
+        pytest.param(_flat_viewer(), id="flat"),
+        pytest.param(_scoped(), id="scoped"),
+        pytest.param(_delegated(("personal",)), id="delegated"),
+    ],
+)
+@pytest.mark.parametrize("closed", [frozenset({CODE_NS}), None], ids=["closed", "rule-unread"])
+async def test_a_closed_repository_is_refused_as_a_name_that_does_not_exist(
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, closed: frozenset[str] | None
+) -> None:
+    """A closed repository takes no join, and to a caller with no grant or request there
+    `namespace.join` and `code.repos` answer it as an absent name, so its refusal reads as
+    one's, with no join hint. Where the org's classification snapshot is not held, the rule
+    is unknown, and the refusal gives no hint either."""
+    from server.identity.app import namespace_classification
+
+    async def _none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "_check_creator", _none)
+    if closed is None:
+        monkeypatch.delitem(namespace_classification._closed, ORG)
+    else:
+        monkeypatch.setitem(namespace_classification._closed, ORG, closed)
+
+    async def refusal(namespace: str) -> str:
+        with pytest.raises(PermissionError) as ei:
+            await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=namespace)
+        return str(ei.value).replace(namespace, "<ns>")
+
+    assert await refusal(CODE_NS) == await refusal("code-nowhere")
