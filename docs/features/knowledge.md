@@ -2683,6 +2683,78 @@ sync if the source no longer lists it. How restore orders its reads and writes a
 erasures, other writes and the sweep, and the cases it cannot take back: [failure and
 recovery](../architecture/failure-and-recovery.md#knowledge-restore).
 
+A restore removes the delete's retirement rows, so after it the chunks alone no longer
+say the document was ever deleted. Each call that answers therefore writes one
+`knowledge.restore` audit row itself. For a restore it holds `source_uri`, `revision`, `deleted_at` (when
+the delete was stamped) and `restored_version` (the version the restore wrote), and it
+is written before the first write of the restore: when the row cannot be written the
+call answers 503 `BACKEND_UNAVAILABLE`, nothing is restored, and calling it again is
+safe. A call that restores nothing records `restored: false` with its `reason`. A read
+at a record time between `deleted_at` and the restore answers the document as deleted.
+
+### Reading a document at a past time
+
+`loom.chunks` keeps the chunks of every ingestion and `loom.chunk_supersessions` when
+each was retired, so the passages a namespace served at a record time can be read
+again. Documents have one clock, the record time: `knowledge.get` and
+`knowledge.search` take `known_as_of` and no `as_of`.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"source_uri": "doc://runbook", "known_as_of": "2030-01-01T09:00:00Z"}'
+```
+
+- **`knowledge.get` with `known_as_of`** answers the document as the namespace held it
+  then. `as_recorded` is `exact` when the document has not been written since: the
+  answer is today's read. It is `identified` when it has: the full text of an earlier
+  ingestion is not stored, so `content` is null and `passages` holds the chunks of the
+  ingestion that was live then, in order, each with its `section_path`, `doc_version`
+  and `revision`; `title`, `tags` and `metadata` are today's. `doc_version` and
+  `recorded_at` name that ingestion, `since` is `current`, `changed` or `deleted`, and
+  `superseded_at` is when it was retired. A document deleted since is returned by its
+  address with `since: "deleted"` and without title, tags or metadata. A document not
+  yet written, or deleted at the time asked, answers `found: false`.
+- **`knowledge.get` with `revision`** answers the passages of the ingestion that
+  recorded that revision, with the same fields. It is not combined with `known_as_of`.
+  The block names that ingestion's record time and lists `pending` while it is inside
+  the settle window.
+- **`knowledge.search` with `known_as_of`** searches the passages live then in the one
+  namespace, with today's model, statistics and reranker. Each hit carries
+  `doc_version`, `recorded_at`, `since` (`current` or `changed`), `superseded_at` and
+  `restored_since`, and its `title` is today's. A document deleted since is not found
+  by meaning; read it by its address. The search reads the passages stored under
+  today's embedding model. When a document it could return was live then with passages
+  under another model, the block lists `cut` and names no document: `knowledge.list`
+  gives the addresses, and `knowledge.get` with the same `known_as_of` reads each
+  ([another embedding model](memory/past-time-reads.md#documents)).
+- **`restored_since`** marks a document that was restored after the time asked by a
+  build that recorded no delete time: it may have been deleted then.
+- **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op
+  says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
+  It names `documents` at `identified` with `retained_from`, the oldest stored
+  ingestion of the namespace, and what in the answer is today's: the access check, and
+  for passages the title and tags, and for a search the ranking and the vectors. The
+  gaps and what each means: [past-time reads](memory/past-time-reads.md#documents).
+- **What is never returned.** A chunk an erasure stamped, a document an unfinished
+  erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
+  and the original file. Access is the caller's access now.
+
+`knowledge.inspect` lists each document's ingestions as `revisions`, newest first and
+at most 50: `doc_version`, `revision`, `recorded_at`, `retired_at` (null while live) and
+`passages`. With `source_uri` the report is of that one document, live or deleted
+(`deleted_at` is then set), and every other section is named in `skipped` as not read.
+
+`loom history document <source_uri> --namespace <ns> --known-as-of <time>` prints the
+title, the marks and the passages, `--revision <n>` one revision, and `--revisions`
+the list; `loom history search <query> --documents --known-as-of <time>` prints a hit a
+line. Each ends with the coverage sentence and exits 3 under `--fail-incomplete` when
+the block is missing or has a gap. In the dashboard, the Library shows "As recorded
+at": with a time set, **Find a passage** and a document's panel read at that time, the
+panel marks a document "changed since", "deleted since" or "may have been deleted
+then", and the write actions are unavailable. The panel lists the document's
+**Revisions**; choosing one opens it.
+
 ### Moving documents
 
 In the dashboard, **Move to…** on a document row or selection offers places the

@@ -26,8 +26,11 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
 
 ## Python environment
 
-The make targets run `.venv/bin/python` by default (`PYTHON ?= .venv/bin/python` in the
-[`Makefile`](../../Makefile)); CI overrides it with `PYTHON=python`.
+The make targets that run `$(PYTHON)` (tests, lint, format, type checks, migrations, the
+schema dump) use `.venv/bin/python` by default (`PYTHON ?= .venv/bin/python` in the
+[`Makefile`](../../Makefile)); CI overrides it with `PYTHON=python`. `make server` and
+`make install` run the `python`, `uvicorn` and `pip` on `PATH`, `make bootstrap` the system
+`python3`, and the SDK adapter targets their own venvs.
 
 ```bash
 git clone https://github.com/ClickHouse/loom.git && cd loom
@@ -67,7 +70,7 @@ Both listen on `localhost:8123` with user `loom`, password `loomdev` and databas
 Then apply the schema:
 
 ```bash
-make migrate          # python -m server.core.schema.migrate
+make migrate          # apply pending migrations
 make migrate-status   # applied and pending
 make migrate-dry      # what would apply
 ```
@@ -83,6 +86,8 @@ Compose reads the `.env` in the first `-f` file's directory. With `compose.yaml`
 ```bash
 make server     # uvicorn server.main:app on :7777 with --reload
 ```
+
+`make server` runs `python` and `uvicorn` from `PATH`, not `$(PYTHON)`, so activate the venv first (`. .venv/bin/activate`).
 
 `make server` sets `LOOM_INSTANCE_LABEL=dev:make-server:7777` unless you set one. A process outside the compose deployment refuses to boot unlabelled; the label keeps its ledger rows and spans apart from a deployment's on a shared ClickHouse. The server applies pending migrations at boot (`LOOM_BOOT_MIGRATE=true`) before it answers.
 

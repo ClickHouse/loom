@@ -46,8 +46,11 @@ An unknown price or missing credential refuses an answer. With auth off, so does
 revocation list or signing keyring this process has not read within
 `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`: each answer's tool calls present a token
 checked against both. The `assistant` readiness check reports it as
-`revocation_list_unready` or `signing_keyring_unready`, and the refusal is retryable,
-since the next refresh clears it; the required checks stay ready. A price reference
+`revocation_list_unready` or `signing_keyring_unready`, and the refusal is retryable
+(from the chat route; the `assistant.ask` op is not idempotent, so it answers
+`retryable: false`): `revocation_list_unready` clears once the process next reads
+`loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
+`loom.signing_keys`. The required checks stay ready. A price reference
 records an estimate from the configured rate, not a provider invoice. A zero ceiling
 refuses calls. Model calls never send temperature by default and do not retry a paid
 400 to learn which fields an endpoint supports. A provider must support the streaming tool

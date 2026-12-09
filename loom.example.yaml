@@ -814,8 +814,8 @@ settings:
   # [restart]
   # tenancy_mode_cache_s: 5.0
 
-  # Placement calls one cell may make in a minute, counted by each router replica.
-  # [restart]
+  # Placement calls one cell may make in a minute, and apart from them its placement
+  # reads, counted by each router replica. [restart]
   # router_placements_per_minute: 60
 
   # Seconds (at least 1) a router replica keeps the cells' credential hashes, a placed
@@ -3802,11 +3802,13 @@ settings:
   # projection_repair_max_failures_per_pass: 25
 
   # Fold loom.memory_usage_totals onto the search reinforcement boost and, under the
-  # Postgres authority, the usage counter rows; off, those freeze at their last fold.
-  # Reads of loom.memory's usage counters take the totals either way. [restart]
+  # Postgres authority, the usage counter rows, which memory.get and memory.bulk_get
+  # serve; off, those freeze at their last fold. Other reads of the usage counters take
+  # the totals. [restart]
   # usage_fold_enabled: true
 
-  # Seconds between usage-fold passes. [restart]
+  # Seconds between usage-fold passes; under the Postgres authority, how far
+  # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
   # usage_fold_interval_seconds: 300
 
   # Seconds between sweeps of the graph relink worker, which links each fact a memory

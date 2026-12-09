@@ -117,6 +117,7 @@ async def consolidated(
     from server.memory.api.models_admin import MemoryConsolidateInput
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
+    from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
     from server.memory.domain.memory_types import DEFINITION
 
     input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
@@ -137,6 +138,7 @@ async def consolidated(
                 "limit": int(input.limit),
                 "model": get_embedder().model_name,
                 "definition": DEFINITION,
+                "sent": sorted(SENTINEL_ENTITIES),
             },
         )
         return len(found) == rows

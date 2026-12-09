@@ -629,11 +629,12 @@ async def start_cell_state() -> list[asyncio.Task[None]]:
     """The workers child of a cell's process reads its cell's rows before its workers
     start, then on a timer; a failed read leaves it gated."""
     from server.code.domain.index import repos
-    from server.core import cell, pg_profile
+    from server.core import cell, org_registry, pg_profile
 
     cell.set_code_orgs(repos.operator_orgs)
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
+    org_registry.hold()  # its workers judge orgs as the parent does
     await cell.refresh()
     _require_cell_scim_settings()
     return [cell.start_refresh_loop()]
@@ -645,12 +646,15 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     before its first heartbeat and its lease decision, then on a timer. A failed first
     read refuses the boot, as a failed Postgres open does, unless Postgres migrations are
     pending; later failures keep the last view. With LOOM_CELL set it also starts the
-    router reader (`cell_router.start_reader`)."""
-    from server.core import cell
+    router reader (`cell_router.start_reader`) and holds the org registry
+    (`org_registry`)."""
+    from server.core import cell, org_registry
 
     if not cell.gated_by_state():
         return []
     cell.expect_first_read()
+    if settings.cell:
+        org_registry.hold()  # loaded by the first read, before the process serves
     if not await cell.refresh() and not SKIPPED_PG_MIGRATIONS:
         raise RuntimeError(
             "refusing to start: the deployment's cell state could not be read "

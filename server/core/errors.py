@@ -443,6 +443,37 @@ class WrongCellError(LoomServerError):
         super().__init__(message, org=org, cell=cell)
 
 
+class OrgSuspendedError(LoomServerError):
+    """403 — the org a call acts in is not active in this cell's org registry: suspended,
+    or in a state this build does not know (docs/architecture/cells.md, "The org
+    registry"). The call wrote nothing; a platform admin can make the org active again.
+    Background work already queued for the org runs, except a crawl source's sync."""
+
+    code = "ORG_SUSPENDED"
+    status_code = 403
+
+    def __init__(self, org: str, state: str) -> None:
+        super().__init__(
+            f"org {org!r} is {state}, not active: this cell refuses calls in it",
+            org=org,
+            state=state,
+        )
+
+
+class OrgNotFoundError(LoomServerError):
+    """404 — the org a call acts in has no row in this cell's org registry, which is
+    required here (docs/architecture/cells.md, "The org registry"). Nothing was written."""
+
+    code = "ORG_NOT_FOUND"
+    status_code = 404
+
+    def __init__(self, org: str) -> None:
+        super().__init__(
+            f"this cell's org registry, which is required here, has no row for org {org!r}",
+            org=org,
+        )
+
+
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
     during the call (an update's or a rotate's probe, a sync request, a push
@@ -706,6 +737,11 @@ class BackendTimeoutError(LoomServerError):
 # answered 503/504 so a caller retries, never a refusal or an empty answer.
 BACKEND_NOT_NOW = (BackendUnavailableError, BackendTimeoutError, OverloadedError)
 
+# The org registry's refusals (docs/architecture/cells.md, "The org registry"): the
+# caller's, never retried. A path that turns them into its own answer names this tuple, so
+# a refusal added here reaches every such path.
+ORG_REFUSED = (OrgSuspendedError, OrgNotFoundError)
+
 
 class EmbedTimeoutError(LoomServerError):
     """503 — the query embedding did not answer within
@@ -836,8 +872,10 @@ class AssistantUnavailableError(LoomServerError):
     """The native assistant cannot answer: it is disabled, or its provider, model
     price or credentials are missing. With auth off it also refuses while the
     revocation list or signing keyring its answer tokens are checked against is not
-    fresh, retryable since the next refresh clears it. `detail.reason` names the
-    refusal; `/v1/health` reports a configured assistant that cannot answer."""
+    fresh, retryable since each clears once the process next reads its own table
+    (loom.revoked_tokens or loom.signing_keys) from ClickHouse. `detail.reason` names
+    the refusal;
+    `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503

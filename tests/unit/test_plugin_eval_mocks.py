@@ -76,6 +76,10 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _REPORT_CASE = "shared_fact_report"
 _TEAM_FACT = re.compile(r"^## The team's fact\n(.*?)(?=^## )", re.MULTILINE | re.DOTALL)
 _INLINE_REPLY = re.compile(r"^\s*`(\{.*\})`$", re.MULTILINE)
+_STRAY_KEY = re.compile(
+    r"^## A `loom_op` call with a key its form does not read\n(.*?)(?=^## )",
+    re.MULTILINE | re.DOTALL,
+)
 # The characters of a memory hit's `content_excerpt` under each value of `bodies`
 # that a search defaults to.
 _EXCERPT_CHARS = {
@@ -501,6 +505,24 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
     OPERATIONS_BY_NAME["knowledge.reports.submit"].input_model.model_validate(
         {"org": "eval-org", **report}
     )
+
+
+def test_the_stray_key_reply_is_the_servers_loom_op_refusal() -> None:
+    """Fails when the reply the stand-in gives a `loom_op` call with a key its form does
+    not read is not what the server answers for the section's own call (`memory.list`
+    with `args`): a code, error, named key or hint that differs. A session retries from
+    that reply."""
+    from server.transport import mcp_op
+
+    found = _STRAY_KEY.search(_body())
+    assert found, "the stand-in has no section on a loom_op call with a stray key"
+    (reply,) = [json.loads(r) for r in _INLINE_REPLY.findall(found.group(1))]
+    arguments = {"op": "memory.list", "args": {"namespace": "team"}}
+    call = {"id": 1, "method": "tools/call", "params": {"name": "loom_op", "arguments": arguments}}
+    _, early = mcp_op.route(call, toolset=None, auth=None)
+    assert early is not None, "the server runs a loom_op call with a stray key"
+    served = early["result"]["structuredContent"]
+    assert reply == {k: served.get(k) for k in reply}
 
 
 def test_the_refused_write_reply_is_the_servers_lock_refusal() -> None:

@@ -421,7 +421,8 @@ class AuthSettings(BaseModel):
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
-    # Placement calls one cell may make in a minute, counted by each router replica.
+    # Placement calls one cell may make in a minute, and apart from them its placement
+    # reads, counted by each router replica.
     router_placements_per_minute: int = Field(default=60, ge=1)
     # Seconds (at least 1) a router replica keeps the cells' credential hashes, a placed
     # org's lookup answer and the first cell's state-route answer before reading again; a
@@ -3250,10 +3251,12 @@ class MemorySettings(BaseModel):
     projection_repair_max_failures_per_pass: int = Field(default=25, ge=1)
 
     # Fold loom.memory_usage_totals onto the search reinforcement boost and, under
-    # the Postgres authority, the usage counter rows; off, those freeze at their
-    # last fold. Reads of loom.memory's usage counters take the totals either way.
+    # the Postgres authority, the usage counter rows, which memory.get and
+    # memory.bulk_get serve; off, those freeze at their last fold. Other reads of
+    # the usage counters take the totals.
     usage_fold_enabled: bool = True
-    # Seconds between usage-fold passes.
+    # Seconds between usage-fold passes; under the Postgres authority, how far
+    # memory.get's and memory.bulk_get's usage counters can lag the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
