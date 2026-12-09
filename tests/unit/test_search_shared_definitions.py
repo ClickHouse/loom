@@ -159,7 +159,7 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def key_match(ctx: Any) -> None:
+    async def key_match(ctx: Any, _early: Any = None) -> None:
         ctx.all_hits.append(_hit("definition/arr"))
 
     async def staged(_ctx: Any, _name: str, coro: Any, *, active: bool) -> None:
