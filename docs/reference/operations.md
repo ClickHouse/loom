@@ -485,7 +485,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.reports.list`](operations/knowledge.md#knowledgereportslist) | The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else. | viewer | write | no |  |
 | [`knowledge.reports.submit`](operations/knowledge.md#knowledgereportssubmit) | Report that a memory claim or a document passage is incorrect or outdated, or that knowledge is missing. | writer | idempotent | no |  |
 | [`knowledge.reports.update`](operations/knowledge.md#knowledgereportsupdate) | A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens a report, or links related reports. dismiss, request_evidence and reopen need a reason. resolve names the published… | admin | write | no | yes |
-| [`knowledge.restore`](operations/knowledge.md#knowledgerestore) | Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document. | writer | idempotent | no | yes |
+| [`knowledge.restore`](operations/knowledge.md#knowledgerestore) | Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document. | writer | idempotent | no |  |
 | [`knowledge.schema_checks.get`](operations/knowledge.md#knowledgeschema_checksget) | The schema check attached to a shared memory or a document, with its state. | viewer | read | no |  |
 | [`knowledge.schema_checks.list`](operations/knowledge.md#knowledgeschema_checkslist) | Every schema check attached in the namespace, ordered by target, each with its state. | viewer | read | no |  |
 | [`knowledge.schema_checks.run`](operations/knowledge.md#knowledgeschema_checksrun) | Run the schema check attached to a shared memory or a document against its source now. | writer | write | no |  |

@@ -8,8 +8,10 @@ one server process on a fresh copy of that store: 200 discarded warm-up calls, t
 1,000 sequential calls and 1,000 calls at concurrency 5 of each of `memory.set`,
 `memory.update`, `memory.update_by_id` and `memory.delete` on stored keys, 100
 `memory.bulk_set` calls of 20 items, 300 `memory.promote` and 300 `memory.demote`
-calls, and 200 `knowledge.add` calls of a 20-passage document. One seeded generator
-gives every round the same calls in the same order. Free: no provider is called.
+calls, 200 `knowledge.add` calls of a 20-passage document, and 200 `knowledge.restore`
+calls, each on one of those documents that an unmeasured `knowledge.delete` just
+deleted. One seeded generator gives every round the same calls in the same order.
+Free: no provider is called.
 
 `memory.amend` runs last in a round, as `memory.update_by_id` does (1,000 sequential
 calls and 1,000 at concurrency 5 on stored keys no earlier call touched), from a
@@ -33,9 +35,10 @@ round's database is created from the template.
   most 5% for p50 and 10% for p95; an invalid rig measures no branch and exits 1.
 - The comparison: six pairs in the order A B B A A B B A A B B A. For each pair, B's
   p50 over A's p50, and the same for p95.
-- The bar: the median of the six ratios. A hot path (every op but the three below) is
+- The bar: the median of the six ratios. A hot path (every op but the four below) is
   inside it at 1.03 for p50 and 1.05 for p95; an administrative act
-  (`memory.promote`, `memory.demote`, `memory.redact`) at 1.25 for both.
+  (`memory.promote`, `memory.demote`, `memory.redact`, `knowledge.restore`) at 1.25 for
+  both.
 - The budget: `memory.redact` of a promoted version takes no ratio bar and no noise
   limit, since it scrubs one more table on build B than on a base without the history
   of shared copies. Each build's p50 and p95 are reported, as the median over its
@@ -112,7 +115,9 @@ NOISE_PAIRS = 3
 NOISE_LIMIT = {"p50": 0.05, "p95": 0.10}
 HOT_PATH_BAR = {"p50": 1.03, "p95": 1.05}
 ADMINISTRATIVE_BAR = {"p50": 1.25, "p95": 1.25}
-ADMINISTRATIVE_ACTS = frozenset({"memory.promote", "memory.demote", "memory.redact"})
+ADMINISTRATIVE_ACTS = frozenset(
+    {"memory.promote", "memory.demote", "memory.redact", "knowledge.restore"}
+)
 # A slot held to its op's declared latency budget in place of a ratio bar and a noise limit.
 BUDGETED = {"memory.redact/promoted": "memory.redact"}
 # The most the client-side and server-side median ratios may differ.
@@ -135,8 +140,8 @@ REDACT_CALLS = 200
 REDACT_PROMOTED_CALLS = 100
 # The slot that writes the promoted keys again, so the version promoted is history.
 REWRITE = "rewrite"
-# Slots whose calls prepare the store and are not measured.
-UNMEASURED = frozenset({"warmup", REWRITE})
+# Slots whose calls prepare the store or a later slot: sent and not measured.
+UNMEASURED = frozenset({"warmup", "knowledge.delete", REWRITE})
 # The slot whose answers name the versions the round promotes.
 PROMOTED_FROM = "memory.set/sequential"
 DOCUMENT_CALLS = 200
@@ -443,7 +448,12 @@ def plan(keys: int, divisor: int) -> list[tuple[str, int, list[dict[str, Any]]]]
     ]
     out += [("memory.bulk_set/sequential", 1, bulk), ("memory.promote/sequential", 1, promote)]
     out += [("memory.demote/sequential", 1, [{**b, "op": "memory.demote"} for b in promote])]
-    out += [("knowledge.add/sequential", 1, documents)]
+    named = [{"source_uri": d["source_uri"]} for d in documents]
+    out += [
+        ("knowledge.add/sequential", 1, documents),
+        ("knowledge.delete", 1, [{**d, "op": "knowledge.delete"} for d in named]),
+        ("knowledge.restore/sequential", 1, [{**d, "op": "knowledge.restore"} for d in named]),
+    ]
     # Their own generator and keys no call above names: the plan above is unchanged.
     last = random.Random(SEED + 1)
     used = {call["n"] for _slot, _c, calls in out for call in calls if "n" in call}
@@ -496,6 +506,8 @@ def request_body(
     op = call["op"]
     if op == "knowledge.add":
         return {**scope, "source_uri": call["source_uri"], "content": call["content"]}
+    if op in ("knowledge.delete", "knowledge.restore"):
+        return {**scope, "source_uri": call["source_uri"]}
     ident = {**scope, "agent": "agent0"}
     if op == "memory.bulk_set":
         return {**ident, "entries": call["entries"]}

@@ -7,44 +7,55 @@ address, so a reader that asks the store before `copy_freshness.hidden` fails he
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.datetimes import utc_now
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeOutlineInput,
     KnowledgeReadsInput,
+    KnowledgeSearchInput,
     _SearchHit,
 )
 from server.knowledge.app import (
     document_reads,
     hit_documents,
+    past_time,
     reads,
     report_refs,
     source_corpus,
     source_documents,
 )
+from server.knowledge.app.search import ChunkHit
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import past_time as past_store
 from server.knowledge.store import source_access as source_access_store
-from server.knowledge.store.documents import DocumentHead, RevisionHead
+from server.knowledge.store.documents import DocumentHead, DocumentRow, RevisionHead
 from tests.unit.withheld_copies import withhold
 
 ORG, NS = "acme", "team"
 THERE = "notes/there.md"  # an address the fake store holds a document at
 ABSENT = "notes/absent.md"  # an address that holds nothing
+# A copy of another source of the namespace, which holds no stamp past the bound.
+VERIFIED = assigned_uri("7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "doc-2")
 
 
 class Store:
     """The document store as these readers ask it. It holds one document, at `THERE`,
-    and fails the test when a read names the withheld address."""
+    and fails the test when a read names the withheld address. `rows` are the whole
+    rows `get_one` answers, by address."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, withheld: str) -> None:
         self.withheld = withheld
         self.asked: list[str] = []
+        self.rows: dict[str, DocumentRow] = {}
         monkeypatch.setattr(source_access_store, "active_sources", AsyncMock(return_value=[]))
         for name in ("get_one", "known_uris", "document_heads", "ordinary_live_source_uris"):
             monkeypatch.setattr(documents_store, name, getattr(self, name))
@@ -57,8 +68,9 @@ class Store:
         self.asked.extend(uris)
         return [uri for uri in uris if uri == THERE]
 
-    async def get_one(self, org: str, namespace: str, uri: str, **_: Any) -> None:
+    async def get_one(self, org: str, namespace: str, uri: str, **_: Any) -> DocumentRow | None:
         self._held("get_one", [uri])
+        return self.rows.get(uri)
 
     async def list_for_doc(self, org: str, namespace: str, uri: str, **_: Any) -> list[Any]:
         self._held("list_for_doc", [uri])
@@ -120,6 +132,90 @@ async def test_a_withheld_copy_answers_as_a_missing_document(store: Store, uri: 
     assert await document_reads.document_copy(ORG, NS, uri, publish=False) is None
     assert await document_reads.document_copy(ORG, NS, uri, "", publish=False) is None
     assert store.asked == [ABSENT]
+
+
+@pytest.fixture
+def now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """The time a read at a past time takes as now, held still, with the reads it makes
+    beside the document store answered as for a namespace that stores nothing else."""
+    held = utc_now()
+    monkeypatch.setattr(past_time, "utc_now", lambda: held)
+    monkeypatch.setattr(past_time, "namespace_retention_days", AsyncMock(return_value=0))
+    monkeypatch.setattr(past_time.ledger_reads, "unfinished_reaching", AsyncMock(return_value=[]))
+    monkeypatch.setattr(past_store, "retained_from", AsyncMock(return_value=0))
+    monkeypatch.setattr(past_store, "restores_after", AsyncMock(return_value=[]))
+    return held
+
+
+async def test_a_withheld_copy_is_missing_at_a_past_time_and_by_revision(
+    store: Store, uri: str, now: datetime
+) -> None:
+    """Fails when `knowledge.get` with `known_as_of` or `revision` reads a withheld
+    copy, or answers it with a field an absent address does not have. A copy of a
+    source verified within the bound is the control: it is read and served."""
+    store.rows[VERIFIED] = DocumentRow(
+        org=ORG,
+        namespace=NS,
+        source_uri=VERIFIED,
+        doc_id="doc-2",
+        content="text",
+        version=1,
+        ingested_at=now,
+        revision=3,
+    )
+    for when in ({"known_as_of": now}, {"revision": 3}):
+
+        def get(source_uri: str, when: dict[str, Any] = when) -> KnowledgeGetInput:
+            return KnowledgeGetInput(org=ORG, namespace=NS, source_uri=source_uri, **when)
+
+        absent = await document_reads.handle_knowledge_get(get(ABSENT))
+        assert not absent.found and absent.history_coverage is not None
+        control = await document_reads.handle_knowledge_get(get(VERIFIED))
+        assert (control.found, control.content, control.as_recorded) == (True, "text", "exact")
+        served = await document_reads.handle_knowledge_get(get(uri))
+        assert _as_absent(served, uri) == absent.model_dump()
+    assert store.asked == [ABSENT, VERIFIED] * 2
+
+
+async def test_a_search_at_a_past_time_drops_a_hit_whose_source_passed_the_bound(
+    store: Store, uri: str, now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search with `known_as_of` keeps a hit of a copy whose source passed
+    the bound after the legs ranked it, or reads its head or its ingestions. The hit of
+    the document beside it is the control: it is kept."""
+    listed: list[list[str]] = []
+
+    async def ingestions_at(
+        org: str, namespace: str, model: str, uris: list[str], *_: Any
+    ) -> list[dict[str, Any]]:
+        listed.append(uris)
+        return [
+            {"source_uri": u, "doc_version": 10, "user_id": "-", "ingested_at": now, "newest": 10}
+            for u in uris
+        ]
+
+    monkeypatch.setattr(past_store, "ingestions_at", ingestions_at)
+
+    def hit(source_uri: str) -> ChunkHit:
+        return ChunkHit(
+            namespace=NS,
+            source_uri=source_uri,
+            chunk_idx=0,
+            content="text",
+            tags=[],
+            distance=0.1,
+            doc_version=10,
+        )
+
+    kept, heads = await past_time._kept(
+        KnowledgeSearchInput(org=ORG, namespace=NS, query="text", known_as_of=now),
+        past_time._Asked.at(now),
+        "fixture",
+        [hit(uri), hit(THERE)],
+        past_time._Restores([]),
+    )
+    assert [h.source_uri for h in kept] == [THERE] and list(heads) == [THERE]
+    assert store.asked == [THERE] and listed == [[THERE]]
 
 
 async def test_the_outline_and_its_section_read_answer_as_for_a_missing_document(

@@ -179,7 +179,7 @@ describe("Recall at another time", () => {
     expect(within(screen.getByTestId("past-time-coverage")).getByText("incomplete")).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "1 gap" }));
     expect(
-      await screen.findByText("The answer stopped at a bound of one read, so more may exist."),
+      await screen.findByText("The read did not take everything that may answer, so more may exist."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/more versions than one read counts/)).not.toBeInTheDocument();
   });

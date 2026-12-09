@@ -75,6 +75,7 @@ WRITES = [
     "memory.redact",
     "memory.redact.promoted",
     "knowledge.add",
+    "knowledge.restore",
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {"memory.redact.promoted": "memory.redact"}
@@ -222,6 +223,18 @@ async def _knowledge_add(call: Call, ident: dict[str, str]) -> list[dict[str, An
     return [{**scope, "source_uri": f"doc://shapes/{n}", "content": _document(n)} for n in range(2)]
 
 
+async def _knowledge_restore(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two documents added and deleted: each body restores one."""
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    bodies = []
+    for n in range(2):
+        body = {**scope, "source_uri": f"doc://shapes/{n}"}
+        await call("knowledge.add", {**body, "content": _document(n)})
+        await call("knowledge.delete", body)
+        bodies.append(body)
+    return bodies
+
+
 def _same_read(body: dict[str, Any]) -> Bodies:
     async def bodies(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
         await _stored(call, ident, [*_KEYS, "third"])
@@ -250,6 +263,7 @@ _BODIES: dict[str, Bodies] = {
     "memory.redact": _redact(promoted=False),
     "memory.redact.promoted": _redact(promoted=True),
     "knowledge.add": _knowledge_add,
+    "knowledge.restore": _knowledge_restore,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),

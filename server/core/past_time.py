@@ -12,6 +12,7 @@ No I/O: every plane's domain and api code may import this module.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -46,6 +47,12 @@ def settle_seconds() -> float:
     """How long after an instant a write may still land with a stamp that old: a read
     and a write may each run to their deadline, on a clock up to the margin behind."""
     return settings.ch_timeout_read_s + settings.ch_timeout_write_s + CLOCK_MARGIN_S
+
+
+def settled_at(record_ns: int, now: datetime) -> bool:
+    """Whether the stamp `record_ns` is older than the settle window, so no write can
+    still land at or below it."""
+    return record_ns <= record_bound_ns(now - timedelta(seconds=settle_seconds()))
 
 
 @dataclass(frozen=True)
@@ -109,7 +116,7 @@ def resolve_instants(
             f"{field} is a record time in the future; send an instant at or before now, "
             "or leave it out to read what is held now"
         )
-    settled = record_ns <= record_bound_ns(now - timedelta(seconds=settle_seconds()))
+    settled = settled_at(record_ns, now)
     clock: Clock = "record" if world is None else "both"
     return Instants(clock, record_ns, world, settled=settled, version=version)
 
@@ -174,7 +181,7 @@ _NOT_READ = "this kind is not read at a past time"
 KIND_LEVELS: dict[Kind, tuple[Level, str | None]] = {
     "memory": ("exact", None),
     "shared": ("exact", None),
-    "documents": ("none", _NOT_READ),
+    "documents": ("identified", "the passages recorded then, with today's title and tags"),
     "skills": ("exact", None),
     "guides": ("exact", None),
     "receipts": ("none", _NOT_READ),
@@ -258,7 +265,7 @@ def _day(instant: datetime) -> str:
     return f"{as_aware_utc(instant).astimezone(UTC):%Y-%m-%d}"
 
 
-def _gap_phrase(gap: Gap, retained_from: datetime | None) -> str:
+def _gap_phrase(gap: Gap, retained_from: datetime | None, said: Mapping[GapReason, str]) -> str:
     if gap.kind == "shared" and gap.count is not None:
         # Counted shared copies: those written before the history of shared copies
         # began, and those whose newest row the history does not hold yet.
@@ -267,6 +274,8 @@ def _gap_phrase(gap: Gap, retained_from: datetime | None) -> str:
             return f"{gap.count} predate{'s' if one else ''} retained history"
         if gap.reason == "pending":
             return f"{gap.count} {'is' if one else 'are'} still arriving"
+    if gap.reason in said:
+        return said[gap.reason]
     if gap.reason == "before_retained_history" and retained_from is not None:
         return f"{_GAP_PHRASES[gap.reason]}, which starts {_day(retained_from)}"
     if gap.reason != "date_not_stated":
@@ -284,7 +293,7 @@ def _subject(kind: Kind) -> str:
     return "Shared copies" if kind == "shared" else kind.capitalize()
 
 
-def _further_kind(kind: KindCoverage, gaps: list[Gap]) -> str:
+def _further_kind(kind: KindCoverage, gaps: list[Gap], said: Mapping[GapReason, str]) -> str:
     """The sentence of a kind named after the first: its level, and for shared copies
     what the answer holds of them: complete, from where their history starts, or each
     gap of the kind."""
@@ -292,7 +301,7 @@ def _further_kind(kind: KindCoverage, gaps: list[Gap]) -> str:
         return f"{_subject(kind.kind)}: {kind.level.replace('_', ' ')}."
     own = [g for g in gaps if g.kind == kind.kind]
     if own:
-        state = "; ".join(_gap_phrase(g, kind.retained_from) for g in own)
+        state = "; ".join(_gap_phrase(g, kind.retained_from, said) for g in own)
     elif kind.retained_from is not None:
         state = f"complete from {_day(kind.retained_from)}"
     else:
@@ -310,12 +319,15 @@ def summary_sentence(
     gaps: list[Gap],
     todays: list[str],
     searched: bool = False,
+    gap_phrases: Mapping[GapReason, str] | None = None,
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
     the level of each further kind a read of the past reads (for shared copies, whether
     they are complete and from when, or their gaps), what is today's, and the
     two sentences every answer about the past ends with. `searched` (a search, which
-    reads one namespace where today's may read several) says so after naming it."""
+    reads one namespace where today's may read several) says so after naming it.
+    `gap_phrases` gives the words of a gap reason for an answer the reason's usual
+    words do not describe."""
     first = kinds[0] if kinds else None
     subject = _subject(first.kind if first else "memory")
     recorded = f"as recorded at {_stamp(known_as_of)}"
@@ -324,10 +336,12 @@ def summary_sentence(
     else:
         lead = f"{subject} about {_stamp(as_of)} {'as held now' if clock == 'world' else recorded}"
     retained_from = first.retained_from if first is not None else None
-    # The gaps of the first kind; a further kind names its own in its sentence.
-    own = [g for g in gaps if first is None or g.kind == first.kind]
+    said = gap_phrases or {}
+    # Shared copies named after the first kind say their own gaps in their sentence.
+    apart = {k.kind for k in kinds[1:] if k.kind == "shared"}
+    own = [g for g in gaps if g.kind not in apart]
     if own:
-        state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from) for g in own) + "."
+        state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from, said) for g in own) + "."
     elif retained_from is not None:
         state = f"complete from {_day(retained_from)}."
     else:
@@ -337,7 +351,7 @@ def summary_sentence(
     parts = [f"{lead}{where}: {state}"]
     if searched:
         parts.append("Only this namespace was searched.")
-    parts += [_further_kind(k, gaps) for k in kinds[1:] if k.level != "none"]
+    parts += [_further_kind(k, gaps, said) for k in kinds[1:] if k.level != "none"]
     shown = [t for t in todays if t != "access"]
     if shown:
         verb = "is" if len(shown) == 1 else "are"
@@ -357,8 +371,10 @@ def build_coverage(
     retention_days: int | None,
     valid_basis: ValidBasis | None = None,
     searched: bool = False,
+    gap_phrases: Mapping[GapReason, str] | None = None,
 ) -> Coverage:
-    """The coverage block of an answer read at `instants`; `searched` for a search's."""
+    """The coverage block of an answer read at `instants`; `searched` for a search's,
+    and `gap_phrases` as `summary_sentence` takes them."""
     known_as_of = bound_time(instants.record_ns)
     return Coverage(
         clock=instants.clock,
@@ -382,5 +398,6 @@ def build_coverage(
             gaps=gaps,
             todays=todays,
             searched=searched,
+            gap_phrases=gap_phrases,
         ),
     )

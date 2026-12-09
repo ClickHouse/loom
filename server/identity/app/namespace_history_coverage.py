@@ -10,8 +10,9 @@ A period answers the block of each end and the counts `memory.changes` gives for
 The op writes nothing: no receipt, no exposure-ledger row (it names no key) and no
 usage event. A kind that becomes reconstructible changes its `KIND_LEVELS` entry, and
 where its history starts is read here: a skill's and a guide's, from the namespace's
-oldest stored act and oldest stored revision (`_history_starts`); the shared copies',
-with their gaps at the instant asked, from the history of shared copies (`_shared`).
+oldest stored act and oldest stored revision, and a document's, from the namespace's
+oldest stored ingestion (`_history_starts`); the shared copies', with their gaps at the
+instant asked, from the history of shared copies (`_shared`).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from server.identity.app.skills import reach
 from server.identity.domain.skill_state import PUBLISH
 from server.identity.store import namespace_guides as guides_repo
 from server.identity.store import skills as skills_repo
+from server.knowledge.app import past_time as document_past
 from server.memory.app import past_time
 from server.memory.app.changes import period_bounds
 from server.observability.budget_shape import note_budget_shape
@@ -138,9 +140,9 @@ def _with_shared(block: Coverage, shared: past_time.SharedSet) -> Coverage:
 
 
 async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
-    """Where the namespace's skill and guide history starts for the caller, by kind; a
-    kind with no row the caller may learn of is absent. One aggregate statement a
-    kind, with no text. A writer of the namespace learns the oldest act on a skill and
+    """Where the namespace's skill, guide and document history starts for the caller,
+    by kind; a kind with no row the caller may learn of is absent. One aggregate
+    statement a kind, with no text. A writer of the namespace learns the oldest act on a skill and
     any other reader the oldest `publish`, since the time of a draft is its writers'
     to read. A caller who may not read the namespace, and an erasure of the namespace
     that may be removing the rows, read no start."""
@@ -150,9 +152,11 @@ async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
     with sequential_reads():
         first_act, first_publish = await skills_repo.first_acts(org, namespace, PUBLISH)
         guide = await guides_repo.first_written(org, namespace)
+        document = await document_past.history_start(org, namespace)
     found: dict[Kind, datetime | None] = {
         "skills": first_act if writable else first_publish,
         "guides": guide,
+        "documents": document,
     }
     starts = {kind: as_aware_utc(at) for kind, at in found.items() if at is not None}
     if starts and await past_reads.fenced(org, namespace, min(starts.values())):

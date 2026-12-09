@@ -37,6 +37,8 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any, cast
 
+from clickhouse_connect.driver.exceptions import ProgrammingError
+
 from server.core.ch_errors import error_code
 from server.core.errors import caller_text
 from server.settings import settings
@@ -247,6 +249,12 @@ def _as_stored(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def _closed_client() -> ProgrammingError:
+    """What a statement on a closed `AsyncChdbClient` raises: a closed chDB connection's
+    own error, so one that starts after the close fails as one that ran into it."""
+    return ProgrammingError("The client has been closed")
+
+
 class AsyncChdbClient:
     """The part of clickhouse-connect's AsyncClient that `server.core.ch` calls, over its
     synchronous chDB client. Each call takes an idle client, each one a chDB connection
@@ -256,7 +264,12 @@ class AsyncChdbClient:
     A caller that is cancelled stops waiting at once, and its statement is killed by its
     `QUERY_ID` from a connection kept for kills, since every worker thread may be busy;
     a statement still waiting for a thread never runs. Its slot frees when it ends. A
-    stream runs on a connection of its own, closed with the stream."""
+    stream runs on a connection of its own, closed with the stream.
+
+    A close takes every open connection, those with a statement running among them, and
+    no connection is handed out or kept idle after it: a statement that has not taken a
+    thread fails as on a closed client. A stream keeps its own connection, closed with
+    the stream."""
 
     def __init__(
         self,
@@ -268,6 +281,8 @@ class AsyncChdbClient:
         self._size = size if size > 0 else 32
         self._database = database
         self._settings = dict(client_settings or {})
+        # Guards `_idle`, `_open` and `_closed` across the worker threads and the close.
+        self._lock = threading.Lock()
         self._idle: deque[Any] = deque()
         self._open: list[Any] = []
         self._gate = asyncio.Semaphore(self._size)
@@ -279,12 +294,25 @@ class AsyncChdbClient:
 
     def _client(self) -> Any:
         """An idle client, or a new connection (on the calling worker thread)."""
-        try:
-            return self._idle.popleft()
-        except IndexError:
-            client = sync_client(database=self._database, client_settings=self._settings)
-            self._open.append(client)
-            return client
+        with self._lock:
+            if self._closed:
+                raise _closed_client()
+            if self._idle:
+                return self._idle.popleft()
+        client = sync_client(database=self._database, client_settings=self._settings)
+        with self._lock:
+            if not self._closed:
+                self._open.append(client)
+                return client
+        # The close ran while this connection opened, so it took no list that holds it.
+        client.close()
+        raise _closed_client()
+
+    def _put_back(self, client: Any) -> None:
+        """Idle again, unless a close took it with the other open connections."""
+        with self._lock:
+            if not self._closed:
+                self._idle.append(client)
 
     async def _run(
         self,
@@ -292,7 +320,12 @@ class AsyncChdbClient:
         executor: ThreadPoolExecutor | None = None,
         statement: _Statement | None = None,
     ) -> Any:
+        if self._closed:
+            raise _closed_client()
         await self._gate.acquire()
+        if self._closed:  # closed while this statement waited for a slot
+            self._gate.release()
+            raise _closed_client()
 
         def run() -> Any:
             if statement is None:
@@ -355,7 +388,7 @@ class AsyncChdbClient:
             try:
                 return getattr(client, name)(*args, **kwargs)
             finally:
-                self._idle.append(client)
+                self._put_back(client)
 
         return await self._run(call, statement=statement)
 
@@ -481,11 +514,12 @@ class AsyncChdbClient:
         except Exception:  # noqa: BLE001 — a connection that may still hold a table is closed, never reused
             # A close may have taken it out already: a statement still running then
             # fails here, and its own error must reach the caller.
-            if client in self._open:
-                self._open.remove(client)
+            with self._lock:
+                if client in self._open:
+                    self._open.remove(client)
             client.close()
         else:
-            self._idle.append(client)
+            self._put_back(client)
 
     async def raw_query(self, *args: Any, **kwargs: Any) -> Any:
         return await self._call("raw_query", *args, **kwargs)
@@ -577,19 +611,57 @@ class AsyncChdbClient:
         return self._settings.get(key)
 
     async def close(self) -> None:
-        await asyncio.get_running_loop().run_in_executor(None, self._force_close)
+        """Close and wait until every connection has closed. A cancelled wait leaves the
+        closes running: the connections were already taken from the client."""
+        await asyncio.shield(asyncio.wrap_future(self._close_off_loop()))
 
     def _force_close(self) -> None:
-        self._closed = True
-        open_, self._open = self._open, []
-        self._idle.clear()
-        for client in open_:
-            client.close()
+        """Close without waiting, as `server.core.ch` drops a channel on the event loop."""
+        self._close_off_loop()
+
+    def _close_off_loop(self) -> Future[None]:
+        """Take the open connections and close them on a thread of their own, since a
+        chDB connection's close waits for the statement running on it."""
+        open_ = self._shut()
+        done: Future[None] = Future()
+        if not open_:
+            done.set_result(None)
+            return done
+
+        def close_each() -> None:
+            # Every connection, even after one fails; one with a running statement closes
+            # once it ends. A failure is logged, since a force close has no caller to tell.
+            failed: Exception | None = None
+            for client in open_:
+                try:
+                    client.close()
+                except Exception as e:  # noqa: BLE001 — the connections after it must still close
+                    log.warning("could not close a chDB connection: %s", str(e)[:200])
+                    failed = failed or e
+            if failed is None:
+                done.set_result(None)
+            else:
+                done.set_exception(failed)  # close() raises it
+
+        threading.Thread(target=close_each, name="chdb-close").start()
+        return done
+
+    def _shut(self) -> list[Any]:
+        """Refuse every later statement and hand back the open connections to close.
+        A statement already queued for a thread still runs there, and fails at once. A
+        second close, such as a force close after a cut-short close, has nothing left."""
+        with self._lock:
+            if self._closed:
+                return []
+            self._closed = True
+            open_, self._open = self._open, []
+            self._idle.clear()
         self._pool.shutdown(wait=False)
         if self._killer is not None:
             # On the kill thread, after any kill it is running.
             self._killer.submit(self._close_kill_client)
             self._killer.shutdown(wait=False)
+        return open_
 
     def _close_kill_client(self) -> None:
         client, self._kill_client = self._kill_client, None
