@@ -43,11 +43,12 @@ def published(version: str) -> bool:
         raise
 
 
-def _output(found: bool) -> None:
-    """The step output `published`, in a GitHub Actions step."""
+def _output(published: str) -> None:
+    """The step output `published` (`true`, `false`, or `unknown` when PyPI did not
+    answer), in a GitHub Actions step."""
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a") as f:
-            f.write(f"published={str(found).lower()}\n")
+            f.write(f"published={published}\n")
 
 
 def main(argv: list[str]) -> int:
@@ -58,13 +59,13 @@ def main(argv: list[str]) -> int:
     except OSError as e:  # an outage, or an answer other than 200 or 404 (HTTPError)
         if not report:
             raise
-        _output(False)
+        _output("unknown")  # neither: a release holds what waits on Lite
         print(
             f"::warning title=PyPI did not answer::whether chdb-core {version} is on PyPI "
             f"is not known: {e}"
         )
         return 0
-    _output(found)
+    _output(str(found).lower())
     if found:
         print(f"chdb-core {version} is on PyPI")
         return 0

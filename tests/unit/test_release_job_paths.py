@@ -62,7 +62,7 @@ def run(
     published: bool,
     fail: frozenset[str] = frozenset(),
     prerelease: bool = False,
-    engine: bool = True,
+    engine: str = "true",
 ) -> set[str]:
     """The jobs that run, every one that runs succeeding unless named in `fail`."""
     result: dict[str, str] = {}
@@ -70,7 +70,7 @@ def run(
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
         ("version", "outputs.prerelease"): "true" if prerelease else "false",
         # lite.yml's: whether the chdb-core release Lite pins is on PyPI.
-        ("lite", "outputs.engine_published"): "true" if engine else "false",
+        ("lite", "outputs.engine_published"): engine,
     }
     plain = {"inputs.dry_run": dry_run, "github.event_name": event}
 
@@ -189,9 +189,16 @@ def test_a_failed_lite_holds_a_finals_sdk_that_runs_it(failed: str) -> None:
 
 
 def test_before_lites_engine_is_published_a_final_publishes_no_lite_and_holds_nothing() -> None:
-    ran = run(event="push", dry_run=None, published=False, engine=False)
+    ran = run(event="push", dry_run=None, published=False, engine="false")
     assert "pypi-lite" not in ran
     assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {"pypi-lite"}
+
+
+def test_when_pypi_did_not_say_whether_lites_engine_is_out_a_final_holds_its_sdk() -> None:
+    # A final's SDK pins its own Lite: shipping it while that Lite went unpublished
+    # would hand out an SDK whose Lite does not install.
+    ran = run(event="push", dry_run=None, published=False, engine="unknown")
+    assert not ran & {"pypi-lite", "pypi", "sdk-check"}
 
 
 def test_a_candidates_sdk_does_not_wait_on_lite() -> None:

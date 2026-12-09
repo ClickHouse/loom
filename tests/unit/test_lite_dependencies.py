@@ -84,7 +84,7 @@ def test_lite_pins_the_engine_release_the_preflight_names_and_says_when_pypi_lac
     capsys.readouterr()
     assert lite_engine.main(["--report"]) == 0
     assert capsys.readouterr().out.startswith("::warning title=PyPI did not answer::")
-    assert output.read_text().split()[-1] == "published=false"
+    assert output.read_text().split()[-1] == "published=unknown"
     with pytest.raises(urllib.error.URLError):
         lite_engine.main([])
 

@@ -1050,12 +1050,12 @@ jobs:
     # published, docker and docker-tag upstream are skipped, and this still runs.
     # A final's SDK runs Loom Lite through uvx at its own version, so it waits until
     # pypi-lite published that Lite; a candidate's runs the newest final and does not.
-    # Before the chdb-core release Lite pins is on PyPI no Lite is published: the SDK
-    # goes out without waiting.
+    # While PyPI says the chdb-core release Lite pins is not there, no Lite is published
+    # and the SDK goes out without waiting; when PyPI did not answer, it waits.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success'
       && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true'
-      || needs.lite.outputs.engine_published != 'true') }}
+      || needs.lite.outputs.engine_published == 'false') }}
     needs: [version, release-check, lite, pypi-lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15

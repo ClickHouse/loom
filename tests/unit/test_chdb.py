@@ -136,6 +136,45 @@ async def test_a_guarded_insert_carries_its_callers_query_id(
     assert seen["settings"][chdb.QUERY_ID] == "loom-carry/p1/q1"
 
 
+class _Recording:
+    """A chDB connection that records each statement's text and settings."""
+
+    def __init__(self, on_insert: Any = None) -> None:
+        self.sent: list[tuple[str, dict[str, Any] | None]] = []
+        self._on_insert = on_insert
+
+    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
+        self.sent.append((sql, settings))
+
+    def insert(
+        self, table: str, data: Any, settings: dict[str, Any] | None = None, **_: Any
+    ) -> None:
+        self.sent.append((f"insert {table}", settings))
+        if self._on_insert:
+            self._on_insert()
+
+
+@pytest.mark.parametrize("cancelled_while_staging", [False, True])
+def test_every_statement_of_a_guarded_insert_carries_its_id(cancelled_while_staging: bool) -> None:
+    # A kill or the carry looks for the id in system.processes: staging the rows under no
+    # id would hide the step that runs longest, and the INSERT could start after a cancel.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({"query_id": "loom-carry/p1/q1"})
+    statement = chdb._Statement(query_id)
+    conn = _Recording(lambda: setattr(statement, "cancelled", cancelled_while_staging))
+    client._client = lambda: conn  # type: ignore[method-assign]
+    client._fenced_insert(statement, "loom.t", [[1]], ["k"], ["UInt8"], "1", settings)
+    staged = [sql for sql, _ in conn.sent if "INSERT INTO loom.t" not in sql]
+    assert staged[:2] == [
+        "CREATE TEMPORARY TABLE _loom_fenced_rows (`k` UInt8)",
+        "insert _loom_fenced_rows",
+    ]
+    assert any("INSERT INTO loom.t" in sql for sql, _ in conn.sent) is not cancelled_while_staging
+    for sql, sent in conn.sent:
+        if not sql.startswith("DROP"):
+            assert sent is not None and sent[chdb.QUERY_ID] == "loom-carry/p1/q1", sql
+
+
 def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

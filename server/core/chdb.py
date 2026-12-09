@@ -396,12 +396,15 @@ class AsyncChdbClient:
         first block's own statement with a plain INSERT, which would drop the guard. So
         the rows go to a temporary table on one connection, and the statement selects
         them from it: the guard is judged when that statement starts, as on a server.
-        Its `QUERY_ID` is the caller's `query_id`, so a cancelled caller's insert is killed
-        and the carry finds it running (`server.core.rmt_carry`)."""
+        Each of its statements carries the caller's `query_id` as `QUERY_ID`, so a cancelled
+        caller's insert is killed at any step and the carry finds it running
+        (`server.core.rmt_carry`); one cancelled while staging never runs the INSERT."""
         settings, query_id = _with_query_id(settings)
+        statement = _Statement(query_id)
         return await self._run(
             functools.partial(
                 self._fenced_insert,
+                statement,
                 table,
                 data,
                 column_names,
@@ -409,11 +412,12 @@ class AsyncChdbClient:
                 condition,
                 settings,
             ),
-            statement=_Statement(query_id),
+            statement=statement,
         )
 
     def _fenced_insert(
         self,
+        statement: _Statement,
         table: str,
         data: list[list[Any]],
         column_names: list[str],
@@ -432,11 +436,18 @@ class AsyncChdbClient:
         client = self._client()
         made = False
         try:
-            client.command(f"CREATE TEMPORARY TABLE {staged} ({structure})")
+            # Staged under the call's id too, so a kill or the carry finds it while it runs.
+            client.command(f"CREATE TEMPORARY TABLE {staged} ({structure})", settings=settings)
             made = True
             client.insert(
-                staged, data, column_names=column_names, column_type_names=column_type_names
+                staged,
+                data,
+                column_names=column_names,
+                column_type_names=column_type_names,
+                settings=settings,
             )
+            if statement.cancelled:
+                return None
             return client.command(
                 f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {staged} WHERE {condition}",
                 settings=settings,
