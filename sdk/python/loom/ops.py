@@ -18749,6 +18749,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     tokens_estimate: NotRequired[int]
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
+    stale_dropped: NotRequired[int]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -21238,6 +21239,7 @@ class MemoryStackOutput(TypedDict, total=False):
     tokens_budget: Required[int]
     truncated: Required[bool]
     section_counts: Required[dict[str, int]]
+    stale_dropped: NotRequired[int]
 
 
 class StackEntry(TypedDict, total=False):

@@ -8645,6 +8645,7 @@ export interface MemoryForFileOutput {
   tokens_estimate?: number;
   truncated?: boolean;
   printed?: MemoryForFilePrintedRow[];
+  stale_dropped?: number;
 }
 
 export interface MemoryGetInput {
@@ -10262,6 +10263,7 @@ export interface MemoryStackOutput {
   tokens_budget: number;
   truncated: boolean;
   section_counts: Record<string, number>;
+  stale_dropped?: number;
 }
 
 export interface MemoryStatusesInput {

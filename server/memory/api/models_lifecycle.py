@@ -541,3 +541,7 @@ class MemoryStackOutput(BaseModel):
     tokens_budget: int
     truncated: bool  # true when at least one section was trimmed to fit
     section_counts: dict[str, int]  # how many entries per section
+    # Rows the read selected that the memory authority no longer serves at the revision
+    # read (rewritten, retired, deleted, redacted or expired since): dropped with no
+    # refill, so a short answer says why. 0 with ClickHouse as the only authority.
+    stale_dropped: int = 0

@@ -45604,6 +45604,8 @@ pub struct MemoryForFileOutput {
     pub truncated: bool,
     #[serde(default = "default_memory_for_file_output_printed")]
     pub printed: Vec<MemoryForFilePrintedRow>,
+    #[serde(default = "default_memory_for_file_output_stale_dropped")]
+    pub stale_dropped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54026,6 +54028,8 @@ pub struct MemoryStackOutput {
     pub tokens_budget: Integer,
     pub truncated: bool,
     pub section_counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_memory_stack_output_stale_dropped")]
+    pub stale_dropped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81695,6 +81699,9 @@ fn default_memory_for_file_printed_row_binding() -> bool {
 fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_for_file_output_stale_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -82765,6 +82772,9 @@ fn default_stack_entry_actor() -> String {
 }
 fn default_stack_entry_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_stack_output_stale_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_status_superseded_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
