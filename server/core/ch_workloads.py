@@ -84,9 +84,9 @@ def search_workload(name: str) -> Iterator[None]:
 
 def scheduled[**P, R](handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Run a memory search op, whose first argument is its input, in the workload of the org
-    it reads; the tasks it starts copy the context, and so the workload. A search whose scans
-    no request counts (a worker's, the CLI's, `code.ask`'s cached enrichment) runs in none,
-    as it takes no vector-scan slot of its own."""
+    it reads; the tasks it starts copy the context, and so the workload. A search whose
+    scans no request counts (a worker's, the CLI's, `code.ask`'s cached enrichment) runs in
+    none, as it takes no vector-scan slot of its own."""
 
     @functools.wraps(handler)
     async def run(*args: P.args, **kwargs: P.kwargs) -> R:

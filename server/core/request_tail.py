@@ -174,8 +174,8 @@ def retain_publication(
     if target is None:
         target = tail.publications
     context = copy_context()
-    # The check runs as the answer is published, past the search: a full workload there would
-    # read as lost evidence, not as the 429 it is.
+    # The check runs as the answer is published, past the search: a full workload there
+    # would read as lost evidence, not as the 429 it is.
     context.run(ch_workloads.WORKLOAD.set, "")
     target[id(owner)] = _Publication(owner, context, check, fresh, fence)
     return True

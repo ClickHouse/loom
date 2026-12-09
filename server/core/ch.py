@@ -835,12 +835,12 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     if workload:
-        # The org's workload and slot wait replace a traffic class's, so its refusals are its
-        # own.
+        # The org's workload and slot wait replace a traffic class's, so its refusals are
+        # its own.
         out["workload"] = workload
-        out.pop("workload_admission_timeout_ms", None)
+        out.pop(_SLOT_WAIT, None)
         if slot_wait_ms:
-            out["workload_admission_timeout_ms"] = slot_wait_ms
+            out[_SLOT_WAIT] = slot_wait_ms
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
     if session is not None:
