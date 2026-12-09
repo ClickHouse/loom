@@ -79,9 +79,9 @@ before and after.
 force after a fresh read of the stored overrides, and answers `409 PRECONDITION_FAILED`
 with the value it found: a change made since through another replica or the CLI is not
 overwritten unseen. Two changes sent in the same instant can still both pass. A URL
-masked in a listing (above) matches as `--expect` (the dashboard sends it). Only a value
-the process started with (from the environment, the dotenv file or the settings file)
-shows masked, since no override holds an `@` after a URL's `//`.
+masked in a listing (above) matches as `--expect` (the dashboard sends it). Of a live
+setting, only a value the process started with (from the environment, the dotenv file or
+the settings file) shows masked, since no override holds an `@` after a URL's `//`.
 
 ## See and undo past changes
 

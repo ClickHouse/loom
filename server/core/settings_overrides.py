@@ -213,9 +213,10 @@ async def change(
     if expected is not NOT_GIVEN and known:
         try:
             wanted, current = coerce(Settings, name, expected), getattr(settings, name)
-            # A caller sends back what a listing showed it, a URL at least up to its `@` as
-            # ***: no override holds an `@` after a `//`, so the shown form hides only a
-            # started-with value's own.
+            # A caller sends back what a listing showed it, a URL at least up to its last `@`
+            # as ***: no override holds an `@` after a `//`, so for a LIVE field the shown
+            # form hides only text from a started-with value. Any other field's change is
+            # refused below.
             matches = wanted == current or (
                 not is_secret_field(name)
                 and "***@" in str(expected)
@@ -414,7 +415,7 @@ def _sources() -> dict[str, str]:
 
 def _shown(name: str, value: Any) -> Any:
     """JSON for the listing and the audit; a set secret shows only its length
-    (`Settings._mask`), a URL at least up to its `@` as `***` (`_redacted`)."""
+    (`Settings._mask`), a URL at least up to its last `@` as `***` (`_redacted`)."""
     if is_secret_field(name):
         return settings._mask(name, value)
     return _redacted(to_json(Settings, name, value))
