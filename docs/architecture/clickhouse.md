@@ -521,6 +521,18 @@ read it; the erasure saga deletes from it. A new `memory` column goes into
 `memory_versions` and the view's `SELECT` in the same migration;
 `tests/unit/test_memory_versions_schema.py` compares the column lists.
 
+The `memory` insert pins `deduplicate_blocks_in_dependent_materialized_views = 1`
+(`mirrored_insert_settings`), so the server's profile and `compatibility` level do not
+decide what a retry does. A retried insert carries the token of its first attempt: `memory`
+drops the block as a duplicate and still passes it to its views, and each view's target,
+`memory_versions` and `memory_code_link_queue`, deduplicates it within the
+`non_replicated_deduplication_window` every table declares
+(`tests/unit/test_table_settings.py`). A retry writes the history row an earlier attempt
+failed to write and writes no row twice. At 0 the targets do not deduplicate the block, and
+each retry adds a row to both (`tests/integration/test_mirror_retry.py`). A profile that
+holds the setting read-only at 0 fails the insert, so memory writes fail until the
+constraint is lifted; a profile that holds it read-only at 1 accepts the insert.
+
 ## Materialized views
 
 | View                                                                                                                                       | Kind                            | From → to                                             |
@@ -1912,7 +1924,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
 
 - `server/core/ch.py`: `set_query_tag`, `statement_class`, `statement_settings`,
   `sequential_reads`, `own_write_reads`; `server/core/ch_writes.py`: `batched_insert_settings`,
-  `async_insert_settings`, `committed_insert_settings`, `dedup_settings`, `insert_dedup_token`;
+  `async_insert_settings`, `committed_insert_settings`, `mirrored_insert_settings`,
+  `dedup_settings`, `insert_dedup_token`;
   `server/core/ch_schema_guard.py`: `pending_tables`.
 - `server/core/schema/journal.py`: the journal as data (file order, baselines, statements, the
   objects each file creates or drops).
