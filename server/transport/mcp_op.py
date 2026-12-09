@@ -36,7 +36,7 @@ from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
 from server.transport.arg_check import bounded_json_string_size, names_fit
-from server.transport.mcp_config import _ok
+from server.transport.mcp_config import INVALID_PARAMS, _err, _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -47,6 +47,16 @@ _HELP = {"", "help", "ops", "list", "catalog", "?"}
 # dropped, the op would run on its defaults and answer for a scope nobody named.
 _HELP_KEYS = frozenset({"op", "query"})
 _OP_KEYS = frozenset({"op", "arguments"})
+# Values that drop nothing: a client that sends every listed property sends the other
+# kind's key empty.
+_EMPTY: tuple[Any, ...] = (None, "", {})
+
+
+def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
+    """The keys of `args` its kind of call does not read and that hold a value."""
+    return sorted(k for k, v in args.items() if k not in reads and v not in _EMPTY)
+
+
 _CATALOG_LIMIT = 15
 
 
@@ -426,7 +436,9 @@ def route(
     req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
 ) -> tuple[Any, dict[str, Any] | None]:
     """`(req, None)` unchanged unless it is a `loom_op` call; the rewritten
-    `tools/call` for a real op; or `(req, response)` for help / unknown ops.
+    `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
+    hidden, unknown or unrouted op, a key the call's kind does not read
+    (`_envelope_refusal`) or a non-object `arguments`.
     `auth` is the verified token (None in open mode) a refusal is ledgered as.
     ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
@@ -443,7 +455,7 @@ def route(
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
-        if stray := sorted(k for k in args if k not in _HELP_KEYS):
+        if stray := _stray(args, _HELP_KEYS):
             reads = "loom_op help reads only op and query"
             body = _envelope_refusal(stray, reads, 'call {"op": "help", "query": "<words>"}')
             return req, _result(req.get("id"), body, error=True)
@@ -472,7 +484,7 @@ def route(
             "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
         }
         return req, _result(req.get("id"), body, error=True)
-    if stray := sorted(k for k in args if k not in _OP_KEYS):
+    if stray := _stray(args, _OP_KEYS):
         emit_token_refusal(op.name, auth, error_code="UNKNOWN_ARGUMENT")
         hint = (
             f'put its own arguments under "arguments": {{"op": "{op.name}", "arguments": {{...}}}}'
@@ -482,6 +494,9 @@ def route(
         row = {k: v for k, v in _row(op).items() if k != "purpose"}
         return req, _result(req.get("id"), {**body, **row}, error=True)
     raw = args.get("arguments")
-    inner: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if raw is not None and not isinstance(raw, dict):
+        # Dropped, the op would run on its defaults; a listed tool's are refused alike.
+        return req, _err(req.get("id"), INVALID_PARAMS, "loom_op 'arguments' must be an object")
+    inner: dict[str, Any] = dict(raw) if raw else {}
     rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": inner}}
     return rewritten, None

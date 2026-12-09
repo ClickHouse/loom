@@ -29,6 +29,7 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport import mcp_op
+from server.transport.mcp_config import INVALID_PARAMS
 from server.transport.mcp_tools import _tools_descriptor
 
 
@@ -264,7 +265,7 @@ def test_an_unknown_op_names_the_nearest_ones() -> None:
     [
         {"args": {"namespace": "team"}},  # the arguments under another name
         {"namespace": "team"},  # an argument beside them
-        {"query": "deploy"},  # help's key on an op that has a query of its own
+        {"query": "deploy"},  # help's key beside an op
         {"_idempotency_key": "k1"},  # one only the inner arguments carry
     ],
 )
@@ -306,6 +307,27 @@ def test_help_with_a_key_beside_op_and_query_is_refused(
     sc = early["result"]["structuredContent"]
     assert sc["code"] == "UNKNOWN_ARGUMENT" and sc["ignored_args"] == stray
     assert '"query"' in sc["hint"]
+
+
+def test_the_other_kinds_key_sent_empty_is_no_stray_key() -> None:
+    # A client that sends every listed property sends the other kind's key empty.
+    for empty in (None, "", {}):
+        rewritten, early = mcp_op.route(
+            _call("memory.list", {"prefix": "a"}, query=empty), toolset=None, auth=None
+        )
+        assert early is None and rewritten["params"]["arguments"] == {"prefix": "a"}
+        _, early = mcp_op.route(_call("help", empty, query="memory"), toolset=None, auth=None)
+        assert early is not None and early["result"]["isError"] is False
+
+
+@pytest.mark.parametrize("raw", ['{"namespace": "team"}', 4, ["team"]])
+def test_a_non_object_arguments_is_invalid_params(raw: Any) -> None:
+    # Dropped, the op would run on its defaults: a model that sends the object as a JSON
+    # string would read the caller's own namespace as the one it named.
+    req = _call("memory.list")
+    req["params"]["arguments"]["arguments"] = raw
+    _, early = mcp_op.route(req, toolset=None, auth=None)
+    assert early is not None and early["error"]["code"] == INVALID_PARAMS
 
 
 @pytest.mark.parametrize("key", ["x" * 2048, "\ud800"])
