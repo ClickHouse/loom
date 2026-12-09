@@ -36,6 +36,7 @@ from server.memory.store import MemoryRow, build_memory_version_row
 from server.memory.store import stewardship as store
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.test_memory_verify import _row
 from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, Postgres, _get, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
@@ -536,3 +537,55 @@ async def test_a_review_refuses_while_a_replica_predates_the_table(
     with pytest.raises(OverloadedError, match="not every replica records stewardship"):
         await _review(memory.sha)
     assert memory.log == ["assign"] and memory.verification == "none"
+
+
+async def test_the_local_single_user_reviews_as_you(
+    world: _World, memory: _Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one user of a single-user server only this machine reaches cannot
+    review from the HTTP transport, or when the review or the attestation it makes does
+    not name the user."""
+    with acting_as(_person(role="admin")):
+        await _assign()
+    serve(monkeypatch)
+    with acting_as(None), from_peer():
+        item = await _review(memory.sha)
+    assert memory.log == ["assign", "attest", "review"]
+    assert memory.row is not None and memory.row.verified_by == "human:you"
+    (row,) = _reviews(world)
+    assert (row["result"], row["sha256"], row["actor"]) == ("confirmed", memory.sha, "human:you")
+    assert item.last_review is not None and item.last_review.reviewed_by == "human:you"
+
+
+@pytest.mark.parametrize(
+    ("posture", "peer"),
+    [*((p, "127.0.0.1") for p in NOT_LOCAL), *(("local", h) for h in NOT_THE_USER.values())],
+)
+async def test_no_single_user_review_elsewhere(
+    world: _World, memory: _Memory, monkeypatch: pytest.MonkeyPatch, posture: str, peer: str
+) -> None:
+    """Fails when a call without a token reviews on a server others can reach or with
+    sign-in on, or from another host or the MCP transport of a local one."""
+    with acting_as(_person(role="admin")):
+        await _assign()
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    with acting_as(None), from_peer(peer), pytest.raises(AuthInsufficientError) as refused:
+        await _review(memory.sha)
+    assert refused.value.message == "A review needs an authenticated person."
+    assert memory.log == ["assign"] and memory.verification == "none"
+
+
+async def test_mine_lists_the_local_single_users_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `mine` on a local single-user server lists nothing for a call without
+    a token, or lists the single user's items on any other server."""
+    from server.auth import aliases
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(aliases, "subject_aliases", spellings)
+    serve(monkeypatch)
+    with acting_as(None):
+        assert await app._caller_spellings(ORG) == frozenset({"you"})
+        serve(monkeypatch, bind_host="0.0.0.0")
+        assert await app._caller_spellings(ORG) == frozenset()

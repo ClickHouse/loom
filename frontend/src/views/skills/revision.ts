@@ -1,4 +1,4 @@
-import type { SkillDetail, SkillHistoryEntry, SkillSource, WhoAmI } from "../../api";
+import { isSingleUser, type SkillDetail, type SkillHistoryEntry, type SkillSource, type WhoAmI } from "../../api";
 import { displaySubject, relativeTime, sentenceCase } from "../../lib/format";
 
 /** Who saved a revision, as a name: the server records `kind:subject`. Here rather than
@@ -98,8 +98,13 @@ const SOURCE_NOTE: Record<SourceLabel, string> = {
 /** The sentence under a revision's `sourceLabel`. */
 export const sourceNote = (detail: SkillDetail) => SOURCE_NOTE[sourceLabel(detail)];
 
-/** A server without sign-in: its one caller is no person, so nothing is published there. */
-export const signInOff = (whoami: WhoAmI | null) => whoami?.authenticated === false;
+/** The single user of a server only this machine reaches, with sign-in off: the one person
+ *  there, who publishes its own drafts (`isSingleUser`). */
+export const singleUser = (whoami: WhoAmI | null) => whoami?.authenticated === false && isSingleUser();
+
+/** A server without sign-in that anyone else may reach: its callers are no person, so
+ *  nothing is published there. */
+export const signInOff = (whoami: WhoAmI | null) => whoami?.authenticated === false && !isSingleUser();
 
 /** What a server without sign-in does with a saved skill. */
 export const STAYS_DRAFT = "This server runs without sign-in, so skills saved here stay drafts.";
@@ -107,5 +112,7 @@ export const STAYS_DRAFT = "This server runs without sign-in, so skills saved he
 /** What becomes of a revision sent for review: who reads it, and who publishes it. */
 export function reviewLine(whoami: WhoAmI | null, namespace: string): string {
   if (signInOff(whoami)) return STAYS_DRAFT;
+  if (singleUser(whoami))
+    return "You publish this draft yourself: this server has one user, so no other administrator reviews it.";
   return `The revision becomes visible to the writers of ${namespace}. A signed-in administrator of ${namespace} other than you publishes this draft.`;
 }

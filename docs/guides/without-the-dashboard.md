@@ -314,6 +314,8 @@ conflict: 12 waiting, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
 definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
   Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
+report: 2 waiting, settled by admin (knowledge.reports.update)
+  Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
 stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
 review: 2 waiting, settled by writer (stewardship.review)
@@ -378,10 +380,12 @@ the reviews are recorded; it is not posted again in its week
 
 ## Run a scheduled copy rule from a scheduler
 
-A copy rule whose owner consented to a
-[schedule](../architecture/copy-rules.md#schedule) is run by a job with a service
-account's token ([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the
-namespace that keeps the rule. The job needs no revision and no person signed in:
+The server runs a copy rule whose owner consented to a
+[schedule](../architecture/copy-rules.md#schedule) when it is due, with no job
+([the worker](../architecture/copy-rules.md#the-worker)). A job that runs a due rule
+at a time of its own uses a service account's token
+([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the namespace that keeps
+the rule. The job needs no revision and no person signed in:
 
 ```console
 $ loom copy-rule run runbooks --namespace team --apply

@@ -2204,6 +2204,60 @@ class MemoryClient:
             payload["run_id"] = run_id
         return await self._agent.transport.post("/v1/memory.update", payload)
 
+    async def amend(
+        self,
+        memory_key: str,
+        value: Any,
+        *,
+        valid_from: datetime | str,
+        valid_to: datetime | str,
+        reason: str = "",
+        source_trace: str = "",
+        if_match_sha256: str | None = None,
+        agent: str = "",
+        user_id: str = "",
+        session_id: str = "",
+        namespace: str | None = None,
+    ) -> dict[str, Any]:
+        """Correct what a memory says about a past period that is over. `value` is
+        recorded as what the key held in the half-open span `[valid_from, valid_to)`:
+        from `valid_from` up to, not including, `valid_to`. The head keeps its text
+        and stays the newest version, so a read with no time field answers as before;
+        a read about a date inside the span answers `value`. When the span ends after
+        the head's stated start, that start moves to the span's end.
+
+        The key is resolved as `update()` resolves it. `valid_to` may not be in the
+        future or after the head's own end. A time with no zone is UTC.
+
+        Returns `{"amended": True, "memory_id", "memory_key", "correction_version",
+        "head_version", "content_sha256", "head_valid_from"}`, `{"amended": False,
+        "reason": "not_found"}` when no live row carries the key, and raises on 409
+        AMBIGUOUS_KEY, PRECONDITION_FAILED or EXPIRED, 422 for a refused span or
+        value, and 423 LOCKED. A repeated call writes a second correction.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+            "memory_key": memory_key,
+            "value": value,
+            "valid_from": valid_from.isoformat()
+            if isinstance(valid_from, datetime)
+            else valid_from,
+            "valid_to": valid_to.isoformat() if isinstance(valid_to, datetime) else valid_to,
+        }
+        for k, v in (
+            ("agent", agent),
+            ("user_id", user_id),
+            ("session_id", session_id),
+            ("reason", reason),
+            ("source_trace", source_trace),
+        ):
+            if v:
+                payload[k] = v
+        if if_match_sha256 is not None:
+            payload["if_match_sha256"] = if_match_sha256
+        return await self._agent.transport.post("/v1/memory.amend", payload)
+
     async def share(
         self,
         memory_key: str,

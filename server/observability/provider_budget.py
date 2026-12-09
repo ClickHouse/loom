@@ -81,6 +81,9 @@ class Budget:
                 cost_accumulator.report_charge(sent.model, sent.reserved, estimated=True)
 
 
+# The request extension holding (request, the send it reserved).
+_SEND = "loom_provider_send"
+
 _last_send: contextvars.ContextVar[Send | None] = contextvars.ContextVar(
     "loom_provider_send", default=None
 )
@@ -109,6 +112,20 @@ def observed(model: str, dollars: float) -> None:
     budget = _current.get()
     if budget is not None:
         budget.observed(model, dollars)
+
+
+def _followed(budget: Budget, request: httpx.Request) -> None:
+    """Release the reservation of the hop whose redirect `request` follows: httpx copies a
+    request's extensions into the redirect request it builds, so another request's send
+    here is a 3xx that billed nothing. A retry re-sends its own request and releases
+    nothing; an unfollowed redirect keeps its reservation, as any failed send does."""
+    held = request.extensions.get(_SEND)
+    if not isinstance(held, tuple) or held[0] is request:
+        return
+    sent = held[1]
+    if not sent.reported and any(item is sent for item in budget.sends):
+        budget.sends = [item for item in budget.sends if item is not sent]
+        budget.reserved -= sent.reserved
 
 
 def _text(value: object) -> bool:
@@ -171,6 +188,11 @@ def _responses_input(payload: dict[str, object]) -> bool:
 
 
 def _price(request: httpx.Request) -> tuple[str, float]:
+    from server.llm.local import is_free_local_request
+
+    if is_free_local_request(request):
+        # The operator's own model server: its calls report under the same $0 name.
+        return cost_accumulator.LOCAL_MODEL_PRICE, 0.0
     payload = json.loads(request.content)
     if not isinstance(payload, dict):
         raise ValueError("provider payload is not an object")
@@ -182,6 +204,8 @@ def _price(request: httpx.Request) -> tuple[str, float]:
     if (
         not isinstance(model, str)
         or model.startswith("fake-")
+        # Loom's own $0 name for a local server's calls: a gateway sent it may bill it.
+        or model == cost_accumulator.LOCAL_MODEL_PRICE
         or not cost_accumulator.is_priced(model)
     ):
         raise ValueError("provider has no price")
@@ -232,9 +256,11 @@ def sending(request: httpx.Request) -> None:
     # The gateway token exchange is authentication, not inference.
     if gateway.exchanging() and request.url == httpx.URL(settings.inference_token_url):
         return
+    _followed(budget, request)
     try:
         model, dollars = _price(request)
     except (ValueError, TypeError, AttributeError, httpx.RequestNotRead):
         budget.refuse()
         return
     budget.reserve(model, dollars)
+    request.extensions[_SEND] = (request, _last_send.get())

@@ -470,6 +470,47 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
     assert "tail_backslash" not in sent
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{\n  "password":\n    "json_next_line_secret",\n  "ok": 1\n}',
+        '{\n  "password":\n\n    "json_blank_line_secret",\n  "ok": 1\n}',
+        '{\r  "password":\r    "json_lone_cr_secret",\r  "ok": 1\r}',
+        'password="lone_backslash_eol_secret\\\nnext line',
+        'password="lone_backslash_eof_secret\\',
+    ],
+    ids=[
+        "value-on-next-line",
+        "value-after-blank-line",
+        "value-after-lone-cr",
+        "backslash-at-eol",
+        "backslash-at-eof",
+    ],
+)
+def test_jsonl_upload_omits_values_split_from_their_key_or_cut_at_a_backslash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: str
+) -> None:
+    srv = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    src = tmp_path / "secret.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "sessionId": "s-sec2",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-11-03T10:00:00Z",
+                "message": {"role": "user", "content": content},
+            }
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, token="tok-12345678")) == 0
+    sent = next(iter(srv.rows.values()))["content"]
+    assert "_secret" not in sent
+    assert "[redacted]" in sent
+
+
 def test_claude_jsonl_follows_active_branch_and_dedups_replayed_uuids(tmp_path: Path) -> None:
     from server.cli._transcripts import parse_claude_jsonl
 

@@ -368,6 +368,10 @@ async def test_preflight_refusal_invalidates_the_scope_without_sending(
         refused = AsyncMock(side_effect=RuntimeError("bounded preflight refused"))
         target = "guard_pending_schema" if failure == "schema" else "acquire_slot"
         monkeypatch.setattr(ch, target, refused)
+        if failure == "heartbeat":
+            # The schema guard reads the migrations ledger, through a slot, whenever the
+            # process's schema status is not cached: only the statement's own wait counts.
+            monkeypatch.setattr(ch, "guard_pending_schema", AsyncMock(return_value=None))
         # A session's statement waits for no request-pool slot; inside `heartbeat_slot()`
         # it still takes the heartbeat gate, the one slot wait left to refuse it.
         with pytest.raises(RuntimeError, match="bounded preflight refused"), ch.heartbeat_slot():

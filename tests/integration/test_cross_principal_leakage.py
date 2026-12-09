@@ -357,6 +357,8 @@ class _Seed:
         self.read_key = ""
         # A memory under stewardship that was never reviewed: its key holds a nonce.
         self.review_key = ""
+        # An open `incorrect` report on that memory, which the worklist names by its key.
+        self.report_id = ""
         # A name two namespace-wide definitions of namespace A disagree on, folded as a
         # dispute names it: it holds a nonce.
         self.dispute_name = ""
@@ -848,6 +850,24 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             control_plane_url, tok_a, op, {"org": org, "namespace": s.ns_a, "agent": "a", **fields}
         )
         assert r.status_code == 200, r.text
+    # The worklist names an open report by its target: an `incorrect` report on the
+    # memory under stewardship, whose key holds a nonce.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.reports.submit",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "agent": "a",
+            "kind": "incorrect",
+            "target_kind": "memory",
+            "target_key": s.review_key,
+            "problem": "The checklist is monthly now.",
+        },
+    )
+    assert r.status_code == 200, r.text
+    s.report_id = r.json()["report_id"]
     # The worklist names a disputed name and a skill draft: two namespace-wide
     # definitions of one name that holds a nonce, with different bodies, and a skill
     # whose name holds a nonce, saved and never decided.
@@ -3282,6 +3302,26 @@ def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     assert all(any(nonce in name for nonce in found) for name in named), found
 
 
+def test_positive_control_tenant_a_admin_finds_its_report_in_the_worklist(
+    control_plane_url, seed, tokens
+) -> None:
+    """The worklist's report canary is real: an admin of namespace A reads its open
+    report among the worklist's entries, by its id and with the key of the memory it is
+    about, which holds a nonce the walk looks for."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
+    body = _synth_payload(worklist.input_model, seed=seed, namespace=seed.ns_a)
+    assert body is not None
+    r = _post(control_plane_url, tokens["a_writer"], "namespace.worklist", body)
+    assert r.status_code == 200, f"{r.status_code} {r.text[:300]}"
+    reports = {e["ref"]: e for e in r.json()["entries"] if e["kind"] == "report"}
+    assert seed.report_id and seed.report_id in reports, r.text[:600]
+    entry = reports[seed.report_id]
+    assert (entry["target_kind"], entry["target_key"]) == ("memory", seed.review_key), entry
+    assert any(nonce in entry["target_key"] for nonce in seed.leaked(r.text)), entry
+
+
 def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(
     control_plane_url, seed, tokens
 ) -> None:
@@ -4542,6 +4582,211 @@ def test_a_viewers_skill_usage_names_no_draft_and_no_unpublished_revision(
 # and all.
 
 
+def _published_skill(base: str, org: str, namespace: str, name: str, body: str) -> dict[str, Any]:
+    """A skill of `namespace` saved by a service account and published by a person; the
+    save's answer."""
+    from server.auth.jwt import mint_token
+
+    at = {"org": org, "namespace": namespace}
+    writer = mint_token(subject="sa:w", org=org, namespaces=[namespace], roles=["writer"])
+    reviewer = mint_token(
+        subject="reviewer@example.test",
+        org=org,
+        namespaces=[namespace],
+        roles=["admin"],
+        is_service_account=False,
+    )
+    text = f"---\nname: {name}\ndescription: How a release is cut.\n---\n\n{body}\n"
+    saved = _post(base, writer, "skill.save", {**at, "files": [{"path": "SKILL.md", "text": text}]})
+    assert saved.status_code == 200 and saved.json()["written"] is True, saved.text[:300]
+    approved = {"revision": 1, "approved_sha256": saved.json()["content_sha256"]}
+    decided = _post(
+        base, reviewer, "skill.decide", {**at, "name": name, "decision": "publish", **approved}
+    )
+    assert decided.status_code == 200, decided.text[:300]
+    answer: dict[str, Any] = saved.json()
+    return answer
+
+
+def test_a_fork_of_an_unreadable_original_answers_one_missing_body(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`skill.fork` of an original the caller cannot fork, five ways: a published skill
+    in a namespace the caller holds no role on, a name that does not exist, a skill with
+    a draft and no published revision, a published skill that was archived, and a
+    namespace of another kind. Each answers the same 404 body, byte for byte once the
+    namespace and name the request sent are put in place of the first case's, holds no
+    nonce of the original, and writes nothing. Positive control: a reader of the
+    original forks it."""
+    org = unique_org("skill-fork-leak")
+    closed, opened, target = (f"{label}-{uuid.uuid4().hex[:8]}" for label in ("shut", "open", "to"))
+    collection = f"col-{uuid.uuid4().hex[:8]}"
+    nonce = _canary()
+    names = {
+        label: f"{label}-{uuid.uuid4().hex[:8]}"
+        for label in ("unread", "absent", "draft", "archived", "kind")
+    }
+    # The forker writes the target and reads `opened` and the collection, never `closed`.
+    forker = mint_test_token(
+        org=org, namespaces=[target, opened, collection], roles=["writer"], subject="sa:forker"
+    )
+    owner = mint_test_token(
+        org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"], subject="sa:owner"
+    )
+    hashes = [
+        _published_skill(control_plane_url, org, closed, names["unread"], f"Run {nonce}.")[
+            "content_sha256"
+        ]
+    ]
+    draft_md = f"---\nname: {names['draft']}\ndescription: {nonce}.\n---\n\nRun {nonce}.\n"
+    drafted = _post(
+        control_plane_url,
+        owner,
+        "skill.save",
+        {"org": org, "namespace": opened, "files": [{"path": "SKILL.md", "text": draft_md}]},
+    )
+    assert drafted.status_code == 200 and drafted.json()["written"] is True, drafted.text[:300]
+    hashes.append(drafted.json()["content_sha256"])
+    hashes.append(
+        _published_skill(control_plane_url, org, opened, names["archived"], f"Run {nonce}.")[
+            "content_sha256"
+        ]
+    )
+    archived = _post(
+        control_plane_url,
+        mint_test_token(
+            org=org,
+            namespaces=[opened],
+            roles=["admin"],
+            subject="reviewer@example.test",
+            is_service_account=False,
+        ),
+        "skill.decide",
+        {"org": org, "namespace": opened, "name": names["archived"], "decision": "archive"},
+    )
+    assert archived.status_code == 200, archived.text[:300]
+    created = _post(
+        control_plane_url, owner, "collection.create", {"org": org, "namespace": collection}
+    )
+    assert created.status_code == 200, created.text[:300]
+
+    def fork(token: str, from_namespace: str, name: str) -> httpx.Response:
+        body = {"org": org, "namespace": target, "from_namespace": from_namespace, "name": name}
+        return _post(control_plane_url, token, "skill.fork", body)
+
+    cases = {
+        "unread": (closed, names["unread"]),
+        "absent": (opened, names["absent"]),
+        "draft": (opened, names["draft"]),
+        "archived": (opened, names["archived"]),
+        "kind": (collection, names["kind"]),
+    }
+    first_ns, first_name = cases["unread"]
+    bodies = {}
+    for label, (from_namespace, name) in cases.items():
+        r = fork(forker, from_namespace, name)
+        assert r.status_code == 404, f"{label}: {r.status_code} {r.text[:300]}"
+        assert r.json()["detail"]["code"] == "RESOURCE_NOT_FOUND", label
+        assert nonce not in r.text and not any(sha in r.text for sha in hashes), label
+        bodies[label] = r.text.replace(from_namespace, first_ns).replace(name, first_name)
+    assert set(bodies.values()) == {bodies["unread"]}, bodies
+
+    # Positive control: the same token forks a published skill of a namespace it reads,
+    # and that row is the only one the target holds.
+    readable = f"notes-{uuid.uuid4().hex[:8]}"
+    _published_skill(control_plane_url, org, opened, readable, "Tag it.")
+    forked = fork(forker, opened, readable)
+    assert forked.status_code == 200 and forked.json()["written"] is True, forked.text[:300]
+    held = ch_client.query(
+        "SELECT name FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": target},
+    )
+    assert [row[0] for row in held.result_rows] == [readable]
+
+
+def test_a_forks_original_is_named_only_to_its_readers(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A published fork whose original lives in a namespace named by a nonce. A reader
+    of both namespaces is answered the original by `skill.get`; a viewer and an
+    administrator of the target alone are told the skill is a fork and no namespace,
+    revision or hash of the original; and the audit row of the fork, which the target's
+    administrators read, names the target and never the original's namespace."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("skill-fork-lineage")
+    original, target = f"orig-{_canary()}".lower(), f"to-{uuid.uuid4().hex[:8]}"
+    name = f"notes-{uuid.uuid4().hex[:8]}"
+    _published_skill(control_plane_url, org, original, name, "Tag it.")
+    at = {"org": org, "namespace": target}
+    forker = mint_test_token(
+        org=org, namespaces=[target, original], roles=["writer"], subject="sa:forker"
+    )
+    admin = mint_token(
+        subject="reviewer@example.test",
+        org=org,
+        namespaces=[target],
+        roles=["admin"],
+        is_service_account=False,
+    )
+    viewer = mint_test_token(org=org, namespaces=[target], roles=["viewer"], subject="sa:v")
+    forked = _post(
+        control_plane_url, forker, "skill.fork", {**at, "from_namespace": original, "name": name}
+    )
+    assert forked.status_code == 200 and forked.json()["written"] is True, forked.text[:300]
+    lineage = forked.json()["forked_from"]
+    assert (lineage["namespace"], lineage["name"], lineage["revision"]) == (original, name, 1)
+    approved = {"revision": 1, "approved_sha256": forked.json()["content_sha256"]}
+    decided = _post(
+        control_plane_url,
+        admin,
+        "skill.decide",
+        {**at, "name": name, "decision": "publish", **approved},
+    )
+    assert decided.status_code == 200, decided.text[:300]
+
+    # Positive control: a reader of both namespaces is answered the original.
+    both = _post(control_plane_url, forker, "skill.get", {**at, "name": name, "history": True})
+    assert (both.json()["forked"], both.json()["forked_from"]) == (True, lineage), both.text[:300]
+    reads: list[dict[str, Any]] = [
+        {**at, "name": name},
+        {**at, "name": name, "revision": 1, "include_files": True},
+        {**at, "kind": "team", "state": "all"},
+    ]
+    for who, token in (("viewer", viewer), ("admin", admin)):
+        for body in reads:
+            op = "skill.get" if "name" in body else "skill.list"
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 200 and original not in r.text, f"{who} {op}: {r.text[:300]}"
+        got = _post(control_plane_url, token, "skill.get", {**at, "name": name}).json()
+        assert (got["found"], got["forked"], got["forked_from"]) == (True, True, None), who
+    history = _post(control_plane_url, admin, "skill.get", {**at, "name": name, "history": True})
+    assert history.status_code == 200 and original not in history.text, history.text[:300]
+
+    def audit_rows() -> list[dict[str, Any]]:
+        found = ch_client.query(
+            "SELECT namespace, subject FROM loom.audit_log WHERE org = {org:String} "
+            "AND event_type = 'skill.fork'",
+            parameters={"org": org},
+        )
+        return [{"namespace": ns, **json.loads(subject)} for ns, subject in found.result_rows]
+
+    [recorded] = wait_until(audit_rows, description="the fork's audit row")
+    assert recorded == {
+        "namespace": target,
+        "org": org,
+        "name": name,
+        "revision": 1,
+        "content_sha256": forked.json()["content_sha256"],
+        "written": True,
+        "conflict": False,
+        "forked": True,
+    }
+    listed = _post(control_plane_url, admin, "audit.list", {**at, "limit": 100})
+    assert listed.status_code == 200 and "skill.fork" in listed.text, listed.text[:300]
+    assert original not in listed.text
+
+
 def _past_time_calls(seed: _Seed, asked: str) -> list[tuple[str, dict[str, Any]]]:
     key = {"org": seed.org, "namespace": seed.ns_a, "agent": "a"}
     return [
@@ -5298,6 +5543,94 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             r = ask(token, op, **body)
             assert r.status_code in (403, 404), f"{who} {op}: {r.status_code} {r.text[:300]}"
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
+
+
+def test_a_report_origin_is_not_served_across_namespaces_or_to_a_narrowed_token(
+    control_plane_url, mint_test_token
+) -> None:
+    """`knowledge.suites.get` serves the id of the report a case was written from only
+    to a caller the report's own read answers, in the namespace the entry names. Fails
+    when the id reaches an administrator of the suite who holds no role on the report's
+    namespace, a token narrowed to one user's rows, or a caller of another namespace or
+    org, or when an entry that names the id under another namespace is served."""
+    org = unique_org("origin-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns, desk, other = f"suites-{tag}", f"desk-{tag}", f"other-{tag}"
+
+    def person(subject: str, namespaces: list[str], in_org: str = org, **claims: Any) -> str:
+        return mint_test_token(
+            org=in_org,
+            namespaces=namespaces,
+            roles=["admin"],
+            subject=f"{subject}-{tag}",
+            is_service_account=False,
+            **claims,
+        )
+
+    reporter = person("rita", [ns, desk, other])
+    callers = {
+        # Administers the suite's namespace and `other`, and holds no role on the report's.
+        "suite admin": person("adam", [ns, other]),
+        # The reporter's own token, narrowed to one user's rows.
+        "narrowed": person("rita", [ns, desk], read_scope="own_user", read_user_id="u-1"),
+        # Administers the report's namespace and not the suite's.
+        "outsider": person("olga", [desk, other]),
+        "foreign": person("rita", [ns, desk], unique_org("origin-leak-x")),
+    }
+    problem_nonce = _canary()
+    get = {"org": org, "namespace": ns, "suite": "billing"}
+
+    def ask(token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, body)
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = ask(token, op, body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    filing = {"agent": "a", "kind": "missing", "problem": f"No page gives code {problem_nonce}."}
+    report_id = ok(reporter, "knowledge.reports.submit", {"org": org, "namespace": desk, **filing})[
+        "report_id"
+    ]
+    case = {
+        "case_id": "refund-window",
+        "kind": "expect",
+        "prompt": "How long does a refund take?",
+        "expectation": "At most 14 days.",
+        # The report, and the same id under a namespace that holds no such report.
+        "origin": [
+            {"namespace": desk, "report_id": report_id},
+            {"namespace": other, "report_id": report_id},
+        ],
+    }
+    document = {"expected_revision": 0, "memory_keys": ["policy/refunds"], "cases": [case]}
+    published = ok(
+        reporter, "knowledge.suites.publish", {**get, **document, "memory_key_prefixes": []}
+    )
+    assert published["written"] is True
+
+    # Positive control: the reporter reads the id, under the report's namespace alone.
+    served = ok(reporter, "knowledge.suites.get", get)
+    assert served["cases"][0]["origin"] == [
+        {"namespace": desk, "run_id": "", "report_id": report_id}
+    ]
+
+    # The suite's administrator loads the case with no origin: neither the entry of a
+    # namespace they hold no role on, nor the one under a namespace they administer.
+    read = ok(callers["suite admin"], "knowledge.suites.get", get)
+    assert read["found"] is True and read["cases"][0]["origin"] == []
+    assert report_id not in str(read) and desk not in str(read)
+
+    for who in ("narrowed", "outsider", "foreign"):
+        r = ask(callers[who], "knowledge.suites.get", get)
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert report_id not in r.text and problem_nonce not in r.text, who
 
 
 def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespaces_suite(

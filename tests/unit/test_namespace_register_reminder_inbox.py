@@ -66,6 +66,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     async def _admin(*_: Any, **__: Any) -> None:
         return None
 
+    async def _no_capture(*_: Any, **__: Any) -> bool:
+        return False
+
     async def _fetch_inbox_row(org: str, inbox: str) -> dict[str, Any] | None:
         world.owner_reads.append((org, inbox))
         if world.owner_read_fails:
@@ -77,6 +80,10 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(h, "resolve_subject", lambda: "owner@example.com")
     monkeypatch.setattr(h, "account_change", _held)
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", _fetch_row)
+    monkeypatch.setattr(h.namespaces_repo, "has_live_captured_rows", _no_capture)
+    monkeypatch.setattr(
+        "server.identity.store.service_accounts.has_captured_credentials", _no_capture
+    )
     monkeypatch.setattr(h, "require_admin_of_existing", _admin)
     monkeypatch.setattr(h.grant_cache, "changed", _admin)
     monkeypatch.setattr("server.tasks.store.repo.fetch_inbox_row", _fetch_inbox_row)

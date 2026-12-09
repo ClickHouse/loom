@@ -965,6 +965,17 @@ def version_over(head: Versioned | int, drawn: int | None = None) -> int:
     return max(next_version() if drawn is None else drawn, head_version + 2)
 
 
+def amend_versions(head: Versioned) -> tuple[int, int]:
+    """The stamps of memory.amend's two rows over `head`: the correction's, and the
+    head's copy's two above it. Both fall in one microsecond, the unit a record time is
+    asked in, so no record time holds the correction without the copy; the stamp between
+    them stays free for a judged retirement of the correction."""
+    correction = version_over(head)
+    if correction % 1000 > 997:
+        correction = (correction // 1000 + 1) * 1000
+    return correction, correction + 2
+
+
 def version_time(version: int) -> datetime:
     """When `version` (`next_version`'s epoch ns) was taken, naive UTC, to the
     microsecond: integer arithmetic, where a float of ns rounds."""

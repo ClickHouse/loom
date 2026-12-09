@@ -47,6 +47,14 @@ or the embedder.
   `now()` passes until the date ages past the threshold. Pin the clock through the code's
   time seam instead of hard-coding a date the check reads against the wall clock.
 
+A function that reads the document tables is listed in
+`tests/unit/test_document_store_readers.py`, which walks every module of the server
+outside the store packages for calls into the document stores. A new reader is listed
+there as applying the bound on the copies of an assigned source nobody verified
+([copies of a connection nobody verified](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+or as exempt with one of the reasons the test names. A new store function is listed as
+one that reads the tables or one that does not.
+
 Keep CI's system tools beside the locked Python environment. Release-script tests, for
 example, call `jq`. Record missing tools or an unsupported platform separately from a
 failure introduced by the diff.

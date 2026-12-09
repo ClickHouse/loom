@@ -3636,6 +3636,7 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(
     from server.memory.app.verify import handle_memory_verify
     from server.memory.domain.conflicts import ConflictResult
     from server.memory.workers.conflict_resolver import run_pass
+    from tests.integration._resources import as_person
 
     org, _ = wired
     await _pair(ch, org, "office_city", "office_location", 2140)
@@ -3650,30 +3651,17 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(
         await _set(org, "s3", "office_site", "The office is in Berlin")
         await after_write.drain()
     await _place(ch, org, "s3", "office_site", _vec((2140, 0.9), (2142, 0.436)), owed=False)
+    attest = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER}
     if attest_successor:
-        await handle_memory_verify(
-            MemoryVerifyInput(
-                org=org,
-                namespace=NS,
-                agent="bot",
-                user_id=USER,
-                session_id="s3",
-                memory_key="office_site",
-                actor="human:alice",
+        with as_person("alice", org, NS):
+            await handle_memory_verify(
+                MemoryVerifyInput(**attest, session_id="s3", memory_key="office_site")
             )
-        )
     await _later()
-    await handle_memory_verify(
-        MemoryVerifyInput(
-            org=org,
-            namespace=NS,
-            agent="bot",
-            user_id=USER,
-            session_id="s1",
-            memory_key="office_city",
-            actor="human:alice",
+    with as_person("alice", org, NS):
+        await handle_memory_verify(
+            MemoryVerifyInput(**attest, session_id="s1", memory_key="office_city")
         )
-    )
     assert (await _rows(ch, org))["office_city"]["status"] == "superseded"
     winner = (await _rows(ch, org))["office_location"]["id"]
     assert (await _undo(org, "office_city", winner)).restored

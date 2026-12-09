@@ -12,6 +12,7 @@ import { ListTime, SectionHeading } from "../../components/ui";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { useIdentity } from "../../lib/state";
 import { kindLabel } from "./SuiteCase";
+import { originLists } from "./SuiteCaseForm";
 
 const HEADERS = [
   { label: "Prompt" },
@@ -77,15 +78,15 @@ export function SuiteDrafts({
                 label: (
                   <div className="min-w-0">
                     <p className="m-0 line-clamp-2 whitespace-pre-wrap wrap-anywhere">{draft.case.prompt}</p>
-                    {draft.case.origin.length > 0 && (
-                      <ul aria-label="Origin runs" className="m-0 list-none p-0 text-xs text-text-muted">
-                        {draft.case.origin.map((o) => (
-                          <li key={`${o.namespace}/${o.run_id}`} className="break-all font-mono">
-                            {o.namespace} / {o.run_id}
+                    {originLists(draft.case.origin).map(([label, entries]) => (
+                      <ul key={label} aria-label={label} className="m-0 list-none p-0 text-xs text-text-muted">
+                        {entries.map((entry) => (
+                          <li key={entry} className="break-all font-mono">
+                            {entry}
                           </li>
                         ))}
                       </ul>
-                    )}
+                    ))}
                   </div>
                 ),
                 overflowMode: "wrap" as const,

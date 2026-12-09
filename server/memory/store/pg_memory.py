@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -38,7 +38,6 @@ from server.core.pg_lease import lease_deadline
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
-from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
@@ -841,7 +840,6 @@ async def commit_versions(
         recheck = admission.recheck if admission is not None else None
         locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(check_keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
-        enforce_review(stored, current)
         admit(stored, current, suite=required)
         for k in check_keys:
             head = current.get(k)
@@ -2413,6 +2411,31 @@ async def live_key_heads(
         *args,
     )
     return [_counted(r) for r in rows]
+
+
+async def newest_live_ids(
+    org: str, pairs: Iterable[tuple[str, str]], *, scope: Any
+) -> list[dict[str, Any]]:
+    """`usage.newest_key_ids` from the authority: for each (namespace, memory_key), the live
+    head inside `scope` with the newest `updated_at`, the later commit on a tie, read through
+    `memory_current_newest_live` (storage-authority.md, usage credit)."""
+    wanted = sorted({p for p in pairs if not pg.unstorable(p)})
+    if not wanted or pg.unstorable(org):
+        return []  # no head holds what Postgres cannot store
+    args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
+    # The ORDER BY spells out the index's collation, so the index can serve it.
+    sql = f"""
+        SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
+        FROM unnest($2::text[], $3::text[]) AS k(ns, key)
+        CROSS JOIN LATERAL (
+            SELECT memory_id FROM loom.memory_current
+            WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
+              AND row->>'tombstoned_at' IS NULL{_scope_sql(scope, args)}
+            ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
+            LIMIT 1
+        ) AS h
+        """
+    return [dict(r) for r in await pg.fetch(sql, *args)]
 
 
 async def update_key_candidates(

@@ -342,13 +342,25 @@ def _check_content(path: str, text: str, notes: _Notes) -> None:
             notes.find(code, path, _line_of(text, m.start()), rule)
 
 
+_LITERAL_NAMESPACE_RULE = (
+    f"the checked namespace's own name; `{NAMESPACE_TOKEN}` in its place names "
+    "the namespace that holds the skill, in a copy saved elsewhere too"
+)
+_ORIGINAL_NAMESPACE_RULE = (
+    "the name of the namespace the skill was forked from, which a session of this "
+    f"namespace would be told to use; `{NAMESPACE_TOKEN}` in its place names the "
+    "namespace that holds the skill"
+)
+
+
 def _check_literal_namespace(
-    files: Sequence[tuple[str, str]], namespace: str, notes: _Notes
+    files: Sequence[tuple[str, str]], namespace: str, notes: _Notes, code: str, rule: str
 ) -> None:
-    """Report the lines that hold `namespace` as a whole word, `SKILL.md` first and the
-    rest by the path's UTF-8 bytes, up to `LITERAL_NAMESPACE_PLACES_MAX`. A namespace
-    name is letters, digits and hyphens, so the name inside a longer run of those, or
-    beside an underscore, is another word."""
+    """Report, as the finding `code` in the words of `rule`, the lines that hold
+    `namespace` as a whole word, `SKILL.md` first and the rest by the path's UTF-8
+    bytes, up to `LITERAL_NAMESPACE_PLACES_MAX`. A namespace name is letters, digits
+    and hyphens, so the name inside a longer run of those, or beside an underscore, is
+    another word."""
     if len(namespace) < LITERAL_NAMESPACE_CHARS_MIN:
         return
     word = re.compile(rf"(?<![\w-]){re.escape(namespace)}(?![\w-])")
@@ -362,17 +374,21 @@ def _check_literal_namespace(
         for number, line in enumerate(text.split("\n"), start=1):
             if not word.search(line.replace(NAMESPACE_TOKEN, " ")):
                 continue
-            notes.find(
-                "literal_namespace",
-                path,
-                number,
-                f"the checked namespace's own name; `{NAMESPACE_TOKEN}` in its place names "
-                "the namespace that holds the skill, in a copy saved elsewhere too",
-                subject=str(number),
-            )
+            notes.find(code, path, number, rule, subject=str(number))
             places += 1
             if places == LITERAL_NAMESPACE_PLACES_MAX:
                 return
+
+
+def original_namespace_findings(files: Sequence[tuple[str, str]], namespace: str) -> list[Note]:
+    """The findings `original_namespace` of a fork's files: the lines that hold
+    `namespace`, the namespace the skill was forked from, as a whole word. The places
+    are those `literal_namespace` names of a namespace's own name."""
+    notes = _Notes()
+    _check_literal_namespace(
+        files, namespace, notes, "original_namespace", _ORIGINAL_NAMESPACE_RULE
+    )
+    return notes.findings
 
 
 def label_fault(text: str) -> str:
@@ -651,7 +667,7 @@ def check_package(files: Sequence[tuple[str, str]], namespace: str = "") -> Pack
     ]
     for path, text in read:
         _check_content(path, text, notes)
-    _check_literal_namespace(read, namespace, notes)
+    _check_literal_namespace(read, namespace, notes, "literal_namespace", _LITERAL_NAMESPACE_RULE)
     skill = next((text for path, text in files if path == SKILL_FILE), None)
     if skill is not None:
         name, description = _check_frontmatter(skill, notes)

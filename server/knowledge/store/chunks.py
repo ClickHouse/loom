@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, pairwise
 from typing import Any, TypedDict, cast
@@ -672,35 +672,46 @@ async def mark_docs_superseded(
     )
 
 
+def _excluded(exclude: Callable[[dict[str, Any]], str] | None, params: dict[str, Any]) -> str:
+    """` AND <term>` for the rows a scan leaves out, its values set in `params`; ''
+    when it leaves out none."""
+    term = exclude(params) if exclude is not None else ""
+    return f" AND {term}" if term else ""
+
+
 async def find_doc_duplicate_clusters(
     org: str,
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocDuplicateCluster]:
     """List live docs grouped by `content_sha256` where the cluster
     has more than one distinct `source_uri`. Excludes empty hashes.
-    Ordered by cluster size desc.
+    Ordered by cluster size desc. `exclude` sets its values in the statement's
+    parameters and returns a term over `namespace` and `source_uri` for the rows the
+    scan leaves out; '' leaves out none.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
-        """
+        f"""
         SELECT
             content_sha256,
             count() AS doc_count,
             groupArray(50)((doc_id, source_uri, title, ingested_at)) AS docs
         FROM loom.documents FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
           AND superseded_at IS NULL
-          AND content_sha256 != ''
+          AND content_sha256 != ''{_excluded(exclude, params)}
         GROUP BY content_sha256
         HAVING uniqExact(source_uri) > 1
         ORDER BY doc_count DESC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[DocDuplicateCluster], rows)
 
@@ -710,13 +721,16 @@ async def find_chunk_duplicate_clusters(
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ChunkDuplicateCluster]:
     """List chunks grouped by `content_sha256` where the cluster spans
     more than one `source_uri` — the boilerplate-overlap signal. Higher
-    cardinality than doc clustering, so callers opt in.
+    cardinality than doc clustering, so callers opt in. `exclude` is
+    `find_doc_duplicate_clusters`'s.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
         """
         SELECT
@@ -730,13 +744,15 @@ async def find_chunk_duplicate_clusters(
           AND """
         + _LIVE_SQL
         + """
-          AND content_sha256 != ''
+          AND content_sha256 != ''"""
+        + _excluded(exclude, params)
+        + """
         GROUP BY content_sha256
         HAVING uri_count > 1
         ORDER BY chunk_count DESC
         LIMIT {lim:UInt32}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[ChunkDuplicateCluster], rows)
 

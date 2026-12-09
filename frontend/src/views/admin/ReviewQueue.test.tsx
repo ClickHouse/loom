@@ -40,6 +40,7 @@ vi.mock("../../api", async (importOriginal) => {
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
     getMemoryById: vi.fn(),
+    isSingleUser: vi.fn(() => false),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
     proposeRevision: vi.fn(),
     listAuditLog: vi.fn(async () => ({ rows: [] })),
@@ -111,6 +112,7 @@ import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/de
 import {
   countReview,
   getMemoryById,
+  isSingleUser,
   listAllowlist,
   listAuditLog,
   listAutoResolved,
@@ -3391,6 +3393,26 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     expect(refused).toHaveAccessibleDescription("A human administrator must review the draft.");
     await userEvent.click(refused);
     expect(reviewLearning).not.toHaveBeenCalled();
+  }, 20_000);
+
+  // Fails when the single user of a local server, whose whoami carries no subject, is
+  // refused a draft the server lets them decide.
+  it("lets the single user of a local server accept a draft", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    onTestFinished(() => {
+      vi.mocked(isSingleUser).mockReturnValue(false);
+    });
+    const { user } = await open(drafted());
+    act(() => useStore.setState({ whoami: { authenticated: false } }));
+    await user.click(await opener());
+    const accept = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await user.click(accept);
+    await waitFor(
+      () =>
+        expect(reviewLearning).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, "candidate-1", "promote", "", SHA),
+      WAIT,
+    );
   }, 20_000);
 
   // Fails when a draft is rejected with no reason, when the field's hint does not say one is

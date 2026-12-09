@@ -553,6 +553,22 @@ month of `created_at` written, at the default, whatever the write rate; a flush'
 retirement of old vectors (`OLD_VECTORS`) and a refused flush sent again commit by
 commit add their own.
 
+Measured, for merges alone: merges kept up with the parts per-process flushes make in
+two-minute bursts, up to about five busy processes' worth. One leased publisher loop per
+cell would replace those flushes only if merges fell behind (a table's active parts piling
+up while processes write, and not merged down after); at what was measured it is not needed.
+On one ClickHouse node, flush-shaped inserts with no server (about five busy processes at
+the default pace) made two-minute bursts of about 21 new parts a second into one partition
+of each memory table, peaking at 58 active parts, and merges brought the peak down to 9
+within 30 seconds; 16 single-worker serving processes at 8 `memory.set` a second made at
+most 7.9 new parts a second in each memory table. This settles merges only, not whether
+every flush publishes under load. Not measured: such a load held past two minutes, past
+about five busy processes, a cluster, `audit_log` past the 15.4 new parts a second the
+16-process fleet run gave it, and a flush of updates to keys of older months, which also
+makes a part in each older month it spans, since an update keeps its key's `created_at`. The
+runs, their figures and the series left out are in
+[results](../benchmarks/results.md#memory-at-scale).
+
 The search document is built, and its vector computed, by the writer before its commit,
 as on the ClickHouse authority; until its flush it is held in the writer's process, and
 Postgres stores no vector. A process that stops before its flush loses the document, not
@@ -633,10 +649,10 @@ lineage until a rewrite.
 `memory.reject` and `memory.clear` write their changes as revisions, and their vectors
 are re-emitted at the revision's version (a search document a writer still owes, at an
 older version, lands under them). The table TTL a retention setting puts on
-`loom.memory` and `loom.memory_embeddings` (`LOOM_RETENTION_MEMORY_DAYS`,
-`LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`, a namespace's `retention_days`) would delete
-ClickHouse's copies alone, so it is not applied to either table under this authority,
-and the boot refuses the two settings.
+`loom.memory`, `loom.memory_versions` and `loom.memory_embeddings`
+(`LOOM_RETENTION_MEMORY_DAYS`, `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`, a namespace's
+`retention_days`) would delete ClickHouse's copies alone, so it is not applied to any of
+the three under this authority, and the boot refuses the two settings.
 
 ### Audit
 
@@ -749,6 +765,40 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
   same way and reads on past its stale rows, up to four for each hit still missing; the
   rest is the next page's. Its total stays the parked list's.
+- **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
+  each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
+  `memory_current_newest_live`, which holds the live heads by key, then `updated_at` and
+  commit, then user and session. A served row is picked inside the reader's scope; the
+  recall, cited-used, contradicted and acted credits are picked namespace-wide. A
+  namespace-wide pick reads one index entry and one head per asked key, however many copies
+  the key has. A scoped pick checks the reader's user and session on the index entries, so
+  the newer copies it passes cost index entries, not heads: an old session's pick of a key
+  with 10,000 copies reads about 100 buffers in 0.4 ms. A failed pick raises as any Postgres
+  read does, and the request's credit is not written. The pick can name a head whose
+  delivery is still owed. The usage fold raises the counters in
+  `loom.memory_usage_counters` at once, since they need only the live head the pick named.
+  Its ClickHouse writes, the counters in `loom.memory` and the boost in
+  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  before the delivery skips them. Each pass starts from the earliest total whose recall,
+  evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
+  credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
+  or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+- **The index's cost.** Its key and predicate read `row`, so every write that changes `row`
+  is not a heap-only update: a revision of an existing head and a redaction's scrub each
+  write new entries in `memory_current`'s indexes. The usage fold writes its counters in
+  `loom.memory_usage_counters` and never changes `row`. Without the index a pick reads every
+  copy of the key while it holds a pool connection, a cost that grows with the key's copies
+  and that commits queue behind; with it a pick reads one index entry per key. Keying on
+  stored generated columns, as `memory_current_consolidated` does on its flag, would keep
+  only the scrub heap-only, since it changes neither `updated_at` nor `tombstoned_at`; a
+  revision changes `updated_at`. It is not done because adding a stored generated column
+  rewrites `memory_current` under an `ACCESS EXCLUSIVE` lock that stops every read and write
+  of the heads, and a column the writers fill would stay empty in rows a build N-1 writes.
+- **After a rollback the index stays.** A build without the pick leaves the index unused,
+  but `021_memory_current_newest_live.sql` stays recorded, and a boot of a build that
+  carries it refuses a recorded index that is absent. An index dropped anyway is rebuilt
+  with that file's `CREATE INDEX CONCURRENTLY` statement before such a build boots: the
+  runner never rebuilds a recorded file's index.
 
 ## Delivery
 

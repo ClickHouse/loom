@@ -11,6 +11,12 @@ one server process on a fresh copy of that store: 200 discarded warm-up calls, t
 calls, and 200 `knowledge.add` calls of a 20-passage document. One seeded generator
 gives every round the same calls in the same order. Free: no provider is called.
 
+`memory.amend` runs last in a round, as `memory.update_by_id` does (1,000 sequential
+calls and 1,000 at concurrency 5 on stored keys no earlier call touched), from a
+generator of its own, so the calls before it are the same with and without it. A build
+is not sent an op it does not serve. An op and mode only build B answered takes no bar:
+its p50 and p95 are reported, as the median over B's rounds, and no verdict.
+
 The whole plan runs once under each storage authority, or under the one `--authority`
 names. Under the Postgres authority the run starts one Postgres container beside
 ClickHouse, the store is copied into it and kept as a template database, and each
@@ -34,6 +40,8 @@ round's database is created from the template.
   client-side ratio alone, and an op that is `over` there reads `inconclusive`.
 - `--schema-pair` adds one pair of A on A's schema against A on B's schema, for a
   branch that adds a migration.
+- `--server-env NAME=VALUE` starts the server of every round, of both builds, with
+  that setting, for a branch whose difference shows only under a setting.
 
 The output is one JSON file: for each authority every round's p50, p95 and p99, the
 pair ratios, their medians, the noise spreads and each verdict (`pass`, `fail`,
@@ -47,7 +55,8 @@ its exact name; without docker it exits 2 before any round.
     PYTHONPATH=$PWD .venv/bin/python bench/write_parity.py --out bench/out/write_parity.json \\
         [--base REV] [--authority clickhouse|postgres] [--schema-pair] \\
         [--noise-only] [--noise-pairs 3] \\
-        [--keys 250000] [--versions-per-key 10] [--calls-divisor 1]
+        [--keys 250000] [--versions-per-key 10] [--calls-divisor 1] \\
+        [--server-env LOOM_<SETTING>=VALUE ...]
 
 `tests/integration/test_write_statement_shapes.py` formats its snapshot lines with
 `shape_counts` and `shape_lines` below.
@@ -98,6 +107,11 @@ CROSS_CHECK = 0.02
 SEED = 20
 WARMUP_CALLS = 200
 KEYED_OPS = ("memory.set", "memory.update", "memory.update_by_id", "memory.delete")
+# Keyed ops sent after every compared slot: a build that does not serve one skips it,
+# and what comes before is the same in both builds' rounds.
+LAST_KEYED_OPS = ("memory.amend",)
+# A past period no stored key's start reaches: the amend writes its two version rows.
+AMEND_SPAN = {"valid_from": "2020-01-05T00:00:00Z", "valid_to": "2020-01-15T00:00:00Z"}
 KEYED_CALLS = 1000
 CONCURRENCY = 5
 BULK_CALLS = 100
@@ -211,16 +225,31 @@ def _figures(rounds: list[Round]) -> list[Round]:
     ]
 
 
+def unbarred(order: str, rounds: list[Round]) -> dict[str, dict[str, float]]:
+    """The slots build A did not answer (it does not serve their op): for each, the
+    median over build B's rounds of its client-side p50 and p95, in ms."""
+    of_b = [r for build, r in zip(order, rounds, strict=True) if build == "B"]
+    of_a = [r for build, r in zip(order, rounds, strict=True) if build == "A"]
+    slots = [slot for slot in (of_b[0] if of_b else {}) if not any(slot in r for r in of_a)]
+    return {
+        slot: {stat: float(np.median([r[slot]["client"][stat] for r in of_b])) for stat in STATS}
+        for slot in slots
+    }
+
+
 def _compared(order: str, rounds: list[Round]) -> dict[str, Any]:
     """The pair ratios, medians and verdicts of rounds run in `order`, and each build's
-    p99 over the pooled calls."""
+    p99 over the pooled calls. A slot only build B answered is under `unbarred`."""
     sides = [
         dict(zip(order[i : i + 2], rounds[i : i + 2], strict=True)) for i in range(0, len(order), 2)
     ]
     pairs = [(pair["A"], pair["B"]) for pair in sides]
     out: dict[str, Any] = {"order": order, "rounds": _figures(rounds)}
     out["ratios"], out["verdicts"], out["pooled_p99"] = {}, {}, {}
+    out["unbarred"] = unbarred(order, rounds)
     for slot in rounds[0]:
+        if not all(slot in r for r in rounds):
+            continue
         client, server = pair_ratios(pairs, slot, "client"), pair_ratios(pairs, slot, "server")
         out["ratios"][slot] = {"client": client, "server": server}
         out["verdicts"][slot] = verdict(slot.split("/")[0], client, server)
@@ -281,6 +310,11 @@ def verdict_lines(report: dict[str, Any], authority: str) -> list[str]:
                 f"p95 {v['median']['p95']:.3f} {v['p95']}, "
                 f"server side apart by {v['cross_check']:.3f}: {v['verdict']}"
             )
+        for slot, ms in report.get(part, {}).get("unbarred", {}).items():
+            lines.append(
+                f"{part} {slot} {authority}: no bar (the base does not serve it): "
+                f"p50 {ms['p50']:.3f} ms, p95 {ms['p95']:.3f} ms"
+            )
     return lines
 
 
@@ -335,7 +369,19 @@ def plan(keys: int, divisor: int) -> list[tuple[str, int, list[dict[str, Any]]]]
     ]
     out += [("memory.bulk_set/sequential", 1, bulk), ("memory.promote/sequential", 1, promote)]
     out += [("memory.demote/sequential", 1, [{**b, "op": "memory.demote"} for b in promote])]
-    return [*out, ("knowledge.add/sequential", 1, documents)]
+    out += [("knowledge.add/sequential", 1, documents)]
+    # Their own generator and keys no call above names: the plan above is unchanged.
+    last = random.Random(SEED + 1)
+    used = {call["n"] for _slot, _c, calls in out for call in calls if "n" in call}
+    spare = iter(last.sample(sorted(set(range(keys)) - used), 2 * len(LAST_KEYED_OPS) * keyed))
+
+    def untouched(op: str) -> list[dict[str, Any]]:
+        return [{"op": op, "n": next(spare), "value": scale_load._text(last)} for _ in range(keyed)]
+
+    for op in LAST_KEYED_OPS:
+        out += [(f"{op}/sequential", 1, untouched(op))]
+        out += [(f"{op}/concurrent", CONCURRENCY, untouched(op))]
+    return out
 
 
 def request_body(call: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
@@ -354,6 +400,8 @@ def request_body(call: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
         return {**ident, "memory_key": key, "memory_type": "semantic", "value": call["value"]}
     if op == "memory.update":
         return {**ident, "memory_key": key, "value": call["value"]}
+    if op == "memory.amend":
+        return {**ident, "memory_key": key, "value": call["value"], **AMEND_SPAN}
     return {**ident, "memory_key": key}
 
 
@@ -439,6 +487,7 @@ class Rig:
         self.work, self.trees, self.snapshots = work, trees, snapshots
         self.postgres = postgres
         self.steps = plan(args.keys, args.calls_divisor)
+        self.server_env = tuple(args.server_env)
         self.ids: dict[str, str] | None = None
         self.rounds = 0
 
@@ -450,6 +499,7 @@ class Rig:
         server = store.BuildServer(
             f"{build.lower()}{self.rounds}", self.trees[build], ch.port, self.work / "logs"
         )
+        server.server_env = self.server_env
         try:
             ch.start()
             if self.postgres is not None:
@@ -477,7 +527,10 @@ class Rig:
                     )
                     if cap.status_code != 200:
                         raise RoundFailed(f"admin/ratelimit.set answered {cap.status_code}")
+            served = {str(op["name"]) for op in http.get("/v1/operations").json()}
             for slot, concurrency, calls in self.steps:
+                if not served.issuperset(call["op"] for call in calls):
+                    continue  # this build does not serve the slot's op
                 ms = drive(http, run, slot, concurrency, calls, self.ids)
                 if slot != "warmup":
                     out[slot] = {"client": summary(ms), "ms": ms}
@@ -522,6 +575,15 @@ def measured(authority: str, work: Path, trees: dict[str, Path], args: Any) -> d
             shutil.rmtree(snapshot, ignore_errors=True)
 
 
+def server_setting(text: str) -> tuple[str, str]:
+    """`NAME=VALUE` of `--server-env` as a pair. Only a `LOOM_` name is taken: the
+    servers start with no other variable of the run's environment changed."""
+    name, eq, value = text.partition("=")
+    if not eq or not name.startswith("LOOM_") or name == "LOOM_":
+        raise argparse.ArgumentTypeError(f"expected LOOM_<SETTING>=VALUE, got {text!r}")
+    return name, value
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out", required=True, help="the JSON file of the run")
@@ -535,6 +597,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keys", type=int, default=store.KEYS)
     p.add_argument("--versions-per-key", type=int, default=store.VERSIONS)
     p.add_argument("--calls-divisor", type=int, default=1, help="divide every call count by this")
+    p.add_argument(
+        "--server-env",
+        action="append",
+        default=[],
+        type=server_setting,
+        metavar="NAME=VALUE",
+        help="a LOOM_ setting both builds' servers start with in every round; repeatable",
+    )
     args = p.parse_args(argv)
     if not store.docker_reachable():
         print("write-parity cannot run: docker is not reachable")
@@ -563,7 +633,11 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         report["failed"] = failed
     report["exit_code"] = max([int(bool(failed)), *(int(r["exit_code"]) for r in reports.values())])
-    report.update(versions_per_key=args.versions_per_key, calls_divisor=args.calls_divisor)
+    report.update(
+        versions_per_key=args.versions_per_key,
+        calls_divisor=args.calls_divisor,
+        server_env=dict(args.server_env),
+    )
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     for authority, seen in reports.items():

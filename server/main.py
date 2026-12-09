@@ -27,6 +27,7 @@ from server.auth.public_url import (
     origin_matches_host,
     same_origin,
 )
+from server.auth.single_user import bind_http_socket
 from server.code.app.index.repo_modes import repo_umask
 from server.core import readiness as _readiness
 from server.core import retirement
@@ -469,7 +470,10 @@ def web_refusal(request: Request) -> Response | None:
 
 
 async def _web_gate(request: Request, call_next: Any) -> Response:
-    """Runs before any route handler; the auth mode is read per request."""
+    """Runs before any route handler; the auth mode is read per request. It binds the
+    local address the request arrived on, which decides whether a call without a token
+    can act as the single user (`server.auth.single_user.bind_http_socket`)."""
+    bind_http_socket(request.scope.get("server"))
     refusal = web_refusal(request)
     if refusal is not None:
         return refusal

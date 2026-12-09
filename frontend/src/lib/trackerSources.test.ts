@@ -71,6 +71,11 @@ describe("namespaceState: member / pending / open / approval / closed × classif
       expect(namespaceState(ns({ classification: c, join_policy: "closed" }))).toBe("closed");
     });
   }
+  it("a role read through an inheriting account's creator is member; a server without the field reads none", () => {
+    expect(namespaceState(ns({ inherited_role: "viewer", join_policy: "open" }))).toBe("member");
+    expect(namespaceState(ns({ inherited_role: "", join_policy: "open" }))).toBe("open");
+    expect(namespaceState(ns({ join_policy: "open" }))).toBe("open");
+  });
   it("an unregistered namespace is registering, even with a rule that would be open", () => {
     expect(namespaceState(ns({ registered: false, join_policy: "open" }))).toBe("registering");
   });
@@ -137,6 +142,14 @@ describe("trackerVerbs", () => {
     expect(trackerVerbs(mixed, "dev", admin)).toEqual({ manage: true, reason: "" });
     expect(trackerVerbs(mixed, "dev", { org: "other", roles: ["admin"] }).manage).toBe(false);
     expect(trackerVerbs(mixed, "dev", null).manage).toBe(false);
+  });
+  it("an admin role read through the creator manages a public tracker, as the server's gate admits it", () => {
+    const inherited = ns({ namespace: "tracker-pub", inherited_role: "admin" });
+    expect(trackerVerbs(source({ namespaces: [inherited] }), "clickhouse", null).manage).toBe(true);
+    expect(canAdminister(source({ origin: "registry", namespaces: [inherited] }), true)).toBe(true);
+    expect(canAdminister(source({ origin: "registry", namespaces: [ns({ inherited_role: "viewer" })] }), true)).toBe(
+      false,
+    );
   });
   it("managing needs every namespace, public ones too", () => {
     const notPub = ns({ namespace: "tracker-pub2", member_role: "viewer" });

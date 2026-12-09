@@ -19,6 +19,7 @@ import {
   auditInstant,
   restoreMemory,
   getMemoryById,
+  isSingleUser,
   autoResolveReasonText,
   type MemoryById,
   type AutoResolvedRow,
@@ -1475,9 +1476,11 @@ function LearningsPanel({
   const [opened, setOpened] = useState<string | null>(() => urlParam("candidate"));
   const draftIds = status === "pending" ? (rows ?? []).filter(isCuratorDraft).map((r) => r.candidate_id) : [];
   const draftKey = draftIds.join(",");
-  // Accept stays in view for a caller who is no person, with the server's reason.
-  const personReason =
-    !whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false ? DRAFT_NEEDS_PERSON : null;
+  // Accept stays in view for a caller who is no person, with the server's reason. The single
+  // user of a server only this machine reaches is the person, with no token.
+  const isPerson =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const personReason = isPerson ? null : DRAFT_NEEDS_PERSON;
   // A reload after a decision keeps the list on screen, marked busy; another namespace or
   // status is another list, so it starts from the skeleton.
   const [refreshing, setRefreshing] = useState(false);

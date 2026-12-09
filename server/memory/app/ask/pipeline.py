@@ -33,6 +33,7 @@ from server.memory.app.ask.pool import (
     _complete_options,
     _ground_and_cut,
     _inject_named_evidence,
+    _mark_definitions,
     _omitted_rows,
     _order_pool,
     _read_time,
@@ -40,6 +41,7 @@ from server.memory.app.ask.pool import (
     _served_pool,
     _settle_window,
     _tag_belt,
+    _unmarked,
     _widen_by_question,
 )
 from server.memory.app.ask.reader import _answer_chars, _AskReader, _check_premise
@@ -64,6 +66,7 @@ from server.memory.app.ask.state import (
     _synth_telemetry,
 )
 from server.memory.domain import ask_attribution as _attr
+from server.memory.domain.ask_definitions import holds_definitions_of_one_name
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
@@ -135,8 +138,9 @@ async def _reuse_precedent(
     # Precedent reuse: the window the synthesizer is about to
     # read is final here. If an earlier answer to this question+shape was
     # written from the SAME keys with the SAME content hashes, the model
-    # would read the same bytes — serve that answer and skip the call.
-    if precedent_key:
+    # would read the same bytes — serve that answer and skip the call. Not over
+    # definitions of one name: what the other claims say is no row of the window.
+    if precedent_key and not holds_definitions_of_one_name(run.memories):
         from server.memory.app import precedents as _prec
 
         prior = await _prec.reuse(
@@ -288,6 +292,8 @@ async def _fill_pool(
     run.ranked = governed_after_computed(run.ranked, str(run.search_input.namespace))
     run.results = run.ranked[: run.target_k]
     run.synth_pool = run.ranked[: run.window]
+    # Before any answer is returned: a retrieval-only answer serves these hits.
+    await _mark_definitions(run)
     return notes
 
 
@@ -461,7 +467,7 @@ async def ask(
         if prepared_knowledge.plan.marked:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
-        search_input, precedent_key = _pin_identity(search_input, precedent_key)
+        search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
         # An advice request presupposes no recorded event ("would it be a good idea to
         # attend my reunion?"): its answer is the advice, never a note that the
         # memories hold no reunion.
