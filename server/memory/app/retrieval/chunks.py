@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
 from typing import Any
 
 from server.core.vectors.search_settings import vector_search_settings
@@ -627,7 +626,7 @@ async def _chunk_anchor_windows(
     *,
     prefetched: list[tuple[str, int]],
     window_rows: list[dict[str, Any]],
-    scoped: Callable[[str], str],
+    q: SearchQuery,
     chunk_params: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """The neighbour rows of the chosen anchors. The windows of stage 1's best
@@ -644,7 +643,7 @@ async def _chunk_anchor_windows(
     ]
     if fallback_anchors:
         neighbor_sql, neighbor_params = _chunk_neighbor_sql(
-            fallback_anchors, scoped=scoped, base_params=chunk_params
+            fallback_anchors, q=q, base_params=chunk_params
         )
         try:
             neighbor_rows.extend(await _chunk_query(ch, neighbor_sql, neighbor_params))
@@ -864,7 +863,7 @@ async def _search_memory_chunks(
         anchor_keys,
         prefetched=prefetched,
         window_rows=window_rows,
-        scoped=scoped,
+        q=q,
         chunk_params=chunk_params,
     )
     seen_keys = {h.memory_key for h in primary_hits}
@@ -899,7 +898,7 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
 def _chunk_neighbor_sql(
     anchor_keys: list[tuple[str, int]],
     *,
-    scoped: Callable[[str], str],
+    q: SearchQuery,
     base_params: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
     """The separate ±1 neighbour-window statement: a third round trip, only
@@ -926,14 +925,12 @@ def _chunk_neighbor_sql(
             for i in range(len(anchor_keys))
         )
 
-    # `c.` keeps the statement's own predicate unambiguous next to the date
-    # joins, which also expose session_id. The parents' subquery reads the
-    # chunk table alone, so it names the columns bare.
-    chunk_agent_pred = scoped(f"({windows('')})")
-    # Every parameter the leg's identity and parent predicates name (agent, run_id, user,
-    # session, session set, tags) — bound from the stage statements' own params.
-    for k in set(re.findall(r"\{(\w+):", chunk_agent_pred)) - set(neighbor_params):
-        neighbor_params[k] = base_params[k]
+    # The statement's own predicate is `c.`-qualified, as every chunk statement's
+    # is; the parents' subquery reads the chunk table alone and names its columns bare.
+    # The identity terms carry the run (`run_id`), user and session bounds; both
+    # builders bind the parameters they name.
+    identity_pred = _chunk_identity_pred(q, neighbor_params)
+    parent_pred = _chunk_parent_pred(q, neighbor_params, f"({windows('')})")
     neighbor_sql = f"""
             SELECT
                 concat('chunk:', toString(c.session_id),
@@ -955,7 +952,8 @@ def _chunk_neighbor_sql(
               AND c.embedding_model = {{model:String}}
               AND c.embedding_dim > 0
               AND c.tombstoned_at IS NULL
-              {chunk_agent_pred}
+              {identity_pred}
+              {parent_pred}
               AND ({windows("c.")})
         """
     return neighbor_sql, neighbor_params

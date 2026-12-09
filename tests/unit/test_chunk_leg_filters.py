@@ -136,21 +136,12 @@ def test_the_neighbour_fallback_binds_every_parameter_its_predicate_names(
     fails and the anchors lose their neighbour windows."""
     import re
 
-    from server.memory.app.retrieval.chunks import (
-        _chunk_identity_pred,
-        _chunk_neighbor_sql,
-        _chunk_parent_pred,
-    )
+    from server.memory.app.retrieval.chunks import _chunk_neighbor_sql
 
     q = _q(query_text="alpha beta", **bounds)
     params: dict[str, Any] = {"q": q.query_vec, "org": q.org, "ns": q.namespace, "model": "m"}
-    identity = _chunk_identity_pred(q, params)
-
-    def scoped(chunks: str = "") -> str:
-        return f"{identity}\n{_chunk_parent_pred(q, params, chunks)}"
-
     params["chunk_limit"] = 30  # stage-only keys stay out of the neighbour statement
-    sql, bound = _chunk_neighbor_sql([("s1", 3)], scoped=scoped, base_params=params)
+    sql, bound = _chunk_neighbor_sql([("s1", 3)], q=q, base_params=params)
     named = set(re.findall(r"\{(\w+):", sql))
     assert named <= set(bound), named - set(bound)
     assert "chunk_limit" not in bound
