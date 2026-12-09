@@ -1,10 +1,13 @@
 """The chunk stage of a file's ingest: the chunks a parsed file yields (tree-sitter,
-host islands or line-window lanes), the facets that ride them, and the context text
-and callee outline each chunk is embedded with."""
+host islands or line-window lanes), the facets that ride them, the context text
+and callee outline each chunk is embedded with, and the diff of a file's chunks against
+its live rows with the rows that diff writes."""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.app.index.ingest_parse import (
@@ -31,7 +34,7 @@ from server.code.domain.extract.lang_sql import sql_units
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.extract.treesitter import ParsedFile
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, build_row
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -72,26 +75,138 @@ def chunk_context_texts(
     return descriptions, texts
 
 
-def _moved_chunk_spans(
-    chunks: list[Chunk], existing_by_id: dict[str, dict[str, Any]], ns: str
-) -> dict[str, tuple[int, int, str]]:
-    """chunk_id -> (start, end, kind) of the live chunks whose content is unchanged but whose span
-    or kind is not. A chunk id is content-addressed, so an edit ABOVE a function leaves its chunk id
+@dataclass(frozen=True)
+class ChunkDiff:
+    """How the chunks a file should hold differ from its live rows."""
+
+    new: list[int]  # positions in the caller's chunk list, in order
+    moved: dict[str, dict[str, Any]]  # chunk id -> the columns `moved_of` refreshes
+    gone: list[str]  # live chunk ids the file no longer holds
+
+
+def diff_chunks(
+    existing: list[dict[str, Any]],
+    spans: Sequence[tuple[str, int, int, str]],
+    commit_sha: str,
+) -> ChunkDiff:
+    """The chunks a file should hold against its live chunk index (`existing`, the rows of
+    `live_chunk_index_for_path`). `spans` is one (chunk id, start line, end line, kind)
+    per chunk, in the caller's order. An id with no live row is new, and a live id not
+    among `spans` is gone.
+
+    A live id among `spans` is moved when its span or kind differs from the live row's.
+    A chunk id is content-addressed, so an edit ABOVE a function leaves its chunk id
     unchanged while every line number below the edit shifts; those rows are re-versioned with the
     new span (embedding and description carried over — nothing to recompute), or code.symbol /
     code.enclosing / grep-shim answers point at the wrong lines for as long as the content stays
     identical. The id sees no KIND either — a chunker that files a wrapped component as `function`
     instead of skeleton windows re-versions the row the same way (kind rides `moved_of`)."""
-    out: dict[str, tuple[int, int, str]] = {}
-    for c in chunks:
-        row = existing_by_id.get(c.chunk_id(ns))
+    existing_by_id = {str(r["chunk_id"]): r for r in existing}
+    moved: dict[str, dict[str, Any]] = {}
+    for chunk_id, start_line, end_line, kind in spans:
+        row = existing_by_id.get(chunk_id)
         if row is None:
             continue
         old_span = (int(row.get("start_line") or 0), int(row.get("end_line") or 0))
-        old_kind = str(row.get("kind") or c.kind)
-        if old_span != (c.start_line, c.end_line) or old_kind != c.kind:
-            out[c.chunk_id(ns)] = (c.start_line, c.end_line, c.kind)
-    return out
+        old_kind = str(row.get("kind") or kind)
+        if old_span != (start_line, end_line) or old_kind != kind:
+            moved[chunk_id] = {
+                "start_line": start_line,
+                "end_line": end_line,
+                "kind": kind,
+                "indexed_commit": commit_sha,
+            }
+    held = {chunk_id for chunk_id, *_ in spans}
+    return ChunkDiff(
+        new=[i for i, span in enumerate(spans) if span[0] not in existing_by_id],
+        moved=moved,
+        gone=[chunk_id for chunk_id in existing_by_id if chunk_id not in held],
+    )
+
+
+async def rewritten_chunks(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    embedding_model: str,
+    diff: ChunkDiff,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(moved rows, tombstones) of a file's chunk diff. A mirrored version must carry every
+    column, vector included, so the full rows of the chunks the diff rewrites are read
+    here, and only those: no read when nothing moved or went."""
+    if not (diff.moved or diff.gone):
+        return [], []
+    full_rows = {
+        str(r["chunk_id"]): r
+        for r in await repo.chunks_full_by_ids(
+            org, ns, path, embedding_model, [*diff.moved, *diff.gone]
+        )
+    }
+    moved_rows = [
+        CodeRepo.moved_of("code_chunks", full_rows[cid], **columns)
+        for cid, columns in diff.moved.items()
+        if cid in full_rows
+    ]
+    tombstones = [
+        CodeRepo.tombstone_of("code_chunks", full_rows[cid])
+        for cid in diff.gone
+        if cid in full_rows
+    ]
+    return moved_rows, tombstones
+
+
+def chunk_row(
+    org: str,
+    ns: str,
+    embedding_model: str,
+    path: str,
+    *,
+    chunk_id: str,
+    scope: str,
+    kind: str,
+    start_line: int,
+    end_line: int,
+    content: str,
+    content_hash: str,
+    context_text: str,
+    context_description: str,
+    context_source: str,
+    lexemes: str,
+    symbol_ids: Sequence[str],
+    vector: list[float],
+    embed_error: str,
+    unembedded: bool,
+    indexed_commit: str,
+) -> dict[str, Any]:
+    """The `code_chunks` row of a chunk a file gains. An empty `vector` stores the chunk
+    without one. `embed_error` is the failure of its embedding call, counted as one
+    attempt, or for a chunk `unembedded` by design the marker that says so, counted as
+    none."""
+    return build_row(
+        "code_chunks",
+        org=org,
+        namespace=ns,
+        embedding_model=embedding_model,
+        path=path,
+        chunk_id=chunk_id,
+        scope=scope,
+        kind=kind,
+        start_line=start_line,
+        end_line=end_line,
+        content=content,
+        content_hash=content_hash,
+        context_text=context_text,
+        context_description=context_description,
+        context_source=context_source,
+        lexemes=lexemes,
+        symbol_ids=list(symbol_ids),
+        embedding=vector,
+        embedding_dim=len(vector),
+        embed_attempts=1 if embed_error and not unembedded else 0,
+        embed_last_error=embed_error,
+        indexed_commit=indexed_commit,
+    )
 
 
 async def _callee_outline(
