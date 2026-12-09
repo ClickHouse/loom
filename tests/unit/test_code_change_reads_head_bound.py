@@ -679,3 +679,22 @@ async def test_an_unchanged_pull_head_is_placed_by_one_git_process(
     _git(Path(git_dir).parent, "update-ref", "refs/heads/main", opened)
     assert await read() == "", "on the branch outside the indexed head"
     assert repo.records == 4, "the mirror alone places a head on the branch"
+
+
+@local
+@pytest.mark.asyncio
+async def test_review_comments_read_before_a_time_are_on_prs_merged_before_it() -> None:
+    """Every comment was left 90 days ago. Read before a time, a comment counts once it
+    was left and its PR merged before that time; change 9, which the ledger lacks, never
+    does."""
+    repo = _repo(*_head_at(4))
+
+    async def read(before: datetime) -> list[int]:
+        return _numbers(
+            await repo.review_comments_for(ORG, NS, _PATHS, before=before.replace(tzinfo=None))
+        )
+
+    assert await read(_START - timedelta(days=90)) == []
+    # change 3 merged after the bound: its review is not yet on record
+    assert await read(_merged_at(2) + timedelta(days=1)) == [2]
+    assert await read(_START) == [2, 3]

@@ -360,7 +360,7 @@ Raised in `server/code/app/bisect.py`.
 
 #### `BAD_TIME`
 
-Raised in `server/code/app/bisect.py`, `server/code/domain/time_window.py`.
+Raised in `server/code/app/bisect.py`, `server/code/app/symbol_history.py`, `server/code/domain/time_window.py`.
 
 #### `BLACKLISTED`
 
@@ -741,6 +741,10 @@ Raised in `server/code/app/repo_admin.py`.
 #### `NOT_FOUND`
 
 Raised in `server/identity/app/me_service_accounts.py`, `server/knowledge/app/download_routes.py`, `server/knowledge/app/source_downloads.py`, `server/knowledge/app/writes.py`, `server/memory/app/blacklist.py`.
+
+#### `NOT_IN_LEDGER`
+
+Raised in `server/code/app/review_brief.py`.
 
 #### `NO_CELL`
 

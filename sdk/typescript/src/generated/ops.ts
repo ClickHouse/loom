@@ -1758,6 +1758,7 @@ export interface CodeReviewBriefInput {
   token_budget?: number;
   store?: boolean;
   open?: boolean;
+  history_at_merge?: boolean;
 }
 
 export interface CodeReviewBriefOutput {
@@ -1972,6 +1973,7 @@ export interface CodeSymbolHistoryInput {
   name?: string;
   symbol_id?: string;
   limit?: number;
+  before?: string;
 }
 
 export interface CodeSymbolHistoryOutput {
@@ -1988,6 +1990,7 @@ export interface CodeSymbolHistoryOutput {
   regression_prs?: Array<Record<string, unknown>>;
   tracker_namespace?: string;
   tracker_unavailable?: boolean;
+  before?: string;
   trace_run_id?: string;
 }
 

@@ -11572,6 +11572,11 @@ fn code_symbol_history() {
         "code.symbol_history:tracker_unavailable"
     );
     assert_eq!(
+        encoded["before"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.symbol_history:before"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.symbol_history:trace_run_id"
