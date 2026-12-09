@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core import usage_counters
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.app import for_file, stack
 
@@ -32,12 +33,14 @@ def _row(key: str, **over: Any) -> dict[str, Any]:
 
 class _Mirror:
     """ClickHouse as the stack reads it: the pinned statement answers `pinned`, the
-    recent-recall statement `recent`."""
+    recent-recall statement `recent`, and no row has usage beyond its own counters."""
 
     def __init__(self, pinned: list[dict[str, Any]], recent: list[dict[str, Any]]) -> None:
         self.pinned, self.recent = pinned, recent
 
     async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
+        if sql == usage_counters.TOTALS_BY_ID:
+            return []
         return [dict(r) for r in (self.pinned if "pinned = 1" in sql else self.recent)]
 
 

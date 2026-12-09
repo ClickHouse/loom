@@ -55,27 +55,28 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL's authority, after its `//`, which httpx ends at `/`, `?` or `#` (whitespace
-# included); userinfo, sent as Basic auth, is the authority up to its last `@`. Anchored on
-# `//`, not the scheme: a span stops before a `/`, so a later URL whose scheme it took
-# still matches, and each match consumes its span, which keeps it linear.
-_AUTHORITY = re.compile(r"(//)([^/?#]*)")
-# The span a refusal reads: up to the path, so an unencoded `?` or `#` in a password counts.
-_BEFORE_PATH = re.compile(r"//([^/]*)")
+# Where a URL's userinfo may end: an `@` after its `//`. A password the operator wrote may
+# hold an unencoded whitespace (so a span runs to the path) or `/` (so another runs to the
+# next whitespace); a client may not parse either URL, but the text is still a secret.
+# Each span is masked up to its last `@`, and a refusal counts an `@` in either, so a
+# display hides at least what a refusal catches; an `@` later in the same URL is masked
+# too, which hides more, never less. Anchored on `//`, not the scheme, so a later URL
+# whose scheme a span took still matches; each match consumes its span, which keeps both
+# passes linear.
+_SPANS = (re.compile(r"(//)(\S*)"), re.compile(r"(//)([^/]*)"))
 
 
 def _masked(m: re.Match[str]) -> str:
-    slashes, authority = m.group(1), m.group(2)
-    at = authority.rfind("@")
-    return m.group(0) if at < 0 else f"{slashes}***{authority[at:]}"
+    slashes, span = m.group(1), m.group(2)
+    at = span.rfind("@")
+    return m.group(0) if at < 0 else f"{slashes}***{span[at:]}"
 
 
 def _has_userinfo(value: Any) -> bool:
     """Whether a URL in `value` (its JSON text when not a string) may name a user, masked
-    as *** or not: an `@` before its path. Stricter than the masking, so a refusal never
-    lets through what httpx would send as a credential."""
+    as *** or not: an `@` after its `//`, within either span `_SPANS` masks."""
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    return any("@" in m.group(1) for m in _BEFORE_PATH.finditer(text))
+    return any("@" in m.group(2) for span in _SPANS for m in span.finditer(text))
 
 
 _LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
@@ -126,7 +127,9 @@ def _redacted(value: Any) -> Any:
     """`value` with the userinfo of every URL in its text shown as `***`: a value from the
     environment may hold one, and a listing, the audit and a refusal show it."""
     if isinstance(value, str):
-        return _AUTHORITY.sub(_masked, value)
+        for span in _SPANS:
+            value = span.sub(_masked, value)
+        return value
     if isinstance(value, list):
         return [_redacted(v) for v in value]
     if isinstance(value, dict):

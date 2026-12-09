@@ -1792,3 +1792,46 @@ async def test_a_rebuild_waits_while_the_stage_state_cannot_be_read(
         f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})",
     ]
     assert repo.inserted == [] and len(demo["mirror"]) == builds
+
+
+@pytest.mark.asyncio
+async def test_a_brief_with_history_at_merge_is_built_from_the_ledger_and_never_stored(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored row is neither served nor replaced: the build reads each function's record
+    as it stood before the ledger's merge time, and the history section says so."""
+    from datetime import datetime
+
+    from server.core.errors import ValidationError
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    bounds: list[str] = []
+
+    async def _calls(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "code.symbol_history":
+            bounds.append(body["before"])
+        return await _demo_calls(op, body)
+
+    async def _ledger(org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        return {**DEMO_FACTS, "merge_sha": DEMO_SHA, "merged_at": datetime(2026, 9, 1, 12)}
+
+    monkeypatch.setattr(h, "call_code_op", _calls)
+    monkeypatch.setattr(repo, "pr_merge_facts", _ledger)
+    repo.reads.clear()
+    out, _ = await _read(history_at_merge=True)
+    assert out.source == "built" and not out.stored and repo.inserted == [] and repo.reads == []
+    assert bounds == ["2026-09-01T12:00:00Z"]
+    assert out.sections["history"]["before"] == "2026-09-01T12:00:00Z"
+
+    async def _no_row(org: str, ns: str, **kw: Any) -> None:
+        return None
+
+    # the history before the merge is read from the ledger: no row, no brief from the mirror
+    monkeypatch.setattr(repo, "pr_merge_facts", _no_row)
+    demo["mirror"].clear()
+    with pytest.raises(ValidationError) as ei:
+        await _read(history_at_merge=True)
+    assert ei.value.to_detail()["code"] == "NOT_IN_LEDGER" and demo["mirror"] == []
+    with pytest.raises(ValidationError, match="not with open"):
+        await _read(history_at_merge=True, open=True)

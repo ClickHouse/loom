@@ -13,6 +13,7 @@ does not.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -132,7 +133,7 @@ async def test_success_is_counted_once_by_the_inner_handler_only(
     Successful shapes are counted inside `_handle_memory_set`, where the
     conflict verdict is known; the wrapper only counts refusals.
     """
-    sentinel = object()
+    sentinel = SimpleNamespace(noop=True)  # stores nothing, so no namespace flag
 
     async def _ok(_input: MemorySetInput, **_: Any) -> Any:
         return sentinel

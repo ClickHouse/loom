@@ -2322,22 +2322,23 @@ type CodeReposOutput struct {
 
 // CodeReviewBriefInput is the request to code.review_brief.
 type CodeReviewBriefInput struct {
-	PrFiles     *map[string]string `json:"pr_files,omitempty"`
-	PrDiff      *string            `json:"pr_diff,omitempty"`
-	PrHeadSHA   *string            `json:"pr_head_sha,omitempty"`
-	PrBaseSHA   *string            `json:"pr_base_sha,omitempty"`
-	Org         *string            `json:"org,omitempty"`
-	Namespace   *string            `json:"namespace,omitempty"`
-	Agent       *string            `json:"agent,omitempty"`
-	UserID      *string            `json:"user_id,omitempty"`
-	Consumer    *string            `json:"consumer,omitempty"`
-	PrNumber    *int64             `json:"pr_number,omitempty"`
-	MergeSHA    *string            `json:"merge_sha,omitempty"`
-	Sections    *[]string          `json:"sections,omitempty"`
-	Tier        *string            `json:"tier,omitempty"`
-	TokenBudget *int64             `json:"token_budget,omitempty"`
-	Store       *bool              `json:"store,omitempty"`
-	Open        *bool              `json:"open,omitempty"`
+	PrFiles        *map[string]string `json:"pr_files,omitempty"`
+	PrDiff         *string            `json:"pr_diff,omitempty"`
+	PrHeadSHA      *string            `json:"pr_head_sha,omitempty"`
+	PrBaseSHA      *string            `json:"pr_base_sha,omitempty"`
+	Org            *string            `json:"org,omitempty"`
+	Namespace      *string            `json:"namespace,omitempty"`
+	Agent          *string            `json:"agent,omitempty"`
+	UserID         *string            `json:"user_id,omitempty"`
+	Consumer       *string            `json:"consumer,omitempty"`
+	PrNumber       *int64             `json:"pr_number,omitempty"`
+	MergeSHA       *string            `json:"merge_sha,omitempty"`
+	Sections       *[]string          `json:"sections,omitempty"`
+	Tier           *string            `json:"tier,omitempty"`
+	TokenBudget    *int64             `json:"token_budget,omitempty"`
+	Store          *bool              `json:"store,omitempty"`
+	Open           *bool              `json:"open,omitempty"`
+	HistoryAtMerge *bool              `json:"history_at_merge,omitempty"`
 }
 
 // CodeReviewBriefOutput is the response from code.review_brief.
@@ -2542,6 +2543,7 @@ type CodeSymbolHistoryInput struct {
 	Name      *string `json:"name,omitempty"`
 	SymbolID  *string `json:"symbol_id,omitempty"`
 	Limit     *int64  `json:"limit,omitempty"`
+	Before    *string `json:"before,omitempty"`
 }
 
 // CodeSymbolHistoryOutput is the response from code.symbol_history.
@@ -2563,6 +2565,7 @@ type CodeSymbolHistoryOutput struct {
 	RegressionPrs      *[]map[string]json.RawMessage `json:"regression_prs,omitempty"`
 	TrackerNamespace   *string                       `json:"tracker_namespace,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
+	Before             *string                       `json:"before,omitempty"`
 	TraceRunID         *string                       `json:"trace_run_id,omitempty"`
 }
 
@@ -5003,6 +5006,7 @@ type ExtractionPolicyOutput struct {
 	Policy            *string            `json:"policy,omitempty"`
 	UpdatedBy         *string            `json:"updated_by,omitempty"`
 	UpdatedAt         Optional[string]   `json:"updated_at,omitempty"`
+	OrgPolicy         *string            `json:"org_policy,omitempty"`
 	Effective         *string            `json:"effective,omitempty"`
 	NamespacePolicies *[]NamespacePolicy `json:"namespace_policies,omitempty"`
 }

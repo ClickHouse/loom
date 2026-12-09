@@ -836,7 +836,7 @@ async def test_review_brief_merged_read_is_byte_for_byte_what_it_was(monkeypatch
         async def review_brief(self, org, ns, *, pr_number, merge_sha):
             return None
 
-    async def miss(repo, org, ns, *, pr_number, merge_sha, store):
+    async def miss(repo, org, ns, **kw):
         return h._Served(None, "missing")
 
     monkeypatch.setattr(h, "_build_on_miss", miss)

@@ -119,11 +119,13 @@ _UNREAD = {"loom.audit_log", "loom.memory_projection_failures"}
 
 
 def _unwrap(column_type: str) -> str:
-    """The value type inside Nullable(...) or SimpleAggregateFunction(fn, ...)."""
-    if column_type.startswith("SimpleAggregateFunction("):
-        column_type = column_type.split(", ", 1)[1][:-1]
-    if column_type.startswith("Nullable("):
-        column_type = column_type.removeprefix("Nullable(")[:-1]
+    """The value type inside Nullable(...) or SimpleAggregateFunction(fn, ...), either
+    around the other."""
+    while column_type.startswith(("SimpleAggregateFunction(", "Nullable(")):
+        if column_type.startswith("Nullable("):
+            column_type = column_type.removeprefix("Nullable(")[:-1]
+        else:
+            column_type = column_type.split(", ", 1)[1][:-1]
     return column_type
 
 

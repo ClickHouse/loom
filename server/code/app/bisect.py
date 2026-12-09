@@ -86,7 +86,7 @@ from server.code.app.index.mirrors import history_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import blame_range as br
 from server.code.domain.index.coverage_claim import is_test_file
-from server.code.domain.time_window import _iso, _parse_when
+from server.code.domain.time_window import iso_z, parse_when
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.observability import degradations
@@ -917,8 +917,8 @@ async def _run_bisect(
         good_version=facts.good,
         window=bi.window_name(facts.good, facts.bad, plan.versions, before=plan.timed),
         candidates_from=candidates_from,
-        before=_iso(plan.before) if plan.timed else "",
-        after=_iso(plan.after) if plan.timed and plan.after else "",
+        before=iso_z(plan.before) if plan.timed else "",
+        after=iso_z(plan.after) if plan.timed and plan.after else "",
         hub_paths_dropped=plan.hub_dropped,
         resolved=resolved,
         paths=plan.paths,
@@ -947,8 +947,8 @@ async def _time_window(input: Any, org: str, ns: str) -> tuple[datetime | None, 
     namespace's mirror to the commit's time; a sha the mirror does not have,
     or has outside the namespace's indexed head, is a sentence, not an empty
     window."""
-    before = _parse_when(str(getattr(input, "before", "") or ""))
-    after = _parse_when(str(getattr(input, "after", "") or ""))
+    before = parse_when(str(getattr(input, "before", "") or ""))
+    after = parse_when(str(getattr(input, "after", "") or ""))
     sha = str(getattr(input, "bad_sha", "") or "").strip()
     if sha and before is None:
         from server.code.app.index import gitrepo
