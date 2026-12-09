@@ -765,8 +765,8 @@ scheduled job:
 
 ```console
 $ loom proposals list --namespace platform-team
-deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  satisfied  <listed hash>
-standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       missing    <listed hash>
+deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  <listed hash>
+standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    <listed hash>
 2 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
@@ -775,6 +775,10 @@ deploy_window
   graded runs     2 pass, 0 fail
   advice          accept
     Meets the evidence thresholds
+  citations       2 found, 1 unchecked (superseded 1)
+    runbooks/deploys.md @4  found
+    runbooks/freeze.md @2  unchecked (superseded)
+  note            <the quote check's note>
   checks          refunds revision 3: satisfied; 4 passed, 0 failed, 0 unavailable; required
   content_sha256  <hash of the read>
 
@@ -786,13 +790,19 @@ accept: 1 of 1 decided
 ```
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
-`state` of its `checks` and listed hash, and takes `--key` (repeatable), `--order`,
-`--limit` and `--json`. The advice column is `-` for an empty `advice`, and the checks
-column is `-` where `checks` is null. `show` prints each pending proposal under the key
-whole, with the `content_sha256` that `memory.get_by_id` answered for that read: the
-command computes no hash. Above the hash it prints the `advice` with the `title` of each
-entry of `advice_reasons`, and the `checks`: the suite, its revision, the state, the
-cases by outcome, and `required` where the suite is required. For a proposal that
+`verdict_counts` of its `citation_check`, the `state` of its `checks` and listed hash,
+and takes `--key` (repeatable), `--order`, `--limit` and `--json`. The advice column is
+`-` for an empty `advice`, and the checks column is `-` where `checks` is null. The
+citations column leaves out a verdict at 0, is `-` for a proposal with no
+`citation_check` and `not checked` for one the page's check did not read. `show` prints
+each pending proposal under the key whole, with the `content_sha256` that
+`memory.get_by_id` answered for that read: the command computes no hash. Above the hash
+it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
+`checks`: the suite, its revision, the state, the cases by outcome, and `required` where
+the suite is required. Under the advice it prints the citations of a proposal that has a
+`citation_check`: the verdict counts with each entry of `reason_counts`, one line for
+each entry of `documents` and the `note`. `show` lists the proposal by its key, so the
+counts are that proposal's own. For a proposal that
 recorded a contradiction while on trial it also prints how many rows `conflict_with`
 names, the first five ids and the command that reads one:
 
@@ -814,9 +824,9 @@ standup_time
 Standup starts at half past nine
 ```
 
-The advice, its reasons and the checks are the ones `memory.proposals` answered: the
-command derives none from the graded runs, and prints `-` for an advice or checks the
-server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
+The advice, its reasons, the citation counts and the checks are the ones
+`memory.proposals` answered: the command derives none of them, and prints `-` for an
+advice, a citation check or checks the server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
 and fill none from a read, so a key with no hash is not sent.
 Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
 the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
