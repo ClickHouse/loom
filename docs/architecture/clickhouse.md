@@ -1769,7 +1769,10 @@ proof a `bench` or `background` caller starts is not queued behind production re
 **Schema guard.** A server built from a branch can be migrations ahead of the database.
 A statement naming a table a pending migration would
 create is refused in the client with `SchemaPendingError`; the ledger row says which table
-the request went without. The pending set is re-read at most once a minute.
+the request went without. The pending set is re-read at most once a minute. That read is
+the service's own, whatever the statement that needed it: it goes out outside a caller's
+coordination session and outside the analyst login an `insights.query` statement carries,
+whose grants stop at the memory plane and would refuse `loom._migrations`.
 
 ## Read-your-writes
 
