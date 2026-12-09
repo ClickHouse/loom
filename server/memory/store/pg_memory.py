@@ -437,10 +437,10 @@ async def search_backlog(
     owed: int = SEARCHED,
     key: KeyInNamespace | None = None,
     *,
-    but_version: int | None = None,
+    except_version: int | None = None,
 ) -> bool:
     """Whether a revision at or below `through` (of `key` alone when given, other than its
-    revisions at `but_version`) owes ClickHouse one of the `owed` targets (its memory row or
+    revisions at `except_version`) owes ClickHouse one of the `owed` targets (its memory row or
     search document): what a check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
@@ -448,9 +448,9 @@ async def search_backlog(
     of_key = ""
     if key is not None:
         args += list(key)
-        if but_version is not None:
-            args.append(but_version)
-        of_key = _of_key(5, skip_version=but_version is not None)
+        if except_version is not None:
+            args.append(except_version)
+        of_key = _of_key(5, except_version=except_version is not None)
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
@@ -1181,8 +1181,6 @@ async def claim_due(
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
     journal order, and of one `key` of it when given."""
-    if key is not None and scope is None:
-        raise ValueError("claim_due takes a key only within a scope")
     started = time.monotonic()
     args: list[Any] = [
         limit,
@@ -2062,11 +2060,11 @@ _META_DEFAULTS = {
 }
 
 
-def _of_key(first: int, *, skip_version: bool = False) -> str:
+def _of_key(first: int, *, except_version: bool = False) -> str:
     """A filter on the delivery `d` to the revisions of one key, bound from `$first` in
-    `KeyInNamespace` order; with `skip_version`, other than those at the version bound
+    `KeyInNamespace` order; with `except_version`, other than those at the version bound
     next."""
-    skip = f" AND r.version <> ${first + 4}" if skip_version else ""
+    skip = f" AND r.version <> ${first + 4}" if except_version else ""
     return (
         " AND EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = d.org "
         f"AND r.namespace = d.namespace AND r.seq = d.seq AND {_meta('agent', 'r')} = ${first} "

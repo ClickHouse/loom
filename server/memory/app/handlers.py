@@ -938,13 +938,11 @@ async def _delete_version_locked(
     except Exception as e:  # a retry finishes it, or the worker once the check is recorded
         raise _check_deferred(e) from e
     try:
-        return await finish_delete_check(existing, check)
-    except AdmissionContendedError:
-        pass  # a write since refused the check's copy-back: the check runs once more
-    except Exception as e:  # a retry or the worker finishes the recorded check
-        raise _check_deferred(e) from e
-    try:
-        return await finish_delete_check(existing, check)
+        try:
+            return await finish_delete_check(existing, check)
+        except AdmissionContendedError:
+            # A write since refused the check's copy-back: the check runs once more.
+            return await finish_delete_check(existing, check)
     except Exception as e:  # a retry or the worker finishes the recorded check
         raise _check_deferred(e) from e
 
@@ -1000,7 +998,7 @@ async def finish_delete_check(
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
     # flush went unanswered stays owed under its writer's lease past this wait's budget.
-    await _history_in_clickhouse(existing, but_version=tombstone)
+    await _history_in_clickhouse(existing, except_version=tombstone)
     moved_on = await _key_moved_on(existing, checked=checked, tombstone=tombstone)
     if moved_on is not None:
         answer = moved_on
@@ -1075,18 +1073,18 @@ async def rerun_delete_check(check: dict[str, Any]) -> MemoryDeleteVersionOutput
     return await finish_delete_check(removed, check, tombstone=tombstone)
 
 
-async def _history_in_clickhouse(row: Any, *, but_version: int | None = None) -> None:
+async def _history_in_clickhouse(row: Any, *, except_version: int | None = None) -> None:
     """Under Postgres, wait until ClickHouse holds every memory row of the key of `row`
     committed so far, so a check reads the key's whole history (`_after_checked`): a write
     answers at its commit, before its flush. Other keys' rows, and the key's rows at
-    `but_version`, are not waited for. A wait that runs out raises, and the check stays
+    `except_version`, are not waited for. A wait that runs out raises, and the check stays
     owed."""
     if pg.enabled():
         await pg_admission.wait_key_published(
             row_field(row, "org"),
             row_field(row, "namespace"),
             key_in_namespace(row),
-            but_version=but_version,
+            except_version=except_version,
         )
 
 

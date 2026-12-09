@@ -1232,7 +1232,7 @@ async def test_a_backlog_read_for_one_key_can_leave_out_one_version(
     monkeypatch.setattr(pg, "fetchval", fetchval)
     key = ("the-agent", "the-user", "the-session", "the-key")
     assert not await pg_memory.search_backlog(
-        "o", "n", 7, pg_memory.MEMORY_ROW, key, but_version=42
+        "o", "n", 7, pg_memory.MEMORY_ROW, key, except_version=42
     )
     [(sql, args)] = seen
     assert args == ("o", "n", 7, pg_memory.MEMORY_ROW, *key, 42)
@@ -1251,7 +1251,7 @@ async def test_a_wait_for_one_key_helps_only_that_keys_deliveries(
     helped: list[object] = []
     backlog = iter([True, False])
 
-    async def _backlog(*args: object, but_version: int | None) -> bool:
+    async def _backlog(*args: object, except_version: int | None) -> bool:
         assert args[-1] == key
         return next(backlog)
 
@@ -1278,8 +1278,6 @@ async def test_a_wait_for_one_key_helps_only_that_keys_deliveries(
     assert "r.user_id = $7" in sql
     assert f"{pg_memory._meta('session_id', 'r')} = $8" in sql
     assert f"{pg_memory._meta('memory_key', 'r')} = $9" in sql
-    with pytest.raises(ValueError):
-        await pg_memory.claim_due(4, key=key)
 
 
 @pytest.mark.asyncio

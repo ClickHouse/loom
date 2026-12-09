@@ -332,7 +332,7 @@ async def test_under_postgres_a_conditional_set_or_pin_still_takes_the_lease(
     monkeypatch: pytest.MonkeyPatch, if_match_sha256: str, pinned: bool
 ) -> None:
     """The commit also refuses a head that moved since the read, but the build before this
-    one orders these writes by the lease alone (rolling-upgrades rule 145)."""
+    one orders these writes by the lease alone (rolling-upgrades rule 146)."""
     ch = FakeKeeper()
     locks = _locks(ch, monkeypatch)
     monkeypatch.setattr(write_mod.pg, "enabled", lambda: True)
@@ -353,7 +353,7 @@ async def test_under_postgres_delete_version_and_its_owed_check_still_take_the_l
 ) -> None:
     """The tombstone, and a copy the check writes back, commit only over the head they read,
     and the delete and the worker running its owed check still take the lease, as the build
-    before this one does (rolling-upgrades rule 145)."""
+    before this one does (rolling-upgrades rule 146)."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app import handlers
     from server.memory.workers import delete_version_check

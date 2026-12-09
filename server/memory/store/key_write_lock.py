@@ -5,7 +5,7 @@ both pass it. Writers of one key are serialized per process, and across processe
 lease (`server.core.leases`); a Keeper that fails refuses the write (503) rather than lock
 this process alone. Under the Postgres authority these writers also commit only over the
 head they read, and still take the lock, which the build before this one relies on
-(rolling-upgrades rule 145). `lease` holds a lock of any name across hosts for as long as a
+(rolling-upgrades rule 146). `lease` holds a lock of any name across hosts for as long as a
 job runs.
 """
 

@@ -99,10 +99,10 @@ async def wait_searchable(
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
     key: KeyInNamespace | None = None,
-    but_version: int | None = None,
+    except_version: int | None = None,
 ) -> None:
     """Return once every revision at or below `through` (of `key` alone when given, other
-    than its revisions at `but_version`) has the `owed` targets (by default both search
+    than its revisions at `except_version`) has the `owed` targets (by default both search
     tables) in ClickHouse; ProjectionBehindError after LOOM_PG_PROJECTION_WAIT_MS, or at
     `deadline` (monotonic) when the caller shares one budget over several. A writer's lease
     is LOOM_PG_REQUEST_LEASE_SECONDS: past it, what a writer that stopped left unpublished
@@ -115,7 +115,7 @@ async def wait_searchable(
 
     async def behind() -> bool:
         return await pg_memory.search_backlog(
-            org, namespace, through, owed, key, but_version=but_version
+            org, namespace, through, owed, key, except_version=except_version
         )
 
     while await behind():
@@ -131,16 +131,16 @@ async def wait_searchable(
 
 
 async def wait_key_published(
-    org: str, namespace: str, key: KeyInNamespace, *, but_version: int | None = None
+    org: str, namespace: str, key: KeyInNamespace, *, except_version: int | None = None
 ) -> None:
     """Return once ClickHouse holds the memory row of every revision of `key` committed
-    so far, other keys' revisions and its revisions at `but_version` aside
+    so far, other keys' revisions and its revisions at `except_version` aside
     (`wait_searchable`)."""
     owed = pg_memory.MEMORY_ROW
     behind = await pg_memory.unsearchable_through(org, [namespace], owed)
     if namespace in behind:
         await wait_searchable(
-            org, namespace, behind[namespace], owed=owed, key=key, but_version=but_version
+            org, namespace, behind[namespace], owed=owed, key=key, except_version=except_version
         )
 
 

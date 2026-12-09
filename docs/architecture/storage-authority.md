@@ -471,7 +471,7 @@ sequenceDiagram
      a `memory.delete_version` (its tombstone, and a row it copies back above it only over
      that tombstone) against the other writes of the key. They also hold the key's lock,
      which an older build relies on during a rolling upgrade ([rolling-upgrade rule
-     145](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
+     146](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row lock taken above;
    - the rows are admitted over the locked heads (`admission.admit`): the
      pending-content permit, then the required suite's answer read before the
