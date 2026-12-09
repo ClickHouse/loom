@@ -174,11 +174,11 @@ def test_a_search_names_a_kind_it_leaves_out_at_none() -> None:
     of it."""
     at = Instants("record", record_bound_ns(datetime(2026, 3, 4, 10, tzinfo=UTC)), settled=True)
     left_out = ("documents", "conversations", "tracker")
-    not_read = ("none", "this search does not read this kind at a past time")
+    not_searched = ("none", "this search does not read this kind at a past time")
     shared = reads.shared_coverage(at, "team-a", SharedSet(), searched=left_out, cut=False)
     assert [(k.kind, k.level, k.reason) for k in shared.kinds] == [
         ("shared", "exact", None),
-        *((kind, *not_read) for kind in left_out),
+        *((kind, *not_searched) for kind in left_out),
     ]
     both = reads._coverage(
         at,
@@ -192,7 +192,7 @@ def test_a_search_names_a_kind_it_leaves_out_at_none() -> None:
     assert [(k.kind, k.level, k.reason) for k in both.kinds] == [
         ("memory", "exact", None),
         ("shared", "exact", None),
-        *((kind, *not_read) for kind in left_out),
+        *((kind, *not_searched) for kind in left_out),
     ]
     for block in (shared, both):
         assert "Documents" not in block.summary and block.complete is True

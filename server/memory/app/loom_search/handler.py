@@ -28,7 +28,7 @@ from server.observability import degradations
 log = logging.getLogger(__name__)
 
 # The kinds the search returns with no time field and not with one.
-_NOT_READ_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
+_LEFT_OUT_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
 
 
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
@@ -50,7 +50,7 @@ async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
                 bodies=input.bodies,
             ),
             instants,
-            searched=_NOT_READ_AT_A_PAST_TIME,
+            searched=_LEFT_OUT_AT_A_PAST_TIME,
         )
     memory = found.model_dump(mode="json")
     memory.pop("coverage", None)

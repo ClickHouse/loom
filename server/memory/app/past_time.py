@@ -89,8 +89,8 @@ _BASES = ("stated", "anchor", "first_write")
 _SHARED_IDENTITY = ("-", "-")
 # Why a read by key and a list name shared copies at level `none`.
 _NO_SHARED_COPY = "this op reads no shared copy"
-# Why a search names a kind it returns with no time field and not with one at level
-# `none`, whatever a read of the kind itself answers at.
+# Why a search names at level `none` a kind it returns only with no time field,
+# whatever a read of the kind itself answers at.
 _NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
