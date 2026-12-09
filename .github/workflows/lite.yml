@@ -16,8 +16,9 @@ name: lite
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
 # cell, one that touches the rest of the wheel or the Python SDK runs one, and main and
-# a nightly run take every cell. While the engine is not on PyPI, every run warns and
-# runs no smoke, and a release publishes no Lite; a manual dispatch fails.
+# a nightly run take every cell. While the engine is not on PyPI, a manual dispatch
+# fails; every other run warns and runs no smoke, and a release publishes no Lite. A
+# release's engine check fails only when PyPI does not answer.
 #
 # Beside them, on a manual dispatch, integration runs tests/integration against a Lite
 # process from source.
