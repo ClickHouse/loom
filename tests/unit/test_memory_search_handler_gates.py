@@ -769,6 +769,28 @@ async def test_a_debug_pack_never_asks_the_retry_judge(search_env, llm_attempts)
     assert "judge" not in llm_attempts
 
 
+def test_only_a_read_that_may_call_out_runs_set_expansion_legs() -> None:
+    # Each phrase is another embedding call and another vector leg. A pack's read is
+    # LLM-free whatever its recipe, and a prompt that says "children" is not a set question.
+    from server.memory.app.search.plan import _collect_set_expansion
+
+    question = "how many siblings and children do I have?"
+    work: dict[str, Any] = {}
+    plain = MemorySearchInput(org="o", namespace="ns", agent="a", query=question)
+    assert _collect_set_expansion(plain, work) == [
+        "has a sister",
+        "has a brother",
+        "has a son",
+        "has a daughter",
+    ]
+    assert work["set_expansion_phrases"] == 4
+    pack = MemorySearchInput(org="o", namespace="ns", agent="a", query=question)
+    pack._llm_free = True
+    fast = MemorySearchInput(org="o", namespace="ns", agent="a", query=question, recipe="fast")
+    for read in (pack, fast):
+        assert _collect_set_expansion(read, work) == [] and work["set_expansion_phrases"] == 0
+
+
 async def test_off_the_llm_free_posture_the_judge_runs_on_the_same_hits(
     search_env, llm_attempts
 ) -> None:

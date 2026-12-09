@@ -285,7 +285,7 @@ or a guide change.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
-  synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
+  synonyms, a `builtin:openai` reranker) and none of the set-expansion legs, each of which embeds another phrase. A caller that wants those steps calls `memory.search` with the recipe.
 - Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
   ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it, and
   the block charges and judges that summary by its head. Its line ends with
