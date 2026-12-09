@@ -1792,12 +1792,10 @@ async def build_for_open(
             diff = ""  # no mirror here to read it from
             if changed_paths:
                 _no_mirror("git_diff", "diff_unread", gap)
-        diff_read = bool(diff)  # a post-image sent without a diff has none to read
         if diff is None:
             diff = ""
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
-                diff_read = True
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
                 logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
                 if changed_paths:
@@ -1809,8 +1807,7 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
-        # a diff read empty (a head whose changes are on the base already) was read
-        diff_unread = bool(changed_paths) and not diff_read
+        diff_unread = bool(changed_paths) and not diff
         inp = BriefInputs(
             org=org,
             ns=ns,

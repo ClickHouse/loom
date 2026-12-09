@@ -330,6 +330,11 @@ PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 
 
+def _marked_found_nothing(payload: dict[str, Any]) -> bool:
+    """A build of this or a newer version found nothing to replace the stored brief with."""
+    return int(payload.get(FOUND_NOTHING_FOR) or 0) >= rb.PAYLOAD_VERSION
+
+
 # The (cause, notes) a held row's stored brief is served with.
 _Hold = tuple[str, list[str]]
 # Rows this server process is building, or whose last build here may store later
@@ -355,7 +360,7 @@ async def _rebuild(
     """Build an `_outdated` stored brief again at `sha` and store it in its place;
     docs/features/code-index/history-and-prs.md says when the stored one is served instead."""
     pr_number = int(stale.get("pr_number") or 0)
-    if int(stale.get(FOUND_NOTHING_FOR) or 0) >= rb.PAYLOAD_VERSION:
+    if _marked_found_nothing(stale):
         return _stale_served(stale, REBUILD_FAILED, [BRIEF_MISSING])
     if not store:
         return _stale_served(stale, "not stored by this read")
@@ -367,12 +372,13 @@ async def _rebuild(
     # ends with the build, or is replaced by the one the build returns
     _HELD_REBUILDS.put(held_key, (REBUILD_RUNNING, []))
     try:
-        served, hold, ttl_s = await _rebuild_under_hold(
+        served, held_for = await _rebuild_under_hold(
             repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
         )
     finally:
         _HELD_REBUILDS.pop(held_key)
-    if hold is not None:
+    if held_for:
+        hold, ttl_s = held_for
         _HELD_REBUILDS.put(held_key, hold, ttl_s=ttl_s)
     return served
 
@@ -386,20 +392,20 @@ async def _rebuild_under_hold(
     *,
     pr_number: int,
     is_open: bool,
-) -> tuple[_Served, _Hold | None, float]:
-    """`_rebuild` once it holds the row: the brief served, the cause and notes to hold the
-    row with after (None drops the hold), and for how many seconds."""
+) -> tuple[_Served, tuple[_Hold, float] | None]:
+    """`_rebuild` once it holds the row: the brief served, and the cause and notes to hold
+    the row with after and for how many seconds (None drops the hold)."""
     from server.code.domain.index.repos import repo_for_namespace
 
     git_dir = await present_dir(repo_for_namespace(org, ns))
     if not git_dir:
-        return _stale_served(stale, "no mirror on this host"), None, 0.0
+        return _stale_served(stale, "no mirror on this host"), None
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
-        return _stale_served(stale, gap), None, 0.0
+        return _stale_served(stale, gap), None
     # no build while placement is pending on the PR's files
     if await placement_held(repo, org, ns, _brief_paths(stale)):
-        return _stale_served(stale, PLACEMENT_PENDING), None, 0.0
+        return _stale_served(stale, PLACEMENT_PENDING), None
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
             built = await _build_at(
@@ -421,7 +427,7 @@ async def _rebuild_under_hold(
         notes = degradations.current()
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
-        return _Served(fresh, built.source), None, 0.0
+        return _Served(fresh, built.source), None
     if not found_nothing:  # a later build may store it: held, unmarked
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
@@ -429,11 +435,12 @@ async def _rebuild_under_hold(
             hold: _Hold = (PLACEMENT_PENDING, [])
             ttl_s = STAGE_READ_TTL_S
         else:
-            # held as long as a probe keeps a refusal that a sooner build would read back
+            # held as long as the namespace probe keeps a failed read's answer that a
+            # sooner build would read back
             hold = (REBUILD_FAILED, notes or [BRIEF_UNSTORED])
             ttl_s = PROBE_ERROR_TTL_S
-        return _stale_served(stale, *hold), hold, ttl_s
-    return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None, 0.0
+        return _stale_served(stale, *hold), (hold, ttl_s)
+    return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
 
 
 async def _mark_found_nothing(
@@ -449,7 +456,7 @@ async def _mark_found_nothing(
         latest = json.loads(str(row.get("payload") or "{}"))
         if not _outdated(latest):
             return _Served(latest, "precomputed")  # another replica stored the rebuilt brief
-        if int(latest.get(FOUND_NOTHING_FOR) or 0) >= rb.PAYLOAD_VERSION:
+        if _marked_found_nothing(latest):
             # a build of this or a newer version marked it meanwhile
             return _stale_served(latest, REBUILD_FAILED, [BRIEF_MISSING])
         stale = latest

@@ -6,6 +6,7 @@ from the shared table as `precomputed` by every later read."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from server.code.app.index import gitrepo
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build as rbb
 from server.observability import degradations
+from tests.unit import test_code_review_brief_sections as sections
 
 
 class _Repo:
@@ -102,6 +104,44 @@ def test_a_brief_whose_diff_git_read_empty_is_stored(monkeypatch: pytest.MonkeyP
     repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], diff="")
     assert len(repo.inserted) == 1 and "stored" not in payload and notes == []
     assert payload["diff_unread"] is False
+
+
+@pytest.mark.parametrize(
+    ("impact", "verdict", "cause"),
+    [
+        # impact seeds every function of the files sent without a diff: their claims decide
+        (None, "gaps", "uncovered_symbol"),
+        # it touched none: no symbol was read, so the brief does not settle
+        (
+            {"touched_symbols": [], "verdict": "no_static_callers"},
+            "unsettled",
+            "symbols:no_static_callers",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_brief_built_from_an_empty_diff_settles_only_on_what_it_read(
+    impact: dict[str, Any] | None, verdict: str, cause: str
+) -> None:
+    """The stored brief of a merge whose diff git read empty names no unread diff, and its
+    verdict reads the sections built from the file list: it is never `covered_no_gaps` or
+    `nothing_to_check` on a change no claim covers."""
+    inp = dataclasses.replace(sections._inputs(), diff="", diff_unread=False)
+    calls = sections._Calls() if impact is None else sections._ImpactCalls(**impact)
+    payload = await rbb.build_brief(
+        inp,
+        call=calls,
+        repo=sections._Repo(),
+        tracker_rows=sections._tracker_not_bound,
+        now=sections._fixed_now,
+    )
+    secs = payload["sections"]
+    assert "diff_unread" not in secs["paths"]["causes"] and rb.failed_reads(secs) == []
+    impact_body = next(body for op, body in calls.calls if op == "code.impact")
+    assert impact_body["diff"] == "" and impact_body["files"] == sections.PATHS
+    # with the rationale settled too, so only the sections built here decide
+    got, why = rb.brief_verdict({**secs, rb.RATIONALE: {"verdict": "none"}})
+    assert got == verdict and cause in why
 
 
 def test_a_pr_that_changed_no_file_is_stored_without_a_diff(

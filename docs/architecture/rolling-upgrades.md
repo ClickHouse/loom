@@ -1788,22 +1788,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `version` column plus one, so any build stored later replaces it, and no build that
      reads `found_nothing_for`, of that version or lower, tries the row again; a row whose
      marker could not be written is built again by the next read. A build that comes back
-     unstored, raises or notes a failed read writes no marker, and its server process serves
-     the old brief for 30 seconds without building it; while a build of the row runs, that
-     process serves the old brief too. A build before `found_nothing_for` marks a failed
-     build under `rebuilt_for`, unless the build was refused with `OVERLOADED`, and builds
-     again a `rebuilt_for` marker whose notes name `OVERLOADED`. N does not read
-     `rebuilt_for`, so N builds a row such a build marked. Such a build rebuilds a row N
-     marked once and then marks it (or holds it, after a refusal), unless it had marked it
-     before N did: N's marker keeps `rebuilt_for` and its notes, so that build reads the row
-     as it marked it. The release after N deletes this rule's `rebuilt_for` text: no build
-     it runs beside writes that marker. A rebuild's `version` is its host's clock: on a host
-     whose clock runs behind the stale row's writer by more than the time since that write,
-     the stored rebuild loses to the row, and reads build again until the clock passes it.
-     Both builds read the same rows, so a rollback leaves rebuilt briefs as newer rows N-1
-     serves as they are ([PR history](../features/code-index/history-and-prs.md)). No gate
-     holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's side, and
-     the mixed-version gate does not check this rule.
+     unstored other than for placement pending, raises or notes a failed read writes no
+     marker, and its server process serves the old brief for 30 seconds without building it;
+     while a build of the row runs, that process serves the old brief too. A build before
+     `found_nothing_for` marks a failed build under `rebuilt_for`, unless the build was
+     refused with `OVERLOADED`, and builds again a `rebuilt_for` marker whose notes name
+     `OVERLOADED`. N does not read `rebuilt_for`, so N builds a row such a build marked.
+     Such a build rebuilds a row N marked once and then marks it (or holds it, after a
+     refusal), unless it had marked it before N did: N's marker keeps `rebuilt_for` and its
+     notes, so that build reads the row as it marked it. The release after N deletes this
+     rule's `rebuilt_for` text: no build it runs beside writes that marker. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
