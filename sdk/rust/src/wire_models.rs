@@ -2573,6 +2573,8 @@ pub enum DefinitionDisputeDetailState {
     Alternatives,
     #[serde(rename = "allowed")]
     Allowed,
+    #[serde(rename = "confirmed")]
+    Confirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18786,6 +18788,8 @@ pub enum ConflictRevisionSuggestionDecision {
     Contract,
     #[serde(rename = "allow")]
     Allow,
+    #[serde(rename = "confirm")]
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18879,6 +18883,8 @@ pub enum ConflictsResolveOutputDecision {
     Contract,
     #[serde(rename = "allow")]
     Allow,
+    #[serde(rename = "confirm")]
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18904,6 +18910,8 @@ pub enum ConflictsResolveInputDecision {
     Contract,
     #[serde(rename = "allow")]
     Allow,
+    #[serde(rename = "confirm")]
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42775,6 +42783,8 @@ pub enum DefinitionDisputeState {
     Alternatives,
     #[serde(rename = "allowed")]
     Allowed,
+    #[serde(rename = "confirmed")]
+    Confirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42790,6 +42800,17 @@ pub struct DefinitionException {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DefinitionConfirmation {
+    pub memory_key_a: String,
+    pub memory_key_b: String,
+    pub confirmed_at: String,
+    pub confirmed_by: String,
+    pub reason: String,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DefinitionDispute {
     pub names: Vec<String>,
     pub claims: Vec<DefinitionClaim>,
@@ -42797,6 +42818,8 @@ pub struct DefinitionDispute {
     pub state: DefinitionDisputeState,
     #[serde(default = "default_definition_dispute_exceptions")]
     pub exceptions: Vec<DefinitionException>,
+    #[serde(default = "default_definition_dispute_confirmations")]
+    pub confirmations: Vec<DefinitionConfirmation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79684,6 +79707,9 @@ fn default_definition_dispute_state() -> DefinitionDisputeState {
     serde_json::from_str("\"suspected\"").expect("schema default")
 }
 fn default_definition_dispute_exceptions() -> Vec<DefinitionException> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_definition_dispute_confirmations() -> Vec<DefinitionConfirmation> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_definitions_disputes_output_unread_names() -> Vec<String> {

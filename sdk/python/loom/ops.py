@@ -7224,7 +7224,7 @@ class GuidanceFreshness(TypedDict, total=False):
 class DefinitionDisputeDetail(TypedDict, total=False):
     "The other live definitions of a served definition's names, in its namespace."
 
-    state: Required[Literal["suspected", "alternatives", "allowed"]]
+    state: Required[Literal["suspected", "alternatives", "allowed", "confirmed"]]
     names: Required[list[str]]
     applies_to: Required[dict[str, str]]
     others: Required[list["OtherClaim"]]
@@ -9871,7 +9871,7 @@ class ConflictCandidateMemory(TypedDict, total=False):
 
 
 class ConflictRevisionSuggestion(TypedDict, total=False):
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     target_local_id: Required[int]
     peer_local_ids: Required[list[int]]
     rationale: Required[str]
@@ -9882,7 +9882,7 @@ class ConflictsResolveInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -9894,7 +9894,7 @@ class ConflictsResolveBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -9904,7 +9904,7 @@ class ConflictsResolveBody(TypedDict, total=False):
 
 class ConflictsResolveOutput(TypedDict, total=False):
     resolved: Required[bool]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     affected_memory_ids: Required[list[str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
@@ -17727,8 +17727,9 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
 class DefinitionDispute(TypedDict, total=False):
     names: Required[list[str]]
     claims: Required[list["DefinitionClaim"]]
-    state: NotRequired[Literal["suspected", "alternatives", "allowed"]]
+    state: NotRequired[Literal["suspected", "alternatives", "allowed", "confirmed"]]
     exceptions: NotRequired[list["DefinitionException"]]
+    confirmations: NotRequired[list["DefinitionConfirmation"]]
 
 
 class DefinitionClaim(TypedDict, total=False):
@@ -17751,6 +17752,17 @@ class DefinitionException(TypedDict, total=False):
     memory_key_b: Required[str]
     allowed_at: Required[str]  # date-time as ISO-8601 text
     allowed_by: Required[str]
+    reason: Required[str]
+    current: Required[bool]
+
+
+class DefinitionConfirmation(TypedDict, total=False):
+    "An administrator's record that two of a dispute's definitions disagree"
+
+    memory_key_a: Required[str]
+    memory_key_b: Required[str]
+    confirmed_at: Required[str]  # date-time as ISO-8601 text
+    confirmed_by: Required[str]
     reason: Required[str]
     current: Required[bool]
 
