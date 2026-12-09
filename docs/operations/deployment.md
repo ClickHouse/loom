@@ -979,8 +979,13 @@ it, so it runs as plain auth off: it takes no person's decision from a call with
 token.
 
 > **Warning.** Never expose `single-user` mode to a network. Anyone who can reach the
-> port is the admin of its namespace. Do not forward its port either (`ssh -R`, `socat`,
-> an editor's port forward): a caller a local relay carries reaches it from loopback.
+> port is the admin of its namespace. Do not forward its port either: a caller that a
+> relay on this machine carries over loopback without an `X-Forwarded-For` is the user.
+> That is a port forward (`ssh -R`, `socat`, an editor's port forward), a reverse proxy
+> on this machine that does not append `X-Forwarded-For`, and a container that reaches
+> the host's loopback through `host.docker.internal` (Docker Desktop, OrbStack, Lima).
+> The frontend's dev server adds the header, so a caller of `vite --host` from another
+> host is that host.
 
 ### Gateway: an upstream identity provider
 

@@ -4,7 +4,9 @@ With sign-in off and the single-user identity provider a request carries no prin
 and every op that needs one refuses. On a server only this machine reaches
 (`reachable_only_locally`: a loopback bind and listen address, no public address naming
 another host, and no trusted proxy beyond loopback) the caller without a token is the
-one user, subject `auth_off_subject()` ("you"). Two answers:
+one user, subject `auth_off_subject()` ("you"), when its HTTP request arrived on a
+loopback address of this machine (`bind_http_socket`, which also covers a server started
+by hand on 0.0.0.0 that the settings take for a loopback one). Two answers:
 
 - `single_user_subject()`: who a request without a token acts as, for the ops that need
   a subject (a fork, a copy, a copy rule, a correction) and for attribution.
@@ -25,7 +27,8 @@ HTTP port still decides as the user, as it can already write memories and proced
 that agents load.
 
 Everywhere else (sign-in on, another identity provider, a bind, listen or public address
-others reach, a request with a token) both answer '' and every op refuses as before.
+others reach, a request on a local address other than loopback, a request with a token)
+both answer '' and every op refuses as before.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from contextvars import ContextVar
+from typing import Any
 from urllib.parse import urlsplit
 
 from server.auth import context
@@ -40,6 +44,19 @@ from server.auth.public_url import is_loopback_host
 
 # Whether the request in flight came over the HTTP op transport from a loopback peer.
 _from_loopback_peer: ContextVar[bool] = ContextVar("loom_http_loopback_peer", default=False)
+# Whether the HTTP request in flight arrived on a loopback address of this machine; None
+# outside any HTTP request (a worker, a command or a test calling a handler in process).
+_on_loopback_socket: ContextVar[bool | None] = ContextVar("loom_http_loopback_socket", default=None)
+
+
+def bind_http_socket(server: Any) -> None:
+    """Record the local address an HTTP request arrived on, the ASGI `scope["server"]`
+    (`(host, port)`, or None when the server does not know it). Every request the app
+    serves binds it (`server.main`): a request on an address other than loopback, or on
+    none, has no single user, whatever LOOM_BIND_HOST says: a LAN caller of a server
+    started by hand with `uvicorn --host 0.0.0.0` arrives on the machine's LAN address."""
+    host = server[0] if isinstance(server, list | tuple) and server else ""
+    _on_loopback_socket.set(bool(host) and is_loopback_host(str(host)))
 
 
 def bind_http_peer(host: str) -> None:
@@ -96,11 +113,14 @@ def reachable_only_locally() -> bool:
 
 def single_user_subject() -> str:
     """'you' for a request without a token on a single-user server only this machine
-    reaches; '' otherwise."""
+    reaches, unless it is an HTTP request that arrived on an address other than loopback
+    (`bind_http_socket`); '' otherwise."""
     from server.auth.default_namespace import auth_off_subject
     from server.settings import settings
 
     if context.current_auth() is not None:
+        return ""
+    if _on_loopback_socket.get() is False:
         return ""
     if settings.effective_identity_provider() != "single-user":
         return ""

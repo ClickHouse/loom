@@ -69,6 +69,7 @@ from server.memory.app.provenance import deciding_actor
 from server.memory.domain.delete_marks import correction_trace
 from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
+from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -696,8 +697,12 @@ async def handle_knowledge_corrections_apply(
                 raise OverloadedError(
                     "another change of this correction is running; retry", retry_after_s=1
                 )
-            # What the block judges is what its inserts replace.
-            row, checks = await _accept(await admitted(), caller, started_s)
+            # What the block judges is what its inserts replace. The reviewer is the
+            # actor of each row the accept writes and of each promotion: the token's,
+            # else the single user deciding from the HTTP op transport, whom no token
+            # names (`deciding_actor`).
+            with pipeline_actor(deciding_actor()):
+                row, checks = await _accept(await admitted(), caller, started_s)
     except leases.ClaimExpired as e:
         # The outcomes stored so far stay; the same call goes on from the resume read.
         raise OverloadedError(

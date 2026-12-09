@@ -1555,3 +1555,90 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, 2)
     rows += emitted
     assert [r.get("single_user", False) for r in rows] == [single_user] * 3
+
+
+@pytest.mark.parametrize(("subject", "reviewer"), [(None, "human:you"), ("erin", "human:erin")])
+async def test_an_accept_writes_its_rows_as_the_reviewer(
+    monkeypatch: pytest.MonkeyPatch, subject: str | None, reviewer: str
+) -> None:
+    """Fails when a row a correction accept writes (`memory.set`) or the promotion it
+    makes is stamped with anyone but the reviewer: the token's actor, else the single
+    user deciding over the HTTP op transport of a local single-user server, whom no token
+    names (`human:you`)."""
+    from server.identity.app.reviewers import Reviewer
+    from server.knowledge.api.models_corrections import KnowledgeCorrectionsApplyInput
+    from server.knowledge.app import correction_plan as plans
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.domain import correction_plan as plan_rules
+    from server.memory.app import promote, write
+    from server.memory.app.provenance import writer_actor
+    from server.observability import audit
+
+    _as(monkeypatch, subject, Role.ADMIN)
+    serve(monkeypatch)
+    stored = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
+    stamped: list[tuple[str, str]] = []
+
+    async def ready(*_: Any, **__: Any) -> None:
+        return None
+
+    async def reviewing(*_: Any, **__: Any) -> Reviewer:
+        return Reviewer(frozenset({subject or "you"}), single_user=subject is None)
+
+    async def caller(*_: Any, **__: Any) -> corrections_app.Caller:
+        return corrections_app.Caller(reviewer, "", True)
+
+    async def latest(*_: Any, **__: Any) -> dict[str, Any]:
+        return stored
+
+    async def independent(*_: Any, **__: Any) -> str:
+        return ""
+
+    @asynccontextmanager
+    async def claim(*_: Any, **__: Any) -> AsyncIterator[bool]:
+        yield True
+
+    async def put(_: Any) -> Any:
+        # The actor `memory.set` stamps the row with.
+        stamped.append(("memory.set", writer_actor()))
+        return SimpleNamespace(noop=False, memory_id="m1", version=1, content_sha256="b" * 64)
+
+    async def promoted(_: Any) -> Any:
+        # The `promoted_by` `memory.promote` records.
+        stamped.append(("memory.promote", writer_actor("explicit")))
+        return SimpleNamespace(promotion_event="p1")
+
+    async def emit(*_: Any, **__: Any) -> None:
+        return None
+
+    async def accept(row: dict[str, Any], *_: Any) -> tuple[dict[str, Any], list[Any]]:
+        await corrections_apply._promote(row, item, await corrections_apply._write(row, item, None))
+        return row, []
+
+    async def served(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(record_writes, "require_rollout", ready)
+    monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
+    monkeypatch.setattr(corrections_app, "token_caller", caller)
+    monkeypatch.setattr(corrections_app, "not_independent", independent)
+    monkeypatch.setattr(corrections_app, "served_to", served)
+    monkeypatch.setattr(corrections_app, "served_outcomes", lambda row: [])
+    monkeypatch.setattr(corrections_app, "served_reports", lambda row: [])
+    monkeypatch.setattr(corrections_store, "latest", latest)
+    monkeypatch.setattr(corrections_apply, "_check_plan", lambda *_: None)
+    monkeypatch.setattr(corrections_apply, "_accept", accept)
+    monkeypatch.setattr(corrections_apply, "KnowledgeCorrectionsApplyOutput", dict)
+    monkeypatch.setattr("server.core.leases.holding", claim)
+    monkeypatch.setattr(plans, "item_write", lambda *_, **__: SimpleNamespace())
+    monkeypatch.setattr(plan_rules, "references", lambda *_: [])
+    monkeypatch.setattr(write, "handle_memory_set", put)
+    monkeypatch.setattr(promote, "handle_memory_promote", promoted)
+    monkeypatch.setattr(audit, "emit", emit)
+    body = KnowledgeCorrectionsApplyInput(
+        org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
+    )
+    with from_peer():
+        await corrections_apply.handle_knowledge_corrections_apply(body)
+    assert stamped == [("memory.set", reviewer), ("memory.promote", reviewer)]

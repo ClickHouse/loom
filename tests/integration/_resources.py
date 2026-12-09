@@ -323,8 +323,12 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
 def decides_as_single_user(base_url: str) -> bool:
     """Whether an HTTP call with no token to `base_url` is the single user's own decision
     (`server.auth.single_user.single_user_person`): a single-user server only this machine
-    reaches, called at a loopback address. Read from this process's settings, which the
-    suite shares with the server it calls, as `settings.auth_required` is."""
+    reaches, called at a loopback address. Read from this process's settings and its
+    LOOM_LISTEN_HOST and FORWARDED_ALLOW_IPS, which are the server's only when the suite
+    runs in the environment the server was launched with, as CI's jobs run both. The
+    server says it only in its dashboard page (`window.__LOOM_SINGLE_USER`), which needs
+    a built frontend that these jobs do not build. Against a server launched with
+    another environment the answer can be wrong."""
     from urllib.parse import urlsplit
 
     from server.auth.public_url import is_loopback_host

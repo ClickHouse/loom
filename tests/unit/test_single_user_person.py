@@ -265,3 +265,131 @@ async def test_the_mcp_transport_never_decides(monkeypatch: pytest.MonkeyPatch) 
         assert single_user_person() == ""
     finally:
         bind_http_peer("")
+
+
+_AUDITED: list[str] = []
+
+
+async def _answer(inp: Any) -> Any:
+    return {}
+
+
+@pytest.mark.parametrize(
+    ("posture", "actor"), [("local", "you"), ("bound beyond loopback", "anonymous")]
+)
+def test_the_op_s_audit_row_names_the_single_user(
+    monkeypatch: pytest.MonkeyPatch, posture: str, actor: str
+) -> None:
+    """Fails when the audit row the HTTP op transport writes for a call without a token
+    names someone else than the single user's subject `you`, as the audit rows its
+    decisions and copies write name it, on a local single-user server; or names anyone
+    but `anonymous` on any other server without sign-in."""
+    import server.observability.budgets as budgets
+    import server.transport._common as common
+    from server.transport import http as http_mod
+    from server.transport.http import build_router
+
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    monkeypatch.setattr(settings, "self_signup_org", "dev")
+    monkeypatch.setattr(settings, "default_namespace", "local")
+    ops = [
+        dataclasses.replace(op, handler=_answer, audit=True) if op.name == "memory.get" else op
+        for op in ALL_OPERATIONS
+    ]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(budgets, "effective_budget_ms", lambda op, b: None)
+
+    async def audited(**kw: Any) -> None:
+        _AUDITED.append(kw["actor"])
+
+    monkeypatch.setattr(common, "emit_op_audit", audited)
+    RecordingCH(strict=False).install(monkeypatch)
+    _AUDITED.clear()
+    app = FastAPI()
+    app.include_router(build_router())
+    r = TestClient(app, client=("127.0.0.1", 50000), raise_server_exceptions=False).post(
+        "/v1/memory.get", json={"memory_key": "deploy_window"}, headers={"Host": "127.0.0.1:7777"}
+    )
+    assert r.status_code == 200, r.text
+    assert _AUDITED == [actor]
+
+
+_SUBJECT: list[str] = []
+
+
+async def _subject(inp: Any) -> Any:
+    _SUBJECT.append(f"{single_user_subject()}|{single_user_person()}")
+    raise RuntimeError("recorded; the handler's answer is not under test")
+
+
+@pytest.mark.parametrize(
+    ("base_url", "who"),
+    [
+        ("http://127.0.0.1:7777", "you|you"),
+        ("http://localhost:7777", "you|you"),
+        # The address a LAN caller reaches a server listening on every interface at.
+        ("http://192.168.1.5:7777", "|"),
+    ],
+)
+def test_a_call_on_a_socket_beyond_loopback_is_no_one(
+    monkeypatch: pytest.MonkeyPatch, base_url: str, who: str
+) -> None:
+    """Fails when a call that arrived on a local address other than loopback (ASGI
+    `scope["server"]`, a server listening on 0.0.0.0 with a loopback LOOM_BIND_HOST)
+    acts as the single user or decides as the person, whatever its Host header and peer
+    say; or when one on a loopback address does not."""
+    from server.main import attach_browser_middleware
+    from server.transport import http as http_mod
+    from server.transport.http import build_router
+
+    serve(monkeypatch)
+    monkeypatch.setattr(settings, "self_signup_org", "dev")
+    monkeypatch.setattr(settings, "default_namespace", "local")
+    ops = [dataclasses.replace(op, handler=_subject) for op in ALL_OPERATIONS]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    RecordingCH(strict=False).install(monkeypatch)
+    _SUBJECT.clear()
+    app = FastAPI()
+    app.include_router(build_router())
+    attach_browser_middleware(app)
+    TestClient(
+        app, base_url=base_url, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    ).post(
+        "/v1/memory.get", json={"memory_key": "deploy_window"}, headers={"Host": "127.0.0.1:7777"}
+    )
+    assert _SUBJECT == [who]
+
+
+@pytest.mark.parametrize(
+    ("server", "who"),
+    [
+        (("127.0.0.1", 7777), "you"),
+        (("::1", 7777), "you"),
+        # The assistant's in-process calls (httpx's ASGITransport on http://localhost).
+        (("localhost", None), "you"),
+        (("192.168.1.5", 7777), ""),
+        # An HTTP server that does not know its local address.
+        (None, ""),
+    ],
+)
+def test_the_request_s_local_address_bounds_the_single_user(
+    monkeypatch: pytest.MonkeyPatch, server: Any, who: str
+) -> None:
+    """Fails when an HTTP request on a local address other than loopback, or on none,
+    acts as the single user or decides as the person; or when a call outside any HTTP
+    request (a worker, a command, a handler called in process) stops acting as `you`."""
+    from contextvars import copy_context
+
+    from server.auth.single_user import bind_http_socket
+
+    serve(monkeypatch)
+
+    def bound() -> tuple[str, str]:
+        bind_http_socket(server)
+        with from_peer():
+            return single_user_subject(), single_user_person()
+
+    assert copy_context().run(bound) == (who, who)
+    assert single_user_subject() == "you"

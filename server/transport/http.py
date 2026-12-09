@@ -67,9 +67,9 @@ from server.settings import settings
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
-    ANONYMOUS_ACTOR,
     bind_request,
     ledger_identity,
+    op_audit_actor,
     request_id_from,
     request_identity,
     sli_columns,
@@ -775,7 +775,7 @@ async def _finish_success(
         org=identity["org"],
         namespace=identity["namespace"],
         agent=identity["agent"],
-        actor=auth.subject if auth is not None else ANONYMOUS_ACTOR,
+        actor=op_audit_actor(auth),
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,

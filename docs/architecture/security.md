@@ -1189,7 +1189,11 @@ a named caller has no one to name. On a single-user server only this machine rea
 (the single-user identity provider, a loopback `LOOM_BIND_HOST`, `LOOM_LISTEN_HOST` unset
 or loopback, `LOOM_PUBLIC_BASE_URL` empty or loopback, and `LOOM_TRUSTED_PROXIES` and
 uvicorn's own `FORWARDED_ALLOW_IPS` empty or naming only loopback addresses), a call
-without a token acts as the one user, subject `you` (`server.auth.single_user`):
+without a token acts as the one user, subject `you` (`server.auth.single_user`), when it
+arrived on a loopback address of this machine. That address is the connection's own (the
+ASGI `scope["server"]`), so a server started by hand with `uvicorn --host 0.0.0.0` and
+no `LOOM_BIND_HOST`, which the settings take for a loopback one, answers a caller on its
+LAN address as no one:
 
 - On every transport, the user forks a procedure, copies a memory between namespaces
   (`memory.copy_to`, `memory.cross_promote`), saves and runs copy rules, opens a
@@ -1223,17 +1227,27 @@ required suite's checks still apply, and each audit row of the decision says
 `single_user: true`. Any process on the machine that calls the HTTP port decides as the
 user, as it can already write the memories and procedures agents load.
 
-A relay on this machine that forwards the port without adding an `X-Forwarded-For`
-(`ssh -R`, `socat`, an editor's or a cloud workspace's port forward) makes every caller
-it carries a loopback peer, and so the user. The settings above cannot see such a relay:
-an operator who runs a single-user server does not forward its port.
+A relay on this machine that reaches the port over loopback without adding an
+`X-Forwarded-For` makes every caller it carries a loopback peer, and so the user. The
+settings above cannot see such a relay, and these are the cases:
+
+- A port forward: `ssh -R`, `socat`, an editor's or a cloud workspace's forward.
+- A reverse proxy on this machine that does not append the client to
+  `X-Forwarded-For`.
+- A container that reaches the host's loopback through `host.docker.internal` (Docker
+  Desktop, OrbStack, Lima): its calls arrive as loopback peers.
+
+The frontend's dev server (`npm run dev`, `frontend/vite.config.ts`) adds the header, so
+a caller that reaches `vite --host` from another host is that host to the server. An
+operator who runs a single-user server does not forward its port, and runs no container
+on the machine that should not act as the user.
 
 On any other server (sign-in on, a bind, listen or public address others can reach, a
-trusted proxy beyond loopback, a call with a token) none of this applies and these ops
-refuse a call without a person. That includes the container stack (`compose.yaml`, the
-image), which publishes the port on loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0`
-inside the container, where every peer on its network reaches it: it runs as plain auth
-off, and the person's decisions need a server listening on loopback (`loom serve`,
+trusted proxy beyond loopback, a call on a local address other than loopback, a call with
+a token) none of this applies and these ops refuse a call without a person. That
+includes the container stack (`compose.yaml`, the image), which publishes the port on
+loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every
+peer on its network reaches it: it runs as plain auth off, and the person's decisions need a server listening on loopback (`loom serve`,
 `make server`). The dashboard offers the decisions only on a page this machine loaded
 from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
 
