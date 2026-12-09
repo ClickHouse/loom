@@ -2660,6 +2660,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
      migration's file name and the read a build one release behind makes; the
      mixed-version gate does not check this rule.
+
 145. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
      `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
      migration): the reference is a value in the `evidence` array of
