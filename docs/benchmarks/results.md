@@ -1509,6 +1509,29 @@ $B parts --publishers 5 --seconds 120 --settle 30 --out <run>-parts.json
 $B authority --to clickhouse                # then measure and erase without --env .env.pg
 ```
 
+The flush counts, the code-link queue's rows and a `parts` run's insert latencies come from
+ClickHouse over the run's window (`<first>` the second of its first write, `<last>` of its
+last), and the server logs' `pg_batch` lines name any write a flush left to the delivery
+worker:
+
+```sql
+-- the inserts into loom.memory by their op, and the rows they wrote, the views' included
+SELECT log_comment, count() AS inserts, sum(written_rows) AS rows_written
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'loom.memory')
+  AND event_time BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1
+GROUP BY log_comment;
+-- the writes published in the window, one queued row each, the run's org against the rest
+SELECT org = '<org>' AS this_run, count() FROM loom.memory_code_link_queue
+WHERE queued_at BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1 GROUP BY this_run;
+-- a parts run's insert latencies: the finished inserts that name its org
+SELECT count(), quantile(0.5)(query_duration_ms), quantile(0.9)(query_duration_ms),
+       max(query_duration_ms), avg(query_duration_ms)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND position(query, '<org>') > 0
+  AND event_time BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1;
+```
+
 `authority --to` switches the recorded authority between runs on these private stores,
 which a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer
 read rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the server's

@@ -1171,7 +1171,8 @@ def fleet(args: argparse.Namespace) -> None:
     writes a second) and the org's keys published by the end of the settle. The part rates
     cover the parts landed by the last answer: a new key's write answers at its commit, so
     the last flush's parts, and the graph's after them, can land after it."""
-    writes = args.rate * args.seconds
+    # 0.29 a second for 100 s is 28.999...: the float error loses no write
+    writes = args.rate * args.seconds + 1e-9
     if not 1 <= writes < math.inf:
         raise SystemExit("--rate and --seconds send no write, or no finite count: change either")
     env = _env(args.env)

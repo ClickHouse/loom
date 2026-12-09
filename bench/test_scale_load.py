@@ -399,10 +399,11 @@ def test_a_fleet_that_would_send_no_write_is_refused_before_it_connects(
     # nor a pair whose product overflows
     with pytest.raises(SystemExit, match="no finite count"):
         fleet(argparse.Namespace(rate=1e200, seconds=1e200, env=".env"))
-    # one write is enough: the run goes on to connect
+    # one write is enough, also one the float product puts just under 1: the run goes on
     monkeypatch.setattr(scale_load, "_env", lambda path: {})
-    with pytest.raises(AssertionError, match="connected"):
-        fleet(argparse.Namespace(rate=1.0, seconds=1.0, env=".env"))
+    for rate, seconds in ((1.0, 1.0), (0.3, 3.333333333333333)):  # 0.9999999999999999
+        with pytest.raises(AssertionError, match="connected"):
+            fleet(argparse.Namespace(rate=rate, seconds=seconds, env=".env"))
 
 
 def test_each_command_runs_its_function_and_a_run_gets_a_fresh_org(
