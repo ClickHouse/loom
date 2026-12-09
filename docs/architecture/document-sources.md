@@ -603,10 +603,12 @@ verifies it or the queue retires them.
 `copy_counts.withheld_sources` counts by time alone, so a withheld source that holds no
 copy counts, with `copies_withheld` 0. The numbers of one list come from one statement
 over the withheld sources' own key ranges, grouped by the source id each address names:
-it reads no copy of a source that is served. A list with more than 500 withheld sources
-runs one such statement for each 500, and a list with none runs none; `inspect` counts
-its one source's key range. The number is of the copies the worker wrote: a member's
-document under the source's address prefix is withheld with them and is not in it.
+what it reads follows the withheld sources, the granules their key ranges lie in, and
+does not grow with the copies a served source holds. A list with more than 500 withheld
+sources runs one such statement for each 500, and a list with none runs none; `inspect`
+counts its one source's key range. The number is of the copies the worker wrote: a
+member's document under the source's address prefix is withheld with them and is not in
+it.
 
 Both times are derived on each request from the registry row, the sync state and the two
 live settings, so a changed bound moves them on the next call and nothing is kept on a

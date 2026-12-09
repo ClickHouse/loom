@@ -1379,8 +1379,9 @@ async def count_copies_by_source(
     names. A source that owns none is absent.
 
     Each asked source is held by its own start of the sort key, so the statement reads
-    the asked sources' key ranges and no other source's copies; a comparison of the id
-    inside the address would give no key range and read every copy of the namespace.
+    the granules the asked sources' key ranges lie in, not the rest of the namespace's
+    copies; a comparison of the id inside the address would give no key range and read
+    every copy of the namespace.
     Its planning grows with the sources asked, not with the copies the namespace holds.
     One statement for up to `_COUNT_SOURCES` sources, and one more for each further
     such list."""

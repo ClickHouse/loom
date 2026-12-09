@@ -575,8 +575,8 @@ async def _count_withheld(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
     """Set `copies_withheld` of every listed source whose copies are withheld to the
-    live copies it holds: one statement for all of them, and none when no source is
-    withheld."""
+    live copies it holds: one statement for each 500 of them (`count_copies_by_source`),
+    and none when no source is withheld."""
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
