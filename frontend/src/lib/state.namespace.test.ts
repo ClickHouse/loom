@@ -91,13 +91,13 @@ describe("writing the address", () => {
     expect(history.length).toBe(before + 1);
   });
 
-  it("names none without a namespace, or in auth-off mode", () => {
+  it("names none without a namespace, and the page's namespace with auth off too", () => {
     useStore.setState({ identity: { ...team, namespace: "" } });
     expect(navigationHref("recall")).toBe("/recall");
     useStore.setState({ identity: team });
     authOff.value = true;
     at("/memories?namespace=other");
-    expect(navigationHref("recall")).toBe("/recall");
+    expect(navigationHref("recall")).toBe("/recall?namespace=team");
   });
 
   it("boot rewrites the address it arrived at in place, keeping the entry's state", () => {

@@ -17,11 +17,18 @@ provider defaults to `fake-echo-1` for offline verification.
 | `openai`    | Existing OpenAI key or guarded inference gateway; chat-completions streaming tools                                             |
 | `bedrock`   | Standard AWS credential chain, `LOOM_BEDROCK_REGION`, Converse streaming permission and an explicit model or inference profile |
 | `vertex`    | Google Application Default Credentials, `LOOM_VERTEX_PROJECT`, `LOOM_VERTEX_LOCATION` and an explicit Gemini model             |
-| `local`     | Existing `LOOM_LOCAL_LLM_BASE_URL`, explicit model and verified price reference                                                |
+| `local`     | `LOOM_LOCAL_LLM_BASE_URL` (Ollama's by default) and an explicit model it serves; off the gateway its answers cost nothing      |
 | `fake`      | No credentials, no model network; explicit offline verification only                                                           |
 
 For a route alias, set `LOOM_ASSISTANT_PRICE_MODEL` to the model that supplies its
-verified completion rate.
+verified completion rate. A `local` server you run needs none, and the chat calls an
+answer's tools make to it cost nothing either; an embedding service there, or another
+provider sharing its address, is priced as usual. A `local` route that Loom sends a
+credential or a meter to (a workload token, userinfo in `LOOM_LOCAL_LLM_BASE_URL`,
+`LOOM_INFERENCE_CUSTOMER_HEADER`) or at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists may be
+billed, so it needs one like any other route. A credential added outside Loom, such as
+mesh mTLS or an egress proxy that injects a key, is yours to declare: set
+`LOOM_ASSISTANT_PRICE_MODEL` for it.
 When the assistant and the general LLM both use the `openai` provider, their shared
 API root must serve both Chat Completions and Responses.
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as

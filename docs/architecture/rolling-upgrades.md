@@ -2660,7 +2660,35 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
      migration's file name and the read a build one release behind makes; the
      mixed-version gate does not check this rule.
-145. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
+145. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
+     `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
+     migration): the reference is a value in the `evidence` array of
+     `loom.knowledge_reports`. N-1 does not know the reference kind: it refuses a
+     submit that cites one with a 422, serves a report that holds one without it, and
+     refuses `knowledge.reports.evidence` on such a report with a 422, since it checks
+     the stored list together with the added one. The refusal lasts while that replica
+     serves, and a retry that reaches a replica of N is served. N holds no write for
+     the fleet: nothing N-1 stores or erases depends on the value, and its erasure of a
+     report removes the reference with the row. A rollback needs nothing: N-1 serves
+     such a report without the reference
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). The mixed-version
+     gate checks it (`check_evidence_across`).
+
+146. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
+     `loom.skills` row, and `forked` and `forked_from` on `skill.get`; no migration):
+     N-1 serves no `skill.fork` and answers an unknown operation. It serves a fork to
+     the writers of its namespace as a draft, answers neither field on `skill.get`, and
+     refuses to publish a fork with 409, "this revision was saved by a newer build;
+     retry", because its set of known `origin` keys does not hold `forked_from`; the
+     retry reaches a replica of N. A save made through N-1 over a fork keeps the
+     lineage, which N reads from the fork's own row. A rollback to N-1 leaves the fork
+     rows in place: a draft is read by its namespace's writers and not published until
+     N serves again, and a fork N published stays served.
+     `tests/unit/test_skill_fork.py` checks that the older key set reports
+     `forked_from` as unknown and `tests/unit/test_skill_state_fold.py` the lineage;
+     the mixed-version gate does not check this rule.
+
+149. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
      correction's `source_trace`; no migration): N-1 answers the operation with 404,
      serves only heads and never reads the prefix. A correction and the copy of the
      head above it are ordinary version rows, so N-1 reads, revises, deletes and
@@ -2698,7 +2726,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   and a base build that does not read the two fields names them in `ignored_args`;
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
-  current text (rule 145);
+  current text (rule 149);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
@@ -2706,6 +2734,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- a report filed through this build that cites a schema check's result is served by
+  this build with the reference, and this build takes more evidence on it; a base build
+  that does not know the reference kind serves the report without the reference and
+  refuses more evidence on it with a 422, and a base build that knows the kind serves
+  the reference (rule 145; skipped where the base build has no report table);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

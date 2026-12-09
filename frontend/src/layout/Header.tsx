@@ -5,7 +5,7 @@ import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { useStore } from "../lib/state";
-import { isProxyMode, signOut } from "../api";
+import { isAuthDisabled, isProxyMode, signOut } from "../api";
 import { toast } from "../components/Toast";
 import { NamespacePicker as RichNamespacePicker } from "../components/NamespacePicker";
 // The shell evaluates what it shows. The two dialogs open on a click and the search box's
@@ -78,6 +78,10 @@ export function Header() {
     : canWrite(role)
       ? null
       : needsRole("writer", identity.namespace);
+
+  const authOff = isAuthDisabled();
+  // With auth off nobody signs in: the page acts as the server's single user.
+  const who = authOff ? "Sign-in is off. Acting as" : "Signed in as";
 
   const onLogout = () => {
     const out = signOut();
@@ -193,7 +197,7 @@ export function Header() {
 
         {whoami && (
           <Menu
-            label={`Signed in as ${whoami.subject}, org ${whoami.org}`}
+            label={`${who} ${whoami.subject}, org ${whoami.org}`}
             trigger={
               <button
                 type="button"
@@ -211,7 +215,7 @@ export function Header() {
             {/* No menu item, so a screen reader in the menu never reads it: the menu's name says it. */}
             <Dropdown.Group aria-hidden="true">
               <div className="px-4 py-2">
-                <div className="text-xs text-text-muted">Signed in as</div>
+                <div className="text-xs text-text-muted">{who}</div>
                 <div className="text-sm font-medium text-text truncate">{whoami.subject}</div>
                 <div className="text-xs text-text-muted mt-0.5 truncate">{whoami.org}</div>
               </div>
@@ -219,7 +223,8 @@ export function Header() {
             <Dropdown.Item onSelect={() => useStore.getState().setView("setup")}>
               <ItemLabel icon="gear">Settings</ItemLabel>
             </Dropdown.Item>
-            {!isProxyMode() && (
+            {/* With auth off there is no session to end: boot signed out any stored token. */}
+            {!isProxyMode() && !authOff && (
               <Dropdown.Item onSelect={onLogout}>
                 <ItemLabel icon="slide-out">Sign out</ItemLabel>
               </Dropdown.Item>

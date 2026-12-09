@@ -2274,6 +2274,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.list", true, true, &["namespace", "org"], &[]),
     ("skill.get", true, true, &["namespace", "org"], &[]),
     ("skill.save", true, false, &["namespace", "org"], &[]),
+    ("skill.fork", true, false, &["namespace", "org"], &[]),
     ("skill.delete", true, false, &["namespace", "org"], &[]),
     ("skill.decide", true, false, &["namespace", "org"], &[]),
     ("skill.usage", true, true, &["namespace", "org"], &[]),
@@ -68011,6 +68012,133 @@ impl SkillDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum SkillForkOutputRevisionState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillCurrent {
+    pub revision: Integer,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillForkedFrom {
+    pub namespace: String,
+    pub name: String,
+    pub revision: Integer,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillForkOutput {
+    pub written: bool,
+    #[serde(default = "default_skill_fork_output_conflict")]
+    pub conflict: bool,
+    #[serde(default = "default_skill_fork_output_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_skill_fork_output_name")]
+    pub name: String,
+    #[serde(default = "default_skill_fork_output_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_skill_fork_output_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_skill_fork_output_revision_state")]
+    pub revision_state: SkillForkOutputRevisionState,
+    #[serde(default = "default_skill_fork_output_refusals")]
+    pub refusals: Vec<SkillNote>,
+    #[serde(default = "default_skill_fork_output_findings")]
+    pub findings: Vec<SkillNote>,
+    #[serde(default = "default_skill_fork_output_operations")]
+    pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_fork_output_current")]
+    pub current: Option<SkillCurrent>,
+    #[serde(default = "default_skill_fork_output_forked_from")]
+    pub forked_from: Option<SkillForkedFrom>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillForkInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub from_namespace: String,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expected_revision: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl SkillForkInput {
+    pub fn new(from_namespace: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            from_namespace: from_namespace.into(),
+            name: name.into(),
+            expected_revision: None,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
+        self.expected_revision = Some(expected_revision.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SkillForkOutput>, crate::CallFailure> {
+        client.call("skill.fork", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SkillGetOutputKind {
     #[serde(rename = "")]
     Empty,
@@ -68179,6 +68307,10 @@ pub struct SkillGetOutput {
     pub open_draft: Option<SkillOpenDraft>,
     #[serde(default = "default_skill_get_output_operations")]
     pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_get_output_forked")]
+    pub forked: bool,
+    #[serde(default = "default_skill_get_output_forked_from")]
+    pub forked_from: Option<SkillForkedFrom>,
     #[serde(default = "default_skill_get_output_history")]
     pub history: Vec<SkillHistoryEntry>,
     #[serde(default = "default_skill_get_output_recorded_at")]
@@ -68553,13 +68685,6 @@ pub enum SkillSaveOutputRevisionState {
     Superseded,
     #[serde(rename = "withdrawn")]
     Withdrawn,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct SkillCurrent {
-    pub revision: Integer,
-    pub content_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83690,6 +83815,39 @@ fn default_skill_decide_output_revision_state() -> SkillDecideOutputRevisionStat
 fn default_skill_decide_output_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_skill_fork_output_conflict() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_fork_output_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_fork_output_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_fork_output_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_fork_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_fork_output_revision_state() -> SkillForkOutputRevisionState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_fork_output_refusals() -> Vec<SkillNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_fork_output_findings() -> Vec<SkillNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_fork_output_operations() -> Vec<SkillOperation> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_fork_output_current() -> Option<SkillCurrent> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_fork_output_forked_from() -> Option<SkillForkedFrom> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_skill_get_output_found() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -83795,6 +83953,12 @@ fn default_skill_get_output_open_draft() -> Option<SkillOpenDraft> {
 }
 fn default_skill_get_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_get_output_forked() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_get_output_forked_from() -> Option<SkillForkedFrom> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_history_entry_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")

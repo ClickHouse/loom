@@ -2,15 +2,15 @@
 
   LIMITS PROFILE -- ARGV...
       set the job's rlimits from LIMITS (JSON: `cpu` seconds, `fsize` bytes and
-      `nproc`, the job's process budget (`nproc_limit` caps it; absent for the
-      sandbox probe)), then run
-      ARGV as a child confined to the Seatbelt PROFILE, which holds for every process
-      it starts. When ARGV exits, every other process left in this process group is
-      killed (no pid namespace ends them; the caller starts this as a session leader,
-      so the group is the job's alone), and this exits with ARGV's status, a signal as
-      128 + its number. Exits 126 when a limit or the profile cannot be applied, so no
-      job runs unconfined, or when the uid has too few processes left for the job, and
-      127 when ARGV cannot be run.
+      `nproc`, the job's process budget, which `nproc_limit` caps; null for the
+      sandbox probe alone), then run ARGV as a child confined to the Seatbelt
+      PROFILE, which holds for every process it starts. When ARGV exits, every other
+      process left in this process group is killed (no pid namespace ends them; the
+      caller starts this as a session leader, so the group is the job's alone), and
+      this exits with ARGV's status, a signal as 128 + its number. Exits 126 when a
+      limit or the profile cannot be applied, or LIMITS is malformed or names no
+      `nproc`, so no job runs unconfined or unbudgeted, or when the uid has too few
+      processes left for the job, and 127 when ARGV cannot be run.
 
 This process stays outside the profile and runs nothing but ARGV; a job may not
 signal it. It is not imported by the server; sandbox.py runs it in front of each job.
@@ -22,6 +22,7 @@ import os
 import resource
 import signal
 import sys
+from typing import Any
 
 # libproc's proc_listpids types
 _PROC_PGRP_ONLY = 2
@@ -64,20 +65,24 @@ def nproc_limit(running: int, ceiling: int, budget: int) -> int | None:
     return running + own if own >= min(budget, _MIN_PIDS) else None
 
 
-def limit(limits: dict[str, int]) -> str:
+def limit(limits: Any) -> str:
     """'' once the job's rlimits are set, else why the job is refused. macOS counts
     RLIMIT_NPROC per uid on the whole host, so the job's own budget sits on top of what
     the uid runs now (`nproc_limit`), as both its soft and hard limit. The uid's ceiling
     is the soft limit, which fork checks, no higher than kern.maxprocperuid, the most a
     user may set it to; the hard limit (9000 where launchd started the server) is never
-    reached. macOS refuses to lower RLIMIT_DATA or RLIMIT_AS."""
-    resource.setrlimit(resource.RLIMIT_CPU, (limits["cpu"], limits["cpu"]))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limits["fsize"], limits["fsize"]))
-    if "nproc" not in limits:  # the sandbox probe: it checks the profile, not the budget
+    reached. macOS refuses to lower RLIMIT_DATA or RLIMIT_AS. `limits` is LIMITS as
+    parsed: a missing key raises KeyError and a value that is not an integer TypeError.
+    `nproc` must be named: only the sandbox probe, which checks the profile, not the
+    budget, says null."""
+    cpu, fsize, budget = limits["cpu"], limits["fsize"], limits["nproc"]
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
+    if budget is None:
         return ""
     ceiling = min(resource.getrlimit(resource.RLIMIT_NPROC)[0], _maxprocperuid())
     running = len(_pids(_PROC_UID_ONLY, os.getuid()))
-    nproc = nproc_limit(running, ceiling, limits["nproc"])
+    nproc = nproc_limit(running, ceiling, budget)
     if nproc is None:
         return f"the uid runs {running} of its {ceiling} processes, too few left for the job"
     resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
@@ -140,7 +145,7 @@ def main(args: list[str]) -> int:
     path = program(argv[0])
     try:
         refused = limit(json.loads(args[0]))
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         sys.stderr.write("loom: the repository-job sandbox cannot set the job's rlimits\n")
         return 126
     if refused:
