@@ -926,8 +926,9 @@ def _chunk_neighbor_sql(
             for i in range(len(anchor_keys))
         )
 
-    # The outer predicate is qualified: `c.` keeps it unambiguous next to the
-    # date joins, which also expose session_id.
+    # `c.` keeps the statement's own predicate unambiguous next to the date
+    # joins, which also expose session_id. The parents' subquery reads the
+    # chunk table alone, so it names the columns bare.
     chunk_agent_pred = scoped(f"({windows('')})")
     # Every parameter the leg's identity and parent predicates name (agent, run_id, user,
     # session, session set, tags) — bound from the stage statements' own params.
