@@ -140,6 +140,31 @@ def test_a_modified_file_is_read_from_the_index(tmp_path: Path, tier: str) -> No
 
 
 @pytest.mark.parametrize("tier", sorted(_TIERS))
+def test_with_the_stop_switch_a_failed_document_fails_the_run(tmp_path: Path, tier: str) -> None:
+    """SCIP_STOP_ON_FAILED_DOCUMENT=1 (`code_scip_stop_on_failed_document`): a document
+    that does not parse fails the run and writes no delta, so the worker keeps its
+    watermark. The Go harness converts each module in an `xargs` job, which passes the
+    failure on."""
+    w = _Window(tmp_path, tier)
+    (w.repo / w.path("a")).write_text("x_a = 2\n")
+    head = _commit(w.repo, "edit a")
+    _write_index(w.index, [w.path("a")])
+    raw = w.index.read_bytes()
+    # same length, so every length prefix holds; python-protobuf refuses the path
+    w.index.write_bytes(raw.replace(b"src/a.", b"src/\xff."))
+    proc = subprocess.run(
+        ["bash", str(w.script), str(w.repo), w.base, head],
+        env={**w.env, "SCIP_STOP_ON_FAILED_DOCUMENT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "DecodeError" in proc.stderr
+    assert not w.delta.exists()
+
+
+@pytest.mark.parametrize("tier", sorted(_TIERS))
 def test_a_rename_tombstones_the_old_path(tmp_path: Path, tier: str) -> None:
     w = _Window(tmp_path, tier)
     _git(w.repo, "mv", w.path("a"), w.path("c"))
@@ -556,6 +581,36 @@ def test_a_window_without_cpp_changes_writes_no_delta(tmp_path: Path) -> None:
     (w.repo / "README.md").write_text("docs\n")
     head = _commit(w.repo, "docs only")
     assert w.run(head, []) is None and w.compdbs == []
+
+
+def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path) -> None:
+    """`git_paths ls-files` names each `go.mod` verbatim, and a module directory may end
+    in a newline. The discovery strips the file name with a parameter expansion: a
+    command substitution such as `$(dirname ...)` drops the trailing newline, so the run
+    probes a directory that does not exist, skips the module and advances its index
+    without that module's rows."""
+    w = _Window(tmp_path, "go")
+    module = "line\n"
+    (w.repo / module).mkdir()
+    (w.repo / module / "go.mod").write_text("module example.com/line\n")
+    (w.repo / module / "x.go").write_text("package line\n")
+    w.base = _commit(w.repo, "add a module directory ending in a newline")
+    (w.repo / module / "x.go").write_text("package line\n\nvar X = 1\n")
+    head = _commit(w.repo, "edit its one file")
+
+    _write_index(w.index, ["x.go"])
+    subprocess.run(
+        ["bash", str(w.script), str(w.repo), w.base, head],
+        env=w.env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    out = tmp_path / "out" / f"{module}.json"
+    assert out.exists(), "the module under a name ending in a newline was skipped"
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
 
 
 # One name per way a name fails to be UTF-8: a lone continuation byte, a byte no sequence

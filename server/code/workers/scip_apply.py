@@ -47,6 +47,15 @@ def watermark_key_for(producer: str) -> str:
     return "scip_commit"
 
 
+def tier_for(producer: str) -> str:
+    """The compiler tier an upload's producer applies for: the one whose watermark it
+    moves (`watermark_key_for`)."""
+    from server.code.domain.index.compiler_tiers import TIERS
+
+    key = watermark_key_for(producer)
+    return next(t.producer for t in TIERS if t.watermark_key == key)
+
+
 async def run_pass() -> CodeScipApplyResult:
     result = CodeScipApplyResult()
     with record_pass("code_scip_apply") as rec:
@@ -62,7 +71,7 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+    from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta, apply_delta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -89,9 +98,11 @@ async def _run(result: CodeScipApplyResult) -> None:
                 # The uploader reads `code.scip_status`: the first bad field, not its value.
                 where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
-            if delta.delta_version != 1:
+            if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            stats = await apply_delta(repo, org, ns, delta)
+            stats = await apply_delta(
+                repo, org, ns, delta, tier=tier_for(str(batch.get("producer") or ""))
+            )
             await repo.upsert_scip_batch(
                 org,
                 ns,
