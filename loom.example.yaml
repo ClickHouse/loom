@@ -5181,7 +5181,7 @@ settings:
   # Hours without a write before a bench namespace is purged. [restart]
   # namespace_gc_idle_hours: 24
 
-  # Namespaces one erasure saga purges, oldest write first (at least 1). [restart]
+  # Namespaces one erasure saga purges (at least 1). [restart]
   # namespace_gc_batch: 200
 
   # Erasure sagas one GC pass submits (at least 1). [restart]

@@ -6067,7 +6067,7 @@
           "default": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one erasure saga purges, oldest write first (at least 1)."
+          "description": "Namespaces one erasure saga purges (at least 1)."
         },
         "namespace_gc_idle_hours": {
           "default": 24,
