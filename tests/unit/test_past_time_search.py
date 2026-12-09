@@ -241,3 +241,17 @@ def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
     assert "loom.memory_embeddings" not in sql and "loom.memory " not in sql
     assert "score > 0" in sql and "ORDER BY score DESC" in sql
     assert params["k"] == as_of.params["k"] and params["leg_limit"] == 60
+
+
+def test_the_words_leg_filters_its_score_one_level_above_the_alias() -> None:
+    """The filter `score > 0` reads the column of the block below it. Fails when the
+    alias and the filter share a level, the shape in which ClickHouse resolves a filter
+    against the alias before a column of the same name."""
+    from tests.unit.test_sql_alias_shadow import _split_subqueries, shadowed_aliases
+
+    sql, _ = store.words_leg(_as_of(), "length(e.content_excerpt)", 60)
+    assert shadowed_aliases(sql) == []
+    outer, scored, *_ = _split_subqueries(sql)
+    assert "AS score" not in outer and "WHERE score > 0" in outer
+    assert "LIMIT 1 BY" in outer and "LIMIT {leg_limit:UInt32}" in outer
+    assert "(length(e.content_excerpt)) AS score" in scored and "WHERE" not in scored

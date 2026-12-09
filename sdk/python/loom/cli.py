@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist`:
+copy-rule | proposals | history | corrections | worklist | memory`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -46,6 +46,9 @@ caller may make, `loom corrections cancel` ends an open one with a reason, and
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
 with `--kind` one kind's rows (`loom worklist --help`).
 
+`loom memory apply` previews one change over the memories a filter selects, with the
+pinned and verified rows counted, and writes it with `--apply` (`loom memory --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -72,6 +75,7 @@ from loom import (
     cli_corrections,
     cli_curator,
     cli_history,
+    cli_memory,
     cli_proposals,
     cli_skill,
     cli_worklist,
@@ -96,6 +100,7 @@ COMMANDS = (
     "history",
     "corrections",
     "worklist",
+    "memory",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -453,6 +458,8 @@ def run(args: argparse.Namespace) -> int:
             return cli_corrections.run(args, _server(args))
         elif args.cmd == "worklist":
             return cli_worklist.run(args, _server(args))
+        elif args.cmd == "memory":
+            return cli_memory.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -539,6 +546,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
         cli_history,
         cli_corrections,
         cli_worklist,
+        cli_memory,
     ):
         command.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse

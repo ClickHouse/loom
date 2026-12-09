@@ -400,6 +400,7 @@ python scripts/codegen/docs_reference.py
 | `loom history` | Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
+| `loom memory` | Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

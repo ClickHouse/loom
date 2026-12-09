@@ -110,16 +110,16 @@ def test_action_block_reason_and_wildcard_agent() -> None:
     [
         (
             {
-                "target": {"filter": {"key_prefix": "notes/", "pinned": False}},
+                "target": {"filter": {"key_prefix": "notes/", "protected": False}},
                 "action": "expire",
                 "expire": {"ttl_seconds": 60},
                 "limit": 10,
             },
-            ("target", "filter", "pinned"),
+            ("target", "filter", "protected"),
         ),
         (
-            {"target": {"filter": {"pinned": False}}, "action": "delete", "limit": 10},
-            ("target", "filter", "pinned"),
+            {"target": {"filter": {"protected": False}}, "action": "delete", "limit": 10},
+            ("target", "filter", "protected"),
         ),
         (
             {
@@ -178,6 +178,52 @@ def test_nested_objects_refuse_unknown_keys(body: dict[str, Any], loc: tuple[str
     assert any(e["type"] == "extra_forbidden" and e["loc"] == loc for e in ei.value.errors())
 
 
+_NARROWING = ("pinned", "verified", "has_files")
+
+
+@pytest.mark.parametrize(
+    "predicates",
+    [
+        *({name: value} for name in _NARROWING for value in (True, False)),
+        dict.fromkeys(_NARROWING, False),
+    ],
+    ids=str,
+)
+def test_a_protected_predicate_alone_is_not_a_filter(predicates: dict[str, Any]) -> None:
+    """`pinned`, `verified` and `has_files` only narrow: a filter of them alone would
+    select every row of the identity that carries, or lacks, a mark."""
+    with pytest.raises(ValidationError, match="at least one predicate that selects"):
+        MemoryApplyInput(**_ID, target={"filter": predicates}, action="delete", reason="r", limit=5)
+    # Beside a selecting predicate each is accepted, and left out it is not tested.
+    given = MemoryApplyInput(
+        **_ID,
+        target={"filter": {"tags_any": ["q3"], **predicates}},
+        action="delete",
+        reason="r",
+        limit=5,
+    ).target.filter
+    assert given is not None
+    assert {name: getattr(given, name) for name in _NARROWING} == {
+        name: predicates.get(name) for name in _NARROWING
+    }
+
+
+def test_an_unknown_predicate_is_refused() -> None:
+    """A filter key this build does not know is refused, never ignored: a build without
+    the narrowing predicates must not write to the rows `pinned: false` leaves out."""
+    with pytest.raises(ValidationError) as ei:
+        MemoryApplyInput(
+            **_ID,
+            target={"filter": {"tags_any": ["q3"], "protected": False}},
+            action="delete",
+            reason="r",
+            limit=5,
+        )
+    assert [(e["type"], e["loc"]) for e in ei.value.errors()] == [
+        ("extra_forbidden", ("target", "filter", "protected"))
+    ]
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_unknown_nested_key_is_refused_over_http_and_mcp_before_handler(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
@@ -234,7 +280,7 @@ def test_unknown_nested_key_is_refused_over_http_and_mcp_before_handler(
         "limit": 100,
         "dry_run": dry_run,
         "expire": {"ttl_seconds": 86400},
-        "target": {"filter": {"key_prefix": "notes/", "pinned": False}},
+        "target": {"filter": {"key_prefix": "notes/", "protected": False}},
     }
 
     resp = client.post("/v1/memory.apply", json=body)
@@ -242,7 +288,7 @@ def test_unknown_nested_key_is_refused_over_http_and_mcp_before_handler(
     detail = resp.json()["detail"]
     assert detail["code"] == "VALIDATION_FAILED" and http_calls == []
     assert any(
-        e["type"] == "extra_forbidden" and e["loc"] == ["target", "filter", "pinned"]
+        e["type"] == "extra_forbidden" and e["loc"] == ["target", "filter", "protected"]
         for e in detail["errors"]
     )
 
@@ -251,10 +297,10 @@ def test_unknown_nested_key_is_refused_over_http_and_mcp_before_handler(
     )["result"]
     assert result["isError"] is True and mcp_calls == []
     assert result["structuredContent"]["code"] == "VALIDATION_FAILED"
-    assert "target.filter.pinned" in result["content"][0]["text"]
+    assert "target.filter.protected" in result["content"][0]["text"]
     assert "example" not in result["structuredContent"]
     assert any(
-        e["type"] == "extra_forbidden" and e["loc"] == ["target", "filter", "pinned"]
+        e["type"] == "extra_forbidden" and e["loc"] == ["target", "filter", "protected"]
         for e in result["structuredContent"]["errors"]
     )
 
@@ -342,6 +388,93 @@ async def test_dry_run_lists_rows_and_writes_nothing(monkeypatch: pytest.MonkeyP
     assert by["a"].status == "would_apply"
     assert by["b"].status == "refused" and "locked read_only" in by["b"].detail
     assert ch.inserts == []
+
+
+_SHA, _EARLIER = "a" * 64, "b" * 64
+
+
+@pytest.mark.parametrize(
+    ("columns", "verified"),
+    [
+        ({"verified_by": "human:bob", "verified_sha256": _SHA, "content_sha256": _SHA}, True),
+        ({"verified_by": "process:ci", "verified_sha256": _SHA, "content_sha256": _SHA}, True),
+        # attested for an earlier content
+        ({"verified_by": "human:bob", "verified_sha256": _EARLIER, "content_sha256": _SHA}, False),
+        # an actor and no attested hash
+        ({"verified_by": "human:bob", "verified_sha256": "", "content_sha256": _SHA}, False),
+        # the stored hash is unset
+        ({"verified_by": "human:bob", "verified_sha256": _SHA, "content_sha256": ""}, False),
+        ({"verified_by": "human:bob", "verified_sha256": "0", "content_sha256": "0"}, False),
+        ({"content_sha256": _SHA}, False),
+    ],
+)
+def test_verified_is_an_attestation_of_the_current_content(
+    columns: dict[str, str], verified: bool
+) -> None:
+    from server.memory.app import apply
+
+    assert apply._marks(_row("k", **columns)) == {
+        "pinned": False,
+        "verified": verified,
+        "has_files": False,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_every_row_carries_its_marks_and_protected_totals_them(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Each row says whether it is pinned, verified or carries file rules, whatever its
+    status, and `protected` counts each mark over the rows of the answer."""
+    attested = {"verified_by": "human:bob", "verified_sha256": _SHA, "content_sha256": _SHA}
+    rows = {
+        "plain": _row("plain"),
+        "pinned": _row("pinned", pinned=True),
+        "both": _row("both", pinned=True, **attested),
+        "files": _row("files", files=["src/*.py"]),
+        # refused by its lock, and marked all the same
+        "locked": _row("locked", lock_mode="read_only", lock_reason="hold", **attested),
+    }
+    ch = _CH()
+    _stub(monkeypatch, rows, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target={"keys": list(rows)},
+            action="label",
+            label={"tags": ["q3"]},  # every row has the tag already: a noop when enforced
+            reason="r",
+            dry_run=dry_run,
+        )
+    )
+    marks = {r.memory_key: (r.pinned, r.verified, r.has_files) for r in out.rows}
+    assert marks == {
+        "plain": (False, False, False),
+        "pinned": (True, False, False),
+        "both": (True, True, False),
+        "files": (False, False, True),
+        "locked": (False, True, False),
+    }
+    assert {r.status for r in out.rows} == {"would_apply" if dry_run else "noop"}
+    assert out.protected.model_dump() == {"pinned": 2, "verified": 2, "has_files": 1}
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_row_carries_its_marks(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _CH()
+    _stub(
+        monkeypatch,
+        {"a": _row("a", pinned=True, lock_mode="read_only", lock_reason="hold")},
+        ch,
+    )
+    out = await handle_memory_apply(
+        MemoryApplyInput(**_ID, target={"keys": ["a"]}, action="delete", reason="stale")
+    )
+    [row] = out.rows
+    assert (row.status, row.pinned, row.verified, row.has_files) == ("refused", True, False, False)
+    assert out.protected.model_dump() == {"pinned": 1, "verified": 0, "has_files": 0}
 
 
 @pytest.mark.asyncio
@@ -529,6 +662,38 @@ async def test_filter_resolution_pins_the_identity_and_reports_truncation(
     assert "hasAny(tags, {tags_any:Array(String)})" in sql and "created_at < {cb:DateTime}" in sql
     assert "confidence <= {cl:Float32}" in sql and params["lim"] == 3
     assert "ALTER" not in sql and "FINAL" in sql
+    # No narrowing predicate was given: the statement tests no mark.
+    assert "pinned =" not in sql and "verified_by" not in sql.split("WHERE")[1]
+    assert "(files)" not in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("predicates", "clauses"),
+    [
+        (
+            {"pinned": False, "verified": False, "has_files": True},
+            ["pinned = 0", "NOT (verified_by != ''", "notEmpty(files)"],
+        ),
+        (
+            {"pinned": True, "verified": True, "has_files": False},
+            ["pinned = 1", "AND (verified_by != ''", "empty(files)"],
+        ),
+    ],
+)
+async def test_a_narrowing_predicate_adds_a_constant_clause(
+    monkeypatch: pytest.MonkeyPatch, predicates: dict[str, bool], clauses: list[str]
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {}, ch)
+    body = {"target": {"filter": {"tags_any": ["q3"], **predicates}}, "limit": 2}
+    await handle_memory_apply(MemoryApplyInput(**_ID, action="delete", reason="cleanup", **body))
+    sql, params = ch.query_alls[0]
+    where = sql.split("WHERE")[1]
+    for clause in clauses:
+        assert f" {clause}" in where, clause
+    # Each clause is a constant: the statement binds what it bound without them.
+    assert set(params) == {"org", "ns", "agent", "uid", "sid", "lim", "tags_any"}
 
 
 @pytest.mark.asyncio
@@ -710,7 +875,34 @@ def test_every_filter_field_can_reject_a_newer_head() -> None:
         "created_after": _NOW,
         "confidence_lte": 0.5,
         "source_trace": "elsewhere",
+        # the row is not pinned, not verified and carries no file rule
+        "pinned": True,
+        "verified": True,
+        "has_files": True,
     }
     assert set(failing) == set(ApplyFilter.model_fields)
     for name, value in failing.items():
-        assert not apply._matches(ApplyFilter(**{name: value}), row), name
+        # A narrowing predicate is not a filter alone: it stands beside one the row meets.
+        beside = {"key_prefix": "k"} if name in _NARROWING else {}
+        if beside:
+            assert apply._matches(ApplyFilter(**beside), row)
+        assert not apply._matches(ApplyFilter(**beside, **{name: value}), row), name
+
+
+def test_a_narrowing_predicate_of_false_rejects_a_head_that_carries_the_mark() -> None:
+    """A head pinned, verified or given file rules after ClickHouse's copy was written is
+    left out by the predicate of `false`, and kept by the predicate of `true`."""
+    from server.memory.api.models_apply import ApplyFilter
+    from server.memory.app import apply
+
+    marked = {
+        "pinned": {"pinned": True},
+        "verified": {"verified_by": "human:bob", "verified_sha256": _SHA, "content_sha256": _SHA},
+        "has_files": {"files": ["src/*.py"]},
+    }
+    assert set(marked) == set(_NARROWING)
+    for name, columns in marked.items():
+        row = _row("k", **columns)
+        assert not apply._matches(ApplyFilter(key_prefix="k", **{name: False}), row), name
+        assert apply._matches(ApplyFilter(key_prefix="k", **{name: True}), row), name
+        assert apply._matches(ApplyFilter(key_prefix="k"), row), name

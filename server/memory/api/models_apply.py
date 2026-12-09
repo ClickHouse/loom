@@ -33,6 +33,15 @@ class ApplyFilter(BaseModel):
     created_after: datetime | None = None
     confidence_lte: float | None = Field(default=None, ge=0.0, le=1.0)
     source_trace: str | None = Field(default=None, max_length=512)
+    # The three below only narrow what the predicates above select: `true` keeps the
+    # rows that carry the mark, `false` the rows that do not, and left out the mark is
+    # not tested. A filter of these alone is refused.
+    # The row is pinned.
+    pinned: bool | None = None
+    # The row's attestation binds its current content (memory.verify).
+    verified: bool | None = None
+    # The row carries file rules: its `files` list is not empty.
+    has_files: bool | None = None
 
     @model_validator(mode="after")
     def _at_least_one(self) -> ApplyFilter:
@@ -50,7 +59,8 @@ class ApplyFilter(BaseModel):
             )
         ):
             raise ValueError(
-                "filter needs at least one predicate (an empty filter is `all`; use memory.clear)"
+                "filter needs at least one predicate that selects (`pinned`, `verified` and "
+                "`has_files` only narrow; an empty filter is `all`; use memory.clear)"
             )
         return self
 
@@ -148,6 +158,15 @@ class ApplyRow(BaseModel):
     # lock, `<CODE>: <message>` (or `<status>: <message>`) for another refusal or a Loom
     # error, `<Kind>: see the server log, request_id=<id>` for any other error.
     detail: str = ""
+    # The three marks describe the row the call selected, before any write, whatever
+    # its status.
+    # The row is pinned.
+    pinned: bool = False
+    # The row's attestation binds its current content: an attestation of an earlier
+    # content does not count.
+    verified: bool = False
+    # The row carries file rules: its `files` list is not empty.
+    has_files: bool = False
 
 
 class MemoryApplyInput(_Identity):
@@ -160,7 +179,8 @@ class MemoryApplyInput(_Identity):
     rows under every agent).
     """
 
-    # Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed)
+    # Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed; its
+    # `pinned`, `verified` and `has_files` only narrow what the others select)
     # or `search` (a query, optional `min_score`).
     target: ApplyTarget
     # What to do to each row; every action but `delete` needs its block below.
@@ -205,6 +225,14 @@ class MemoryApplyInput(_Identity):
         return self
 
 
+class ApplyProtected(BaseModel):
+    """How many rows of the answer carry each mark. A row with two marks counts in both."""
+
+    pinned: int = 0
+    verified: int = 0
+    has_files: int = 0
+
+
 class MemoryApplyOutput(BaseModel):
     # Echo of the request's action.
     action: str
@@ -222,5 +250,9 @@ class MemoryApplyOutput(BaseModel):
     # and message, never a driver's text.
     failed: int = 0
     truncated: bool = False  # more of the caller's rows may match than `limit`
-    # One entry per matched row: its identity, status, new version and detail.
+    # How many of `rows` are pinned, verified or carry file rules. The totals cover the
+    # rows listed: when `truncated` is true they do not cover what lies past `limit`.
+    protected: ApplyProtected = Field(default_factory=ApplyProtected)
+    # One entry per matched row: its identity, status, new version and detail, and
+    # whether it is `pinned`, `verified` or carries file rules (`has_files`).
     rows: list[ApplyRow] = Field(default_factory=list)
