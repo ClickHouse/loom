@@ -12,10 +12,16 @@ not read at all. Nothing is written.
 A call holds one ClickHouse statement at a time, whatever kinds the table has: as many
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
 to the table takes none from the calls beside it.
+
+A lister's read runs once at a time for one kind, namespace, limit, caller and read
+scope (`_shared`): the calls that ask for it while it runs share the read after it, so
+forty of them at once cost two reads of each kind and not forty. Nothing is kept once
+they are answered.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
@@ -23,6 +29,7 @@ from datetime import date, datetime, timedelta
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError
+from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_stewardship import StewardshipItem
@@ -51,7 +58,8 @@ log = logging.getLogger(__name__)
 # What a lister answers for `(org, namespace, limit, caller)`: the kind's whole count,
 # whether its read stopped at a scan cap, and at most `limit` entries in the kind's own
 # order. A `limit` of 0 counts only.
-Lister = Callable[[str, str, int, Caller], Awaitable[tuple[int, bool, list[Entry]]]]
+_Read = tuple[int, bool, list[Entry]]
+Lister = Callable[[str, str, int, Caller], Awaitable[_Read]]
 
 
 def _waits_since(item: StewardshipItem) -> datetime:
@@ -109,8 +117,8 @@ async def _definition_disputes(
 ) -> tuple[int, bool, list[Entry]]:
     """The names whose current definitions disagree with nothing recorded that lets them
     both stand, in the order `memory.definitions.disputes` keeps. The read is the op's
-    own, whole at every call, and a read that left definitions or names uncompared makes
-    the count a floor. An entry names the dispute's names and its state, and waits since
+    own, whole whatever the limit, and a read that left definitions or names uncompared
+    makes the count a floor. An entry names the dispute's names and its state, and waits since
     its newest definition was written; it holds nothing of a definition."""
     # The caller's own revision is compared, as the op compares it.
     with own_write_reads():
@@ -199,12 +207,56 @@ async def _rows(
     return totals, items, recorded
 
 
+# What one read of a lister answers for: the kind, every argument the lister takes and
+# the request's read scope. Two calls with the same key are answered the same.
+_ReadKey = tuple[str, str, str, int, Caller, ReadFilters]
+# The read of a key that has not started: the calls that ask for it are answered by it.
+_next: dict[_ReadKey, asyncio.Task[_Read]] = {}
+# The read of a key that runs: the one in `_next` starts when it ends.
+_running: dict[_ReadKey, asyncio.Task[_Read]] = {}
+
+
+async def _shared(key: _ReadKey, read: Callable[[], Awaitable[_Read]]) -> _Read:
+    """What `read` answers, with one read of `key` running at a time in this process. A
+    call that asks while one runs is answered by the read after it, with every other
+    call that asked meanwhile. That read starts after the call asked, so it holds what
+    the caller wrote before asking, as the call's own read would. It runs under the
+    request of the call that asked first; a call that is cancelled leaves it running
+    for the others, and it fails for each call it answers. The answer is shared, so no
+    call writes to it."""
+    turn = _next.get(key)
+    if turn is None:
+        turn = _next[key] = asyncio.create_task(_turn(key, read, _running.get(key)))
+        turn.add_done_callback(lambda ended: _turn_ended(key, ended))
+    return await asyncio.shield(turn)
+
+
+async def _turn(
+    key: _ReadKey, read: Callable[[], Awaitable[_Read]], before: asyncio.Task[_Read] | None
+) -> _Read:
+    if before is not None:
+        # Whatever it answers: its failure is for the calls it answers.
+        await asyncio.wait([before])
+    # A call that asks from here on is answered by the read after this one.
+    _running[key] = _next.pop(key)
+    return await read()
+
+
+def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Read]) -> None:
+    for turns in (_next, _running):
+        if turns.get(key) is ended:
+            del turns[key]
+    if not ended.cancelled():
+        ended.exception()  # read here: every call may have left before it failed
+
+
 async def _entries(
     kind: Kind, org: str, namespace: str, limit: int, caller: Caller
-) -> tuple[int, bool, list[Entry]] | NotListed:
+) -> _Read | NotListed:
     """One lister's answer, or the kind as unavailable when its read fails."""
     try:
-        return await LISTERS[kind.kind](org, namespace, limit, caller)
+        key = (kind.kind, org, namespace, limit, caller, request_scope())
+        return await _shared(key, lambda: LISTERS[kind.kind](org, namespace, limit, caller))
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
         log.warning("worklist kind %s could not be read: %s", kind.kind, type(e).__name__)
         code = e.code if isinstance(e, LoomServerError) else LoomServerError.code
@@ -212,15 +264,6 @@ async def _entries(
         # is smaller than the whole.
         degradations.partial("namespace.worklist", "kind_unavailable", kind.kind)
         return NotListed(kind.kind, "unavailable", kind.listing_role, code)
-
-
-async def _listed(
-    kinds: list[Kind], org: str, namespace: str, limit: int, caller: Caller, named: set[str]
-) -> list[tuple[int, bool, list[Entry]] | NotListed]:
-    """Each lister's answer, in the order of `kinds`, one lister after another."""
-    return [
-        await _entries(k, org, namespace, limit if k.kind in named else 0, caller) for k in kinds
-    ]
 
 
 async def waiting(
@@ -247,7 +290,9 @@ async def waiting(
     # The memory rows, then the listers: one statement at a time. A failed row statement
     # fails the call before any lister reads.
     totals, items, recorded = await _rows(org, namespace, since, limit, scope, rows)
-    answers = await _listed(listers, org, namespace, limit, caller, named)
+    answers = [
+        await _entries(k, org, namespace, limit if k.kind in named else 0, caller) for k in listers
+    ]
     read = dict(zip((k.kind for k in listers), answers, strict=True))
     counted: list[Counted] = []
     entries: list[Entry] = []

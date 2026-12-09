@@ -941,10 +941,21 @@ def test_a_lister_that_raises_makes_its_kind_unavailable_and_the_rest_answer(
 
 def test_a_call_reads_one_statement_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """The memory-row statements, then each lister once the one before it answered or
-    failed: a call holds one statement at a time, however many kinds the table has."""
+    failed: a call holds one statement at a time, however many kinds the table has. A
+    statement waits before it answers, as a real one does, so a lister started beside
+    the row statements is reading when one answers."""
     order: list[str] = []
     running: list[str] = []
     most = [0]
+
+    class _Waits(RecordingCH):
+        async def query_all(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:
+            await asyncio.sleep(0)
+            return await super().query_all(*args, **kw)
+
+        async def query_one(self, *args: Any, **kw: Any) -> dict[str, Any] | None:
+            await asyncio.sleep(0)
+            return await super().query_one(*args, **kw)
 
     class _Slow(_Lister):
         async def __call__(
@@ -979,7 +990,7 @@ def test_a_call_reads_one_statement_at_a_time(monkeypatch: pytest.MonkeyPatch) -
         review=_Slow("review", error=BackendUnavailableError("the store is away")),
         correction=_Slow("correction"),
     )
-    ch = RecordingCH().on(RANKING, statement("ranking", [_row("conflict", 1)]))
+    ch = _Waits().on(RANKING, statement("ranking", [_row("conflict", 1)]))
     ch.on(USAGE, statement("usage", [])).on(PROBE, statement("probe", [])).install(monkeypatch)
     out = _run()
     assert order == ["ranking", "usage", "probe", "report", "review", "correction"]
@@ -988,6 +999,162 @@ def test_a_call_reads_one_statement_at_a_time(monkeypatch: pytest.MonkeyPatch) -
     assert [len(lister.limits) for lister in listers.values()] == [1, 1, 1]
     assert [e.kind for e in out.entries] == ["report"] * 3 + ["correction"] * 3
     assert [n.kind for n in out.not_listed] == ["review"]
+
+
+class _Numbered(_Lister):
+    """A lister whose answer names its read: the total is the read's number. The first
+    read waits for `gate`; `most` is the most reads that ran at once."""
+
+    def __init__(self, kind: str, fails: tuple[int, ...] = ()) -> None:
+        super().__init__(kind)
+        self.fails = fails
+        self.reads = self.running = self.most = 0
+        self.reading, self.gate = asyncio.Event(), asyncio.Event()
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        self.reads += 1
+        number = self.reads
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            await super().__call__(org, namespace, limit, caller)
+            if number == 1:
+                self.reading.set()
+                await self.gate.wait()
+            # A statement's wait.
+            await asyncio.sleep(0)
+            if number in self.fails:
+                raise OverloadedError("the pool is full")
+            return number, False, []
+        finally:
+            self.running -= 1
+
+
+async def _call(**kw: Any) -> NamespaceWorklistOutput:
+    inp = NamespaceWorklistInput(org="o", namespace="n", **kw)
+    return await namespace_worklist.handle_namespace_worklist(inp)
+
+
+async def _asked() -> None:
+    """Every task that is ready runs until it waits: a call started before reaches its
+    lister, which answers no statement without waiting."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+def _read_number(out: NamespaceWorklistOutput, kind: str = "report") -> int:
+    """The number of the read that answered `kind` in `out`."""
+    (total,) = [k.total for k in out.kinds if k.kind == kind]
+    return total
+
+
+def test_calls_that_ask_while_a_lister_reads_share_the_read_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when each of forty calls runs its own read of a lister, when two reads of
+    one lister run at once, or when a call is answered by a read that had started
+    before the call asked: that read may not hold what the caller wrote."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> tuple[NamespaceWorklistOutput, list[NamespaceWorklistOutput]]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        later = [asyncio.create_task(_call()) for _ in range(39)]
+        await _asked()
+        lister.gate.set()
+        answers = await first, await asyncio.gather(*later)
+        assert (lister.reads, lister.most) == (2, 1)
+        return answers
+
+    first, later = asyncio.run(scenario())
+    assert _read_number(first) == 1
+    assert [_read_number(out) for out in later] == [2] * 39
+    # Nothing is kept once the calls are answered: the next call reads again.
+    assert (worklist_app._next, worklist_app._running) == ({}, {})
+
+
+def test_calls_that_differ_share_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call is answered by the read of another limit or another caller."""
+    _ch([]).install(monkeypatch)
+    subjects = iter(["ann", "ann", "bob", "ann"])
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("viewer", next(subjects))
+
+    monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+
+    async def scenario() -> _Numbered:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        first = asyncio.create_task(_call(limit=5))
+        await lister.reading.wait()
+        # Another limit, another caller, and a call that names no kind and so counts only.
+        later = [
+            asyncio.create_task(_call(**kw))
+            for kw in ({"limit": 6}, {"limit": 5}, {"limit": 5, "kinds": []})
+        ]
+        await _asked()
+        # Each read its own and answered, with none waiting for the first to end.
+        assert (lister.reads, lister.running) == (4, 1)
+        lister.gate.set()
+        await asyncio.gather(first, *later)
+        return lister
+
+    lister = asyncio.run(scenario())
+    assert lister.limits == [5, 6, 5, 0]
+    assert [c.subject for c in lister.callers] == ["ann", "ann", "bob", "ann"]
+
+
+def test_a_cancelled_call_leaves_the_read_to_the_calls_that_share_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cancelled call's read is cancelled with it, or when the calls
+    waiting behind it are cancelled or never answered."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        later = [asyncio.create_task(_call()) for _ in range(3)]
+        await _asked()
+        first.cancel()
+        await asyncio.wait([first])
+        assert first.cancelled()
+        # The first read still runs, and the next has not started beside it.
+        assert (lister.reads, lister.running) == (1, 1)
+        lister.gate.set()
+        return await asyncio.gather(*later)
+
+    assert [_read_number(out) for out in asyncio.run(scenario())] == [2] * 3
+    assert (worklist_app._next, worklist_app._running) == ({}, {})
+
+
+def test_a_shared_read_that_fails_is_unavailable_in_each_call_that_shared_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that shared a failed read is answered a count, when the failure
+    fails a whole call, or when the read after a failed one is not run."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        listers = _table(monkeypatch, _kind("report"), report=_Numbered("report", fails=(1, 2)))
+        first = asyncio.create_task(_call())
+        await listers["report"].reading.wait()
+        later = [asyncio.create_task(_call()) for _ in range(3)]
+        await _asked()
+        listers["report"].gate.set()
+        return [*await asyncio.gather(first, *later), await _call()]
+
+    *failed, after = asyncio.run(scenario())
+    for out in failed:
+        assert [(n.kind, n.cause, n.code) for n in out.not_listed] == [
+            ("report", "unavailable", "OVERLOADED")
+        ]
+        assert [k.kind for k in out.kinds] == ROWS
+    assert (_read_number(after), after.not_listed) == (3, [])
 
 
 def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:

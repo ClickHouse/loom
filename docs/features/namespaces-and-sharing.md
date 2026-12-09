@@ -704,6 +704,13 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, which is listed to a writer.
 
+A server process runs one read of a kind of entries at a time for one namespace, limit,
+caller and read scope. A call that asks while that read runs is answered by the read
+after it, together with every other call that asked meanwhile: forty such calls at once
+cost two reads of each kind. That read starts after the call asked, so the answer holds
+what the caller wrote before the call. A read that fails is `unavailable` in each call
+it answers. Nothing is kept once the calls are answered.
+
 #### Reviews in the worklist
 
 The `review` kind lists a memory or a document under stewardship while its
@@ -752,7 +759,7 @@ term as written, alias, body or declared scope.
 `total` is the disputes listed. The kind is `capped`, and its total a floor, when the
 dispute read compared fewer definitions than the namespace holds (more than
 `LOOM_MEMORY_SHARED_DEFINITIONS_MAX`, or names past the read's text bound). The read runs
-on every call, also when the kind is only counted. A read that fails puts the kind in
+for every call, also when the kind is only counted. A read that fails puts the kind in
 `not_listed` with `cause: unavailable`, and the other kinds answer.
 
 A name leaves the kind when a writer revises one of its definitions so that their texts
