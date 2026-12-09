@@ -358,6 +358,54 @@ describe("WorkersPanel", () => {
     expect(screen.queryByText(/consecutive failure/)).not.toBeInTheDocument();
   });
 
+  it("the retirement worker's row shows its counts and the 28-day reading", async () => {
+    const worker = { effective: true, interval_seconds: 900, last_run_at: recent, last_pass_status: "ok" };
+    respond({
+      workers: {
+        knowledge_source_retire: {
+          ...worker,
+          counts: { expired_silent: 2, expired_waiting: 1, silent_over_day: 4 },
+          counts_28d: {
+            silent_over_day_max: 6,
+            expired_silent: 9,
+            expired_waiting: 3,
+            passes: 2688,
+            days: 28,
+            first_pass_at: new Date(Date.now() - 27 * 86_400_000).toISOString(),
+          },
+        },
+        // Another worker's row shows no counts, whatever its entry carries.
+        embedding_worker: { ...worker, counts: { expired_silent: 7, expired_waiting: 7, silent_over_day: 7 } },
+      },
+    });
+    render(<WorkersPanel />);
+    const row = (await screen.findByText("Source copy retirement")).closest("tr")!;
+    expect(row).toHaveTextContent("Removes the copies of removed sources and of sources nobody verified.");
+    expect(row).toHaveTextContent(
+      "Last pass: 2 expired (worker stopped), 1 expired (waiting for a person), 4 not verified for over a day",
+    );
+    expect(row).toHaveTextContent(
+      /Last 28 days: at most 6 not verified for over a day in one pass; 9 and 3 expired; 2,688 passes since /,
+    );
+    expect(row).not.toHaveTextContent("No counts recorded");
+    const other = screen.getByText("Memory indexing").closest("tr")!;
+    expect(other).not.toHaveTextContent("Last pass:");
+    expect(other).not.toHaveTextContent("No counts recorded");
+  });
+
+  it("a row without counts says none were recorded", async () => {
+    const worker = { effective: true, interval_seconds: 900, last_run_at: recent, last_pass_status: "ok" };
+    // Neither key, and keys of the wrong type, which read as absent.
+    for (const extra of [{}, { counts: "2", counts_28d: [1] }]) {
+      respond({ workers: { knowledge_source_retire: { ...worker, ...extra } } });
+      render(<WorkersPanel />);
+      const row = (await screen.findByText("Source copy retirement")).closest("tr")!;
+      expect(row).toHaveTextContent("No counts recorded");
+      expect(row).not.toHaveTextContent("Last pass:");
+      cleanup();
+    }
+  });
+
   it("reads the colour off a deployment label", () => {
     expect(colourOf("deploy:workers:green")).toBe("green");
     expect(colourOf("deploy:web:blue")).toBe("blue");

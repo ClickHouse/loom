@@ -34,7 +34,11 @@ from server.core.hashing import hash_text
 from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.assigned_source import assigned_prefix, decode_assigned_source
+from server.knowledge.domain.assigned_source import (
+    ASSIGNMENT,
+    assigned_prefix,
+    decode_assigned_source,
+)
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
@@ -697,8 +701,9 @@ ASSIGNED_PAGE_SIZE = 1000  # not a setting: a bound on one statement
 
 class AssignedRow(NamedTuple):
     """An active assigned source as the copy age scan reads it: its identity, when it
-    was created, and its org's SHA-256 in hex, which the scan orders and resumes by (an
-    org is up to 2,048 bytes, a worker's resume cursor 512 characters)."""
+    was created, its org's SHA-256 in hex, which the scan orders and resumes by (an org
+    is up to 2,048 bytes, a worker's resume cursor 512 characters), and whether its
+    assignment is paused."""
 
     org: str
     namespace: str
@@ -706,6 +711,7 @@ class AssignedRow(NamedTuple):
     source_id: str
     created_at: datetime
     org_cursor: str
+    paused: bool
 
 
 async def assigned_sources_page(
@@ -713,15 +719,17 @@ async def assigned_sources_page(
 ) -> list[AssignedRow]:
     """The active sources assigned to a worker subject, of every org, past `after` (an
     org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
-    retirement worker's discovery, which reads no config, item or subject."""
+    retirement worker's discovery, which reads the assignment's pause flag and no other
+    part of the config, no item and no subject."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor "
+        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, "
+        "JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused "
         f"FROM {TABLE} FINAL "
         f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
         "AND worker_subject != '' "
         "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
         f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
-        params={"org_hash": after[0], "ns": after[1], "name": after[2]},
+        params={"org_hash": after[0], "ns": after[1], "name": after[2], "key": ASSIGNMENT},
     )
     return [
         AssignedRow(
@@ -731,6 +739,7 @@ async def assigned_sources_page(
             str(r["source_id"]),
             as_aware_utc(r["created_at"]),
             str(r["org_cursor"]),
+            bool(r["paused"]),
         )
         for r in rows
     ]

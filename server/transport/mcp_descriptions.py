@@ -276,7 +276,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`collapse_sections`; `siblings_folded` says how many chunks it "
         "stands for). Hits carry `section` (heading breadcrumb), `score`, the "
         "`revision` the passage was written as and, for an ingested file, its "
-        "`locator`; `formats` and `block_types` narrow them."
+        "`locator`; `formats` and `block_types` narrow them. `brute_force: true` "
+        "ranks exactly where a namespace has a vector index."
     ),
     "knowledge.upsert": (
         "WHAT: Add-or-replace a document by `source_uri`. Same shape "
