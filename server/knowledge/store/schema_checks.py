@@ -71,9 +71,11 @@ async def attached(
     rows: list[dict[str, Any]] = await ch.query_all(
         """
         SELECT target_kind, target_key, agent,
-               argMaxIf((event, event_id, at, target_sha256, target_version, source_name),
+               argMaxIf((toString(event), event_id, at, target_sha256, target_version,
+                         source_name),
                         (at, event_id), event IN ('define', 'remove')) AS d,
-               argMaxIf((event_id, at, definition_id, target_sha256, outcome, reason),
+               argMaxIf((event_id, at, definition_id, target_sha256, toString(outcome),
+                         toString(reason)),
                         (at, event_id), event = 'result') AS r
         FROM loom.knowledge_schema_checks
         WHERE org = {org:String} AND namespace = {ns:String}

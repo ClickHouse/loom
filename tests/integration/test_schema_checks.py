@@ -1,8 +1,10 @@
 """Schema checks against a running server: an admin attaches a check to a shared
 memory and to a document, an equal definition writes nothing, a stale hash is refused
 with the live one, a detach ends the check, both erasure scopes cover the table, twenty
-sets of one target at once leave one definition in force, and twenty sets of new
-targets at 490 checks attach exactly ten."""
+sets of one target at once leave one definition in force, twenty sets of new
+targets at 490 checks attach exactly ten, a reader of the namespace gets and lists its
+checks with their states while no other tenant reads one, and the list answers inside
+its budget at the size it is designed for."""
 
 from __future__ import annotations
 
@@ -10,13 +12,14 @@ import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
 from server.knowledge.domain.schema_checks import MAX_CHECKS
+from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._resources import unique_org
 
 AGENT = "docs"
@@ -191,6 +194,7 @@ def test_set_then_set_again_then_detach_round_trips(
         "defined_by": "process:lead",
         "defined_at": item["defined_at"],
         "of_current_content": True,
+        "state": "never_run",
     }
     assert sha not in first.text
     [row] = _rows(ch_client, team.org)
@@ -491,3 +495,244 @@ def test_twenty_sets_of_new_targets_at_490_checks_attach_exactly_ten(
     assert _settled(lambda: team.set(waiting, hashes[waiting])).status_code == 422
     assert _settled(lambda: team.detach(held)).status_code == 200
     assert _settled(lambda: team.set(waiting, hashes[waiting])).status_code == 200
+
+
+def test_a_second_tenant_lists_and_gets_nothing(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A viewer of the namespace reads the check an admin attached through get and list,
+    every field as it was set, and its state follows the memory. A viewer, a writer and
+    an admin of another namespace of the organization, and a token of another
+    organization, get the gate's refusal on both ops with nothing of the check in it,
+    and read nothing in their own namespace. A token narrowed to one user reads none."""
+    team = _Team(control_plane_url, mint_test_token, ch_client, "checks-read")
+    nonce = uuid.uuid4().hex[:10]
+    key, source, column = f"recipes/{nonce}", f"wh_{nonce}", f"col_{nonce}"
+    declared = [{"database": "sales", "table": "orders", "column": column, "type": "UInt64"}]
+    team.register(source, ["sales"])
+    sha = team.remember(key)
+    attached = team.set(key, sha, source=source, objects=declared)
+    assert attached.status_code == 200, attached.text
+    item = attached.json()["item"]
+    assert (item["state"], item["objects"]) == ("never_run", declared)
+    summary = {k: v for k, v in item.items() if k not in ("objects", "defined_by")}
+
+    viewer = mint_test_token(org=team.org, namespaces=[team.ns], roles=["viewer"], subject="v")
+    assert team.call("knowledge.schema_checks.get", viewer, **team.target(key)) == {
+        "found": True,
+        "item": item,
+    }
+    assert team.call("knowledge.schema_checks.list", viewer) == {
+        "items": [summary],
+        "counts": {"total": 1, "by_state": {"never_run": 1}},
+    }
+    assert team.call("knowledge.schema_checks.list", viewer, state=["missing"]) == {
+        "items": [],
+        "counts": {"total": 1, "by_state": {"never_run": 1}},
+    }
+    absent = team.call("knowledge.schema_checks.get", viewer, **team.target("recipes/none"))
+    assert absent == {"found": False, "item": None}
+    empty = team.refused("knowledge.schema_checks.get", viewer, **team.target(""))
+    assert empty.status_code == 422, empty.text
+    assert empty.json()["detail"]["message"] == "target_key: a memory target names its key"
+    unknown = team.refused("knowledge.schema_checks.list", viewer, state=["passed"])
+    assert unknown.status_code == 422, unknown.text
+
+    narrowed = mint_test_token(
+        org=team.org,
+        namespaces=[team.ns],
+        roles=["viewer"],
+        subject="narrow",
+        read_user_id="u1",
+        read_scope="own_user",
+    )
+    neighbour = _Team(control_plane_url, mint_test_token, ch_client, "checks-read", org=team.org)
+    stranger = _Team(control_plane_url, mint_test_token, ch_client, "checks-read-other")
+    others = [
+        (neighbour, mint_test_token(org=team.org, namespaces=[neighbour.ns], roles=[role]))
+        for role in ("viewer", "writer", "admin")
+    ]
+    others.append((stranger, mint_test_token(org=stranger.org, namespaces=["*"], roles=["admin"])))
+    for _, token in [*others, (team, narrowed)]:
+        for op, body in (
+            ("knowledge.schema_checks.get", team.target(key)),
+            ("knowledge.schema_checks.list", {}),
+        ):
+            r = team.refused(op, token, **body)
+            assert r.status_code == 403, f"{op}: {r.status_code} {r.text[:300]}"
+            assert source not in r.text and column not in r.text and sha not in r.text
+            assert key not in r.text
+    for home, token in others:
+        own = home.call("knowledge.schema_checks.get", token, **home.target(key))
+        assert own == {"found": False, "item": None}
+        assert home.call("knowledge.schema_checks.list", token) == {
+            "items": [],
+            "counts": {"total": 0, "by_state": {}},
+        }
+
+    # The state follows the memory: edited, then deleted; a detach ends the check.
+    team.remember(key)
+    edited = team.call("knowledge.schema_checks.get", viewer, **team.target(key))["item"]
+    assert edited == {**item, "state": "out_of_date", "of_current_content": False}
+    team.call("memory.delete", agent=AGENT, memory_key=key)
+    listed = team.call("knowledge.schema_checks.list", viewer, state=["missing", "out_of_date"])
+    assert listed == {
+        "items": [{**summary, "state": "missing", "of_current_content": False}],
+        "counts": {"total": 1, "by_state": {"missing": 1}},
+    }
+    for answer in (json.dumps(edited), json.dumps(listed)):
+        assert sha not in answer
+    assert team.detach(key).status_code == 200
+    assert team.call("knowledge.schema_checks.get", viewer, **team.target(key)) == {
+        "found": False,
+        "item": None,
+    }
+    assert team.call("knowledge.schema_checks.list", viewer)["counts"]["total"] == 0
+
+
+# The size the list is designed for: 500 attached checks, each run hourly for a year.
+_DESIGNED_RESULTS = MAX_CHECKS * 24 * 365
+_SEED_COLUMNS = [
+    "org",
+    "namespace",
+    "agent",
+    "target_kind",
+    "target_key",
+    "at",
+    "event",
+    "event_id",
+    "definition_id",
+    "target_sha256",
+    "source_name",
+    "objects",
+    "actor",
+    "source_class",
+]
+
+
+def _seed_the_designed_size(team: _Team, keys: list[str]) -> None:
+    """A `define` row of 200 declared columns for each of `keys`, 200 more targets
+    defined and then detached, and a year of hourly `result` rows for every key, every
+    tenth holding 200 failing findings."""
+    objects = json.dumps(
+        [
+            {"database": "sales", "table": "orders", "column": f"c{n:03d}", "type": "String"}
+            for n in range(200)
+        ],
+        separators=(",", ":"),
+    )
+    start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=400)
+
+    def row(key: str, event: str, at: datetime) -> list[Any]:
+        event_id = str(uuid.uuid4())
+        defines = event == "define"
+        return [
+            team.org,
+            team.ns,
+            AGENT,
+            "memory",
+            key,
+            at,
+            event,
+            event_id,
+            event_id,
+            "a" * 64 if defines else "",
+            "warehouse" if defines else "",
+            objects if defines else "[]",
+            "process:lead",
+            "asserted",
+        ]
+
+    rows = [row(key, "define", start) for key in keys]
+    for n in range(200):
+        rows.append(row(f"detached/{n:03d}", "define", start))
+        rows.append(row(f"detached/{n:03d}", "remove", start + timedelta(days=1)))
+    team.ch.insert("loom.knowledge_schema_checks", rows, column_names=_SEED_COLUMNS)
+    team.ch.command(
+        """
+        INSERT INTO loom.knowledge_schema_checks
+            (org, namespace, agent, target_kind, target_key, at, event, event_id,
+             definition_id, target_sha256, outcome, evidence, actor, source_class)
+        WITH concat('[', arrayStringConcat(arrayMap(n -> concat(
+                 '{"database":"sales","table":"orders","column":"c', leftPad(toString(n), 3, '0'),
+                 '","finding":"missing"}'), range(200)), ','), ']') AS findings
+        SELECT {org:String}, {ns:String}, {agent:String}, 'memory',
+               concat('checks/term-', leftPad(toString(number % {checks:UInt32}), 3, '0')),
+               {start:DateTime} + toIntervalDay(30)
+                   + toIntervalHour(intDiv(number, {checks:UInt32})),
+               'result', generateUUIDv4(), generateUUIDv4(), repeat('a', 64),
+               if(number % 10 = 0, 'drift', 'passed'), if(number % 10 = 0, findings, '[]'),
+               'process:lead', 'derived'
+        FROM numbers({results:UInt64})
+        """,
+        parameters={
+            "org": team.org,
+            "ns": team.ns,
+            "agent": AGENT,
+            "checks": len(keys),
+            "start": start,
+            "results": _DESIGNED_RESULTS,
+        },
+    )
+
+
+@pytest.mark.slow
+def test_a_list_at_the_designed_size_answers_inside_its_budget(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """500 attached checks of 200 declared columns over a year of hourly results, beside
+    200 detached targets: the list holds exactly the 500 in under 1 MB, its p99 over 50
+    calls is inside the op's budget, and each call issues one statement on the table,
+    which reads neither `objects` nor `evidence`."""
+    team = _Team(control_plane_url, mint_test_token, ch_client, "checks-designed-size")
+    keys = [f"checks/term-{n:03d}" for n in range(MAX_CHECKS)]
+    for at in range(0, len(keys), 100):
+        entries = [
+            {"memory_key": key, "value": f"{key} reads sales.orders; note {uuid.uuid4().hex}."}
+            for key in keys[at : at + 100]
+        ]
+        team.call("memory.bulk_set", agent=AGENT, entries=entries)
+    _seed_the_designed_size(team, keys)
+    stored = ch_client.query(
+        "SELECT count() FROM loom.knowledge_schema_checks "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": team.org, "ns": team.ns},
+    ).result_rows[0][0]
+    assert stored == _DESIGNED_RESULTS + MAX_CHECKS + 400
+
+    team.call("knowledge.schema_checks.list")  # warm the caches a first call fills
+    timings: list[float] = []
+    request_ids: list[str] = []
+    answer = None
+    while len(timings) < 50:
+        started = time.perf_counter()
+        answer = team.refused("knowledge.schema_checks.list")
+        took = (time.perf_counter() - started) * 1000
+        if answer.status_code == 429:  # the namespace's pace, not the read's cost
+            time.sleep(float(answer.json()["detail"].get("retry_after_s") or 1))
+            continue
+        assert answer.status_code == 200, answer.text[:300]
+        timings.append(took)
+        request_ids.append(answer.headers["X-Request-Id"])
+    assert answer is not None and len(answer.content) < 1_000_000, len(answer.content)
+    listed = answer.json()
+    assert [i["target_key"] for i in listed["items"]] == keys
+    assert listed["counts"] == {"total": MAX_CHECKS, "by_state": {"out_of_date": MAX_CHECKS}}
+
+    # What each call read is checked before how long it took, so a slow run still says
+    # whether the statement is the one designed.
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    statements = ch_client.query(
+        "SELECT log_comment, columns FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND has(tables, 'loom.knowledge_schema_checks') "
+        "AND event_date >= yesterday() "
+        "AND splitByChar(' ', log_comment)[1] = 'knowledge.schema_checks.list' "
+        "AND has({ids:Array(String)}, splitByChar(' ', log_comment)[2])",
+        parameters={"ids": request_ids},
+    ).result_rows
+    assert len(statements) == len(request_ids), "one statement on the table for each call"
+    assert len({comment.split(" ")[1] for comment, _ in statements}) == len(request_ids)
+    read = {column.rsplit(".", 1)[1] for _, columns in statements for column in columns}
+    assert "source_name" in read and not read & {"objects", "evidence"}, sorted(read)
+    budget = OP_BUDGETS_P99_MS["knowledge.schema_checks.list"]
+    assert sorted(timings)[int(len(timings) * 0.99)] <= budget, (sorted(timings)[-5:], budget)

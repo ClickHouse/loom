@@ -266,6 +266,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"
         ),
+        "knowledge.schema_checks.get": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
+        ),
+        "knowledge.schema_checks.list": (
+            "Experimental schema checks; the dashboard has no schema check list yet"
+        ),
         "knowledge.schema_checks.set": (
             "an admin attaches a check through the API or the CLI; the dashboard has no "
             "attach dialog yet"
