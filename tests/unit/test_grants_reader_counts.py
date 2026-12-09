@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.identity.store import grants
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -40,15 +41,9 @@ def _grant(namespace: str, subject: str, status: str, revoked: bool) -> str:
     )
 
 
-class _CH(LocalCH):
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        rows = await self.query_all(sql, params)
-        return rows[0] if rows else None
-
-
 @pytest.fixture(scope="module")
-def ch() -> _CH:
-    return _CH(
+def ch() -> LocalCH:
+    return LocalCH(
         ddl("namespaces"),
         ddl("sso_links"),
         ddl("namespace_grants"),
@@ -59,7 +54,7 @@ def ch() -> _CH:
 
 
 @pytest.mark.asyncio
-async def test_no_reader_agrees_with_member_count(ch: _CH) -> None:
+async def test_no_reader_agrees_with_member_count(ch: LocalCH) -> None:
     names = [*_GRANTS, "col-no-grant"]
     counts = await grants.reader_counts(ORG, names, ch=ch)
     for namespace in names:
@@ -70,7 +65,7 @@ async def test_no_reader_agrees_with_member_count(ch: _CH) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_lineage_is_read_when_any_of_its_names_is(ch: _CH) -> None:
+async def test_a_lineage_is_read_when_any_of_its_names_is(ch: LocalCH) -> None:
     # The sum over a lineage, as `collections_without_reader` takes it.
     for lineage, read in (
         (["col-service", "col-pending", "col-revoked"], False),
@@ -88,3 +83,22 @@ async def test_no_name_makes_no_read() -> None:
             raise AssertionError("no statement is needed for no name")
 
     assert await grants.reader_counts(ORG, [], ch=_Refuses()) == {}  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_more_names_than_one_parameter_carries_are_read_in_lists_that_fit() -> None:
+    # A thousand collections with names at the length limit: more than one form field holds.
+    names = [f"col-{i:04d}-".ljust(128, "n") for i in range(1000)]
+    assert not ch_params.fits(names)
+    asked: list[list[str]] = []
+
+    class _Records:
+        async def query_all(self, _sql: str, params: dict[str, Any], **_: Any) -> Any:
+            assert ch_params.fits(params["names"])
+            asked.append(params["names"])
+            return [{"namespace": params["names"][-1], "readers": len(asked)}]
+
+    counts = await grants.reader_counts(ORG, names, ch=_Records())  # type: ignore[arg-type]
+    assert len(asked) > 1
+    assert [name for some in asked for name in some] == names
+    assert counts == {some[-1]: at for at, some in enumerate(asked, start=1)}

@@ -911,7 +911,7 @@ async def forget_granter(org: str, granter: str) -> int:
 async def collections_without_reader(org: str, lineages: dict[str, list[str]]) -> set[str]:
     """The collections of `lineages` (each with its ancestors) on which no person, group,
     agent or everyone holds a live, active grant: a service account's alone opens a
-    collection to no reader. One read for every name."""
+    collection to no reader. One store call for every name."""
     names = sorted({name for lineage in lineages.values() for name in lineage})
     counts = await grants_repo.reader_counts(org, names)
     return {

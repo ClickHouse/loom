@@ -332,9 +332,10 @@ async def collection_sources(
     )
     out = []
     for row in rows:
-        legacy, kind = str(row["kind"] or ""), str(row["source_kind"] or "")
-        worker = worker_source_marker(kind, legacy, str(row["credential_mode"] or ""))
-        out.append((str(row["namespace"]), str(row["name"]), "mcp" if worker else kind or legacy))
+        legacy_kind, source_kind = str(row["kind"] or ""), str(row["source_kind"] or "")
+        worker = worker_source_marker(source_kind, legacy_kind, str(row["credential_mode"] or ""))
+        kind = "mcp" if worker else source_kind or legacy_kind
+        out.append((str(row["namespace"]), str(row["name"]), kind))
     return out
 
 

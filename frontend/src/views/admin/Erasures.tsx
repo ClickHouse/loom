@@ -40,6 +40,7 @@ import {
   Loading,
   MetaList,
   MetaRow,
+  SectionHeading,
   TipTarget,
   Unavailable,
   fieldError,
@@ -518,9 +519,11 @@ function UnreadSources({ status }: { status: ErasureStatus }) {
   if (sources?.length === 0 && !truncated) return null;
   return (
     <section aria-labelledby="unread-sources-heading" className="mt-4 space-y-2 text-sm">
-      <h3 id="unread-sources-heading" className="font-medium">
-        Collections no one can read now, in this organization
-      </h3>
+      <SectionHeading
+        id="unread-sources-heading"
+        level={3}
+        label="Collections no one can read now, in this organization"
+      />
       {sources === null ? (
         <p className="text-text-muted">Could not be read. Open the details again in a moment.</p>
       ) : sources.length === 0 ? (
