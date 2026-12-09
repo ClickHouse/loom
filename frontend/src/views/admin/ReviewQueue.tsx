@@ -62,7 +62,12 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedHasAutoResolved, sharedSkillDraftCount } from "../../lib/sharedReads";
+import {
+  invalidateReviewQueueCount,
+  reviewQueueCount,
+  sharedHasAutoResolved,
+  sharedSkillDraftCount,
+} from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import { PageContainer } from "../../layout/PageContainer";
 
@@ -690,7 +695,11 @@ function ConflictsPanel({
         });
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
-      countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true, signal })
+      reviewQueueCount(
+        { org: identity.org, namespace: identity.namespace },
+        useStore.getState().reviewDecisions,
+        "queue",
+      )
         .then((r) => {
           if (!live()) return;
           if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
@@ -963,6 +972,7 @@ function ConflictsPanel({
         result.resolved ? "ok" : "error",
       );
       if (result.resolved) {
+        invalidateReviewQueueCount({ org: myOrg, namespace: myNamespace });
         setBacklog(null);
         const accepted = result.results.filter((r) => r.status === "resolved");
         const retired = new Set(accepted.map((r) => r.peer_id));
@@ -1019,6 +1029,7 @@ function ConflictsPanel({
         return;
       }
       const sameVisit = visit.current === myVisit && queueNow.current === myQueue;
+      invalidateReviewQueueCount({ org: identity.org, namespace: identity.namespace });
       if (sameVisit) {
         setBacklog(null);
         setReason("");

@@ -14,7 +14,7 @@ import type {
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
-import { invalidateShared } from "../../lib/sharedReads";
+import { invalidateShared, reviewQueueCount } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { ReviewQueue } from "./ReviewQueue";
@@ -1735,6 +1735,24 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(within(table).getByRole("button", { name: "k/three" })).toBeInTheDocument(), WAIT);
     // The open conflict is still k/one: the page that joined did not move it.
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("shares the opening count with the sidebar and does not reuse it after settlement", async () => {
+    const id = { org: ORG, namespace: "ns-a" };
+    const decisions = useStore.getState().reviewDecisions;
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 1 }).mockResolvedValue({ total: 0 });
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [], total: 0 });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    await expect(reviewQueueCount(id, decisions, "sidebar")).resolves.toEqual({ total: 1 });
+    expect(countReview).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    await screen.findByText("No conflicts", {}, WAIT);
+    await expect(reviewQueueCount(id, decisions + 1, "sidebar", true)).resolves.toEqual({ total: 0 });
+    expect(countReview).toHaveBeenCalledTimes(2);
+    expect(countReview).toHaveBeenLastCalledWith(id, { fresh: true });
   });
 
   it("clears the decision reason and advances after resolving a middle conflict", async () => {

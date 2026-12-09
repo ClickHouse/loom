@@ -21,6 +21,8 @@ import {
   getTaxonomy,
   getBudgetStatus,
   type BudgetStatus,
+  countReview,
+  type ReviewCounts,
   boundedSignal,
   authHeader,
   ownsToken,
@@ -113,6 +115,33 @@ export function sharedHasAutoResolved(id: Pick<Identity, "org" | "namespace">): 
   return shared(`auto_resolved:${id.org}/${id.namespace}`, 25_000, () =>
     hasAutoResolved({ org: id.org, namespace: id.namespace }),
   );
+}
+
+const REVIEW_COUNT_SHARE_MS = 5_000;
+const reviewCountKey = (id: Pick<Identity, "org" | "namespace">) =>
+  `review_queue_count:${JSON.stringify([id.org, id.namespace])}:`;
+
+export function invalidateReviewQueueCount(id: Pick<Identity, "org" | "namespace">): void {
+  invalidateShared(reviewCountKey(id));
+}
+
+/** The queue always starts a fresh count. The sidebar's after-paint read can use
+ * that same answer once, for the same namespace and decision generation. */
+export function reviewQueueCount(
+  id: Pick<Identity, "org" | "namespace">,
+  decisions: number,
+  from: "queue" | "sidebar",
+  fresh = false,
+): Promise<ReviewCounts> {
+  const current = `${reviewCountKey(id)}${decisions}`;
+  if (from === "queue") {
+    invalidateReviewQueueCount(id);
+    return shared(current, REVIEW_COUNT_SHARE_MS, () => countReview(id, { fresh: true }));
+  }
+  const hit = cache.get(current);
+  invalidateReviewQueueCount(id);
+  if (hit && Date.now() - hit.at < REVIEW_COUNT_SHARE_MS) return hit.p as Promise<ReviewCounts>;
+  return countReview(id, { fresh });
 }
 
 /** How many skill drafts wait in the namespace (null when the server answers no count),
