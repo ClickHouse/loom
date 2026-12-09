@@ -2883,14 +2883,14 @@ full stop covers it.
      `code_scip_go_delta` marks each changed file of it that holds compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base) before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
-     mark, although no apply names a file whose change was reverted. N-1 reads the mark
-     as in force, as it reads any non-empty one, and empties it when it applies the file.
-     A base build older than rule 150 neither reads nor empties any mark, and reads the
-     file as it reads every Go file. Neither build's worker writes such a mark or ends
-     one: a file N marked whose change was reverted while the base build ran the
+     mark, also for a file whose change was reverted, which no apply names. N-1 reads
+     the mark as in force, as it reads any non-empty one, and empties it when it applies
+     the file. A base build older than rule 150 neither reads nor empties any mark, and
+     reads the file as it reads every Go file. Neither build's worker writes such a mark
+     or ends one: a file N marked whose change was reverted while the base build ran the
      module's retry reads stale on N until a delta applies it, and a module the base
-     build moves past is not marked. A rollback leaves the marks, which read stale
-     as above. `tests/integration/test_code_scip_tier_watermark.py` checks N's writes
+     build moves past is not marked. A rollback leaves the marks, which read stale as
+     above. `tests/integration/test_code_scip_tier_watermark.py` checks N's writes
      and ends; the mixed-version gate does not check this rule.
 
 151. **A conditional write, a pin and a `memory.delete_version` commit only over the head

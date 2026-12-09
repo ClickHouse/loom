@@ -888,24 +888,29 @@ async def test_a_mark_in_force_stands_when_its_module_does_not_build(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("svc", ["ok", "unchanged"])
+@pytest.mark.parametrize(
+    ("svc", "base"),
+    [("ok", "a" * 40), ("unchanged", "a" * 40), ("ok", "")],
+    ids=["builds", "no Go change", "full run builds"],
+)
 async def test_a_retry_that_builds_its_module_ends_the_marks_of_its_base(
-    monkeypatch, tmp_path: Path, svc: str
+    monkeypatch, tmp_path: Path, svc: str, base: str
 ) -> None:
-    """`svc` runs again from `a` and builds, or finds no Go change (its window reverted
-    the change it failed on): the marks of `svc`'s files written from `a` end, whether
-    or not its delta named them. A mark from another base, of another module, or of a
-    skipped document stands."""
+    """`svc` runs again from `base` and builds, or finds no Go change (its window reverted
+    the change it failed on): the marks of `svc`'s files written from `base` end, whether
+    or not its delta named them. A full run that did not build `svc` retries it from `""`,
+    with the marks it wrote from there. A mark from another base, of another module, or
+    of a skipped document stands."""
     stands = {
         "scip_stale:go:svc/gone.go": f"unbuilt:{'b' * 40}",
-        "scip_stale:go:svc/sub/x.go": f"unbuilt:{'a' * 40}",
+        "scip_stale:go:svc/sub/x.go": f"unbuilt:{base}",
         "scip_stale:go:svc/skip.go": "1" * 40,
     }
     state = {
         "git_head": "c" * 40,
         "scip_commit_go": "c" * 40,
-        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
-        "scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}",
+        "scip_commit_go_retry": json.dumps({"svc": base}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{base}",
         **stands,
     }
     repo, _ = await _marking_pass(monkeypatch, tmp_path, state, svc, {"svc/old.go"})
