@@ -26,6 +26,8 @@ ALLOWED: dict[str, str] = {
     "server/core/webhooks.py": "webhook secrets, each named by its registration or inbox row",
     "server/workers/child.py": "the environment handed to the workers child process",
     "server/code/app/index/gitrepo.py": "the environment handed to git",
+    "server/code/app/index/sandbox.py": "macOS's DEVELOPER_DIR, which picks the Xcode a job "
+    "runs, and the environment handed to xcode-select without it",
     "server/code/app/index/compiler_tier.py": "code_tier_env_passthrough's variables",
     "server/tracker/app/patch_history.py": "the environment handed to git",
     "server/code/workers/scip_go_delta.py": "the environment handed to the indexer",
