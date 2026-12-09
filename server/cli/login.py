@@ -35,6 +35,8 @@ SDK_COMMANDS = {
     "kind's rows (`loom worklist --help`).",
     "memory": "Preview one change over the memories a filter selects, with the pinned and "
     "verified rows counted, and write it with `--apply` (`loom memory --help`).",
+    "namespace": "List the namespaces you reach and whether each is in your sessions "
+    "(`loom namespace --help`).",
 }
 
 

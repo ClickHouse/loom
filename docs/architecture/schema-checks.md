@@ -3,7 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations, all absent from the dashboard:
+what it saw. The group has four experimental operations; the dashboard calls `get` and
+`run` ([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
@@ -258,6 +259,38 @@ compared with the live one on the server and is never served.
 A token narrowed to one user or one session reads no check: a check is the namespace's
 record about content the namespace shares. A caller without the viewer role on the
 namespace gets the refusal every operation gives.
+
+## In the dashboard
+
+The dashboard shows a check beside the content it was written for, in a **Schema
+check** section in two places: a document's preview in the Library, and the drawer of a
+memory the whole namespace shares. One user's or one session's memory and a sensitive
+memory show no section, as no check binds them.
+
+The section is closed until a person opens it, and a closed section reads nothing, so
+opening a document or a memory costs no request for a check. Whether it is kept open is
+remembered for the browser session, for both places. Open, it calls
+`knowledge.schema_checks.get` in the namespace the item was read in, with the caller's
+role, and reads again when the content on screen changes. It shows:
+
+- the state in words, and for `unable` the reason;
+- the registration's name, and when and by whom the newest result was checked;
+- each declared object that was not as declared, with what was found, and a count of the
+  objects that were;
+- **History**: the earlier results, each marked when it is of earlier content or of an
+  earlier definition, with **Load older** while the server has an older page.
+
+Every value is the server's: the dashboard derives no state, and prints names and types
+from the source as text. A target with no check reads "No schema check is attached.", a
+failed read shows the failure with **Retry**, and a server that does not serve the
+operation gets its own line.
+
+**Run check** calls `knowledge.schema_checks.run`. It stays in view for every role: a
+caller below writer sees it unavailable with the role it needs, and a check in state
+`out_of_date` offers no run, because the server refuses one until a namespace admin
+attaches the check to the current content. After a 503 the section shows the server's
+words and counts down the seconds the answer names before the button is available
+again. The section offers no write to the content and attaches no check.
 
 ## From a failed check to a report
 

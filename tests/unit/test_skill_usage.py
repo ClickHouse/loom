@@ -274,8 +274,9 @@ async def test_a_failed_ledger_read_fails_the_op(store: Skills) -> None:
 
 async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a code is missing for its case, a viewer gets `draft_waiting`, a draft
-    inside the bound is called stale, a code names anything but a waiting draft and an
-    unknown operation, or the registry is asked once a skill."""
+    inside the bound is called stale, the closed set holds another code than a waiting
+    draft, an unknown operation and the two of a fork's original, or the registry is
+    asked once a skill."""
     asked: list[list[str]] = []
     stored_operations = skills.stored_operations
 
@@ -307,8 +308,19 @@ async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.Monkey
     assert as_viewer[NAME]["stale"] == ["unknown_operation"]
     assert "draft" not in as_viewer[NAME]["statement"]
     assert as_viewer["notes"]["stale"] == []
-    # The closed set of this build.
-    assert {usage.DRAFT_WAITING, usage.UNKNOWN_OPERATION} == {"draft_waiting", "unknown_operation"}
+    # The closed set of this build: each code has its sentence, and no other has one.
+    assert set(usage._STALE_SENTENCE) == {
+        usage.DRAFT_WAITING,
+        usage.UNKNOWN_OPERATION,
+        usage.FORK_ORIGINAL_CHANGED,
+        usage.FORK_ORIGINAL_GONE,
+    }
+    assert set(usage._STALE_SENTENCE) == {
+        "draft_waiting",
+        "unknown_operation",
+        "fork_original_changed",
+        "fork_original_gone",
+    }
     assert usage.DRAFT_WAITING_DAYS == 14
 
 

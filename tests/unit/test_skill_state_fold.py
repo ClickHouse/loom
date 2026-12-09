@@ -23,7 +23,9 @@ from server.identity.domain.skill_state import (
     WITHDRAWN,
     SkillState,
     fold,
+    forked_from_of,
     lineage_of,
+    nearest_import,
     serving_ended,
 )
 
@@ -445,3 +447,41 @@ def test_forking_again_replaces_the_lineage() -> None:
 
     found = [lineage_of(state, number) for number in (1, 2, 3, 4)]
     assert found == [PLATFORM, PLATFORM, DOCS, DOCS]
+
+
+def test_nearest_import_is_the_highest_imported_save_at_or_below() -> None:
+    """Fails when the row that decides a lineage is not the highest imported save at
+    or below the revision asked: a save above it, a plain save, a deleted fork
+    revision, or any row for a revision that is void or was never saved."""
+    rows = [
+        _fork(1, 1, H1, PLATFORM),
+        _save(2, 2, H2),
+        _fork(3, 3, H2, DOCS),
+        _save(4, 4, H3),
+        _save(5, 5, H1, "imported", source={"repo": "example.test/other"}),
+    ]
+    state = fold(rows)
+
+    found = [nearest_import(state, number) for number in (1, 2, 3, 4, 5, 6)]
+    assert [held.revision if held else 0 for held in found] == [1, 1, 3, 3, 5, 0]
+    assert found[3] is state.revisions[3] and found[3].row["seq"] == 3
+    # A deleted fork revision is not it: the import below it decides again.
+    deleted = fold([*rows, _row(6, "delete", 3, H2)])
+    below = nearest_import(deleted, 4)
+    assert below is not None and below.revision == 1
+    assert nearest_import(deleted, 3) is None
+    assert nearest_import(fold([_save(1, 1, H1), _save(2, 2, H2)]), 2) is None
+
+
+def test_a_stored_origin_names_a_fork_only_with_its_four_values() -> None:
+    """Fails when an `origin` with no `forked_from`, an empty one, or one that lacks
+    the namespace, the name, the revision or the hash is read as a lineage, or a
+    whole one is not."""
+    assert forked_from_of(json.dumps({"forked_from": PLATFORM})) == PLATFORM
+    assert forked_from_of("") is None
+    assert forked_from_of("{}") is None
+    assert forked_from_of(json.dumps({"source": {"repo": "example.test/notes"}})) is None
+    assert forked_from_of(json.dumps({"forked_from": "platform/deploy-notes"})) is None
+    for key in PLATFORM:
+        partial = {k: v for k, v in PLATFORM.items() if k != key}
+        assert forked_from_of(json.dumps({"forked_from": partial})) is None, key
