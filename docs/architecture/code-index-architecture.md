@@ -655,10 +655,18 @@ decides from the entry.
 After the last record the apply writes the entry's state; nothing else writes these keys
 for such an entry. In order: the extractor stamps of the running process, `clone_head`
 (the remote tip the header names), `index_shipment` (the batch id, with what the
-shipment was in its detail), `git_head`, the table counts and coverage, `history_until`
-resolved from the header's first-parent chain (`history_bound.publish_shipped`), and the
+shipment was in its detail), `index_shipment_chain` (the shipment's commit, with the
+header's first-parent chain in its detail), `git_head`, the table counts and coverage,
+`history_until` resolved from that chain (`history_bound.publish_shipped`), and the
 `ingest` tier's record. The shipment row is written before the head, so a pass cut
 between the two finishes the batch instead of refusing it as a delta on another commit.
+
+The worker resolves `history_until` again on every pass, because the ledger can gain the
+head's own change after the shipment. It reads the chain from the `index_shipment_chain`
+row, which does not expire as the batch row does, so an entry that ships nothing for
+longer than a batch row lasts keeps a bound that follows the ledger. A row of another
+commit than `git_head`, or one without a chain, resolves nothing. `code.index_status`
+returns the row without its detail.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is

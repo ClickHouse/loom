@@ -37,6 +37,7 @@ from server.code.domain.extract.lang_reference import (
 )
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
+from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
 from server.core.errors import BackendUnavailableError
 from server.llm import customer
@@ -792,6 +793,7 @@ async def test_the_state_after_a_batch(env: Any) -> None:
     whole = env.store.state_of(ORG, NS)
     assert whole["git_head"] == (A, "snapshot")
     assert "clone_head" not in whole and "history_until" not in whole  # the header named none
+    assert whole["index_shipment_chain"] == (A, "[]")  # nor a chain
     assert json.loads(whole["extractor_stamp"][1])["shipment"] is True
     assert whole["extractor_stamp"][0] == extractor_stamp()
     for stage in STAGES:
@@ -828,6 +830,8 @@ async def test_the_state_after_a_batch(env: Any) -> None:
     }
     # the newest ledger change among the head's first-parent commits bounds its history
     assert state["history_until"] == ("1700000250", B)
+    # and the chain is kept under the shipment's commit, where the worker reads it
+    assert state["index_shipment_chain"] == (B, f'[["{B}",1700000300],["{A}",1700000200]]')
     health = _health(env)
     assert health is None or health.state == "ok"
     # the stamps were recorded: not written again
@@ -835,6 +839,7 @@ async def test_the_state_after_a_batch(env: Any) -> None:
 
     # the remote tip moved and the index did not: a batch of no records at the same commit
     head_at = env.store.state[(ORG, NS, "git_head")]["updated_at"]
+    chain_at = env.store.state[(ORG, NS, "index_shipment_chain")]["updated_at"]
     refreshed = len(env.store.refreshed)
     tip = "d" * 40
     quiet = _ship(env, 3, [], commit_sha=B, base_sha=B, remote_head=tip, ahead=1, chain=chain)
@@ -843,6 +848,8 @@ async def test_the_state_after_a_batch(env: Any) -> None:
     assert state["clone_head"] == (tip, "main")
     assert state["git_head"] == (B, f"delta from {A[:12]}")
     assert env.store.state[(ORG, NS, "git_head")]["updated_at"] == head_at
+    # the same chain of the same commit: its row is not written again
+    assert env.store.state[(ORG, NS, "index_shipment_chain")]["updated_at"] == chain_at
     assert json.loads(state["index_shipment"][1])["ahead"] == 1
     assert len(env.store.refreshed) == refreshed and env.store.batch(quiet)["status"] == "applied"
 
@@ -964,6 +971,69 @@ async def test_the_worker_resolves_the_history_bound_again_each_pass(env: Any) -
     await worker.run_pass()
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
     assert env.store.batch(batch_id)["status"] == "applied"
+
+
+async def test_the_bound_is_resolved_from_the_kept_chain_once_the_batch_row_is_gone(
+    env: Any,
+) -> None:
+    """A batch row expires by its TTL; the state row the apply keeps the chain in does
+    not. An entry that ships nothing for longer than that still has its bound resolved
+    every pass."""
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    batch_id = _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+    del env.store.batches[(ORG, NS, batch_id)], env.store.parts[(ORG, NS, batch_id)]
+
+    env.store.ledger = {A: 1_700_000_250}
+    await worker.run_pass()
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000250", B)
+    assert await worker._shipped_chain(env.store, ORG, NS) == chain
+
+
+async def test_a_kept_chain_of_another_commit_than_the_head_resolves_no_bound(env: Any) -> None:
+    """The chain row is of the commit its shipment was at. A head at another commit, a
+    row without a chain and a detail that is no chain resolve nothing: the bound of the
+    earlier head stays, which the reads ignore."""
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    assert await worker._shipped_chain(env.store, ORG, NS) == chain
+
+    # a shipment at another commit whose header carries no chain: the earlier head's goes
+    _ship(env, 2, [_file("src/a.py", "f", commit=C)], commit_sha=C)
+    assert (await worker.run_pass()).batches_applied == 1
+    state = env.store.state_of(ORG, NS)
+    assert (state["git_head"][0], state["index_shipment_chain"]) == (C, (C, "[]"))
+    assert await worker._shipped_chain(env.store, ORG, NS) == []
+    env.store.ledger = {B: 1_700_000_900}
+    await worker.run_pass()
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+
+    row = env.store.state[(ORG, NS, "index_shipment_chain")]
+    row.update(value=B, detail=index_state.chain_detail(chain))  # the head is at C
+    assert await worker._shipped_chain(env.store, ORG, NS) == []
+    row.update(value=C, detail='{"sha": 1}')
+    assert await worker._shipped_chain(env.store, ORG, NS) == []
+    row.update(value=C, detail=index_state.chain_detail([(C, 1_700_000_400), *chain]))
+    assert await worker._shipped_chain(env.store, ORG, NS) == [(C, 1_700_000_400), *chain]
+    await worker.run_pass()
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", C)
+
+
+def test_a_chain_rows_detail_reads_back_and_any_other_detail_holds_no_chain() -> None:
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    detail = index_state.chain_detail(chain)
+    assert detail == f'[["{B}",1700000300],["{A}",1700000200]]'
+    assert index_state.chain_of(detail) == chain
+    assert index_state.chain_detail([]) == "[]" and index_state.chain_of("[]") == []
+    for other in ("", "null", "{}", '["ab"]', '[["a"]]', '[["a",1,2]]', '[["a","1"]]', "[[1,2]]"):
+        assert index_state.chain_of(other) == [], other
+    for not_seconds in ("1.5", "true", "null"):
+        assert index_state.chain_of(f'[["a",{not_seconds}]]') == [], not_seconds
+    # as many commits as a header carries
+    longest = index_state.chain_detail([(A, 1_700_000_200)] * fmt.CHAIN_MAX)
+    assert len(index_state.chain_of(longest)) == fmt.CHAIN_MAX == 200
 
 
 def test_the_pass_outcome_names_what_the_worker_counts(env: Any) -> None:

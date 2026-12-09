@@ -609,6 +609,11 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
             "detail": json.dumps(shipped),
             "updated_at": day_old,
         },
+        "index_shipment_chain": {
+            "value": HEAD,
+            "detail": json.dumps([[HEAD, 1_700_000_300], ["c" * 40, 1_700_000_200]]),
+            "updated_at": day_old,
+        },
     }
 
     class Repo:
@@ -678,6 +683,12 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
     assert status.state["index_shipment"] == {
         "value": "batch-1",
         "detail": json.dumps(shipped),
+        "updated_at": str(day_old),
+    }
+    # the chain the apply keeps for the history bound is its own record: not shown
+    assert status.state["index_shipment_chain"] == {
+        "value": HEAD,
+        "detail": "",
         "updated_at": str(day_old),
     }
     assert status.quality_warnings == []

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TypedDict
+
+from pydantic import TypeAdapter
 
 from server.core.errors import stored_caller_text
 
@@ -38,6 +41,13 @@ SCIP_STALE_PREFIX = "scip_stale:"
 # indexes: value = the batch id, detail = JSON of what the shipment was (`commit`,
 # `base`, `complete`, `remote_head`, `ahead`, `paths`, `build`, `applied_at`).
 SHIPMENT_KEY = "index_shipment"
+# The first-parent chain that shipment's header carried, from which the head's history
+# bound is resolved: value = the shipment's commit, detail = `chain_detail`. The batch
+# row that holds the header expires and a state row does not, so the bound of a head
+# that ships nothing for longer than that is still resolved from this row.
+SHIPMENT_CHAIN_KEY = "index_shipment_chain"
+# What that detail holds: (sha, committer time in unix seconds), the head first.
+_CHAIN = TypeAdapter(list[tuple[str, int]])
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.
@@ -86,12 +96,31 @@ _CLONE_OSERROR = "clone failed: "
 _BASE_UNKNOWN = "base unknown"
 
 
+def chain_detail(chain: Sequence[tuple[str, int]]) -> str:
+    """A `SHIPMENT_CHAIN_KEY` row's detail: the head's first-parent commits as compact
+    JSON, a list of `[sha, committer time in unix seconds]` pairs with the head first;
+    `[]` for a shipment that carried none."""
+    return _CHAIN.dump_json(list(chain)).decode()
+
+
+def chain_of(detail: str) -> list[tuple[str, int]]:
+    """The chain a `SHIPMENT_CHAIN_KEY` row's detail holds; empty for a detail that is
+    not what `chain_detail` writes."""
+    try:
+        return _CHAIN.validate_json(detail, strict=True)
+    except ValueError:
+        return []
+
+
 def shown_detail(key: str, detail: str) -> str:
     """State row `key`'s detail as `code.index_status` and `code.repos` return it to a
     viewer. The bootstrap stage's `{"reason": ...}` keeps a reason only in a shape the
     mirror job writes (`shown_clone_reason`); a tier's `base unknown` detail drops the
-    harness output after it, which names this host's paths. Any other detail is as
-    stored."""
+    harness output after it, which names this host's paths; a shipment's chain
+    (`SHIPMENT_CHAIN_KEY`) is the apply's own record, up to 200 commits, and is not
+    shown. Any other detail is as stored."""
+    if key == SHIPMENT_CHAIN_KEY:
+        return ""
     if detail.startswith(_BASE_UNKNOWN):
         return _BASE_UNKNOWN
     if key != STAGE_KEY or not detail.startswith("{"):

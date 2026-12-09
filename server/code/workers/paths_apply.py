@@ -23,9 +23,8 @@ from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound
 from server.code.app.index.paths_apply import apply_batch
 from server.code.app.index.registry import ensure_registered
-from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import configured_repos, externally_indexed, repo_for_namespace
-from server.code.domain.index.state import SHIPMENT_KEY
+from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, chain_of
 from server.code.store.index import CodeRepo
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import leases
@@ -172,13 +171,18 @@ async def _apply_namespace(
 
 
 async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, int]]:
-    """The first-parent chain the entry's last applied shipment carried; empty before a
-    shipment, once its batch row expired, and while the namespace is being erased."""
-    batch_id = await repo.get_state(org, ns, SHIPMENT_KEY)
-    batch = await repo.get_paths_batch(org, ns, batch_id) if batch_id else None
-    if batch is None or await erasing.being_erased(org, ns):
+    """The first-parent chain the entry's last applied shipment carried, from the state
+    row the apply keeps it in: the batch row expires, and the bound of a head that ships
+    nothing for longer is still resolved. Empty before a shipment, when the row is of
+    another commit than the indexed head or holds no chain, and while the namespace is
+    being erased."""
+    state = await repo.all_state(org, ns)
+    row = state.get(SHIPMENT_CHAIN_KEY) or {}
+    head = str((state.get("git_head") or {}).get("value") or "")
+    chain = chain_of(str(row.get("detail") or "")) if head and row.get("value") == head else []
+    if not chain or await erasing.being_erased(org, ns):
         return []
-    return PathsHeader.model_validate_json(str(batch["header"])).chain
+    return chain
 
 
 async def _publish_bounds(repo: CodeRepo) -> None:

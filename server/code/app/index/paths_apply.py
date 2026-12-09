@@ -56,7 +56,12 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.path_snapshot import LivePaths, PathsHeader, PathSnapshot
-from server.code.domain.index.state import SHIPMENT_KEY, IndexState
+from server.code.domain.index.state import (
+    SHIPMENT_CHAIN_KEY,
+    SHIPMENT_KEY,
+    IndexState,
+    chain_detail,
+)
 from server.code.store.index import CodeRepo, build_row
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
 from server.core import leases
@@ -525,10 +530,24 @@ async def _refresh_counts(run: _Run) -> None:
             logger.warning("paths apply: %s of %s failed: %s", refresh.__name__, run.cfg.label, e)
 
 
+async def _keep_chain(run: _Run, state: IndexState) -> None:
+    """Keep the header's first-parent chain in a state row of the entry, unless the row
+    holds it: the worker resolves the head's history bound from that row every pass,
+    and a state row, unlike the batch row, does not expire. A header without a chain
+    writes an empty one, so the chain of an earlier head never stays."""
+    header, detail = run.header, chain_detail(run.header.chain)
+    row = state.get(SHIPMENT_CHAIN_KEY) or {}
+    if (row.get("value"), row.get("detail")) != (header.commit_sha, detail):
+        await run.repo.set_state(
+            run.org, run.ns, SHIPMENT_CHAIN_KEY, header.commit_sha, detail=detail
+        )
+
+
 async def _finish(run: _Run) -> None:
     """The entry's state after a batch whose every record is applied. Each write can be
-    repeated after a crash: the shipment row is written before the head, so a batch
-    found at its own commit with its own shipment row is finished, not refused."""
+    repeated after a crash: the shipment row and the chain are written before the head,
+    so a batch found at its own commit with its own shipment row is finished, not
+    refused."""
     repo, org, ns, header = run.repo, run.org, run.ns, run.header
     with sequential_reads():
         state: IndexState = await repo.all_state(org, ns)
@@ -546,6 +565,7 @@ async def _finish(run: _Run) -> None:
         "applied_at": naive_utc_now().isoformat(timespec="seconds"),
     }
     await repo.set_state(org, ns, SHIPMENT_KEY, str(run.batch["batch_id"]), detail=json.dumps(what))
+    await _keep_chain(run, state)
     if _recorded(state, "git_head") != header.commit_sha:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)

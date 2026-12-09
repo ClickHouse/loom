@@ -1480,7 +1480,11 @@ What to watch:
 - `code.index_status`: `git_head` is the commit of the last applied shipment,
   `state.index_shipment` its batch id and what it was, `fast_tier_lag` how far the
   remote tip was ahead when it was built, and `tier_health` the `ingest` tier's last
-  outcome. The index is never stale by age
+  outcome. `state.index_shipment_chain` names the commit whose first-parent chain this
+  deployment keeps, without the chain: while the row names `git_head`, the worker
+  resolves the entry's history bound from that chain on every pass
+  ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
+  The index is never stale by age
   ([freshness](../features/code-index/freshness.md#the-mirrors-own-age)).
 - `code.paths_status` for one batch: the parts stored and missing, `paths_applied`, and
   the `error` of a failed one.
