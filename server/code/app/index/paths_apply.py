@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -94,11 +95,24 @@ _DEFAULT_ROUND = 25
 _CLEARS = (BackendUnavailableError, OverloadedError, leases.LeaseLost)
 
 
-def _cursor(text: str) -> tuple[int, int]:
-    """A batch row's cursor, `<part>:<offset>` of the first line not applied yet, as
-    numbers; '' is the start of the body."""
-    part, _, offset = text.partition(":")
-    return (int(part), int(offset)) if text else (0, 0)
+def _digest(paths: Iterable[str], start: int = 0) -> int:
+    """`start` plus the sha256 of each path, modulo 2**256: a digest of a set of paths
+    that does not depend on their order and grows a path at a time. The apply keeps it
+    over the records it applies, across rounds and passes, and holds a complete
+    snapshot's list of live paths to it."""
+    hashes = (hashlib.sha256(path.encode("utf-8")).digest() for path in paths)
+    return (start + sum(int.from_bytes(h, "big") for h in hashes)) % 2**256
+
+
+def _cursor(text: str) -> tuple[int, int, int]:
+    """A batch row's cursor, `<part>:<offset>:<digest>`, as numbers: where the first
+    line not applied yet starts, and the digest (`_digest`, 64 hex characters) of the
+    paths of the records applied before it. '' is the start of the body, and a cursor
+    without a digest reads as a digest of zero."""
+    if not text:
+        return 0, 0, 0
+    part, offset, *digest = text.split(":")
+    return int(part), int(offset), int(digest[0], 16) if digest else 0
 
 
 class _Body:
@@ -109,7 +123,7 @@ class _Body:
     def __init__(self, repo: Any, org: str, ns: str, batch: PathsBatch) -> None:
         self._repo, self._org, self._ns = repo, org, ns
         self._batch_id, self._total = str(batch["batch_id"]), int(batch["total_parts"])
-        self._part, self._offset = _cursor(str(batch["cursor"]))
+        self._part, self._offset, _ = _cursor(str(batch["cursor"]))
         self._data: bytes | None = None  # the decoded bytes of part `_part`, once read
         self._ahead: dict[int, PathsPart] = {}
         self._pushed: tuple[bytes, str] | None = None
@@ -189,6 +203,13 @@ class _Run:
     body: _Body = field(init=False)
     model: str = ""
     rules: Denylist = field(default_factory=Denylist)
+    # `_digest` of the paths of the records applied so far, in this pass and before it.
+    digest: int = 0
+
+    @property
+    def cursor(self) -> str:
+        """The batch row's cursor now: where the next line starts, then the digest."""
+        return f"{self.body.cursor}:{self.digest:064x}"
 
     @property
     def org(self) -> str:
@@ -443,8 +464,9 @@ async def _apply_records(run: _Run) -> Outcome | None:
             continue
         await _apply_round(run, records)
         applied += len(records)
+        run.digest = _digest((r.path for r in records if not r.deleted), run.digest)
         run.batch = await run.repo.write_paths_batch(
-            run.batch, cursor=run.body.cursor, paths_applied=applied
+            run.batch, cursor=run.cursor, paths_applied=applied
         )
     if applied != run.header.paths:
         raise ValidationError(
@@ -475,7 +497,11 @@ async def _listed_paths(run: _Run) -> set[str]:
 async def _retire_unlisted(run: _Run) -> Outcome | None:
     """A complete snapshot: tombstone every live path of the entry it does not list, in
     rounds. The cursor stays at the list, so a pass that continues reads it again and
-    finds fewer paths to retire. None once none is left; else why the pass stops."""
+    finds fewer paths to retire. None once none is left; else why the pass stops.
+
+    The list is held to the records first, by their number and by the digest the cursor
+    carries: a list that names another path than a record would retire the path that
+    record wrote and keep one the snapshot does not hold."""
     listed = await _listed_paths(run)
     if not run.header.complete:
         return None
@@ -483,6 +509,8 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         raise ValidationError(
             f"the batch lists {len(listed)} live paths and holds {run.header.paths} path records"
         )
+    if _digest(listed) != run.digest:
+        raise ValidationError("the batch's live paths are not the paths of its records")
     with sequential_reads():
         live = await run.repo.live_path_set(run.org, run.ns)
     for paths in rounds(sorted(live - listed), round_size() or _DEFAULT_ROUND):
@@ -618,6 +646,7 @@ async def _apply(run: _Run) -> Outcome:
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.repo, run.org, run.ns, run.batch)
+    run.digest = _cursor(str(run.batch["cursor"]))[2]
     for phase in (_apply_records, _retire_unlisted):
         if why_stopped := await phase(run):
             return why_stopped

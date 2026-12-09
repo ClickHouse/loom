@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS loom.code_paths_batches
     `header` String DEFAULT '' CODEC(ZSTD(3)),
     `status` Enum8('pending' = 1, 'applied' = 2, 'failed' = 3) DEFAULT 'pending',
     `error` String DEFAULT '',
-    -- '<part>:<offset>' of the first line not applied yet.
+    -- '<part>:<offset>:<digest>': where the first line not applied yet starts, and a
+    -- digest of the paths of the records applied before it.
     `cursor` String DEFAULT '',
     `paths_applied` UInt32 DEFAULT 0,
     `applied_at` Nullable(DateTime) DEFAULT NULL,

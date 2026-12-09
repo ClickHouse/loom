@@ -431,6 +431,45 @@ async def test_a_delta_applies_only_on_its_base_and_a_complete_snapshot_at_any_h
     assert health is not None and health.state == "ok"  # an applied batch clears the failure
 
 
+async def test_a_complete_snapshot_is_held_to_the_paths_of_its_records(env: Any) -> None:
+    """A snapshot with one record, of one path, that lists another path as live has the
+    right number of both. Retiring by that list would tombstone the path the record
+    wrote and keep one the snapshot does not hold: the batch fails before a path is
+    retired or the head moves."""
+    first = [_file("src/a.py", "f", commit=A), _file("src/b.py", "h", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+
+    lines = [_file("src/a.py", "f", "g", commit=B), *fmt.live_path_lines(["src/b.py"])]
+    payloads = list(fmt.slice_parts(fmt.encode_lines(lines), fmt.MAX_PART_CHARS))
+    head = kit.header(_cfg(), commit_sha=B, paths=1, total_parts=len(payloads))
+    env.store.stage(_id(2), head, payloads, at=2)
+    assert await _apply(env, _id(2)) == "failed"
+    batch = env.store.batch(_id(2))
+    assert (batch["paths_applied"], batch["error"]) == (
+        1,
+        "VALIDATION_FAILED: the batch's live paths are not the paths of its records",
+    )
+    live = sorted(r["path"] for r in env.store.live("code_files", ORG, NS))
+    assert live == ["src/a.py", "src/b.py"]
+    assert env.store.state_of(ORG, NS)["git_head"] == (A, "snapshot")
+    health = _health(env)
+    assert health is not None and health.failing and health.kind == "shipment"
+
+
+def test_the_cursor_reads_back_with_the_digest_of_the_paths_applied() -> None:
+    digest = apply._digest(["src/a.py", "src/b.py"])
+    assert digest == apply._digest(["src/b.py", "src/a.py"])  # in any order
+    assert digest == apply._digest(["src/b.py"], apply._digest(["src/a.py"]))  # a path at a time
+    assert apply._digest([]) == 0 and 0 < digest < 2**256
+    assert apply._digest(["src/a.py"], 2**256 - 1) == apply._digest(["src/a.py"]) - 1
+
+    assert apply._cursor("") == (0, 0, 0)
+    assert apply._cursor("3:17") == (3, 17, 0)  # written without a digest
+    text = f"3:17:{digest:064x}"
+    assert len(text) == 4 + 1 + 64 and apply._cursor(text) == (3, 17, digest)
+    assert apply._cursor(f"0:0:{0:064x}") == (0, 0, 0)
+
+
 def _rounds_read(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """The paths of each round the apply reads from here on."""
     rounds: list[list[str]] = []
@@ -586,8 +625,10 @@ async def test_a_pass_cut_by_its_budget_continues_at_the_cursor(
     assert await _apply(env, batch_id, counters=counters) == "partial"
     batch = env.store.batch(batch_id)
     assert (batch["status"], batch["paths_applied"]) == ("pending", 2)
-    part, offset = (int(x) for x in batch["cursor"].split(":"))
+    part, offset, digest = apply._cursor(batch["cursor"])
     assert part > 0 and offset >= 0
+    # the cursor carries the digest of the paths applied so far
+    assert digest == apply._digest(["src/f0.py", "src/f1.py"]) != 0
     assert sorted(r["path"] for r in env.store.live("code_files", ORG, NS)) == [
         "src/f0.py",
         "src/f1.py",
@@ -595,7 +636,7 @@ async def test_a_pass_cut_by_its_budget_continues_at_the_cursor(
     assert counters["paths"] == 2 and "git_head" not in env.store.state_of(ORG, NS)
 
     # the next pass starts at the cursor: it reads no part before it
-    env.clock.allow(float("inf"))
+    env.clock.allow(1)
     env.store.reads.clear()
     first_part = part
     seen: list[int] = []
@@ -606,8 +647,16 @@ async def test_a_pass_cut_by_its_budget_continues_at_the_cursor(
         return await read(org, ns, batch_id, first_seq, limit)
 
     monkeypatch.setattr(env.store, "paths_parts", paths_parts)
-    assert await _apply(env, batch_id, counters=counters) == "applied"
+    assert await _apply(env, batch_id, counters=counters) == "partial"
     assert min(seen) == first_part
+    batch = env.store.batch(batch_id)
+    assert batch["paths_applied"] == 4
+    assert apply._cursor(batch["cursor"])[2] == apply._digest(f"src/f{i}.py" for i in range(4))
+
+    # the third pass applies the last record and holds the snapshot's list of live paths
+    # to the digest the cursor carried through the two before it
+    env.clock.allow(float("inf"))
+    assert await _apply(env, batch_id, counters=counters) == "applied"
     assert counters["paths"] == 5 and env.store.batch(batch_id)["paths_applied"] == 5
     assert len(env.store.live("code_files", ORG, NS)) == 5
 

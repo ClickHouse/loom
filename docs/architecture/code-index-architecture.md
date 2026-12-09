@@ -576,12 +576,14 @@ namespace, a version, an embedding label or a vector: the serving deployment set
 and vectors never travel. Every record model forbids a field it does not name, so a line
 that carries one fails its batch.
 
-Whatever builds a shipment holds to one rule the apply does not check in full: the
-live-path lines of a complete snapshot name exactly the paths of its path records. The
-apply tombstones every live path of the entry that the list lacks, and it compares the
-list with the records by their number only. A list that names one path in place of
-another retires a path the batch has just written, and a complete snapshot that names a
-path twice fails: its list is a path short of its records.
+The live-path lines of a complete snapshot name exactly the paths of its path records.
+The apply tombstones every live path of the entry that the list lacks, so it holds the
+list to the records first: by their number, and by a digest, the sum modulo 2^256 of
+the SHA-256 of each record's path. The digest is kept in the batch row's cursor
+(`<part>:<offset>:<digest>`), so it survives the passes of a long apply, and is
+compared with the same sum over the list. A list that differs fails the batch before a
+path is retired or the entry's state is written. A complete snapshot that names a path
+twice fails by the number: its list is a path short of its records.
 
 `code.paths_ingest` (writer on the namespace) stores one part. Part 0 carries the header
 as a typed field and starts the batch; each later part carries a slice of the body. A
@@ -685,11 +687,12 @@ returns the row without its detail.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is
-gone or is not the content its hash names, the header no longer fits, or a delta does
-not follow the indexed commit. The rounds it applied stay, so the index holds rows of
-two commits until a complete snapshot is applied. A batch waits at its cursor while its
-namespace is being erased, while its org's model calls are held, and over a ClickHouse
-error that clears on its own.
+gone or is not the content its hash names, the header no longer fits, a delta does not
+follow the indexed commit, or a complete snapshot's list is not the paths of its
+records. The rounds it applied stay, so the index holds rows of two commits until a
+complete snapshot is applied. A batch waits at its cursor while its namespace is being
+erased, while its org's model calls are held, and over a ClickHouse error that clears
+on its own.
 
 ## The extractor stamp
 
