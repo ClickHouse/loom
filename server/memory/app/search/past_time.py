@@ -556,12 +556,12 @@ async def _ranked(
     copies = [c for c in fused if _is_shared(c.key)]
     orders = ((by_vector, 1.0), (by_words, w_lex))
 
-    def unseen(legs: Sequence[Sequence[Candidate]], *, shared: bool) -> float | None:
+    def unseen(legs: Sequence[Sequence[Candidate]], *, of_copies: bool) -> float | None:
         # A leg that returned as many candidates as it may ranks the ones it left out
-        # after its last. A candidate both legs left out may score the sum of the two
-        # terms, which nothing here bounds.
+        # after its last. Such a candidate is scored without that leg's term, whether
+        # the other leg returned it or left it out too: nothing here bounds the sum.
         terms = [
-            _past_limit(order, weight, shared=shared)
+            _past_limit(order, weight, shared=of_copies)
             for leg, (order, weight) in zip(legs, orders, strict=True)
             if len(leg) >= limit
         ]
@@ -570,8 +570,8 @@ async def _ranked(
     return _Ranked(
         fused,
         [*rows[:reach], *copies[:reach]],
-        unseen_private=unseen(found[:2], shared=False),
-        unseen_shared=unseen(found[2:], shared=True),
+        unseen_private=unseen(found[:2], of_copies=False),
+        unseen_shared=unseen(found[2:], of_copies=True),
     )
 
 
@@ -652,8 +652,9 @@ async def _shared_hits(
     (`past_time.serve_shared`), as hits in rank order; `shared` as the coverage states
     it; and the shared copies in the pool. A judged copy the history no longer serves
     takes no place among the hits, the next ranked one does, and it leaves the pool.
-    While an erasure may reach the namespace the answer is that of one that shares
-    nothing: no hit, no start of history, no gap and no copy in the pool. No receipt is
+    While an erasure may reach the namespace the answer states the copies as for one
+    that shares nothing: no hit, no start of history, no gap and no copy in the pool.
+    The private hits keep the scores of the fusion the copies ranked in. No receipt is
     left for a shared copy."""
     if shared == SharedSet():
         return shared, [], 0

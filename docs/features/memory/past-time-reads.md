@@ -400,9 +400,10 @@ to a search:
   missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
   search did not judge ranks at or above the last hit, and when a leg returned as many
-  candidates of the kind as it may and a candidate it ranked after them could score
-  what the last hit scores. The gap does not answer for a candidate that both legs
-  ranked past their limits: its two ranks together can still place it among the hits.
+  candidates of the kind as it may and a candidate it ranked after them could score,
+  from that leg alone, what the last hit scores. A candidate a leg ranked past its limit
+  is scored without that leg's rank, whether or not the other leg returned it, and the
+  gap does not answer for what the two ranks together would place among the hits.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
@@ -445,7 +446,8 @@ search judges.
 While an erasure that may reach the namespace is unfinished no shared copy is served,
 whoever it was promoted from, and the answer states the shared copies as for a
 namespace that shares nothing: no gap of theirs and none of them in
-`candidates_total`. A request that filters by tag, run, user or session returns no shared
+`candidates_total`. The private hits keep the `rank_score` of the ranking the copies
+took part in. A request that filters by tag, run, user or session returns no shared
 copy: a copy lies under no user and carries no tag. A read by key (`memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
 field, as without one, and names `shared` at level `none` with the reason

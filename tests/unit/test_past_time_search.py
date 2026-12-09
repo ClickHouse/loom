@@ -706,7 +706,7 @@ async def test_an_unjudged_private_row_that_outranks_the_hit_is_a_cut_of_the_mem
     assert _gaps(out) == [("memory", "cut")]
 
 
-async def test_a_full_leg_whose_candidates_outrank_the_hit_is_a_cut_of_its_kind(
+async def test_a_row_past_a_full_legs_limit_that_may_reach_the_hit_is_a_cut_of_the_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """About a world time every candidate is judged. The words leg over the private
@@ -788,15 +788,19 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
         return found.get("vector", []), found["private"]
 
     async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
-        return [], found["shared"]
+        return found.get("shared_vector", []), found["shared"]
 
     monkeypatch.setattr(past_time, "_legs", _private_legs)
     monkeypatch.setattr(past_time, "_shared_legs", _shared_legs)
     search, _ = past_time._search_set(_asked(), INSTANTS)
 
-    async def ranked(private: list[Candidate], copies: list[Candidate]) -> past_time._Ranked:
+    prose = _asked(top_k=5)
+
+    async def ranked(
+        private: list[Candidate], copies: list[Candidate], asked: MemorySearchInput = prose
+    ) -> past_time._Ranked:
         found.update(private=private, shared=copies)
-        return await past_time._ranked(_asked(top_k=5), INSTANTS, search, shared, None, "m", 0)
+        return await past_time._ranked(asked, INSTANTS, search, shared, None, "m", 0)
 
     async def full(private: list[Candidate], copies: list[Candidate]) -> tuple[bool, bool]:
         out = await ranked(private, copies)
@@ -817,7 +821,7 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     assert await full(rows, copies) == (True, True)
     # Only a leg that is full sets what a candidate past its limit may score. The
     # words leg ranks the rows 1 to 60 and the copies after them.
-    w_lex = past_time._rrf_lexical_weight(past_time._words_query(_asked(top_k=5), "m"))
+    w_lex = past_time._rrf_lexical_weight(past_time._words_query(prose, "m"))
     out = await ranked(rows[:40], copies)
     assert (out.unseen_private, out.unseen_shared) == (None, w_lex / (60 + 101))
     out = await ranked(rows, copies)
@@ -827,7 +831,15 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     stray = Candidate((*store.SHARED_IDENTITY, "s59"), "sha", 0.0)
     out = await ranked([*rows[:59], stray], copies)
     assert out.unseen_private == w_lex / (60 + 60)
-    # Both legs over the private rows are full: the better of the two terms.
-    found["vector"] = rows
-    out = await ranked(rows, copies[:3])
-    assert out.unseen_private == max(1.0, w_lex) / (60 + 61) and out.unseen_shared is None
+    # Both legs over the private rows are full and the copies rank first in each: 60
+    # copies in the vector leg, which is full, and three in the words leg. Each term
+    # carries its leg's weight, and the better one is kept: the words leg's for prose,
+    # the vector leg's for a query shaped like code, whose words weigh less.
+    found.update(vector=rows, shared_vector=[replace(c, measure=c.measure - 1) for c in copies])
+    code = prose.model_copy(update={"query": "server/memory/app/past_time.py"})
+    w_code = past_time._rrf_lexical_weight(past_time._words_query(code, "m"))
+    assert w_code < 0.5 < w_lex == 1.0
+    out = await ranked(below, copies[:3])
+    assert (out.unseen_private, out.unseen_shared) == (1.0 / (60 + 64), 1.0 / (60 + 61))
+    out = await ranked(below, copies[:3], code)
+    assert (out.unseen_private, out.unseen_shared) == (1.0 / (60 + 121), 1.0 / (60 + 61))
