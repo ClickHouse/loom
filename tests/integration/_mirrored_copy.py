@@ -1,7 +1,8 @@
 """A mirrored copy of one source document, installed as a source's sync leaves it: an
 active mirrored source of the namespace, its mirror with a current listing, and the
-copy's row and chunk in the mirror under an access list. The caller holds a connected
-`get_client()`."""
+copy's row and chunk in the mirror under an access list. `document` writes one row and
+its chunk, which is also how a test stores an ordinary document beside the copy. The
+caller holds a connected `get_client()`."""
 
 from __future__ import annotations
 
@@ -34,19 +35,78 @@ class MirroredCopy:
         return f"{self.public_uri}#{self.source}"
 
 
-async def install(org: str, namespace: str, content: str, access: Any) -> MirroredCopy:
-    """Register the source and its mirror and write the copy under `access`, embedded
-    as its own text so a search for that text finds it."""
+async def document(
+    org: str,
+    namespace: str,
+    uri: str,
+    content: str,
+    *,
+    title: str,
+    embed: str = "",
+    access_json: str = "",
+    tags: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Write a document's row and its one chunk, published, and answer the row. The
+    chunk is embedded as `embed`, or as its own text, so a search for that text finds it."""
     from server.core import pg
     from server.core.ch import get_client
-    from server.core.naming import new_mirror_name
     from server.embedding import get_embedder
-    from server.knowledge.domain.access_list import to_json
-    from server.knowledge.domain.sources import KnowledgeSource
-    from server.knowledge.store import mirrors, pg_documents, sources
+    from server.knowledge.store import pg_documents
 
     embedder = get_embedder()
     assert embedder.model_name.startswith("fake-"), "This fixture uses only fake embeddings"
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "source_uri": uri,
+        "doc_id": str(uuid4()),
+        "content": content,
+        "title": title,
+        "metadata": "{}",
+        "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+        "tags": list(tags),
+        "version": _VERSION,
+        "revision": 0,
+        "superseded_at": None,
+        "ingested_at": datetime.now(UTC).replace(microsecond=0),
+        "access_json": access_json,
+    }
+    ch = get_client()
+    vector = await embedder.embed(embed or content)
+    await ch.insert("loom.documents", [row])
+    await ch.insert(
+        "loom.chunks",
+        [
+            {
+                "org": org,
+                "namespace": namespace,
+                "source_uri": uri,
+                "chunk_idx": 0,
+                "content": content,
+                "doc_version": _VERSION,
+                "chunk_metadata": json.dumps({"revision": 0}),
+                "embedding_model": embedder.model_name,
+                "embedding_dim": len(vector),
+                "embedding": vector,
+                "tags": list(tags),
+            }
+        ],
+    )
+    if pg.enabled():
+        await pg_documents.commit([row], over={}, targets={uri: 1}, chunked={uri})
+    return row
+
+
+async def install(
+    org: str, namespace: str, content: str, access: Any, *, embed: str = ""
+) -> MirroredCopy:
+    """Register the source and its mirror and write the copy under `access`, embedded
+    as `embed`, or as its own text."""
+    from server.core.naming import new_mirror_name
+    from server.knowledge.domain.access_list import to_json
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import mirrors, sources
+
     copy = MirroredCopy(org, namespace, new_mirror_name(), str(uuid4()), content)
     now = datetime.now(UTC).replace(microsecond=0)
     await sources.insert_source(
@@ -64,46 +124,16 @@ async def install(org: str, namespace: str, content: str, access: Any) -> Mirror
     )
     await mirrors.add_mirror(org, namespace, copy.mirror)
     await mirrors.record_listing(org, copy.mirror, copy.source, "mirrored", now)
-    tags = ["source-id:" + copy.source]
-    copy.row = {
-        "org": org,
-        "namespace": copy.mirror,
-        "source_uri": copy.uri,
-        "doc_id": str(uuid4()),
-        "content": content,
-        "title": "Mirrored copy",
-        "metadata": "{}",
-        "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
-        "tags": tags,
-        "version": _VERSION,
-        "revision": 0,
-        "superseded_at": None,
-        "ingested_at": now,
-        "access_json": to_json(access),
-    }
-    ch = get_client()
-    vector = await embedder.embed(content)
-    await ch.insert("loom.documents", [copy.row])
-    await ch.insert(
-        "loom.chunks",
-        [
-            {
-                "org": org,
-                "namespace": copy.mirror,
-                "source_uri": copy.uri,
-                "chunk_idx": 0,
-                "content": content,
-                "doc_version": _VERSION,
-                "chunk_metadata": json.dumps({"revision": 0}),
-                "embedding_model": embedder.model_name,
-                "embedding_dim": len(vector),
-                "embedding": vector,
-                "tags": tags,
-            }
-        ],
+    copy.row = await document(
+        org,
+        copy.mirror,
+        copy.uri,
+        content,
+        title="Mirrored copy",
+        embed=embed,
+        access_json=to_json(access),
+        tags=("source-id:" + copy.source,),
     )
-    if pg.enabled():
-        await pg_documents.commit([copy.row], over={}, targets={copy.uri: 1}, chunked={copy.uri})
     return copy
 
 
