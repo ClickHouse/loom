@@ -523,9 +523,10 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
 
 
 # The slot gate. One asyncio.Semaphore the size of the connection pool per process; a
-# statement that cannot get a slot inside `ch_pool_wait_ms` fails the request with 503
-# OVERLOADED instead of queueing in the HTTP connector for the length of a read timeout. The
-# counts below, and the share's (`bulk_share()`), feed the `loom.ch.pool.*` gauges.
+# statement that cannot get a slot inside `ch_pool_wait_ms` (twice, 1 s apart, in a
+# `bulk_share()` block) is refused with 503 OVERLOADED instead of queueing in the HTTP
+# connector for the length of a read timeout. The counts below, and the share's
+# (`bulk_share()`), feed the `loom.ch.pool.*` gauges.
 _POOL_IN_USE = 0
 _SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0

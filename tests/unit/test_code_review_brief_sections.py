@@ -1130,13 +1130,15 @@ async def test_a_brief_on_a_busy_pool_serves_every_section(
 ) -> None:
     """The brief's fan-out starts more statements at once than the pool holds: they wait for
     the pool's share instead of being refused, so no section fails."""
+    from types import SimpleNamespace
+
     import server.core.ch as ch_mod
     from server.settings import settings
 
     class _Driver:
         async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
             await asyncio.sleep(0.05)
-            return type("R", (), {"column_names": ("n",), "result_rows": [(1,)]})()
+            return SimpleNamespace(column_names=("n",), result_rows=[(1,)])
 
     for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 30)):
         monkeypatch.setattr(settings, key, value)
