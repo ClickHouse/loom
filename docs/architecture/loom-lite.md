@@ -34,7 +34,12 @@ streaming and heartbeat slots, run at once. The migration runner, the preflight 
 OTel exporters use the synchronous client directly (`server.core.chdb.sync_client`).
 Lite ships no operator tools, so a migration that changes a table's sort or partition key
 copies the table's rows at boot, which a server never does
-([migrations](../development/migrations.md#changing-a-sort-key-or-a-partition-key)).
+([migrations](../development/migrations.md#changing-a-sort-key-or-a-partition-key)). The
+copy is one `INSERT ... SELECT` inside the boot migration, so the server serves only once
+it is done. It takes time in proportion to the table, which for `loom.code_chunks` is the
+whole code index with its embeddings, and needs free disk about the table's size until
+the old table is dropped. A boot that runs out of disk fails, and the next boot drops the
+partial copy and starts again.
 
 - **Streaming reads.** A streaming read opens a connection of its own with the
   statement's settings as that connection's session settings, and closes it with the

@@ -2,8 +2,8 @@
 
 A sorting key or a partition key is CREATE-only: ClickHouse changes neither in
 place (it only appends new columns to a sorting key). The new layout needs a
-new table, the rows copied into it, and `EXCHANGE TABLES`. A copy at boot is
-not acceptable, so a migration only declares the target:
+new table, the rows copied into it, and `EXCHANGE TABLES`. On a server a copy at
+boot is not acceptable, so a migration only declares the target:
 
     -- loom: rebuild-if-empty code_test_facets
     CREATE TABLE loom.code_test_facets ( ...every column... ) ... ORDER BY (...);
@@ -241,8 +241,8 @@ def state(ch: Any, table: str, stmt: str) -> tuple[str, int]:
 
 
 def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
-    """The state of every table `sql` declares; raises RebuildBlocked naming
-    every table that holds rows in the old layout."""
+    """The state of every table `sql` declares. On a server it raises
+    RebuildBlocked naming every table that holds rows in the old layout."""
     tables = declared_tables(sql)
     targets = {t: s for s in split_statements(sql) if (t := target_table(s)) in tables}
     missing = [t for t in tables if t not in targets]
@@ -251,8 +251,10 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
     states = {t: state(ch, t, targets[t]) for t in tables}
     copies = copies_at_boot()
     for t, (s, n) in states.items():
-        copied = "; copied into the target layout now (chDB)" if s == "blocked" and copies else ""
-        print(f"    · loom.{t}: " + _STATE_TEXT[s].format(n=n) + copied)
+        line = f"    · loom.{t}: " + _STATE_TEXT[s].format(n=n)
+        if s == "blocked" and copies:
+            line += "; a boot on chDB copies them into the target layout"
+        print(line)
     blocked = {t: n for t, (s, n) in states.items() if s == "blocked"}
     if blocked and not copies:
         raise RebuildBlocked(
@@ -286,17 +288,20 @@ def apply(ch: Any, table: str, stmt: str) -> None:
     """Bring one declared table to its target layout. Only on chDB does it copy
     rows (`copies_at_boot`)."""
     kind, _ = state(ch, table, stmt)
+    twin = table + TWIN_SUFFIX
+    copies = copies_at_boot()
     if kind == "matches":
+        if copies and live_layout(ch, twin) not in (None, layout_of(stmt)):
+            # The old table of a boot that stopped after its exchange, with every row.
+            ch.command(f"DROP TABLE loom.{twin} SYNC")
         return
     if kind == "missing":
         ch.command(stmt)
         return
-    copies = copies_at_boot()
     if kind == "blocked" and not copies:
         raise RebuildBlocked(
             f"loom.{table} holds rows; run {TOOL} --table {table} --dry-run, then --yes, first"
         )
-    twin = table + TWIN_SUFFIX
     if live_layout(ch, twin) is not None:
         # On chDB that twin is the copy of a boot that stopped before its exchange.
         if row_count(ch, twin) and not copies:

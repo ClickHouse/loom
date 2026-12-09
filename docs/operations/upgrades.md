@@ -38,7 +38,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
   itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
   table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
-  instead.
+  instead: the boot takes time in proportion to the table and needs free disk about its
+  size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
