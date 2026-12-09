@@ -2599,31 +2599,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
      and the mixed-version gate does not check this rule.
-142. **The usage counters are read beside the row** (`loom.memory_usage_counters`,
-     Postgres migration `020_memory_usage_counters.sql`, and
-     `server/core/usage_counters.py`): N's fold writes no `loom.memory` row and no
-     Postgres head. Under the Postgres authority it raises a memory's `evidence_count`,
-     `recall_count` and `last_recalled_at` in that table, and every ClickHouse read of
-     the counters on N serves the greater of the row's and those `memory_usage_totals`
-     sums. N-1's fold still raises the counters in the `loom.memory` row with a
-     lightweight `UPDATE` and merges them into the Postgres head, and N-1's reads see the
-     row alone. While an N replica leads the fold, a count it raised is missing from N-1's
-     reads, from a revision N-1 builds from that head, and from `memory.list`'s score
-     order and the auto-promote gate on N-1; N's reads of the same rows still serve it.
-     `memory.get`, `memory.list` and `memory.bulk_get` on either build lay the usage
-     totals over the head. While an N-1 replica leads, its writes only raise counts N
+142. **The usage counters are read beside the row** (`loom.memory_usage_counters`, Postgres
+     migration `020_memory_usage_counters.sql`, and `server/core/usage_counters.py`): N's
+     fold writes no `loom.memory` row and no Postgres head. Under the Postgres authority it
+     raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in that
+     table, and every ClickHouse read of the counters on N serves the greater of the row's
+     and those `memory_usage_totals` sums. N-1's fold still raises the counters in the
+     `loom.memory` row with a lightweight `UPDATE` and merges them into the Postgres head,
+     and N-1's reads see the row alone. While an N replica leads the fold, a count it raised
+     is missing from N-1's reads, from a revision N-1 builds from that head, and from
+     `memory.list`'s score order and the auto-promote gate on N-1; N's reads of the same
+     rows still serve it. `memory.get`, `memory.list`, `memory.bulk_get` and
+     `memory.outcome` on N take the greater of the head's counts and the totals too; on N-1
+     they serve the totals' sums where those are not zero, one evidence fewer than N for a
+     memory with evidence events. While an N-1 replica leads, its writes only raise counts N
      already serves, and both builds read the same cursor in `worker_status`. N-1's first
      passes after N led, or after a rollback, find rows below their totals and raise them
      again. The authority mover still lets N-1's counter `UPDATE` through without passing
-     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once
-     N-1 has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`,
-     and a settings file that still sets it is logged as an unknown key. An N-1 erasure
-     leaves the scope's counter rows, which hold no content. N's sweep of their ids'
-     deletion evidence removes them; once N-1 has swept that evidence, they stay until N
-     erases the namespace, and a snapshot restore that brings one of those ids back
-     serves its old counts until then. `tests/unit/test_usage_counter_reads.py`,
-     `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_pg_authority.py`
-     check N's side, and the mixed-version gate does not check this rule.
+     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
+     has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
+     settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the
+     scope's counter rows, which hold no content. N's sweep of their ids' deletion evidence
+     removes them; once N-1 has swept that evidence, they stay until N erases the namespace,
+     and a snapshot restore that brings one of those ids back serves its old counts until
+     then. `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py`
+     and `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
      whoami lists, beside `roles` as minted, the flat roles the checks count, where a
