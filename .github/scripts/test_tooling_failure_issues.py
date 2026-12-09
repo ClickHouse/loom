@@ -242,7 +242,7 @@ class ToolingIssuesTests(unittest.TestCase):
 
     def test_shared_ci_only_reports_current_job_groups(self) -> None:
         jobs = [
-            {"name": "pytest integration part 3 of 4", "conclusion": "failure"},
+            {"name": "pytest integration part 3 of 6", "conclusion": "failure"},
             {"name": "pytest unit part 1", "conclusion": "failure"},
             {"name": "pytest unit part 2", "conclusion": "failure"},
             {"name": "typescript sdk (generated types)", "conclusion": "timed_out"},

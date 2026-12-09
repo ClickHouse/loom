@@ -292,20 +292,11 @@ jobs:
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Download the parts' coverage data and test times
+      - name: Download the parts' coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-unit-*
           merge-multiple: true
-      # This run's seconds per test file, the weights the next split balances by
-      # when committed as tests/shard_weights.json (tests/_shards.py).
-      - name: Shard weights from this run
-        run: python -m tests._shards junit-unit-*.xml
-      - name: Upload shard weights
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: shard-weights
-          path: tests/shard_weights.json
       # One data file per part, measured in the same checkout path, so they combine
       # into the totals one run over the whole suite measures.
       - name: Combine coverage (floor 40%)
@@ -780,16 +771,16 @@ jobs:
   # tests, the tenant-isolation gates against an auth-on server, and the
   # analyzer corpus.
   integration:
-    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 4', matrix.part) }}
+    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # The part count, 4, is also in this job's name, its LOOM_TEST_SHARD, the docs
+        # The part count, 6, is also in this job's name, its LOOM_TEST_SHARD, the docs
         # bullet on parts (docs/development/testing.md) and the loom-investigate-ci row.
-        part: ["1", "2", "3", "4", isolation]
+        part: ["1", "2", "3", "4", "5", "6", isolation]
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_CH_HOST: localhost
@@ -953,11 +944,23 @@ jobs:
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
-          LOOM_TEST_SHARD: ${{ matrix.part }}/4
+          SHARD_PART: ${{ matrix.part }}
+          LOOM_TEST_SHARD: ${{ matrix.part }}/6
         run: >-
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
+          --junitxml="junit-integration-${SHARD_PART}.xml"
+      # Also after a failure: the shard-weights job reads the part's seconds per test file.
+      - name: Upload this part's test times
+        if: always() && matrix.part != 'isolation'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-integration-${{ matrix.part }}
+          path: junit-integration-${{ matrix.part }}.xml
+          if-no-files-found: warn
+          # A re-run of one failed part replaces the report its first attempt uploaded.
+          overwrite: true
       - name: Native Google ADK live tests (Python and TypeScript)
         if: matrix.part == '1'
         run: python -m tests.integration._google_adk_ci "$RUNNER_TEMP/loom-adk-client"
@@ -1080,6 +1083,60 @@ jobs:
             server.log
             server-auth.log
             extractor.log
+
+  # The seconds per test file of both suites, which the next split balances by when
+  # the artifact is committed as tests/shard_weights.json (tests/_shards.py). It runs
+  # after a failed or cancelled part too: a file no report names keeps its committed
+  # seconds.
+  shard-weights:
+    name: test file seconds of the unit and integration parts
+    needs: [validate-ref, unit, integration]
+    if: always() && needs.validate-ref.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Download the unit parts' test times
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-unit-*
+          merge-multiple: true
+      - name: Download the integration parts' test times
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: junit-integration-*
+          merge-multiple: true
+      # Nothing to merge when no part wrote a report.
+      - name: Merge this run's seconds into the weights
+        id: merge
+        if: hashFiles('junit-unit-*.xml', 'junit-integration-*.xml') != ''
+        run: |
+          shopt -s nullglob
+          python -m tests._shards junit-unit-*.xml junit-integration-*.xml
+      - name: Upload shard weights
+        if: steps.merge.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-weights
+          path: tests/shard_weights.json
+          # A re-run of a failed part merges again and replaces the first attempt's file.
+          overwrite: true
 
   integration-postgres:
     name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile }})

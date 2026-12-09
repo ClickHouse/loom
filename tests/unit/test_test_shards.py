@@ -24,12 +24,13 @@ def test_a_malformed_or_out_of_range_spec_is_refused(spec: str) -> None:
         _shards.parse(spec)
 
 
-def test_every_file_lands_in_exactly_one_part_and_the_parts_are_within_one_file() -> None:
+@pytest.mark.parametrize("n", [4, 6])
+def test_every_file_lands_in_exactly_one_part_and_the_parts_are_within_one_file(n: int) -> None:
     weights = {f"tests/integration/test_{i:03d}.py": (i * 37) % 50 + 1 for i in range(200)}
-    part = _shards.assign(weights, 4)
+    part = _shards.assign(weights, n)
     assert part.keys() == weights.keys()
-    assert set(part.values()) == {1, 2, 3, 4}
-    load = [sum(w for f, w in weights.items() if part[f] == k) for k in (1, 2, 3, 4)]
+    assert set(part.values()) == set(range(1, n + 1))
+    load = [sum(w for f, w in weights.items() if part[f] == k) for k in range(1, n + 1)]
     assert max(load) - min(load) <= max(weights.values())
 
 
@@ -87,7 +88,7 @@ def test_the_walk_finds_the_test_modules_pytest_collects(tmp_path: Path) -> None
     assert found == {"test_a.py", "test_b.py", "sub/test_c.py", "sub/c_test.py"}
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 4])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 6])
 def test_the_parts_collect_every_test_file_exactly_once(tmp_path: Path, n: int) -> None:
     _tree(tmp_path)
     files = _shards.test_files([tmp_path])
@@ -139,6 +140,49 @@ def test_the_weights_are_seconds_per_file_from_junit_reports(tmp_path: Path) -> 
         "</testsuite></testsuites>"
     )
     assert _shards.record([report]) == {"tests/unit/test_test_shards.py": 3.75}
+
+
+# Two test files of this repository and one name that is no file of it.
+_HERE = "tests/unit/test_test_shards.py"
+_OTHER = "tests/unit/test_request_ids.py"
+_GONE = "tests/unit/test_no_such_file.py"
+
+
+def test_a_run_replaces_the_seconds_of_the_files_its_reports_name() -> None:
+    """Fails when a merge keeps the old seconds of a file the run measured."""
+    assert _shards.merge({_HERE: 9.0}, {_HERE: 1.5}) == {_HERE: 1.5}
+
+
+def test_a_run_keeps_the_seconds_of_the_files_its_reports_do_not_name() -> None:
+    """Fails when a run of one suite, or one with a part that wrote no report, erases
+    the weights of the files it did not run."""
+    assert _shards.merge({_OTHER: 4.0}, {_HERE: 1.5}) == {_HERE: 1.5, _OTHER: 4.0}
+    assert _shards.merge({_OTHER: 4.0}, {}) == {_OTHER: 4.0}
+
+
+def test_a_run_drops_the_entry_of_a_file_that_no_longer_exists() -> None:
+    """Fails when a deleted or renamed test file keeps its weight for good."""
+    assert _shards.merge({_GONE: 30.0, _OTHER: 4.0}, {_HERE: 1.5}) == {_HERE: 1.5, _OTHER: 4.0}
+
+
+def test_the_merged_weights_are_in_name_order() -> None:
+    """Fails when a rewrite reorders the committed file, so its diff is not the run's."""
+    assert list(_shards.merge({_HERE: 2.0}, {_OTHER: 1.0})) == [_OTHER, _HERE]
+    assert list(_shards.merge({_OTHER: 1.0}, {_HERE: 2.0})) == [_OTHER, _HERE]
+
+
+def test_the_command_merges_its_reports_into_the_weights_file(tmp_path: Path) -> None:
+    """Fails when the command writes only what its reports name."""
+    weights = tmp_path / "shard_weights.json"
+    weights.write_text(json.dumps({_HERE: 9.0, _GONE: 30.0, _OTHER: 4.0}))
+    report = tmp_path / "junit-integration-1.xml"
+    report.write_text(
+        '<testsuites><testsuite name="pytest">'
+        '<testcase classname="tests.unit.test_test_shards" name="a" time="1.5"/>'
+        "</testsuite></testsuites>"
+    )
+    _shards.rewrite([report], weights)
+    assert weights.read_text() == json.dumps({_OTHER: 4.0, _HERE: 1.5}, indent=2) + "\n"
 
 
 def _collect(*args: str, shard: str | None, deselect_free: bool = False) -> list[str]:
