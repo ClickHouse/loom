@@ -644,7 +644,10 @@ async def test_the_uids_terminals_are_out_of_reach() -> None:
 async def test_a_program_the_job_cannot_read_does_not_run(tmp_path: Path, monkeypatch) -> None:
     """Seatbelt checks running a program apart from reading it: a binary in the server's
     HOME (on the job's PATH) or in a toolchain prefix's var/ runs no more than it reads,
-    while one the job built in its own checkout runs."""
+    while one in its own checkout runs. HOME's binary does not run through the data
+    volume either (/System, which the job may run from, holds it again under
+    /System/Volumes/Data), nor upper-cased (APFS ignores case), through a symlink in the
+    checkout or through a hard link the job makes there (the link is refused)."""
     home = tmp_path / "server-home"
     prefix = tmp_path / "brew"
     mine = tmp_path / "checkout"
@@ -659,15 +662,30 @@ async def test_a_program_the_job_cannot_read_does_not_run(tmp_path: Path, monkey
         assert await cc.wait() == 0
         ran = await asyncio.create_subprocess_exec(binary, stdout=asyncio.subprocess.PIPE)
         assert (await ran.communicate())[0] == b"RAN\n"  # it runs outside the job
-    calls = "; ".join(f"{b} || echo refused" for b in built)
+    hidden = str(built[0].resolve())
+    (mine / "link").symlink_to(hidden)
+    spellings = [
+        *built,
+        "/System/Volumes/Data" + hidden,
+        "/System/Volumes/Data" + hidden.upper(),
+        hidden.upper(),
+        mine / "link",
+    ]
+    calls = "; ".join(f"{b} || echo refused" for b in spellings)
+    hard = mine / "hard"
     done = await sandbox.run_sandboxed(
-        ["sh", "-c", f"hidden || echo refused; {calls}"],
+        [
+            "sh",
+            "-c",
+            f"hidden || echo refused; {calls}; {{ ln {hidden} {hard} && {hard}; }} || echo refused",
+        ],
         env={"PATH": f"{home / 'bin'}:{prefix / 'bin'}:/usr/bin:/bin"},
         timeout_s=30,
         writable=[mine],
         merge_stderr=True,
     )
-    assert done.stdout.count(b"RAN") == 1 and done.stdout.count(b"refused") == 3, done.stdout
+    assert done.stdout.count(b"RAN") == 1 and done.stdout.count(b"refused") == 8, done.stdout
+    assert not hard.exists()
 
 
 async def test_an_orphan_does_not_outlive_its_job() -> None:

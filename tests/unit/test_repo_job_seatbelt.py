@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -97,11 +98,30 @@ def test_the_launcher_carries_the_jobs_rlimits(monkeypatch) -> None:
     assert json.loads(probe[3])["nproc"] is None
 
 
-def test_the_launcher_refuses_limits_that_name_no_process_budget() -> None:
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"cpu": 60, "fsize": 1 << 20},
+        [],
+        {"cpu": "60", "fsize": 1 << 20, "nproc": 99},
+        {"cpu": None, "fsize": 1 << 20, "nproc": 99},
+    ],
+)
+def test_the_launcher_refuses_malformed_limits_or_ones_with_no_process_budget(
+    limits: object,
+) -> None:
     """Only the probe goes without a budget, and says so (`"nproc": null`): limits that
-    leave the key out run nothing, exit 126."""
-    limits = json.dumps({"cpu": 60, "fsize": 1 << 20})
-    launcher = [sys.executable, "-I", str(sandbox._SEATBELT_EXEC), limits, "(version 1)", "--"]
+    leave the key out, or that are malformed, run nothing, exit 126. The profile allows
+    everything, so a launcher that went on would print RAN."""
+    profile = "(version 1) (allow default)"
+    launcher = [
+        sys.executable,
+        "-I",
+        str(sandbox._SEATBELT_EXEC),
+        json.dumps(limits),
+        profile,
+        "--",
+    ]
     done = subprocess.run(
         [*launcher, "/bin/echo", "RAN"],
         capture_output=True,
@@ -125,8 +145,70 @@ def test_the_chosen_xcode_is_readable_as_its_bundle(
     link = tmp_path / "xcode_select_link"
     link.symlink_to(tmp_path / chosen)
     monkeypatch.setattr(sandbox, "_XCODE_SELECT_LINK", str(link))
-    expected = [str(link), os.path.realpath(tmp_path / readable)]
+    monkeypatch.delenv("DEVELOPER_DIR", raising=False)
+    expected = (str(link), os.path.realpath(tmp_path / readable))
     assert sandbox._developer_dirs() == expected
+
+
+@pytest.fixture
+def no_xcode_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """No `xcode-select -s` ran: no link, and `xcode-select -p` is a script in
+    `tmp_path` (which a test writes) whose answer is cached afresh."""
+    monkeypatch.setattr(sandbox, "_XCODE_SELECT_LINK", str(tmp_path / "missing-link"))
+    monkeypatch.setattr(sandbox, "_XCODE_SELECT", str(tmp_path / "xcode-select"))
+    monkeypatch.setattr(sandbox, "_XCODE_DEFAULT", str(tmp_path / "missing-xcode"))
+    monkeypatch.delenv("DEVELOPER_DIR", raising=False)
+    sandbox._xcode_select_default.cache_clear()
+    yield tmp_path
+    sandbox._xcode_select_default.cache_clear()
+
+
+def _xcode_select(path: Path, body: str) -> None:
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def _system_rule(tmp_path: Path) -> str:
+    rules = _rules(sandbox._seatbelt_profile([tmp_path / "job"], [], None))
+    return next(rule for rule in rules if rule.startswith("(allow file-read* process-exec"))
+
+
+def test_without_the_link_the_profile_names_the_xcode_xcrun_falls_back_to(
+    no_xcode_link: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no link xcrun searches for an Xcode (Xcode.app before the command line
+    tools), and /usr/bin/git runs the git inside it: the profile names the directory
+    `xcode-select -p` prints, run without the server's DEVELOPER_DIR, which a job does
+    not carry and which would replace the answer. A DEVELOPER_DIR a tier may forward is
+    named too, each as its bundle."""
+    tmp_path = no_xcode_link
+    xcode = tmp_path / "Xcode.app" / "Contents" / "Developer"
+    forwarded = tmp_path / "Other.app" / "Contents" / "Developer"
+    xcode.mkdir(parents=True)
+    forwarded.mkdir(parents=True)
+    _xcode_select(
+        tmp_path / "xcode-select", f'[ -z "$DEVELOPER_DIR" ] && [ "$1" = -p ] && echo {xcode}'
+    )
+    monkeypatch.setenv("DEVELOPER_DIR", str(forwarded))
+    system = _system_rule(tmp_path)
+    for bundle in ("Xcode.app", "Other.app"):
+        assert f"(subpath {sandbox._quoted(os.path.realpath(tmp_path / bundle))})" in system
+
+
+@pytest.mark.parametrize("answer", ["exit 1", "echo relative/Developer", "echo /no/such/dir"])
+def test_an_unusable_xcode_select_answer_falls_back_to_xcode_or_nothing(
+    no_xcode_link: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """`xcode-select -p` failing or printing no directory: the default Xcode if it is
+    there, else no developer directory (a git job then fails; none runs unconfined)."""
+    tmp_path = no_xcode_link
+    _xcode_select(tmp_path / "xcode-select", answer)
+    assert sandbox._developer_dirs() == ()
+    xcode = tmp_path / "Xcode.app" / "Contents" / "Developer"
+    xcode.mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "_XCODE_DEFAULT", str(xcode))
+    sandbox._xcode_select_default.cache_clear()
+    assert sandbox._developer_dirs() == (os.path.realpath(tmp_path / "Xcode.app"),)
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fcntl
+import functools
 import json
 import logging
 import os
@@ -102,6 +103,8 @@ _SEATBELT_SYSTEM = (
     "/private/var/select",
 )
 _XCODE_SELECT_LINK = "/private/var/db/xcode_select_link"
+_XCODE_SELECT = "/usr/bin/xcode-select"
+_XCODE_DEFAULT = "/Applications/Xcode.app/Contents/Developer"
 # `(deny default)` refuses what no rule names, but not every operation: on macOS 26
 # process information, System V shared memory and I/O Registry properties stay allowed
 # under it, so every refusal a job relies on is named as well. Among rules on one
@@ -463,14 +466,46 @@ def _forms(path: Path | str) -> list[str]:
     return sorted({given, os.path.realpath(given)})
 
 
-def _developer_dirs() -> list[str]:
-    """The Xcode that `xcode-select` chose, whose tools /usr/bin/git and the other
-    xcrun shims run (the command line tools are under /Library/Developer)."""
-    if not os.path.islink(_XCODE_SELECT_LINK):
-        return []
-    target = os.path.realpath(_XCODE_SELECT_LINK)
-    head, sep, _ = target.partition(".app/")
-    return [_XCODE_SELECT_LINK, head + ".app" if sep else target]
+def _developer_dirs() -> tuple[str, ...]:
+    """The Xcodes whose tools /usr/bin/git and the other xcrun shims run, each as its
+    bundle (the command line tools are under /Library/Developer): the one `xcode-select`
+    chose (its link), else the one xcrun's search finds, and DEVELOPER_DIR, which a
+    tier may forward to a job. Nothing that is not a directory: a git job then fails,
+    and none runs unconfined."""
+    linked = os.path.islink(_XCODE_SELECT_LINK)
+    chosen = os.path.realpath(_XCODE_SELECT_LINK) if linked else _xcode_select_default()
+    out = [_XCODE_SELECT_LINK] if linked else []
+    for path in (chosen, os.environ.get("DEVELOPER_DIR", "")):
+        if not (os.path.isabs(path) and os.path.isdir(path)):
+            continue
+        head, sep, _ = os.path.realpath(path).partition(".app/")
+        bundle = head + ".app" if sep else head
+        if bundle not in out:
+            out.append(bundle)
+    return tuple(out)
+
+
+@functools.cache
+def _xcode_select_default() -> str:
+    """The developer directory xcrun picks with no link: what `xcode-select -p` prints
+    (Xcode.app, else the command line tools), run once outside any job and without the
+    server's DEVELOPER_DIR, which a job does not carry and which would replace the
+    answer; the default Xcode when it fails. Never raises: the probe builds a profile,
+    and a probe that fails leaves every job unconfined."""
+    env = {k: v for k, v in os.environ.items() if k != "DEVELOPER_DIR"}
+    try:
+        done = subprocess.run(
+            [_XCODE_SELECT, "-p"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,  # not a setting: a local binary that prints a path
+        )
+    except (OSError, subprocess.SubprocessError):
+        return _XCODE_DEFAULT
+    answer = done.stdout.strip()
+    usable = done.returncode == 0 and os.path.isabs(answer) and os.path.isdir(answer)
+    return answer if usable else _XCODE_DEFAULT
 
 
 def _seatbelt_profile(
