@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -272,3 +273,35 @@ def test_hsts_max_age_zero_sends_no_hsts(client, monkeypatch: pytest.MonkeyPatch
     r = client.get("/v1/whoami")
     assert "strict-transport-security" not in r.headers
     assert r.headers["x-frame-options"] == "DENY"
+
+
+@pytest.mark.parametrize(
+    ("over", "peer", "on"),
+    [
+        ({}, "127.0.0.1", True),
+        ({}, "10.0.0.7", False),
+        ({"public_base_url": "https://loom.example"}, "127.0.0.1", False),
+        ({"identity_provider": "gateway", "auth_required": True}, "127.0.0.1", False),
+    ],
+)
+def test_the_page_says_whether_its_user_decides_as_the_single_user(
+    client, monkeypatch, over: dict[str, Any], peer: str, on: bool
+) -> None:
+    """Fails when the dashboard offers the single user's decisions (publish, accept,
+    review) on a server others can reach, to a page loaded from another host, or with
+    sign-in on; or withholds them from the local single user."""
+    from starlette.testclient import TestClient
+
+    from server.auth import default_namespace
+    from server.main import app
+    from tests.unit.single_user import serve
+
+    async def provisioned() -> None:
+        return None
+
+    monkeypatch.setattr(default_namespace, "ensure_default_namespace_cached", provisioned)
+    serve(monkeypatch, **over)
+    page = TestClient(app, client=(peer, 50000), base_url="http://localhost:7777")
+    r = page.get("/memories")
+    assert r.status_code == 200, r.text
+    assert f"window.__LOOM_SINGLE_USER = {'true' if on else 'false'};" in r.text

@@ -40,6 +40,7 @@ from server.memory.store.copy_rule_runs import run_row
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, serve
 
 TEAM, SOURCE = "team", "alice-notes"
 # The names of an index's own namespaces: a document mirror and a code store.
@@ -449,6 +450,21 @@ def test_the_copy_rules_gate_names_its_migration_file() -> None:
     creates = re.compile(r"CREATE TABLE IF NOT EXISTS loom\.memory_copy_rules\b")
     files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
     assert files == [f"{copy_rules.COPY_RULES_MIGRATION:03d}_memory_copy_rules.sql"]
+
+
+async def test_the_local_single_user_owns_its_rules(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot save a rule, or the rule is owned by someone else than `you`; or
+    when any other server stores one for a call without a token."""
+    serve(monkeypatch)
+    out = await save(None)
+    assert out.revised and out.rule.owner == "you"
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        error = await refused(rules, AuthInsufficientError, None)
+        assert str(error) == "a person saves a copy rule"
 
 
 def test_the_copy_rule_runs_gate_names_its_migration_file() -> None:

@@ -11,13 +11,16 @@ A decision is one row in `loom.skills`: a `publish` or a `reject` of a revision,
 3. A publish passes the publish rule (`_publish_rule`): the caller is a person who
    administers the namespace and saved no part of the revision, the hash they approved
    is the revision's, and the revision's `origin` holds no key this build cannot check.
+   On a single-user server only this machine reaches, the one user publishes from the
+   HTTP op transport (`reviewers.Reviewer.single_user`): no second person exists, so
+   the part about saving none of it is waived and the audit row says `single_user`.
 4. The audit row is written and waited for. A decision without its record does not
    happen: when the row cannot be written the op refuses and nothing has changed.
 5. One insert writes the row.
 
 Rejecting and archiving need the op's role alone: stopping a skill is the safe
-direction, so a service account may. With sign-in off no caller is a person, and
-nothing is published.
+direction, so a service account may. With sign-in off on any other server no caller is
+a person, and nothing is published.
 
 The audit row records names, numbers and hashes (`_audit_subject`): the audit log
 outlives an erasure, so the note reaches it as its hash and length.
@@ -40,14 +43,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.api.models_skills import SkillDecideInput, SkillDecideOutput
-from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
+from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.app.skill_save import lease_name, refuse_label
 from server.identity.domain import skill_decide
 from server.identity.domain.skill_drafts import NOTE_CHARS_MAX
 from server.identity.domain.skill_format import _utf8
 from server.identity.domain.skill_state import PUBLISH, REJECT, Revision, fold
 from server.identity.store import skills as repo
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import deciding_actor
 from server.observability import audit
 from server.settings import settings
 
@@ -84,16 +87,16 @@ def _refuse_fields(input: SkillDecideInput) -> None:
     refuse_label("note", input.note, NOTE_CHARS_MAX)
 
 
-async def _publish_rule(input: SkillDecideInput, target: Revision, actor: str) -> None:
-    """Refuse a publish that is not an independent person's approval of these files.
-    Each refusal writes nothing."""
+async def _publish_rule(input: SkillDecideInput, target: Revision, actor: str) -> Reviewer:
+    """Refuse a publish that is not an independent person's approval of these files,
+    else answer the reviewer. Each refusal writes nothing."""
     try:
-        reviewers = await reviewer_subjects(input.org, input.namespace, actor)
+        reviewer = await reviewer_subjects(input.org, input.namespace, actor)
     except NotAReviewer as e:
         raise AuthInsufficientError(_NOT_A_REVIEWER[e.reason]) from e
     contributors = [str(name) for name in target.row["contributors"]]
-    if not independent(reviewers, contributors):
-        same = skill_decide.matching(reviewers, contributors)
+    if not reviewer.independent_of(contributors):
+        same = skill_decide.matching(set(reviewer.subjects), contributors)
         if same:
             raise AuthInsufficientError(
                 f"You contributed to this revision ({', '.join(same)}). Another "
@@ -112,12 +115,16 @@ async def _publish_rule(input: SkillDecideInput, target: Revision, actor: str) -
         )
     if skill_decide.unknown_origin_keys(str(target.row["origin"])):
         raise PreconditionFailedError("this revision was saved by a newer build; retry")
+    return reviewer
 
 
-def _audit_subject(input: SkillDecideInput, plan: skill_decide.Planned) -> dict[str, Any]:
+def _audit_subject(
+    input: SkillDecideInput, plan: skill_decide.Planned, *, single_user: bool
+) -> dict[str, Any]:
     """What the decision's audit row records, never text: the skill, the revision and
-    its hash, the decision, who saved the revision, and the note as its hash and
-    length."""
+    its hash, the decision, who saved the revision, the note as its hash and length,
+    and `single_user` for a publish by the one user of a single-user server, which no
+    independent person reviewed."""
     saved = plan.target.row if plan.target is not None else {}
     note = _utf8(input.note)
     return {
@@ -129,6 +136,7 @@ def _audit_subject(input: SkillDecideInput, plan: skill_decide.Planned) -> dict[
         "contributors": [str(name) for name in saved.get("contributors", ())],
         "note_sha256": hashlib.sha256(note).hexdigest() if note else "",
         "note_chars": len(input.note),
+        **({"single_user": True} if single_user else {}),
     }
 
 
@@ -160,7 +168,9 @@ def _row(input: SkillDecideInput, plan: skill_decide.Planned, actor: str) -> dic
     return row
 
 
-async def _record(input: SkillDecideInput, plan: skill_decide.Planned, actor: str) -> None:
+async def _record(
+    input: SkillDecideInput, plan: skill_decide.Planned, actor: str, *, single_user: bool
+) -> None:
     """The audit row, waited for, so no decision lands without its record."""
     try:
         await audit.emit_strict(
@@ -168,7 +178,7 @@ async def _record(input: SkillDecideInput, plan: skill_decide.Planned, actor: st
             org=input.org,
             namespace=input.namespace,
             actor=actor or "-",
-            subject=_audit_subject(input, plan),
+            subject=_audit_subject(input, plan, single_user=single_user),
         )
     except Exception as e:  # a decision must not land without its record
         raise BackendUnavailableError(
@@ -180,8 +190,9 @@ async def _record(input: SkillDecideInput, plan: skill_decide.Planned, actor: st
 async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
     _refuse_fields(input)
     # The name the row and the audit row carry, read once: the publish rule holds it
-    # to the token's own.
-    actor = writer_actor()
+    # to the caller's own.
+    actor = deciding_actor()
+    reviewer: Reviewer | None = None
     async with leases.holding(
         lease_name(input.org, input.namespace), ttl_s=60, wait_s=5.0, settle_writes=True
     ) as held:
@@ -204,10 +215,12 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
             and target is not None
             and (plan is not None or input.approved_sha256 != target.content_sha256)
         ):
-            await _publish_rule(input, target, actor)
+            reviewer = await _publish_rule(input, target, actor)
         if plan is not None:
             row = _row(input, plan, actor)
-            await _record(input, plan, actor)
+            await _record(
+                input, plan, actor, single_user=reviewer is not None and reviewer.single_user
+            )
             await repo.insert_rows([row])
             state = fold([*rows, row])
     # The revision decided, in the state the call left it; an archive that wrote

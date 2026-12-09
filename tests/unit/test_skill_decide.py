@@ -32,6 +32,7 @@ from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_save import handle_skill_save, lease_name
 from tests.unit import skill_store
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.skill_store import Skills, folder, save_input
 
 ADA = principal("admin", subject="ada@example.com", service_account=False)
@@ -299,7 +300,7 @@ async def test_skill_decide_publish_rule(store: Skills, monkeypatch: pytest.Monk
     await refused(principal("writer", subject="wendy@example.com", service_account=False))
     # A decision recorded under a name that is not the token's own.
     with monkeypatch.context() as patched:
-        patched.setattr(skill_decide, "writer_actor", lambda: "human:someone-else")
+        patched.setattr(skill_decide, "deciding_actor", lambda: "human:someone-else")
         assert "own name" in (await refused(BOB)).message
     # A hash that is not the revision's: 409, which never carries the stored hash.
     with pytest.raises(PreconditionFailedError) as stale:
@@ -415,3 +416,74 @@ async def test_a_decision_waits_for_the_namespaces_claim(store: Skills) -> None:
     with pytest.raises(OverloadedError):
         await _decide(BOB, "publish", 1, approved_sha256=sha)
     assert _written(store) == (1, 0)
+
+
+async def test_the_local_single_user_publishes_its_own_drafts(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one user of a single-user server only this machine reaches cannot
+    publish a draft saved without a token from the HTTP transport; when the hash or the
+    origin check is waived with independence; or when the row and the audit row do not
+    name the user and say `single_user`."""
+    serve(monkeypatch)
+    sha = await _save(None, "First.")
+    store.add(
+        "newer",
+        1,
+        "save",
+        1,
+        "a" * 64,
+        contributors=[],
+        origin=json.dumps({"source": {}, "evidence": {"run": "r1"}}),
+    )
+    with from_peer():
+        with pytest.raises(PreconditionFailedError):
+            await _decide(None, "publish", 1, approved_sha256=WRONG)
+        with pytest.raises(PreconditionFailedError, match="saved by a newer build"):
+            await _decide(None, "publish", 1, "newer", approved_sha256="a" * 64)
+        assert store.audit == []
+        published = await _decide(None, "publish", 1, approved_sha256=sha)
+    assert _answer(published) == (1, "published", "published", 1)
+    assert (store.rows[-1]["act"], store.rows[-1]["actor"]) == ("publish", "human:you")
+    (audited,) = store.audit
+    assert audited["actor"] == "human:you"
+    assert audited["subject"]["single_user"] is True
+    assert audited["subject"]["contributors"] == []
+
+
+@pytest.mark.parametrize(
+    ("posture", "peer"),
+    [*((p, "127.0.0.1") for p in NOT_LOCAL), *(("local", h) for h in NOT_THE_USER.values())],
+)
+async def test_no_single_user_publish_elsewhere(
+    store: Skills, monkeypatch: pytest.MonkeyPatch, posture: str, peer: str
+) -> None:
+    """Fails when a call without a token publishes on a server others can reach or with
+    sign-in on, or from another host or the MCP transport of a local one."""
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    sha = await _save(None, "First.")
+    before = _written(store)
+    with from_peer(peer), pytest.raises(AuthInsufficientError) as refused:
+        await _decide(None, "publish", 1, approved_sha256=sha)
+    assert refused.value.message == "Publishing needs an administrator signed in as a person."
+    assert _written(store) == before
+
+
+@pytest.mark.parametrize(
+    ("peer", "actor"), [("", ""), ("10.0.0.7", ""), ("127.0.0.1", "human:you")]
+)
+async def test_a_local_reject_names_the_user_only_for_its_own_call(
+    store: Skills, monkeypatch: pytest.MonkeyPatch, peer: str, actor: str
+) -> None:
+    """Fails when a reject or an archive sent without a token over MCP, or from another
+    host, of a local single-user server is recorded as the user's decision: only the
+    user's own call over HTTP from this machine names `human:you`."""
+    serve(monkeypatch)
+    await _decide(BOB, "publish", 1, approved_sha256=await _save(ADA, "First."))
+    await _save(ADA, "Second.", 1)
+    with from_peer(peer):
+        assert (await _decide(None, "reject", 2, note="No.")).revision_state == "rejected"
+        assert (await _decide(None, "archive")).state == "archived"
+    decided = [r["actor"] for r in store.rows if r["act"] != "save"]
+    assert decided == ["human:bob@example.com", actor, actor]
+    assert [a["actor"] for a in store.audit][1:] == [actor or "-", actor or "-"]

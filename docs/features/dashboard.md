@@ -454,7 +454,8 @@ Under the tabs, **Decision** holds the review of a draft:
   dropped, the server refuses the note) keeps its dialog open with the error and the note,
   to send again.
 - Where the server would refuse the publish, the page shows the reason in place of a live
-  button: the server runs without sign-in, the token is a service account's, you wrote the
+  button: the server runs without sign-in (other than one this machine alone reaches,
+  where you publish your own drafts), the token is a service account's, you wrote the
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
@@ -497,7 +498,8 @@ of that revision is shown the reason in place of the button.
 stores a [draft](skills.md#a-namespaces-skills): the namespace's writers read it, no
 session is served it, and a signed-in administrator of the namespace other than its author
 publishes it. The editor says so under the text, or that the server runs without sign-in
-and its skills stay drafts.
+and its skills stay drafts, or, on a single-user server this machine alone reaches, that
+you publish the draft yourself.
 
 - **Edit** opens the skill's latest revision and says who saved it and when. The save
   names that revision, so it never replaces one its author did not see.

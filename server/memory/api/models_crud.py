@@ -1521,8 +1521,8 @@ class MemoryVerifyInput(BaseModel):
     # being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED`
     # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""
-    # Attester recorded when the server runs without auth (`human:` / `process:` +
-    # subject); under auth the token decides.
+    # Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you`
+    # on a single-user server's own HTTP call), while under auth the token decides.
     actor: str = ""
 
 
