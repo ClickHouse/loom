@@ -701,6 +701,15 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     if getattr(args, "thread_id", None) and getattr(args, "project", None):
         print("ERROR: --thread-id cannot be used with --project", file=sys.stderr)
         return 2
+    has_export_flag = getattr(args, "list", False) or any(
+        str(getattr(args, name, "") or "").strip() for name in ("title", "since", "until", "select")
+    )
+    if getattr(args, "project", None) and has_export_flag:
+        print(
+            "ERROR: --list, --title, --since, --until and --select require a .zip export.",
+            file=sys.stderr,
+        )
+        return 4
 
     if getattr(args, "list", False) and getattr(args, "file", None):
         # Listing reads only the local archive: it needs no token or namespace.

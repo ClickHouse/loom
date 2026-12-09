@@ -1503,3 +1503,34 @@ def test_ingest_transcript_rejects_retention_days_outside_project_mode(
     )
     assert shell._cmd_ingest_transcript(ns) == 2
     assert "--retention-days requires --project" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [{"list": True}, {"select": "1"}])
+def test_ingest_transcript_rejects_export_only_flags_with_project(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: dict[str, Any],
+) -> None:
+    def _fail(*a: Any, **k: Any) -> Any:
+        raise AssertionError("should exit before discovery or network requests")
+
+    monkeypatch.setattr(shell, "find_project_sessions", _fail)
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["example"],
+        newest=0,
+        retention_days=None,
+        namespace="facts",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+        **extra,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 4
+    assert "require a .zip export" in capsys.readouterr().err
