@@ -146,8 +146,8 @@ def test_default_read_path_tables_are_written_synchronously(rel_path: str, table
 
 # (module, table, window). "switched": batched_insert_settings(), committed with the switch
 # off. The others are waited async inserts whether or not batching is on
-# (async_insert_settings): "request" takes the short window, "either" is written with
-# both (a request's flush and the timer's).
+# (async_insert_settings): "request" takes the short window, "background" the long one,
+# "either" is written with both (a request's flush and the timer's).
 BATCHED_TABLES = [
     ("server/observability/audit.py", "loom.audit_log", "switched"),
     ("server/observability/events.py", "loom.agent_events", "switched"),
@@ -159,9 +159,14 @@ BATCHED_TABLES = [
     ("server/memory/app/ops.py", "loom.operator_edges", "switched"),
     ("server/memory/app/digest_chain.py", "loom.operator_edges", "switched"),
     ("server/memory/app/trajectory_notes.py", "loom.operator_edges", "switched"),
+    ("server/memory/app/exposure_ledger.py", "loom.memory_exposures", "switched"),
     ("server/core/rmt_carry.py", "loom.carry_acks", "request"),
     ("server/auth/attempts.py", "loom.auth_attempts", "request"),
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
+    ("server/memory/app/projections.py", "loom.entity_edge_rows", "request"),
+    ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
+    ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
+    ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),
 ]
 
@@ -185,6 +190,9 @@ def test_tables_written_on_every_request_are_batched(
     elif window == "request":
         allowed = [async_insert_settings()]
         expected = "async_insert_settings()"
+    elif window == "background":
+        allowed = [async_insert_settings(background=True)]
+        expected = "async_insert_settings(background=True)"
     else:
         allowed = [async_insert_settings(), async_insert_settings(background=True)]
         expected = "async_insert_settings(background=...)"
