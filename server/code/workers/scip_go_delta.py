@@ -474,7 +474,7 @@ async def _build(
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
             for path in paths:
                 delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
-                stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
+                stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
                 del delta  # free this module's paths before the next one is read
                 result.modules_indexed += 1
                 logger.info(
@@ -549,7 +549,13 @@ def _harness_env(out_dir: Path, modules: list[str], cfg: RepoConfig) -> dict[str
         env["GOPRIVATE"] = settings.code_scip_go_private
         env["GONOSUMDB"] = settings.code_scip_go_private
     if modules:
-        env["MODULES"] = "\n".join(modules)
+        # A module directory is a path: one whose name ends in a newline cannot ride a
+        # newline-joined variable (the harness would read a truncated `cd` and skip the
+        # module while the watermark advanced). The list goes beside the deltas,
+        # NUL-separated, so the harness reads every byte of it.
+        modules_file = out_dir / "modules"
+        modules_file.write_bytes(b"".join(os.fsencode(m) + b"\0" for m in modules))
+        env["MODULES_FILE"] = str(modules_file)
     return env
 
 

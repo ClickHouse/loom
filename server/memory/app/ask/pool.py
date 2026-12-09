@@ -11,6 +11,7 @@ from dataclasses import field as dc_field
 from typing import Any
 
 from server.core.errors import VectorInputTooLargeError
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.ask.completion import (
     _bridge_complete_memories,
     _facet_complete_memories,
@@ -793,6 +794,40 @@ def _omitted_rows(run: _AskRun) -> list[Any]:
     """The ranked rows the settled window does not show."""
     shown = {id(m) for m in run.memories}
     return [m for m in run.ranked if id(m) not in shown]
+
+
+def _unmarked(search_input: Any) -> Any:
+    """The ask's input with the dispute mark of its searches off, as every input derived
+    from it: the ask marks the definitions of its pool once (`_mark_definitions`)."""
+    if not isinstance(search_input, MemorySearchInput):
+        return search_input
+    own = search_input.model_copy()
+    own._dispute_mark = False
+    return own
+
+
+async def _mark_definitions(run: _AskRun) -> None:
+    """Mark the definitions of the filled pool: whether another live definition of the
+    namespace holds one of their names with different text, and those claims. One read
+    for the whole ask, which runs no statement for a pool with no definition of the
+    namespace. A definition that joins the window later reads `unknown`."""
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S, apply_marks, read_marks
+    from server.memory.domain.probation import row_is_probationary
+
+    hits = [h for h in run.ranked if isinstance(h, _MemorySearchHit)]
+    # A hit of the ask's own searches is fresh: the head that holds its body was read.
+    served = {
+        i: h._guidance_head_version for i, h in enumerate(hits) if h._guidance_head_version > 0
+    }
+    marks = await read_marks(run.search_input, hits, served, timeout_s=MARK_TIMEOUT_S)
+    apply_marks(hits, marks)
+    # Probation: a claim that would be held out of the pool as a hit is named to the
+    # answering model without its text.
+    if run.settings.memory_ask_exclude_unverified_external:
+        for i, mark in marks.items():
+            hits[i]._ask_withheld_claims = frozenset(
+                head.memory_key for head in mark.heads if row_is_probationary(head)
+            )
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:

@@ -15,11 +15,12 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.app.ask.identifiers import _technical_identifiers
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.reader import _AskReader
-from server.memory.app.ask.result import _by_keys, _keys_cited, _keys_of
+from server.memory.app.ask.result import _keys_cited, _keys_of
 from server.memory.app.ask.retrieval_legs import _order_window_turns
 from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import _LAST_SYNTH_MODEL, _retain_task_result
 from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
+from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
 from server.observability import degradations
 
 
@@ -566,7 +567,7 @@ async def _audit_answer(
             llm_cheap if llm_cheap is not None else llm,
             question,
             ans.answer,
-            _by_keys(run.memories, ans.cited),
+            evidence_rows(run.memories, ans.cited),
         )
 
         async def _deferred_judge() -> Any:
@@ -574,7 +575,9 @@ async def _audit_answer(
 
     elif bool(_settings.memory_ask_consistency_check) and _cons_mode != "deferred":
         judge = llm_cheap if llm_cheap is not None else llm
-        verdict = await _ac.check(judge, question, ans.answer, _by_keys(run.memories, ans.cited))
+        verdict = await _ac.check(
+            judge, question, ans.answer, evidence_rows(run.memories, ans.cited)
+        )
 
     # Fall back to citing all grounding memories when the model emitted no
     # parseable markers.
@@ -606,10 +609,13 @@ async def _audit_answer(
     if codes_only():
         return verdict, note, premise_text, None
     # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
-    # Nor is one a cut read built (a code grounding search's literal read).
+    # Nor is one a cut read built (a code grounding search's literal read), nor one over
+    # definitions of one name: a second claim written, or an exception recorded or
+    # removed, changes the right answer and no row of the window.
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
+        and not holds_definitions_of_one_name(run.memories)
         and not ans.deep_fired
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
         and degradations.keepable()

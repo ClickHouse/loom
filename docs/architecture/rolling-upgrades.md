@@ -2551,7 +2551,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      with `dry_run: false` is that writer: N answers it 503 `OVERLOADED` with
      `retry_after_s: 30` until every live replica has the table, and a replica of a
      build without it refuses the call with 403 and writes nothing, so a scheduler
-     retries until the rollout is done. The answer of `memory.copy_rule.run` gains
+     retries until the rollout is done. The worker `copy_rule_runs` is the other
+     writer: its pass reads no rule until every live replica has the table, and N-1
+     has no such worker. The answer of `memory.copy_rule.run` gains
      `source_counts`, `outcome` and `reason`, and its seven counts over the source can
      be `null`, only for such a run by an account that does not read the source: a
      preview and the owner's run answer every count as before. After a rollback the
@@ -2730,7 +2732,43 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      answers the operation as an unknown one and serves the head N amended
      (`memory_amend_across`).
 
-150. **An entry indexed by another Loom instance** (`indexer` on an entry of
+150. **A SCIP delta that lists skipped files** (`skipped_files`, written by
+     `scripts/scip_harness/scip_to_delta.py`) is `delta_version` 2; one that lists none
+     stays 1. N's `code_scip_apply` applies both and marks each skipped file stale. N-1's
+     applies version 1 only and ignores `skipped_files`, so it fails a version-2 batch
+     (`unsupported delta_version 2`) and leaves the tier's watermark, and a rollback past
+     N does the same; `loom code scip-retry <batch_id>` applies it once N runs the
+     workers, as long as no later batch for that tier has applied (a retry after one
+     would move the watermark back). A compiler-tier worker applies the delta its own
+     build's harness wrote. In `tests/unit/test_code_scip_skipped_documents.py`, a
+     converted upload with a skipped document fails under a worker that applies version 1
+     only and applies with its mark under N's.
+
+     Only N's apply empties a mark, once every round of that apply has landed
+     (`_mark_stale` in `server/code/app/index/scip_delta.py`). N-1 neither reads nor empties
+     a mark, and its whole-namespace state reads (`code.index_status`'s `state`, the as-of
+     block, `code.repos`) list every mark N wrote, emptied ones too, while it serves beside
+     N and after a rollback; a converter bug that marks a whole tree puts one entry a file
+     there. A file N marked and N-1 then applied reads stale, and constructor coverage
+     incomplete, until N applies the file again: its next change, or a full run of the tier.
+     The file's rows cannot end the mark instead: an apply is two inserts, and an apply that
+     rewrites no row of an unchanged file leaves the same rows as one whose edge insert
+     raised. A mark kept too long reads stale; one ended on a partial apply would hide the
+     failure the mark exists for. A marked file that N-1 deletes is never applied by N
+     again, so N's next apply of the tier empties its mark when the entry's mirror holds the
+     delta's commit and the commit holds no file at that path, its names read as the keys
+     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
+     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
+     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
+     orders.
+
+     A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
+     CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
+     replaces its rows and no stale mark is written. Apply a kept file with the CLI of the
+     build that wrote it, during a rollout or a rollback. N's reader refuses a version it
+     does not apply. No gate holds the rollout.
+
+151. **An entry indexed by another Loom instance** (`indexer` on an entry of
      `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
      and treats the entry as its own. Its ingest worker clones the remote, fetches it
      each pass and indexes the entry from its indexed commit once it has one; its

@@ -740,7 +740,7 @@ A build that does not read an entry's `indexer` treats an entry of
 `LOOM_CODE_REPOS_JSON` that another Loom instance indexes as its own: it clones the
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
-rollback to avoid the clone (rule 150).
+rollback to avoid the clone (rule 151).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries
