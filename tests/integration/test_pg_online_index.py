@@ -123,7 +123,10 @@ _FIELD_INDEX = (
         (None, None),
         ("(org, (body->>'other') COLLATE \"C\") WHERE (body->>'gone') IS NULL", "printed_columns"),
         ("(org, (body->>'name')) WHERE (body->>'gone') IS NULL", "collations"),
-        ("(org, lower(body->>'name') COLLATE \"C\") WHERE (body->>'gone') IS NULL", "printed"),
+        (
+            "(org, lower(body->>'name') COLLATE \"C\") WHERE (body->>'gone') IS NULL",
+            "printed_columns",
+        ),
         ("(org, (body->>'name') COLLATE \"C\") WHERE (body->>'other') IS NULL", "predicate"),
     ],
 )
