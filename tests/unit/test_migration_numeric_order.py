@@ -4,6 +4,7 @@ old ones pinned here."""
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -11,7 +12,6 @@ import pytest
 
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
 from server.core.schema.journal import (
-    migration_number,
     migration_order,
     sorted_migrations,
     through_target,
@@ -84,9 +84,9 @@ def test_journals_leave_no_new_gap(directory: Path, old_gaps: set[int]) -> None:
     old ones (docs/development/migrations.md#numbering)."""
     numbers = []
     for p in directory.glob("*.sql"):
-        n = migration_number(p.name)
-        assert n is not None, f"migration without a number prefix: {p.name}"
-        numbers.append(n)
+        # 3 digits, or 4 from 1000 up: 0163_x.sql is refused.
+        assert re.fullmatch(r"(\d{3}|[1-9]\d{3})_\w+\.sql", p.name), f"misnamed: {p.name}"
+        numbers.append(int(p.name.partition("_")[0]))
     renumber = (
         "take the number one above the highest on current origin/main; of two open pull "
         "requests with one number, the one that merges second renumbers"
@@ -97,5 +97,5 @@ def test_journals_leave_no_new_gap(directory: Path, old_gaps: set[int]) -> None:
     assert gaps == old_gaps, (
         f"{directory.name} leaves free {sorted(gaps - old_gaps)}, "
         f"fills {sorted(old_gaps - gaps)}: {renumber}; a baseline squash adds the "
-        "numbers it frees to CLICKHOUSE_OLD_GAPS"
+        "numbers it frees to the pinned set"
     )

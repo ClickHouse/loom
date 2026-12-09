@@ -14,8 +14,11 @@ the coding-agent plugins and how a change that removes something is announced.
 | N−2  | none: upgrade to N or N−1                                                                         |
 
 A minor release comes from `main` about every two weeks; a patch comes from the line's
-`release/X.Y` branch, with the fix merged to `main` first. An upgrade follows
-[upgrades](./upgrades.md); two adjacent versions serve side by side while one replaces the other
+`release/X.Y` branch, with the fix merged to `main` first. A patch carries no migration: a fix
+that needs a schema change ships only in the next minor release
+([numbering](../development/migrations.md#numbering)); a deployment on N−1 gets it only by
+upgrading to that release. An upgrade follows [upgrades](./upgrades.md); two adjacent versions
+serve side by side while one replaces the other
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ## SDKs and servers
