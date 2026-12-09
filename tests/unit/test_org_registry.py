@@ -454,16 +454,22 @@ async def test_a_read_just_past_the_skip_window_enrolls(orgs: _Orgs) -> None:
 
 @pytest.mark.asyncio
 async def test_the_stale_bound_counts_from_the_start_of_a_read(orgs: _Orgs) -> None:
-    """A read stalls after its delta, the process stopped or its loop blocked, until a
-    fence passed its row and the write landed. Fails when the view's time is taken after
-    the read: the gate would then reopen on a map that misses the fence's write."""
+    """A read starts late in the skip window, so it skips enrolling, and stalls after its
+    delta, the process stopped or its loop blocked, until a fence passed its row and the
+    write landed. Fails when the view's time is taken after the read, or when the fence's
+    window leaves out `skip_window`: the gate would then be open on a map that misses the
+    fence's write."""
     orgs.write("acme", "active")
     assert await cell.refresh()
+    orgs.clock.advance(org_registry.skip_window() - 1)
+    orgs.statements.clear()
     orgs.paused = asyncio.Event()
     read = asyncio.create_task(cell.refresh())
     for _ in range(5):
         await asyncio.sleep(0)
-    orgs.clock.advance(org_registry.fence_window() + 1)
+    assert org_registry._ENROLL not in orgs.statements
+    # The first moment the fence passes the acknowledgement's row.
+    orgs.clock.advance(org_registry.fence_window() + 1 - (org_registry.skip_window() - 1))
     orgs.write("acme", "suspended")
     assert not orgs.fence_waits(orgs.seq)
     orgs.paused.set()
