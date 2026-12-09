@@ -349,7 +349,7 @@ def test_a_files_lines_are_placed_as_each_line_alone_is(seed: int) -> None:
 def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -> None:
     """Runs outside every definition take none of the definitions' bound: the first eight
     are answered `not_found` with the definitions near their line, from the one read of
-    their file that placed them, and each run past them is listed."""
+    their file, and each run past them is listed."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     outside = list(range(100, 140))  # past every definition below
     inside = [10 * n + 1 for n in range(1, 9)]
@@ -377,7 +377,7 @@ def test_a_diff_reads_at_most_the_bound_of_files_and_of_definitions(monkeypatch)
     )
     repo = EditRepo(rows)
     out = run_edit_context(repo, diff=diff)
-    # one read of each placed file, and each definition reads its test links once
+    # one read of each file taken, and each definition reads its test links once
     assert sorted(repo.file_reads) == sorted(2 * [f"pkg/m{n}.py" for n in range(8)])
     assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(8))
     by_name = {t.name: t for t in out.edit_targets}
@@ -470,7 +470,7 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
 
 
 def test_runs_past_the_listed_bound_are_counted(monkeypatch) -> None:
-    """The call places the bound plus DIFF_NAMES_LISTED runs, so no more than that many
+    """The call takes the bound plus DIFF_NAMES_LISTED runs, so no more than that many
     names are listed, and counts the runs past them."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     count = 8 + DIFF_NAMES_LISTED + 5

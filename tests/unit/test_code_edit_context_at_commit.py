@@ -285,8 +285,8 @@ def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
     assert [row["name"] for row in out.at_commit["names"]] == [*read, "lib/old.cc:12"]
 
 
-def test_a_diff_diffs_only_the_files_it_places(tmp_path, monkeypatch) -> None:
-    """Under `at_commit`, a bound of eight places the first eight of twelve files: eight git
+def test_a_diff_diffs_only_the_files_it_takes(tmp_path, monkeypatch) -> None:
+    """Under `at_commit`, a bound of eight takes the first eight of twelve files: eight git
     diffs, and each file's run above its definition is answered `not_found` with the
     candidates of its head rows."""
     from server.code.app.index import gitrepo

@@ -10,7 +10,7 @@ import logging
 import re
 from bisect import bisect_left, bisect_right
 from difflib import get_close_matches
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.api.models_common import _safe_path
 from server.code.app.common import repo_relative
@@ -87,7 +87,7 @@ def _parse_file_symbol(name: str) -> tuple[str, str] | None:
     return match.group("path"), match.group("name")
 
 
-def _span(row: dict[str, Any]) -> tuple[int, int]:
+def _lines(row: dict[str, Any]) -> tuple[int, int]:
     """A row's first and last line, 0 where the row has none."""
     return int(row.get("start_line") or 0), int(row.get("end_line") or 0)
 
@@ -96,8 +96,8 @@ def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-    inside = [r for r in rows if _span(r)[0] <= line <= _span(r)[1]]
-    return sorted(inside, key=lambda r: _span(r)[1] - _span(r)[0])
+    inside = [(hi - lo, i) for i, (lo, hi) in enumerate(map(_lines, rows)) if lo <= line <= hi]
+    return [rows[i] for _, i in sorted(inside)]
 
 
 def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
@@ -122,7 +122,7 @@ def definitions_at_lines(
     """`_containing(rows, line)[:2]` for each of `lines` of one file, from one sort of its
     rows: a sweep up the lines keeps only the rows open at each, so a diff's runs cost the
     rows plus each run's nesting, not rows times runs."""
-    spans = [_span(row) for row in rows]
+    spans = [_lines(row) for row in rows]
     by_start = sorted(range(len(rows)), key=lambda i: spans[i][0])
     at: dict[int, list[dict[str, Any]]] = {}
     open_rows: list[int] = []
@@ -151,7 +151,7 @@ def near_line_candidates(
     a line end just before it or start just after it."""
     if not lines:
         return {}
-    spans = [_span(row) for row in rows]
+    spans = [_lines(row) for row in rows]
     # Ties keep the rows' order: the last rows of `by_end` below a line are the earliest.
     by_end = sorted(range(len(rows)), key=lambda i: (spans[i][1], -i))
     by_start = sorted(range(len(rows)), key=lambda i: (spans[i][0], i))
@@ -166,9 +166,17 @@ def near_line_candidates(
     return candidates
 
 
+class AtLine(NamedTuple):
+    """What a `path:line` finds: the definitions containing the line, innermost first, and,
+    when there are none, the definitions nearest it."""
+
+    rows: list[dict[str, Any]]
+    candidates: list[dict[str, Any]]
+
+
 async def symbols_at_locations(
     repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
-) -> dict[tuple[str, int], tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+) -> dict[tuple[str, int], AtLine]:
     """For each `(path, line)`, the rows `_symbols_at_location` gives it and, for a line
     in no definition, the candidates `near_misses` gives it. One read per distinct file,
     at most eight side by side, each keeping the row bound of a read of it alone; one
@@ -181,13 +189,13 @@ async def symbols_at_locations(
     async def read_file(path: str) -> list[dict[str, Any]]:
         return await definitions_at_head(repo, org, ns, [path])
 
-    at: dict[tuple[str, int], tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+    at: dict[tuple[str, int], AtLine] = {}
     for path, rows in zip(paths, await gather_edit_reads(paths, read_file), strict=True):
         lines = file_lines[path]
         containing = definitions_at_lines(rows, lines)
         near = near_line_candidates(rows, [line for line in lines if not containing[line]])
         for line in lines:
-            at[path, line] = containing[line], near.get(line, [])
+            at[path, line] = AtLine(containing[line], near.get(line, []))
     return at
 
 
@@ -324,7 +332,7 @@ def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int) -> list[dict[
     """`rows` ordered by distance to `line`, the first `limit`."""
 
     def dist(r: dict[str, Any]) -> int:
-        lo, hi = _span(r)
+        lo, hi = _lines(r)
         return 0 if lo <= line <= hi else min(abs(line - lo), abs(line - hi))
 
     return heapq.nsmallest(limit, rows, key=dist)
@@ -374,7 +382,7 @@ async def near_misses(
 
 def _near_miss(r: dict[str, Any]) -> dict[str, Any]:
     """A row as a `near_misses` candidate."""
-    start, end = _span(r)
+    start, end = _lines(r)
     return {
         "qualified_name": str(r["qualified_name"]),
         "path": str(r["path"]),

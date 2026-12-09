@@ -802,7 +802,7 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
-    """The answer for a diff: its changed-line names, cut by `_placed_runs`, are read as
+    """The answer for a diff: its changed-line names, cut by `_runs_in_reach`, are read as
     one batch, which answers the runs in the first `code_edit_context_diff_reads`
     definitions (`_cut_to_reads`). The rest are listed in `names_not_read` (at most
     `DIFF_NAMES_LISTED`) and counted in `names_not_listed`."""
@@ -833,33 +833,33 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             f"{EDIT_NAME_CHARS} characters a name allows"
         )
     read_limit = settings.code_edit_context_diff_reads
-    placed = _placed_runs(names, files=read_limit, runs=read_limit + DIFF_NAMES_LISTED)
+    taken = _runs_in_reach(names, files=read_limit, runs=read_limit + DIFF_NAMES_LISTED)
     # model_copy skips validation: a diff's batch may pass the eight names a caller may send
-    asked = input.model_copy(update={"diff": "", "names": placed})
+    asked = input.model_copy(update={"diff": "", "names": taken})
     if input.at_commit:
         out = await _edit_context_at_commit(asked, read_limit=read_limit)
     else:
         out = await _batched_edit_context(asked, read_limit=read_limit)
-    # the runs past the placed ones are listed each by its own name, as many as fit
-    listed = out.names_not_read + names[len(placed) :]
+    # the runs past the ones taken are listed each by its own name, as many as fit
+    listed = out.names_not_read + names[len(taken) :]
     out.names_not_read = listed[:DIFF_NAMES_LISTED]
     out.names_not_listed = len(listed) - len(out.names_not_read)
     return out
 
 
-def _placed_runs(names: list[str], *, files: int, runs: int) -> list[str]:
+def _runs_in_reach(names: list[str], *, files: int, runs: int) -> list[str]:
     """The first `runs` names, stopping at the first name of a file past the first
-    `files`: each placed file costs one definitions read and, under `at_commit`, one git
+    `files`: each file taken costs one definitions read and, under `at_commit`, one git
     diff."""
     seen: set[str] = set()
-    placed: list[str] = []
+    taken: list[str] = []
     for name in names[:runs]:
         path = name.rsplit(":", 1)[0]
         if path not in seen and len(seen) == files:
             break
         seen.add(path)
-        placed.append(name)
-    return placed
+        taken.append(name)
+    return taken
 
 
 async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
@@ -932,7 +932,7 @@ async def _edit_context_at_commit(
                 targets.append(answered[head].model_copy(update={"name": name}))
         out.edit_targets = targets
         out.names_not_read = [caller_name[head] for head in out.names_not_read]
-        # only the placed names this answer reads or lists keep an entry
+        # only the names taken that this answer reads or lists keep an entry
         shown = {target.name for target in targets} | set(out.names_not_read)
         differs = [row for row in differs if row["name"] in shown]
     if differs:
@@ -1049,17 +1049,16 @@ async def _named_edit_targets(
         )
     named_rows = dict(zip(named, found, strict=True))
     resolved = {
-        name: at_lines[lines[name]][0] if name in lines else named_rows[name] for name in names
+        name: at_lines[lines[name]].rows if name in lines else named_rows[name] for name in names
     }
     # `path:line` and `path:symbol` name their file; every other name is bare.
     spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
-        target = targets[name] = EditTarget(name=name, rows=rows)
-        if name in lines:
-            # a line in no definition is answered with the definitions nearest it
-            target.candidates = at_lines[lines[name]][1]
+        # a line in no definition is answered with the definitions nearest it
+        near_line = at_lines[lines[name]].candidates if name in lines else []
+        target = targets[name] = EditTarget(name=name, rows=rows, candidates=near_line)
         if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
@@ -1083,7 +1082,7 @@ async def _batched_edit_context(
 ) -> CodeSymbolOutput:
     """The answer for a batch of names, each resolved once before any read. With
     `read_limit` (a diff's batch), only the names `_cut_to_reads` keeps are answered; the
-    rest get no target and are listed in `names_not_read`, one name per read."""
+    rest get no target and are listed in `names_not_read` as `_cut_to_reads` says."""
     from server.code.app.enrich import (
         deduplicate_indirect_caller_sources,
         merge_indirect_caller_sources,
@@ -1152,6 +1151,8 @@ async def _batched_edit_context(
         else []
     )
     tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
+    # only a diff's batch reads fewer names than it holds
+    cut = {"read_n": len(read), "unread_n": len(unread)} if read_limit is not None else {}
     route = f"edit_context_{shape}"
     trace_id = _symbol_trace(
         input,
@@ -1165,10 +1166,9 @@ async def _batched_edit_context(
         query="\n".join(input.clues if located else read),
         args={
             "names_n": len(names),
-            "read_n": len(read),
-            "unread_n": len(unread),
             "shape": shape,
             "placed_n": sum(bool(target.picked_by) for target in targets),
+            **cut,
         },
     )
     set_code_span_attributes(

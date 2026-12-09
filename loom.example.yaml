@@ -2508,9 +2508,8 @@ settings:
   # Seconds the git diff behind code.conventions may run. [live]
   # code_conventions_diff_timeout_s: 25.0
 
-  # Per `diff` code.edit_context call: the definitions it reads, the files it places and
-  # the runs in no definition it answers; the rest go to `names_not_read`. 8 to 64
-  # (`diff_batch` prices 64). [live]
+  # Per `diff` code.edit_context: definitions read, files taken, runs in no definition
+  # answered; the rest go to `names_not_read`. 8 to 64 (`diff_batch` prices 64). [live]
   # code_edit_context_diff_reads: 64
 
   # Seconds a repository job's egress tunnel waits to connect to its upstream host.

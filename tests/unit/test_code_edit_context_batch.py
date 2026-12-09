@@ -49,6 +49,9 @@ def test_the_batch_places_a_bare_name_and_lists_the_other_definitions(unique_pat
     assert repo.lookups == ["get", "open_reader"], "each name resolves once"
     placing = _target(out, "open_reader")
     assert not placing.candidates and "picked_by" not in placing.model_dump()
+    # a caller's batch reads every name it holds: its trace counts no cut
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_named_batch"]
+    assert trace["args"]["placed_n"] == 1 and "read_n" not in trace["args"]
 
 
 @pytest.mark.parametrize(
@@ -420,13 +423,14 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
     """A `path:line` reads the definitions nested at the line as its context, a name as
     alternatives: the two read apart even when they reach the same rows."""
     from server.code.app.symbol import symbol as h
+    from server.code.app.symbol.resolve import AtLine
 
     outer = edit_row("run", "jobs.publish::publish", "jobs/publish.py", end_line=40)
     inner = edit_row("cb", "jobs.publish::callback", "jobs/publish.py", start_line=20, end_line=25)
     repo = EditRepo([outer, inner])
 
     async def at_lines(r, org, ns, locations):
-        return {loc: ([dict(inner), dict(outer)], []) for loc in locations}
+        return {loc: AtLine([dict(inner), dict(outer)], []) for loc in locations}
 
     async def resolve(r, org, ns, *, symbol_id, name):
         return [dict(inner), dict(outer)]

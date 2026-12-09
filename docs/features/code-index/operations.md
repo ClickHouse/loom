@@ -287,19 +287,19 @@ merged PR's merge base. The names are answered in one call, as one batch of `nam
 under two bounds: `LOOM_CODE_EDIT_CONTEXT_DIFF_READS` (64, live; "the bound" below) and
 the 256 names a response lists.
 
-- Placed: the first runs, up to the bound + 256, stopping before the first run of a file
-  once as many files as the bound are placed. The call reads each placed file's
-  definitions once and, under `at_commit`, runs one git diff per placed file.
-- Read: every placed run in the first definitions the runs reach, up to the bound,
+- Taken: the first runs, up to the bound + 256, stopping before the first run of a file
+  once the runs taken span as many files as the bound. The call reads each such file's
+  definitions once and, under `at_commit`, runs one git diff per file.
+- Read: every run taken in the first definitions the runs reach, up to the bound,
   wherever those runs fall in the diff, since runs in one definition share its read. A
   run in a nested function, such as a lambda, reads it with the function around it, a
   read apart from that function's own.
-- Answered without a read: the first placed runs in no definition, up to the bound, such
+- Answered without a read: the first runs taken in no definition, up to the bound, such
   as an include or a top-level registration. Each is `not_found` with the definitions
-  near its line as `candidates`, as a `names` item is, from the read that placed its file.
+  near its line as `candidates`, as a `names` item is, from the read of its file.
 - Listed: `names_not_read` holds, in the diff's order, one name for each definition past
   the bound (its first changed line, which stands for all of its runs), each run in no
-  definition past the bound, and each run the call did not place, at most 256 names.
+  definition past the bound, and each run the call did not take, at most 256 names.
   Send them as `names`, eight per call, with the same `at_commit`. `names_not_listed`
   counts the runs past them.
 

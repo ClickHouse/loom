@@ -45,7 +45,7 @@ EDIT_CONTEXT_MAX_NAMES = 8
 EDIT_NAME_CHARS = 1024  # the longest name or `path:line` code.edit_context takes
 # not a setting: bounds a response field, 32 calls' worth of names, so no diff answers
 # with more than about 256 KB of them; `names_not_listed` counts the rest. It also bounds
-# the runs a diff call places: `code_edit_context_diff_reads` plus this many.
+# the runs a diff call takes: `code_edit_context_diff_reads` plus this many.
 DIFF_NAMES_LISTED = 32 * EDIT_CONTEXT_MAX_NAMES
 _EditName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=EDIT_NAME_CHARS)
@@ -407,7 +407,7 @@ class CodeSymbolOutput(BaseModel):
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # code.edit_context with a `diff`: up to 256 names it did not answer, to send as
     # `names`, eight per call, with the same `at_commit`: one per unread definition, each
-    # run in no definition past the bound, and each run past the ones it placed. They keep
+    # run in no definition past the bound, and each run past the ones it took. They keep
     # the diff's order, and an unread definition is named by its first changed line
     # (docs/features/code-index/operations.md). Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
