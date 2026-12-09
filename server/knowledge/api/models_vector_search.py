@@ -50,6 +50,7 @@ class VectorSearchEstimate(BaseModel):
     storage_bytes: int
     # Bytes of the graph ClickHouse loads into its vector index cache.
     memory_bytes: int
+    # Seconds the build takes, at least.
     build_seconds: int
 
 
@@ -73,34 +74,42 @@ class VectorSearchStatusOutput(BaseModel):
     state: State
     # Whether an unfiltered search of the namespace uses the index now.
     serving: bool
-    # Why not, for a namespace whose method is 'hnsw': '' when it serves, else one of
-    # building, merging, unverified, erasure, fleet_upgrading, recall_check_failed,
-    # cache_too_small, disabled; and one sentence.
+    # Why an unfiltered search does not use the index, for a namespace whose method is
+    # 'hnsw': '' when it serves, else building, merging, unverified, erasure,
+    # fleet_upgrading, recall_check_failed, cache_too_small or disabled.
     reason: Reason = ""
+    # One sentence on what `reason` means and what ends it; '' when the index serves.
     detail: str = ""
-    # The model and the vector width the build is of, or would be.
+    # The embedding model the build is of, or would be.
     embedding_model: str
+    # The vector width, in dimensions, the build is of, or would be.
     embedding_dim: int
-    # The namespace's live chunks, the rows the index holds, the share of those rows
-    # whose chunk is no longer live, and the index's parts.
+    # The namespace's live chunks of that model.
     chunks_live: int
+    # The rows the index holds.
     chunks_indexed: int = 0
+    # The share, 0 to 1, of the index's rows whose chunk is no longer live.
     dead_share: float = 0.0
+    # The parts the index is stored in.
     parts: int = 0
     # recall@10 of the index against the exact scan on 30 of the namespace's own
     # chunks, from the last build; null before a build checked it.
     checked_recall: float | None = None
-    # When the build was first ready, and when the index worker last verified it.
+    # When the build was first ready; null before that.
     built_at: datetime | None = None
+    # When the index build last verified the index; null unless the state is 'ready'.
     verified_at: datetime | None = None
-    # The index's bytes on disk and the bytes of its graphs ClickHouse loads.
+    # The index's bytes on disk.
     index_bytes: int = 0
+    # The bytes of the index's graphs, which ClickHouse loads to search it.
     memory_bytes: int = 0
+    # What an index of the namespace's live chunks would take.
     estimate: VectorSearchEstimate
     # Null until the benchmark has a row at the deployment's vector width.
     reference: VectorSearchReference | None = None
-    # Whether 'hnsw' may be set now, and the sentence when it may not.
+    # Whether 'hnsw' may be set now.
     eligible: bool
+    # The sentence a set to 'hnsw' is refused with; '' when eligible.
     refusal: str = ""
 
 

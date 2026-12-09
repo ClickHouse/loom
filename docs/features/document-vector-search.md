@@ -20,6 +20,15 @@ for a viewer of the namespace, and
 [`knowledge.vector_search_set`](../reference/operations/knowledge.md#knowledgevector_search_set),
 for an administrator of it. Both are experimental.
 
+## When to choose `hnsw`
+
+Stay on brute force unless all of these hold: the namespace holds more chunks than
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`; its documents change rarely; most searches
+carry no tag, date, class, format or source filter; ClickHouse's vector index cache
+holds the graph and the disk holds the vectors twice. A namespace whose documents are
+rewritten often is not a place for the index: each rewrite leaves a dead row, and the
+index is built again from nothing when they pass 20% of it.
+
 ## Read the trade before choosing
 
 `knowledge.vector_search_status` answers the method, the state of the index and what
@@ -38,25 +47,25 @@ An HNSW index of this namespace's 1,200,000 chunks: about 7.5 GiB more storage, 
 hnsw may be set.
 ```
 
-| Field              | Holds                                                                                                                                                               |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `method`           | `brute_force` or `hnsw`: what was chosen.                                                                                                                           |
-| `state`            | `off` (no index), `building`, `ready` or `failed`.                                                                                                                  |
-| `serving`          | Whether a search of the namespace with no filter and the default page reads the index now. The search's own plan decides it, so the status and a search agree.      |
-| `reason`, `detail` | Why not, for a namespace whose method is `hnsw`: a word from the table below and one sentence.                                                                      |
-| `chunks_live`      | The namespace's live chunks under the serving embedding model.                                                                                                      |
-| `chunks_indexed`   | The rows the index holds.                                                                                                                                           |
-| `dead_share`       | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                 |
-| `parts`            | The parts the index is in. ClickHouse's merges reduce them.                                                                                                         |
-| `checked_recall`   | The recall@10 the build measured on this namespace's own chunks against the exact ranking, before a search read the index.                                          |
-| `built_at`         | When the index first was ready.                                                                                                                                     |
-| `verified_at`      | When the index build last verified the index. A search reads an index verified in the last ten minutes.                                                             |
-| `index_bytes`      | The index's bytes on disk.                                                                                                                                          |
-| `memory_bytes`     | The bytes of its graph, which ClickHouse loads into its vector index cache.                                                                                         |
-| `estimate`         | For an index of `chunks_live` chunks: `storage_bytes`, `memory_bytes` and `build_seconds`.                                                                          |
-| `reference`        | The benchmark row nearest the namespace's size at the deployment's vector width: recall@10 and p95 of both methods for the default search. Null when it has no row. |
-| `eligible`         | Whether `hnsw` may be set now.                                                                                                                                      |
-| `refusal`          | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                          |
+| Field              | Holds                                                                                                                                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method`           | `brute_force` or `hnsw`: what was chosen.                                                                                                                                                                |
+| `state`            | `off` (no index), `building`, `ready` or `failed`.                                                                                                                                                       |
+| `serving`          | Whether a search of the namespace that sets only its query reads the index now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree. |
+| `reason`, `detail` | Why not, for a namespace whose method is `hnsw`: a word from the table below and one sentence.                                                                                                           |
+| `chunks_live`      | The namespace's live chunks under the serving embedding model.                                                                                                                                           |
+| `chunks_indexed`   | The rows the index holds.                                                                                                                                                                                |
+| `dead_share`       | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                      |
+| `parts`            | The parts the index is in. ClickHouse's merges reduce them.                                                                                                                                              |
+| `checked_recall`   | The recall@10 the build measured on this namespace's own chunks against the exact ranking, before a search read the index.                                                                               |
+| `built_at`         | When the index first was ready.                                                                                                                                                                          |
+| `verified_at`      | When the index build last verified the index. A search reads an index verified in the last ten minutes.                                                                                                  |
+| `index_bytes`      | The index's bytes on disk.                                                                                                                                                                               |
+| `memory_bytes`     | The bytes of its graph, which ClickHouse loads into its vector index cache.                                                                                                                              |
+| `estimate`         | For an index of `chunks_live` chunks: `storage_bytes`, `memory_bytes` and `build_seconds`.                                                                                                               |
+| `reference`        | The benchmark row nearest the namespace's size at the deployment's vector width: recall@10 and p95 of both methods for the default search. Null when it has no row.                                      |
+| `eligible`         | Whether `hnsw` may be set now.                                                                                                                                                                           |
+| `refusal`          | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                                                               |
 
 Recall is shown beside time: `reference` carries both methods' recall and both
 methods' p95, on synthetic vectors, and the command prints them in one sentence. At a
@@ -109,16 +118,16 @@ refusal a real call would get. The answer of a set carries the status fields and
 `hnsw` is refused, with `PRECONDITION_FAILED` (`reason: "not_eligible"`) and one
 sentence, while the deployment cannot serve an index of the namespace:
 
-| Refused while                                                                     | Until                                                                   |
-| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| the index is turned off for the deployment                                        | an operator raises `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` |
-| a server below this release is live                                               | the rolling upgrade is over, and an hour has passed since it stopped    |
-| a ClickHouse replica runs a release older than 26.4, or its release is unread     | ClickHouse is upgraded                                                  |
-| the namespace is an access mirror or a code store                                 | never: Loom keeps those for its own rows                                |
-| the namespace has fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | it grows; below the minimum the scan is as fast                         |
-| chunks expire by a retention on the deployment or the namespace                   | the retention is removed                                                |
-| the org already has as many indexed namespaces as it may                          | one of them is set to `brute_force`                                     |
-| ClickHouse's vector index cache has no room for the graph                         | an operator raises `vector_similarity_index_cache_size`                 |
+| Refused while                                                                                          | Until                                                                   |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| the index is turned off for the deployment                                                             | an operator raises `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` |
+| a server below this release is live                                                                    | the rolling upgrade is over and no such server is live                  |
+| a ClickHouse replica runs a release older than 26.4, the oldest Loom runs on, or its release is unread | ClickHouse is upgraded                                                  |
+| the namespace is an access mirror or a code store                                                      | never: Loom keeps those for its own rows                                |
+| the namespace has fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`                      | it grows; below the minimum the scan is as fast                         |
+| chunks expire by a retention on the deployment or the namespace                                        | the retention is removed                                                |
+| the org already has as many indexed namespaces as it may                                               | one of them is set to `brute_force`                                     |
+| ClickHouse's vector index cache has no room for the graph                                              | an operator raises `vector_similarity_index_cache_size`                 |
 
 A fact that cannot be read refuses `hnsw`. `brute_force` is never refused.
 

@@ -695,7 +695,7 @@ async def parts(
     )
     if row is None:
         raise ValueError("system.parts returned no row for loom.chunk_vectors")
-    return {name: int(row.get(name) or 0) for name in names}
+    return {name: int(row[name] or 0) for name in names}
 
 
 async def index_cache_bytes(*, ch: _CHClient | None = None) -> int:

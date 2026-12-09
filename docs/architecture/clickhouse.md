@@ -814,7 +814,8 @@ namespace whose build `failed` writes the reset alone, which starts the build ag
 `brute_force` is never refused and writes the `method` row alone. Two sets that run at
 once can each pass the org's cap; the build's own cache check still bounds what is
 served. `knowledge.vector_search_status` reads the same facts and asks the search's
-own plan whether a search with no filter and the default page reads the index now
+own plan whether a search that sets only its query reads the index now, for the rows
+that search asks its vector leg for
 ([document vector search](../features/document-vector-search.md)).
 
 **A reset, not a row delete, is how an erasure reaches the index.** The

@@ -643,8 +643,9 @@ WHERE name IN ('vector_similarity_index_cache_size',
 one org, and `0` turns the index off for the deployment: no server writes or reads an
 index and the index build drops every index's storage.
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
-its administrator may set `hnsw`. The index needs ClickHouse 26.4 or later on every
-replica, and the `knowledge_vector_index` worker.
+its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
+and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
+oldest release Loom runs on.
 
 ### Log retention
 

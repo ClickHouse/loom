@@ -171,15 +171,19 @@ async def plan(q: search.HybridSearchQuery) -> Plan:
 
 
 async def default_search_skip(org: str, namespace: str, *, model: str, width: int) -> str:
-    """Why an unfiltered search of the namespace at the default page is ranked by
-    brute force now; '' when it reads the index. The answer is `plan`'s for that
-    request, so the status of an index and a search decide by one function."""
+    """Why a search of the namespace that sets no field but its query is ranked by
+    brute force now; '' when it reads the index. The answer is `plan`'s for the rows
+    that search asks its vector leg for, so the status of an index and a search decide
+    by one function."""
+    # Here, not at the top: `knowledge_search` imports this module.
+    from server.knowledge.app.knowledge_search import default_vector_leg_rows
+
     q = search.HybridSearchQuery(
         org=org,
         namespaces=(namespace,),
         embedding_model=model,
         query_vec=[0.0] * width,
-        top_k=vi.DEFAULT_SEARCH_ROWS,
+        top_k=default_vector_leg_rows(org, namespace),
     )
     found = await plan(q)
     if namespace in found.indexed:

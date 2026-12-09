@@ -134,11 +134,6 @@ VERIFY_READ_SECONDS: Final = 60
 # each row of the page, and at least the floor.
 CANDIDATES_PER_ROW: Final = 8
 CANDIDATE_FLOOR: Final = 60
-# The largest page whose candidate read asks for no more than the candidates a build
-# records its rescoring estimate for. The vector leg of a default search asks for fewer
-# rows, so the status of an index decides for this page what a default search decides.
-# not a setting: the build's candidate count gives it.
-DEFAULT_SEARCH_ROWS: Final = CANDIDATE_COUNT // CANDIDATES_PER_ROW
 # Above this many candidates ClickHouse scans the partition and does not say so.
 CANDIDATE_CEILING: Final = 1000
 # The time limit of a search's candidate read.

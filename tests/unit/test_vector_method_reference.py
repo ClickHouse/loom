@@ -26,6 +26,7 @@ def _facts(**over: object) -> rules.Facts:
         "min_chunks": 200_000,
         "fleet_ready": True,
         "clickhouse_version": "26.11.2.1",
+        "clickhouse_release": (26, 11),
         "chunks_live": 300_000,
         "retention": False,
         "indexed_elsewhere": 0,

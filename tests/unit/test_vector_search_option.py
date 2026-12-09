@@ -22,11 +22,19 @@ import pytest
 
 from server.core import naming
 from server.core.errors import PreconditionFailedError
+from server.core.schema import preflight
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_vector_search import (
     VectorSearchSetInput,
     VectorSearchStatusInput,
 )
-from server.knowledge.app import search, vector_index_read, vector_index_state
+from server.knowledge.app import (
+    knowledge_search,
+    search,
+    search_legs,
+    vector_index_read,
+    vector_index_state,
+)
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_index as vi
 from server.knowledge.domain import vector_method_reference as reference
@@ -202,13 +210,14 @@ async def test_a_live_process_below_the_migration_refuses_hnsw(world: _World) ->
     await _refused(world, "Every server must run this release before an index can be built.")
 
 
-async def test_a_clickhouse_replica_older_than_the_tested_release_refuses_hnsw(
-    world: _World,
-) -> None:
+async def test_a_clickhouse_replica_older_than_looms_floor_refuses_hnsw(world: _World) -> None:
+    """The floor is the one a server refuses to start below: a replica below it joined
+    after the start."""
+    assert rules.CLICKHOUSE_FLOOR == preflight.MIN_VERSION
     world.version = "26.3.9.8"
     await _refused(
         world,
-        "ClickHouse 26.3.9.8 is older than 26.4, the oldest release the index is tested on.",
+        "ClickHouse 26.3.9.8 is older than 26.4, the oldest release Loom runs on.",
     )
 
 
@@ -342,6 +351,21 @@ async def test_hnsw_on_a_failed_build_writes_a_reset(world: _World) -> None:
     assert (answer.changed, answer.state, answer.reason) == (True, "building", "building")
 
 
+async def test_a_failed_build_of_another_model_stays_failed_and_starts_again(
+    world: _World,
+) -> None:
+    """The index build leaves a failed row as it is whatever model it names, so the
+    status says `failed` and a set to `hnsw` writes the reset."""
+    world.indexed(vi.FAILED, model="another", reason=vi.RECALL_CHECK_FAILED)
+    before = await _status()
+    assert (before.state, before.reason) == ("failed", "recall_check_failed")
+
+    answer = await _set(vi.HNSW)
+
+    assert world.written == [(NS, vi.RESET, json.dumps({"reason": "set"}), "user:ada")]
+    assert (answer.changed, answer.state) == (True, "building")
+
+
 async def test_brute_force_is_never_refused(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fact that refuses `hnsw` holds, and the method row is written alone."""
     world.indexed(vi.READY)
@@ -357,13 +381,55 @@ async def test_brute_force_is_never_refused(world: _World, monkeypatch: pytest.M
 
 
 def _default_search() -> search.HybridSearchQuery:
+    """The vector leg of a search that sets no field but its query."""
     return search.HybridSearchQuery(
         org=ORG,
         namespaces=(NS,),
         embedding_model=MODEL,
         query_vec=[0.0] * WIDTH,
-        top_k=vi.DEFAULT_SEARCH_ROWS,
+        top_k=knowledge_search.default_vector_leg_rows(ORG, NS),
     )
+
+
+@pytest.mark.parametrize(("reranker", "rows"), [("", 45), ("builtin:openai", 90)])
+async def test_the_status_plans_for_the_rows_a_default_search_asks_its_vector_leg_for(
+    monkeypatch: pytest.MonkeyPatch, reranker: str, rows: int
+) -> None:
+    """A search that sets no field but its query is hybrid and collapses sections: it
+    asks its vector leg for nine times its page, or three times the head the
+    deployment's reranker takes, and the status asks the plan for as many."""
+    legs: list[int] = []
+
+    async def vector_leg(q: search.HybridSearchQuery) -> list[search.ChunkHit]:
+        legs.append(q.top_k)
+        return []
+
+    async def no_hits(q: search.HybridSearchQuery) -> list[search.ChunkHit]:
+        return []
+
+    async def stats(*a: Any, **k: Any) -> tuple[float, dict[str, float]]:
+        return 1.0, {}
+
+    monkeypatch.setattr(search, "hybrid_search", vector_leg)
+    monkeypatch.setattr(search, "lexical_search", no_hits)
+    monkeypatch.setattr(search, "keys_search", no_hits)
+    monkeypatch.setattr(search_legs.knowledge_bm25, "lexical_stats", stats)
+    monkeypatch.setattr(search_legs.ch, "get_client", lambda: object())
+    monkeypatch.setattr(settings, "knowledge_search_rerank_default", reranker)
+    asked = KnowledgeSearchInput(org=ORG, namespace=NS, query="how the index is built")
+    pool = knowledge_search._rerank_pool(knowledge_search._rerank_endpoint(asked))
+    run = knowledge_search._namespaces_search(
+        asked,
+        _Embedder(),  # type: ignore[arg-type]
+        [0.0] * WIDTH,
+        pool,
+        knowledge_search._Dropped(),
+    )
+
+    await run([NS])
+
+    assert legs == [rows]
+    assert _default_search().top_k == rows
 
 
 @pytest.mark.parametrize(
@@ -372,6 +438,7 @@ def _default_search() -> search.HybridSearchQuery:
         (vi.READY, {}, ""),
         (vi.READY, {"age_s": 601}, "unverified"),
         (vi.READY, {"estimate": vi.RESCORING_BOUND_ROWS}, "merging"),
+        (vi.READY, {"estimate": 20_000}, "merging"),
         (vi.READY, {"model": "another"}, "building"),
         (vi.BUILDING, {"phase": vi.PHASE_FILL}, "building"),
         (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}, "cache_too_small"),
@@ -380,8 +447,10 @@ def _default_search() -> search.HybridSearchQuery:
 async def test_status_serving_is_the_read_paths_test(
     world: _World, build: str, over: dict[str, Any], reason: str
 ) -> None:
-    """`serving` is what the search's own plan decides for an unfiltered search of the
-    default page, and the reason is that plan's, in the status's words."""
+    """`serving` is what the search's own plan decides for a search that sets only its
+    query, and the reason is that plan's, in the status's words. An estimate of 20,000
+    rows is under the bound for 160 candidates and over it for the 360 that search
+    asks for."""
     world.indexed(build, **over)
     plan = await vector_index_read.plan(_default_search())
 
@@ -390,6 +459,8 @@ async def test_status_serving_is_the_read_paths_test(
     assert answer.serving is (NS in plan.indexed)
     assert answer.serving is (reason == "") and answer.reason == reason
     assert answer.detail == rules.DETAIL.get(reason, "")
+    # A ready row a search does not read as the index of its model is not `ready`.
+    assert answer.state == (vi.BUILDING if reason == "building" else build)
     assert (answer.method, answer.embedding_dim) == ("hnsw", WIDTH)
 
 
@@ -430,8 +501,8 @@ async def test_an_index_of_another_width_than_the_embedders_is_not_serving(
 
     answer = await _status()
 
-    assert (answer.serving, answer.state) == (False, "ready")
-    assert answer.reason and answer.detail
+    assert (answer.serving, answer.state, answer.reason) == (False, "building", "building")
+    assert answer.detail == rules.DETAIL["building"] and answer.verified_at is None
 
 
 @pytest.mark.parametrize(

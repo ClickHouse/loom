@@ -282,7 +282,13 @@ class _CH:
             held = sum(len(self.index[s]) for s in scopes)
             estimate = held if self.estimate is None else self.estimate
             graphs = sum(self.graph_bytes.get(s, 0) for s in scopes)
-            return {"parts": 1, "n": held, "estimate": estimate, "graph_bytes": graphs}
+            return {
+                "parts": 1,
+                "n": held,
+                "estimate": estimate,
+                "graph_bytes": graphs,
+                "disk_bytes": 0,
+            }
         if sql == repo.INDEX_CACHE:
             return {"bytes": self.cache_bytes}
         if sql == repo.HELD_KEYS:

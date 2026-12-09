@@ -1856,23 +1856,23 @@ Set a namespace's document vector search method.
 | `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'building', 'ready', 'failed': what the index build last wrote. |
 | `serving` | `bool` | Whether an unfiltered search of the namespace uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why not, for a namespace whose method is 'hnsw': '' when it serves, else one of building, merging, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small, disabled; and one sentence. |
-| `detail` | `str` |  |
-| `embedding_model` | `str` | The model and the vector width the build is of, or would be. |
-| `embedding_dim` | `int` |  |
-| `chunks_live` | `int` | The namespace's live chunks, the rows the index holds, the share of those rows whose chunk is no longer live, and the index's parts. |
-| `chunks_indexed` | `int` |  |
-| `dead_share` | `float` |  |
-| `parts` | `int` |  |
+| `reason` | `Literal['', 'building', 'merging', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why an unfiltered search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
+| `embedding_model` | `str` | The embedding model the build is of, or would be. |
+| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
+| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_indexed` | `int` | The rows the index holds. |
+| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
+| `parts` | `int` | The parts the index is stored in. |
 | `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
-| `built_at` | `datetime \| None` | When the build was first ready, and when the index worker last verified it. |
-| `verified_at` | `datetime \| None` |  |
-| `index_bytes` | `int` | The index's bytes on disk and the bytes of its graphs ClickHouse loads. |
-| `memory_bytes` | `int` |  |
-| `estimate` | `VectorSearchEstimate` |  |
+| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
+| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
+| `index_bytes` | `int` | The index's bytes on disk. |
+| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
-| `eligible` | `bool` | Whether 'hnsw' may be set now, and the sentence when it may not. |
-| `refusal` | `str` |  |
+| `eligible` | `bool` | Whether 'hnsw' may be set now. |
+| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -1891,22 +1891,22 @@ Read a namespace's document vector search method and the status of its index.
 | `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'building', 'ready', 'failed': what the index build last wrote. |
 | `serving` | `bool` | Whether an unfiltered search of the namespace uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why not, for a namespace whose method is 'hnsw': '' when it serves, else one of building, merging, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small, disabled; and one sentence. |
-| `detail` | `str` |  |
-| `embedding_model` | `str` | The model and the vector width the build is of, or would be. |
-| `embedding_dim` | `int` |  |
-| `chunks_live` | `int` | The namespace's live chunks, the rows the index holds, the share of those rows whose chunk is no longer live, and the index's parts. |
-| `chunks_indexed` | `int` |  |
-| `dead_share` | `float` |  |
-| `parts` | `int` |  |
+| `reason` | `Literal['', 'building', 'merging', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why an unfiltered search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
+| `embedding_model` | `str` | The embedding model the build is of, or would be. |
+| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
+| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_indexed` | `int` | The rows the index holds. |
+| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
+| `parts` | `int` | The parts the index is stored in. |
 | `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
-| `built_at` | `datetime \| None` | When the build was first ready, and when the index worker last verified it. |
-| `verified_at` | `datetime \| None` |  |
-| `index_bytes` | `int` | The index's bytes on disk and the bytes of its graphs ClickHouse loads. |
-| `memory_bytes` | `int` |  |
-| `estimate` | `VectorSearchEstimate` |  |
+| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
+| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
+| `index_bytes` | `int` | The index's bytes on disk. |
+| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
-| `eligible` | `bool` | Whether 'hnsw' may be set now, and the sentence when it may not. |
-| `refusal` | `str` |  |
+| `eligible` | `bool` | Whether 'hnsw' may be set now. |
+| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 
 <!-- prettier-ignore-end -->

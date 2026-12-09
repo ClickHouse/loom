@@ -32,9 +32,9 @@ Reason = Literal[
     "disabled",
 ]
 
-# The oldest ClickHouse release the index's tests run on. An index is offered only
-# when every replica runs it or a later one.
-INDEX_TESTED_FROM: Final = (26, 4)
+# Loom's own ClickHouse floor (preflight.MIN_VERSION): a replica below it may have
+# joined since the server started.
+CLICKHOUSE_FLOOR: Final = (26, 4)
 
 REASON_ERASURE: Final = "erasure"
 REASON_FLEET: Final = "fleet_upgrading"
@@ -96,8 +96,10 @@ class Facts(NamedTuple):
     min_chunks: int
     # Every live process reports the state table's migration.
     fleet_ready: bool
-    # The oldest version among ClickHouse's replicas.
+    # The oldest version among ClickHouse's replicas, and its release: the version's
+    # first two numbers.
     clickhouse_version: str | None
+    clickhouse_release: tuple[int, ...]
     chunks_live: int
     # A chunk retention applies to the namespace: the deployment's or its own.
     retention: bool
@@ -108,11 +110,6 @@ class Facts(NamedTuple):
     memory_bytes: int
     other_graph_bytes: int | None
     cache_bytes: int | None
-
-
-def version_key(version: str) -> tuple[int, ...]:
-    """A ClickHouse version's leading numbers, for comparison."""
-    return tuple(int(part) for part in version.split(".") if part.isdigit())
 
 
 def size(count: int) -> str:
@@ -136,11 +133,11 @@ def refusal(facts: Facts) -> str:
         return FLEET
     if facts.clickhouse_version is None:
         return VERSION_UNREAD
-    if version_key(facts.clickhouse_version)[:2] < INDEX_TESTED_FROM:
-        floor = ".".join(map(str, INDEX_TESTED_FROM))
+    if facts.clickhouse_release < CLICKHOUSE_FLOOR:
+        floor = ".".join(map(str, CLICKHOUSE_FLOOR))
         return (
             f"ClickHouse {facts.clickhouse_version} is older than {floor}, the oldest "
-            "release the index is tested on."
+            "release Loom runs on."
         )
     if facts.namespace_is_reserved:
         return RESERVED
@@ -170,15 +167,24 @@ def refusal(facts: Facts) -> str:
     return ""
 
 
-def state(index: vi.IndexState, *, disabled: bool = False) -> str:
-    """What the status calls the namespace's index: `off` for a method that is not
-    `hnsw` or an index turned off for the deployment; `ready` or `failed` when the
-    build row says so of the newest reset; else `building`, which the index build has
-    begun or begins on its next pass."""
+def _failed(index: vi.IndexState) -> bool:
+    """Whether the build row says the build of the newest reset failed."""
+    return index.build == vi.FAILED and index.detail.get("reset") == index.reset
+
+
+def state(index: vi.IndexState, *, model: str, width: int, disabled: bool = False) -> str:
+    """What the status calls the namespace's index, for searches of `model` at
+    `width`: `off` for a method that is not `hnsw` or an index turned off for the
+    deployment; `failed` when the build row says so of the newest reset; `ready` when
+    it says so of the newest reset, that model and that width, the index a search
+    reads; else `building`. A failed build stays `failed` whatever it names: only a
+    set to `hnsw` starts it again."""
     if disabled or index.method != vi.HNSW:
         return vi.OFF
-    if index.build in (vi.READY, vi.FAILED) and index.detail.get("reset") == index.reset:
-        return index.build
+    if _failed(index):
+        return vi.FAILED
+    if index.build == vi.READY and index.names(model=model, width=width):
+        return vi.READY
     return vi.BUILDING
 
 
@@ -195,7 +201,7 @@ def not_serving(
         return ""
     if index.reset_pending:
         return REASON_ERASURE
-    if state(index) == vi.FAILED:
+    if _failed(index):
         reason = str(index.detail.get("reason") or "")
         return (
             reason if reason in (vi.RECALL_CHECK_FAILED, vi.CACHE_TOO_SMALL) else vi.SKIP_BUILDING

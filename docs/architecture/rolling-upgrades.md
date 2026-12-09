@@ -2556,8 +2556,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      process below the state table's migration (`VECTOR_INDEX_MIGRATION`) is live in
      any deployment on the store, and a fleet it cannot read refuses too: no index is
      chosen while N-1 serves. An index chosen before an N-1 process appears is not
-     verified, and no search reads it, while that process is live and for an hour
-     after it stops ([the index build](clickhouse.md#the-index-row-is-written-first)).
+     verified, and no search reads it, while that process is live; once it is gone
+     the index is built again from an empty partition
+     ([the index build](clickhouse.md#the-index-row-is-written-first)).
      `brute_force` is not gated: it only stops reads of an index. Before a rollback,
      set `knowledge_vector_index_max_namespaces_per_org` to `0` and wait for
      `loom.chunk_vectors` to hold no row

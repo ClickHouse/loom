@@ -528,17 +528,24 @@ async def _verify(turn: _Turn) -> str:
     return await turn.write(vi.READY)
 
 
-async def turn_off(state: IndexState) -> str:
-    """Drop the partitions of a namespace whose method is `brute_force` and write
-    `off`, once every writer and every search has read the method and no fill
-    statement can still commit."""
-    if state.method_age_ms < max(whole_after_ms(), unread_after_ms()):
+async def _off(state: IndexState, since_ms: int) -> str:
+    """Drop the namespace's partitions and write `off`, once the row that took the
+    index from its searches is `since_ms` old, long enough for every writer and every
+    search to have read it, and no fill statement can still commit."""
+    if since_ms < max(whole_after_ms(), unread_after_ms()):
         return "waiting"
     if await vector_index_state.fill_wait_seconds(state.org, [state.namespace]) > 0:
         return "waiting"
     await _drop(state.org, state.namespace)
     await repo.write_build(state.org, state.namespace, vi.OFF, detail="{}", actor=_ACTOR)
     return vi.OFF
+
+
+async def turn_off(state: IndexState) -> str:
+    """Drop the partitions of a namespace whose method is `brute_force` and write
+    `off`, once every writer and every search has read the method and no fill
+    statement can still commit."""
+    return await _off(state, state.method_age_ms)
 
 
 async def disable(state: IndexState) -> str:
@@ -560,13 +567,7 @@ async def disable(state: IndexState) -> str:
             actor=_ACTOR,
         )
         return vi.BUILDING
-    if state.ages_ms.get(vi.STARTED_AT, 0) < max(whole_after_ms(), unread_after_ms()):
-        return "waiting"
-    if await vector_index_state.fill_wait_seconds(state.org, [state.namespace]) > 0:
-        return "waiting"
-    await _drop(state.org, state.namespace)
-    await repo.write_build(state.org, state.namespace, vi.OFF, detail="{}", actor=_ACTOR)
-    return vi.OFF
+    return await _off(state, state.ages_ms.get(vi.STARTED_AT, 0))
 
 
 async def sweep(states: Sequence[IndexState], *, disabled: bool = False) -> int:

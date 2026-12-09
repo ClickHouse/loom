@@ -29,7 +29,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
-from server.core.schema import vector_index_ddl
+from server.core.schema import preflight, vector_index_ddl
 from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
@@ -67,12 +67,14 @@ async def _facts(org: str, namespace: str, *, chunks_live: int, memory_bytes: in
     retention = settings.retention_chunks_days > 0 or (
         await namespace_retention_days(org, namespace) > 0
     )
+    version = await _read("ClickHouse version", repo.oldest_clickhouse_version())
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
         max_namespaces=settings.knowledge_vector_index_max_namespaces_per_org,
         min_chunks=settings.knowledge_vector_index_min_chunks,
         fleet_ready=await fleet_at(get_client(), vi.VECTOR_INDEX_MIGRATION),
-        clickhouse_version=await _read("ClickHouse version", repo.oldest_clickhouse_version()),
+        clickhouse_version=version,
+        clickhouse_release=preflight.version_key(version or "")[:2],
         chunks_live=chunks_live,
         retention=retention,
         indexed_elsewhere=None if rows is None else len(vi.indexed_namespaces(rows) - {namespace}),
@@ -106,7 +108,7 @@ async def _index(
     reason = rules.not_serving(
         index, skip, disabled=disabled, fleet_ready=fleet_ready, below_age_ms=below_age_ms
     )
-    ready = rules.state(index, disabled=disabled) == vi.READY
+    ready = rules.state(index, model=model, width=width, disabled=disabled) == vi.READY
     recall = index.detail.get("checked_recall")
     return {
         "serving": not reason,
@@ -140,7 +142,9 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     indexed = index.method == vi.HNSW
     status: dict[str, Any] = {
         "method": vi.HNSW if indexed else vi.BRUTE_FORCE,
-        "state": rules.state(index, disabled=vector_index_state.disabled()),
+        "state": rules.state(
+            index, model=model, width=embedder.dim, disabled=vector_index_state.disabled()
+        ),
         "serving": False,
         "embedding_model": str(index.detail.get("model") or model) if indexed else model,
         "embedding_dim": int(index.detail.get("width") or dims) if indexed else dims,
