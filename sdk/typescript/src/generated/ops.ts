@@ -6678,7 +6678,8 @@ export interface SuiteCaseDraft {
 
 export interface SuiteOrigin {
   namespace: string;
-  run_id: string;
+  run_id?: string;
+  report_id?: string;
 }
 
 export interface KnowledgeSuitesAddDraftInput {

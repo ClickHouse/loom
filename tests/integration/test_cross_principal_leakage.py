@@ -5300,6 +5300,94 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
 
 
+def test_a_report_origin_is_not_served_across_namespaces_or_to_a_narrowed_token(
+    control_plane_url, mint_test_token
+) -> None:
+    """`knowledge.suites.get` serves the id of the report a case was written from only
+    to a caller the report's own read answers, in the namespace the entry names. Fails
+    when the id reaches an administrator of the suite who holds no role on the report's
+    namespace, a token narrowed to one user's rows, or a caller of another namespace or
+    org, or when an entry that names the id under another namespace is served."""
+    org = unique_org("origin-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns, desk, other = f"suites-{tag}", f"desk-{tag}", f"other-{tag}"
+
+    def person(subject: str, namespaces: list[str], in_org: str = org, **claims: Any) -> str:
+        return mint_test_token(
+            org=in_org,
+            namespaces=namespaces,
+            roles=["admin"],
+            subject=f"{subject}-{tag}",
+            is_service_account=False,
+            **claims,
+        )
+
+    reporter = person("rita", [ns, desk, other])
+    callers = {
+        # Administers the suite's namespace and `other`, and holds no role on the report's.
+        "suite admin": person("adam", [ns, other]),
+        # The reporter's own token, narrowed to one user's rows.
+        "narrowed": person("rita", [ns, desk], read_scope="own_user", read_user_id="u-1"),
+        # Administers the report's namespace and not the suite's.
+        "outsider": person("olga", [desk, other]),
+        "foreign": person("rita", [ns, desk], unique_org("origin-leak-x")),
+    }
+    problem_nonce = _canary()
+    get = {"org": org, "namespace": ns, "suite": "billing"}
+
+    def ask(token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, body)
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = ask(token, op, body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    filing = {"agent": "a", "kind": "missing", "problem": f"No page gives code {problem_nonce}."}
+    report_id = ok(reporter, "knowledge.reports.submit", {"org": org, "namespace": desk, **filing})[
+        "report_id"
+    ]
+    case = {
+        "case_id": "refund-window",
+        "kind": "expect",
+        "prompt": "How long does a refund take?",
+        "expectation": "At most 14 days.",
+        # The report, and the same id under a namespace that holds no such report.
+        "origin": [
+            {"namespace": desk, "report_id": report_id},
+            {"namespace": other, "report_id": report_id},
+        ],
+    }
+    document = {"expected_revision": 0, "memory_keys": ["policy/refunds"], "cases": [case]}
+    published = ok(
+        reporter, "knowledge.suites.publish", {**get, **document, "memory_key_prefixes": []}
+    )
+    assert published["written"] is True
+
+    # Positive control: the reporter reads the id, under the report's namespace alone.
+    served = ok(reporter, "knowledge.suites.get", get)
+    assert served["cases"][0]["origin"] == [
+        {"namespace": desk, "run_id": "", "report_id": report_id}
+    ]
+
+    # The suite's administrator loads the case with no origin: neither the entry of a
+    # namespace they hold no role on, nor the one under a namespace they administer.
+    read = ok(callers["suite admin"], "knowledge.suites.get", get)
+    assert read["found"] is True and read["cases"][0]["origin"] == []
+    assert report_id not in str(read) and desk not in str(read)
+
+    for who in ("narrowed", "outsider", "foreign"):
+        r = ask(callers[who], "knowledge.suites.get", get)
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert report_id not in r.text and problem_nonce not in r.text, who
+
+
 def test_a_narrowed_token_refused_by_a_suite_reads_no_state_and_no_other_namespaces_suite(
     control_plane_url: str,
 ) -> None:

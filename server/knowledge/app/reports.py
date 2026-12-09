@@ -282,6 +282,27 @@ async def _readable_reports(
     return found
 
 
+async def readable_by_caller(
+    org: str, ids_by_namespace: dict[str, list[str]]
+) -> set[tuple[str, str]]:
+    """The `(namespace, report id)` pairs of `ids_by_namespace` that `get` would answer
+    this caller, for a record that names reports of several namespaces: one read a
+    namespace, in name order. A person the directory cannot resolve matches no reporter,
+    so only a maintainer of the report's namespace is served; a report that does not
+    exist is in no answer."""
+    person: str | None
+    try:
+        person = await record_writes.person(org)
+    except (AuthInsufficientError, BackendUnavailableError):
+        person = None
+    found: set[tuple[str, str]] = set()
+    for namespace in sorted(ids_by_namespace):
+        ids = sorted(set(ids_by_namespace[namespace]))
+        readable = await _readable_reports(org, namespace, ids, person)
+        found |= {(namespace, report_id) for report_id in readable}
+    return found
+
+
 async def _linked(
     org: str, namespace: str, own: str, linked: list[str], adding: list[str], person: str
 ) -> list[str]:

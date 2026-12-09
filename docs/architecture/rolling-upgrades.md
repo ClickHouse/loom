@@ -2617,6 +2617,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N erases the namespace, and a snapshot restore that brings one of those ids back serves
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
+143. **A report in the origin of a suite's case** (no migration): N stores a report that
+     an `origin` entry names in the run id's place, as
+     `{"namespace": ..., "run_id": "report:<id>"}`, and serves it under `report_id` to a
+     caller the report's own read answers. N-1 rebuilds each stored entry from its
+     namespace and run id, so it keeps a report entry through its own publish; it finds
+     no run of that id and serves nothing of it. N-1 answers 422 to a publish or a draft
+     whose entry names only a report, and ignores `report_id` beside a `run_id`: a client
+     sends a report entry through a replica of N. A stored run id that starts with
+     `report:` is read as a report entry by N: no report has that id, so the entry is
+     served to nobody, and N refuses a new `run_id` of that form. A served run entry
+     carries an empty `report_id` on N and no such field on N-1. A rollback leaves the
+     stored entries, which no read serves until N serves again.
+     `tests/unit/test_knowledge_suites.py` checks the stored form and the read of an
+     entry N-1 published again, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

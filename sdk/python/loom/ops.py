@@ -15869,7 +15869,8 @@ class SuiteCaseDraft(TypedDict, total=False):
 
 class SuiteOrigin(TypedDict, total=False):
     namespace: Required[str]
-    run_id: Required[str]
+    run_id: NotRequired[str]
+    report_id: NotRequired[str]
 
 
 class KnowledgeSuitesAddDraftBody(TypedDict, total=False):

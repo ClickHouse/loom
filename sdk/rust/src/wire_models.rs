@@ -36041,14 +36041,34 @@ pub enum SuiteCaseDraftKind {
 #[non_exhaustive]
 pub struct SuiteOrigin {
     pub namespace: String,
-    pub run_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub report_id: Option<String>,
 }
 impl SuiteOrigin {
-    pub fn new(namespace: impl Into<String>, run_id: impl Into<String>) -> Self {
+    pub fn new(namespace: impl Into<String>) -> Self {
         Self {
             namespace: namespace.into(),
-            run_id: run_id.into(),
+            run_id: None,
+            report_id: None,
         }
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn report_id(mut self, report_id: impl Into<String>) -> Self {
+        self.report_id = Some(report_id.into());
+        self
     }
 }
 
@@ -36216,7 +36236,10 @@ pub enum SuiteCaseKind {
 #[non_exhaustive]
 pub struct KnowledgeSuitesGetOutputSuiteOrigin {
     pub namespace: String,
+    #[serde(default = "default_knowledge_suites_get_output_suite_origin_run_id")]
     pub run_id: String,
+    #[serde(default = "default_knowledge_suites_get_output_suite_origin_report_id")]
+    pub report_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79475,6 +79498,12 @@ fn default_suite_case_expectation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_suite_case_withdrawn() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_get_output_suite_origin_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_get_output_suite_origin_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_suite_case_origin() -> Vec<KnowledgeSuitesGetOutputSuiteOrigin> {

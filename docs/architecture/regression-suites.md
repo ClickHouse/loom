@@ -111,8 +111,25 @@ counts toward the 200 suites, since its revisions stay stored.
 
 ### The origin rule
 
-A case may name the runs it was written from (`origin`: a namespace and a run id). The
-server sets a case's origin, and the body only proposes it:
+A case may name the runs and the reports it was written from (`origin`). An entry names
+a namespace and exactly one of a run (`run_id`) and a report (`report_id`, the id
+`knowledge.reports.submit` answered). An entry with neither or with both is refused with
+422, and so is a `run_id` that starts with `report:`. Neither a publish nor a draft
+checks that the run or the report exists: an origin is stored as sent, and the read
+decides what is served.
+
+A case stores the id of a report and none of its text. A report may quote what it is
+about and is read only by its reporter and the administrators of its namespace
+([knowledge reports](knowledge-reports.md)), while a case is read by the administrators
+of the suite's namespace.
+
+An entry is stored as `{"namespace": ..., "run_id": ...}`. A report is stored in the run
+id's place, as `{"namespace": ..., "run_id": "report:<id>"}`, and no `report_id` key is
+stored. A build that knows only runs rebuilds each stored entry from its namespace and
+run id when it publishes: it keeps an entry stored this way, and would drop a second
+key ([rolling upgrades](#rolling-upgrades)).
+
+The server sets a case's origin, and the body only proposes it:
 
 - A case id the current revision does not hold takes the body's entries. An id that
   starts with `draft-` is accepted there only when it is the id of a pending draft of
@@ -170,12 +187,28 @@ cases' in one pass, and `knowledge.suites.list` adds each suite's count.
 ## Reading
 
 `knowledge.suites.get` reads one revision, the current one by default. It filters each
-case's origin before it answers: an entry is served only when the caller holds `viewer`
-on the entry's namespace and the run still exists (one statement over `loom.agent_runs`
-for all the entries). An entry that fails either test is left out with no marker, so the
-answer does not confirm a run the caller cannot read, or one that was erased. With the
-origin rule, a caller who is served fewer entries than are stored can publish what it
-read without losing them.
+case's origin before it answers, in this order:
+
+1. An entry of a namespace the caller holds no `viewer` grant on is dropped.
+2. A run entry is served when the run still exists: one statement over
+   `loom.agent_runs` for all the run entries. A report entry is never asked of the run
+   ledger.
+3. A report entry is served when `knowledge.reports.get` would answer the caller for
+   that report: the caller filed it, or administers the report's namespace. The
+   caller's person is resolved once, and the reports are read in one statement over
+   `loom.knowledge_reports` for each namespace that holds a report entry and passed
+   step 1: at most 16 for the cases of a revision, and at most 8 more for each pending
+   draft, which a read of the current revision serves. A caller whose person the
+   directory cannot name matches no reporter and is served as an administrator only.
+
+So a reporter whose grant on the report's namespace was removed is served nothing, and
+neither is an administrator of the suite's namespace who did not file the report and
+does not administer its namespace. An entry that fails a test is left out with no
+marker, and the case loads: the answer does not confirm a run or a report the caller
+cannot read, or one that was erased. A report read that fails fails the call. A served
+entry carries both `run_id` and `report_id`, one of them empty. With the origin rule, a
+caller who is served fewer entries than are stored can publish what it read without
+losing them.
 
 `knowledge.suites.list` reads the current revision of every suite: names, coverage,
 counts by kind, who published and when.
@@ -585,6 +618,11 @@ belong to the namespace and name no user, so a draft, or a case written from a u
 run, outlives that user's erasure. Nothing short of erasing the namespace removes a
 revision, a result set or a draft, a dismissed draft's text included.
 
+A user's erasure deletes the reports the user filed. A case written from one keeps that
+report's id, a digest of 32 hexadecimal characters with no text, in a table with no
+user column. No read serves the id once the report is gone, and it leaves with the
+namespace, as the id of a deleted run does.
+
 ## Rolling upgrades
 
 A build without the table serves none of the ops, and its namespace erasure has no step
@@ -616,6 +654,13 @@ until every live replica runs the migration that adds the column; a publish with
 field, or with `false`, is held only by the suites gate. After a rollback the older
 build accepts unchecked, and the stored requirement applies again once the newer build
 serves ([rule 102](rolling-upgrades.md#the-rules)).
+
+A report in a case's origin needs no migration and no gate. A build that knows only runs
+keeps a stored report entry through its own publish, finds no run of that id and serves
+nothing of it; it answers 422 to a publish or a draft whose entry names only a report.
+A stored run id that starts with `report:` is read as a report entry: no report has
+that id, so it is served to nobody
+([rule 143](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

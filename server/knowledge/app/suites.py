@@ -56,6 +56,7 @@ from server.knowledge.api.models_suites import (
     SuiteDraft,
     _SuiteHead,
 )
+from server.knowledge.app.reports import readable_by_caller
 from server.knowledge.domain import suites
 from server.knowledge.store import suite_drafts as drafts_repo
 from server.knowledge.store import suites as repo
@@ -232,8 +233,8 @@ def _check_namespace(
 async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> KnowledgeSuitesGetOutput:
     """One revision of a suite with its cases; the current one by default, and with it
     the suite's pending drafts. An origin of a case or a draft is served only when the
-    caller can read its run and the run still exists; any other is left out with no
-    marker."""
+    caller can read its run or its report and that still exists; any other is left out
+    with no marker."""
     with own_write_reads():  # a job reads right after a publish, on any replica
         row = await repo.head(input.org, input.namespace, input.suite, input.revision)
         if row is None:
@@ -248,7 +249,8 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
         drafted = [suites.parse_case(draft["content"]) for draft in pending]
         served = await _served_origins(input.org, [*cases, *drafted])
     for case in (*cases, *drafted):
-        case["origin"] = [o for o in case["origin"] if (o["namespace"], o["run_id"]) in served]
+        stored = [(str(o["namespace"]), str(o["run_id"])) for o in case["origin"]]
+        case["origin"] = [suites.served_entry(pair) for pair in stored if pair in served]
     return KnowledgeSuitesGetOutput(
         found=True,
         revision=int(row["revision"]),
@@ -271,9 +273,11 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
 
 
 async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, str]]:
-    """The `(namespace, run_id)` origins of `cases` the caller is served: those of a
-    namespace the caller holds `viewer` on (every namespace with no auth context, as
-    `authz.row_in_scope`) whose run the ledger still holds."""
+    """The stored `(namespace, run_id)` origins of `cases` the caller is served: those
+    of a namespace the caller holds `viewer` on (every namespace with no auth context,
+    as `authz.row_in_scope`) whose run the ledger still holds, or whose report
+    `knowledge.reports.get` would answer this caller. A report is read by its own rule
+    and never asked of the run ledger."""
     pairs = {(str(o["namespace"]), str(o["run_id"])) for case in cases for o in case["origin"]}
     auth = current_auth()
     if auth is not None:
@@ -284,7 +288,18 @@ async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, 
             if await gate.admits(namespace, Role.VIEWER)
         }
         pairs = {pair for pair in pairs if pair[0] in readable}
-    return await existing_run_ids(org, pairs)
+    runs: set[tuple[str, str]] = set()
+    reports: dict[str, list[str]] = {}
+    for namespace, stored in sorted(pairs):
+        if stored.startswith(suites.REPORT_PREFIX):
+            reports.setdefault(namespace, []).append(stored.removeprefix(suites.REPORT_PREFIX))
+        else:
+            runs.add((namespace, stored))
+    served = set(await existing_run_ids(org, runs))
+    if reports:
+        found = await readable_by_caller(org, reports)
+        served |= {(namespace, suites.REPORT_PREFIX + report_id) for namespace, report_id in found}
+    return served
 
 
 async def handle_knowledge_suites_list(
