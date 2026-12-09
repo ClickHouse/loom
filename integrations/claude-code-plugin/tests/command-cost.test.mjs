@@ -106,7 +106,6 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["yarn dlx prettier --check .", ["yarn dlx prettier"]],
     // `x` and `dlx` are a script's name after a tool that has no such word.
     ["yarn x --prod", ["yarn x"]],
-    ["bun exec --watch", ["bun exec"]],
     // Not known as launchers: a wrapper outside the lists, `uv tool run`, `cargo make` before a flag.
     ["corepack npx tsx build.ts", ["corepack npx tsx"]],
     ["uv tool run ruff check .", ["uv tool run"]],
@@ -179,6 +178,7 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "pnpm dlx --package typescript tsc",
     "npm x -- tsc",
     "bun x --bun vite build",
+    "bun exec ./scripts/build.sh",
     "yarn dlx tsx build.ts",
     "npx bunx tsx build.ts",
     "./node_modules/.bin/npx tsx build.ts",

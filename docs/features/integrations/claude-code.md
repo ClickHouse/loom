@@ -2489,8 +2489,8 @@ test run, or a build and an echo of its status. Each command of the call is one 
   is the call's program or that a word before it starts (`make -j8 check`,
   `make V=1 check`, `npm --prefix web run build`, `uv run make -j8 check`), where a
   redirect after it leaves the runner (`make > build.log`); the `run` of a tool whose
-  `run` takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn` by any of
-  its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
+  `run` takes a program or a file and the `exec` of `npm`, `pnpm`, `yarn` or `bun` by any
+  of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
   (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`,
   `npm exec -- tsc`, `pnpm dlx --package typescript tsc`); and a shell, an interpreter
   or a wrapper started by `npx`, `bunx`, `uvx` or `pnpx`, the `run` of `uv`, `poetry`,

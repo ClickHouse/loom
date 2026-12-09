@@ -2165,8 +2165,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     (`make -j8 check`, `make V=1 check`, `uv run make -j8 check`), where a
     redirect after it leaves the runner; the `run` of a tool whose `run`
     takes a program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
-    `go run ./cmd/server`) and the `exec` of `npm`, `pnpm` or `yarn` by any
-    of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
+    `go run ./cmd/server`) and the `exec` of `npm`, `pnpm`, `yarn` or `bun`
+    by any of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
     (`EXEC_WORDS`: `npm exec -- tsc`,
     `pnpm dlx --package typescript tsc`); and a shell, an interpreter or a
     word of `OTHER_COMMAND` that the word before it starts (`starts`:

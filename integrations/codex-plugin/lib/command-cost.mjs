@@ -45,8 +45,8 @@
 //   `uv run make -j8 check`), where a redirect after it leaves the runner
 //   (`make > build.log`); the `run` of a tool whose `run` takes a program
 //   or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
-//   `go run ./cmd/server`) and the `exec` of `npm`, `pnpm` or `yarn` by any
-//   of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
+//   `go run ./cmd/server`) and the `exec` of `npm`, `pnpm`, `yarn` or `bun`
+//   by any of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
 //   (`EXEC_WORDS`: `npm exec -- tsc`,
 //   `pnpm dlx --package typescript tsc`); and a shell, an interpreter or a
 //   wrapper that a word before it starts (`starts`:
@@ -128,7 +128,7 @@ const EXEC_WORDS = new Map([
   ["npm", wordSet("exec x")],
   ["pnpm", wordSet("exec dlx")],
   ["yarn", wordSet("exec dlx")],
-  ["bun", wordSet("x")],
+  ["bun", wordSet("exec x")],
 ]);
 const RUN_TAKES = new Set([...RUN_LAUNCHERS, ...wordSet("npm pnpm yarn bun deno go cargo swift dart bazel")]);
 // A command whose time is not the repository's, beside the programs that
