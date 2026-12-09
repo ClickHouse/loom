@@ -334,8 +334,10 @@ to `max_pages`.
   and scans the org's account directory for their ties, so a late page costs what the first
   does.
 
-Every list whose answer carries `next_cursor` pages the same way: send it back as `cursor`
-with the same filters until it is null. A cursor issued under other filters is refused with 422. The [operations reference](../reference/operations.md) gives each list's order.
+`grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
+way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
+issued under other filters is refused with 422. The [operations
+reference](../reference/operations.md) gives each list's order.
 
 ## One token for every use
 
