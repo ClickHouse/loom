@@ -1544,14 +1544,14 @@ async def test_an_open_build_without_its_items_row_answers_unstored(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("failing", "note", "reason"),
+    ("failing", "note"),
     [
-        ("ref_tips", "git_mirror: open_head_unread (GitError)", "error"),
-        ("merge_base", "git_mirror: merge_base_unread (GitError)", "error"),
+        ("ref_tips", "git_mirror: open_head_unread (GitError)"),
+        ("merge_base", "git_mirror: merge_base_unread (GitError)"),
     ],
 )
 async def test_an_open_pr_whose_mirror_read_failed_is_missing_and_not_complete(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str, note: str, reason: str
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str, note: str
 ) -> None:
     """A failed git read of the open PR's head or merge base is not an absence: no brief,
     `error`, and `degraded` names the read."""
@@ -1565,7 +1565,7 @@ async def test_an_open_pr_whose_mirror_read_failed_is_missing_and_not_complete(
         _open_at_head(monkeypatch)
     monkeypatch.setattr(gitrepo_mod, failing, _broken)
     out, notes = await _read(open=True)
-    assert out.source == "missing" and out.complete is False and out.overlay_note == reason
+    assert out.source == "missing" and out.complete is False and out.overlay_note == "error"
     assert notes == [note] and demo["repo"].inserted == []
 
 
