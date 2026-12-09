@@ -306,8 +306,6 @@ docker compose exec -T loom sh -c 'test -r "$GOOGLE_APPLICATION_CREDENTIALS"'
 
 #### Use Vertex AI for Ask AI
 
-Ask AI requires an authenticated deployment. For a local Compose stack, follow the
-[dashboard sign-in setup](quickstart.md#2-open-the-dashboard) to enable authentication.
 After all server replicas support Vertex AI for the assistant, add these settings
 alongside `LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`. The assistant uses the
 deployment's Application Default Credentials. Restore the previous assistant settings
