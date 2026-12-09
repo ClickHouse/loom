@@ -33,11 +33,12 @@
 //   out for their flags. It is named by the program and the bare words that
 //   follow it at once, two at most: lower-case letters, digits and `:_-`, a
 //   subcommand, a target or a script's name (`cargo test`, `npm run build`,
-//   `make check`). `python -m <module>` stands as the program. A program
-//   written as a path is named by the path's last part (`./gradlew test` is
-//   `gradlew test`). Flags, paths and every later word are left out: two
-//   calls that differ in them are one. A runner whose first word is no bare
-//   word (`make -j8 check`, `npm --prefix web run build`) has no name: the
+//   `make check`). `python -m <module>` stands as the program, for a module
+//   with no dot that is itself timed (`python -m pip` is not). A program
+//   written as a plain path is named by the path's last part (`./gradlew
+//   test` is `gradlew test`). Flags, paths and every later word are left
+//   out: two calls that differ in them are one. A runner whose first word is
+//   a flag (`make -j8 check`, `npm --prefix web run build`) has no name: the
 //   bare runner would say nothing of what ran.
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
@@ -52,26 +53,29 @@
 // ended after longer. A build that finds its outputs made and a test run
 // that finds its results cached end sooner, so a shorter call lowers nothing.
 //
-// A pytest run of one test file in a session that has the test report is
-// the test cost row's (lib/test-cost.mjs), and is not noted here.
+// A call whose one timed program is a pytest run of one test file, in a
+// session that has the test report, is the test cost row's
+// (lib/test-cost.mjs), and is not noted here.
 //
 // The row is the namespace's: who can write there can store an entry. What
 // such an entry can make the line say is bounded by what is read back
-// (`parseClaim`): `MAX_CALLS` entries of `MAX_LEADS` names, each a program
-// name and two short lower-case words that `lead` itself would give, and a
-// cost of `MAX_SECONDS` at most.
+// (`parseClaim`): `MAX_CALLS` entries of `MAX_LEADS` names, each one that
+// `lead` itself would give (a program name, for python `-m` and a module
+// name, and two short lower-case words), and a cost of `MAX_SECONDS` at
+// most.
 //
 // What leaves the machine is the names of the timed programs of each call
 // and seconds, under the repository's id, where the secret redaction leaves
 // the row's text as it is. A bare word after a program is part of its name,
-// a folder of one lower-case word too (`pytest tests`); no flag, and no word
-// with a `/` or a `.`, is. The session's state holds the same names and no
+// a folder of one lower-case word too (`pytest tests`). No other flag than
+// python's `-m` is, and no word with a `/`; a `.` only in an interpreter's
+// version (`python3.11`). The session's state holds the same names and no
 // other text of a command.
 
 import path from "node:path";
 
 import { commandsOf, INTERPRETER, KEYWORDS, MAX_CALL, OTHER_COMMAND, OUTSIDE, own, PROGRAM } from "./command-flags.mjs";
-import { gitToplevel, pathUnder, redactSecrets } from "./loom-client.mjs";
+import { pathUnder, redactSecrets } from "./loom-client.mjs";
 import { heldRow, rowPost } from "./repo-row.mjs";
 import { READ_PROGRAMS } from "./shell-command.mjs";
 import {
@@ -95,7 +99,10 @@ export const RUNNERS = wordSet(
 );
 // A command that ends at once, whatever the repository, beside the programs
 // that only read (`READ_PROGRAMS`).
-const QUICK = wordSet("false : export unset set source . test [ date rm mkdir cp mv touch ln chmod type");
+const QUICK = wordSet(
+  "false : export unset set source . test [ date rm mkdir cp mv touch ln chmod type " +
+    "exit return ulimit umask trap read local declare shift yes",
+);
 // The git commands that work on the checkout alone.
 const QUICK_GIT = wordSet("status diff log show add stash checkout restore branch rev-parse apply reset");
 // A program that only waits.
@@ -104,7 +111,9 @@ const IDLE = wordSet("sleep wait");
 // call's own text.
 const INLINE = /^(?:-c|-|<<.*)$/;
 const SUB = /^[a-z][a-z0-9:_-]{0,39}$/;
-const MODULE = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+const MODULE = /^[A-Za-z_]\w*$/;
+// A program written as a path: no redirect and no assignment is one.
+const PATH_WORD = /^[\w./+@-]+$/;
 const MAX_SUBS = 2;
 const MAX_LEAD = 120;
 const MAX_LEADS = 3;
@@ -132,7 +141,9 @@ const timed = (program) =>
  * What the `words` of one simple command add to the name of its call (the
  * rules are above): the name of a timed program, "" for a quick command, and
  * null for one of unknown cost. A quick program written as a path is of
- * unknown cost: `./test` is the repository's script. So is a name over
+ * unknown cost: `./test` is the repository's script. So is a first word
+ * with a `/` that is no plain path (`2>/tmp/log`, `PATH+=:tools/bin`), a
+ * module that is not timed, a name over
  * `MAX_LEAD`, one with a shell keyword as a word, which no call that is read
  * holds, and one the secret redaction changes. A name this gives reads back
  * as itself, which is how a row's entry is known for one (`parseClaim`).
@@ -141,26 +152,27 @@ function lead(words) {
   const [first, ...rest] = words;
   const program = first.slice(first.lastIndexOf("/") + 1);
   const bare = first === program;
+  if (!bare && !PATH_WORD.test(first)) return null;
   if (bare && program === "git") return QUICK_GIT.has(rest[0]) ? "" : null;
   if (QUICK.has(program) || READ_PROGRAMS.has(program)) return bare ? "" : null;
   const named = [program];
   if (INTERPRETER.test(program)) {
     if (!rest.length || INLINE.test(rest[0])) return "";
-    if (rest[0] !== "-m" || !MODULE.test(rest[1] || "")) return null;
+    if (rest[0] !== "-m" || !MODULE.test(rest[1] || "") || !timed(rest[1])) return null;
     named.push(...rest.splice(0, 2));
   } else if (!PROGRAM.test(program) || !timed(program)) return null;
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
-  if (RUNNERS.has(program) && named.length === 1 && rest.length) return null;
+  if (RUNNERS.has(program) && named.length === 1 && /^[-+]/.test(rest[0] || "")) return null;
   const name = named.join(" ");
   const plain = name.length <= MAX_LEAD && !named.some((word) => KEYWORDS.has(word)) && redactSecrets(name) === name;
   return plain ? name : null;
 }
 
 /** What the shell call `command` is named by: its `leads`, the distinct
- *  names of the timed programs it ran, sorted, and the folder
- *  the `cd` that starts the call changed to (`dir`, "" for none). null for a
- *  call that is not noted (the rules are above). */
+ *  names of the timed programs it ran, sorted, and the folder the `cd` that
+ *  starts the call changed to (`dir`, "" for none). null for a call that is
+ *  not noted (the rules are above). */
 export function leadsOf(command) {
   const text = String(command || "");
   const parts = text.length <= MAX_CALL ? commandsOf(text)?.filter((one) => one.words.length) : null;
@@ -184,13 +196,14 @@ function cutAfter(payload) {
  * Note the shell call of `payload`, a PostToolUse or PostToolUseFailure of
  * the Bash tool, in the session's state: where the host gave the call's
  * time, the call took `MIN_WHOLE_SECONDS` or reached a timeout that long and
- * no more than `MAX_SECONDS`, it
- * ran in the foreground until it ended or reached its timeout (a call the
- * person stopped or moved to the background has no time of its own), it has
- * a name (`leadsOf`), and it ran in the checkout of the row the session
- * read. The payload's folder is the session's before the call or after it,
- * so both that folder and the one the call's `cd` leads to from it are the
- * checkout's own (`own` in lib/command-flags.mjs).
+ * no more than `MAX_SECONDS`, it ran in the foreground until it ended or
+ * reached its timeout (a call the person stopped or moved to the background
+ * has no time of its own), it has a name (`leadsOf`), and it ran in the
+ * checkout of the row the session read. The payload's folder is the
+ * session's before the call or after it, so both that folder and the one
+ * the call's `cd` leads to from it are the checkout's own (`own` in
+ * lib/command-flags.mjs). A call whose one timed program is a pytest run of
+ * one test file is the test cost row's in a session that has the report.
  */
 export function noteCall(sessionId, payload) {
   try {
@@ -203,7 +216,7 @@ export function noteCall(sessionId, payload) {
     if (!sessionId || !whole || input.run_in_background || stopped) return;
     const held = readSessionState(ROW, sessionId);
     const found = held.read ? leadsOf(input.command) : null;
-    if (!found || (seenReport(sessionId) && fileRun(input.command))) return;
+    if (!found || (found.leads.length === 1 && seenReport(sessionId) && fileRun(input.command))) return;
     const cwd = payload.cwd || process.cwd();
     const inside = (at) => own(held.root, pathUnder(held.root, at));
     if (!inside(cwd) || !inside(path.resolve(cwd, found.dir))) return;
@@ -313,10 +326,10 @@ const ENTRY = /^a call that ran `([^`]+(?:` and `[^`]+){0,2})` (can take about|r
 /** The entries a row's value claims of the repository whose id is `repo`,
  *  `{ leads, seconds | over }` each; null for a value that is not `claim`'s
  *  text: a cost under `MIN_WHOLE_SECONDS` or over `MAX_SECONDS`, a set of
- *  programs twice, or more entries than `MAX_CALLS`. An entry with a program that is not its own
- *  name (`lead`), as one this version does not time, or whose programs are
- *  not in `leadsOf`'s order, is left out, and the next session that writes
- *  the row drops it. */
+ *  programs twice, or more entries than `MAX_CALLS`. An entry with a program
+ *  that is not its own name (`lead`), as one this version does not time, or
+ *  whose programs are not in `leadsOf`'s order, is left out, and the next
+ *  session that writes the row drops it. */
 export function parseClaim(repo, value) {
   const found = typeof value === "string" && value.length <= MAX_VALUE ? CLAIM.exec(value) : null;
   if (found?.[1] !== repo) return null;
@@ -378,17 +391,17 @@ export async function commandsLine(sessionId, root, scopeOf, options) {
 /**
  * The flusher's post that stores the row with what the session measured
  * (`rowPost` in lib/repo-row.mjs), or null: one `memory.set` where `revised`
- * changes the row the session read, a miss included, and the session ends in
- * that row's checkout. A row another session wrote since refuses it. A row
+ * changes the row the session read, a miss included. The session's calls
+ * are that row's checkout's: a read of another row drops them
+ * (`commandsLine`). A row another session wrote since refuses it. A row
  * whose value is not `claim`'s text is left as it is. The value is sent only
  * where the secret redaction leaves it as it is.
  */
-export function commandsPost(sessionId, cwd) {
+export function commandsPost(sessionId) {
   try {
     const held = readSessionState(ROW, sessionId);
     const calls = held.read && !(held.row && !held.row.entries) ? readCalls(sessionId) : [];
-    if (!calls.length || held.root !== gitToplevel(cwd)) return null;
-    const next = revised(measured(calls), held.row?.entries || []);
+    const next = calls.length ? revised(measured(calls), held.row?.entries || []) : null;
     if (!next) return null;
     const value = claim(held.repo, next);
     const programs = [...new Set(next.flatMap((entry) => entry.leads.map((one) => one.split(" ")[0])))];

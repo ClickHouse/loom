@@ -2153,19 +2153,22 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     runner they leave out (`RUNNERS`), with at most two bare words that
     follow it at once (lower-case letters, digits and `:_-`):
     `cargo test`, `npm run build`, `make check`. `python -m <module>` stands as
-    the program, and a program written as a path is named by the path's
-    last part (`./gradlew test` is `gradlew test`). Flags, paths and every
-    later word are left out, and a runner whose first word is no bare word
-    has no name (`make -j8 check`). Any other command is of unknown cost: a
+    the program, for a module with no dot that is itself timed (not
+    `python -m pip`), and a program written as a plain path is named by
+    the path's last part (`./gradlew test` is `gradlew test`); a first
+    word with a `/` that is no plain path (a redirect's target, a value
+    added to a variable) is of unknown cost. Flags, paths and every
+    later word are left out, and a runner whose first word is a flag has
+    no name (`make -j8 check`). Any other command is of unknown cost: a
     wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter given a
     script file, a program that acts outside the checkout (`docker`,
     `ssh`, `git fetch`), `sleep` and `wait`. The call is named by its
     distinct timed programs, sorted (`leadsOf`), and is not noted where it
     is not read, holds a command of unknown cost, puts a part in the
     background with `&` (a `&>` or `|&` redirect reads as one), names no
-    timed program or more than three, or ran for over an hour. A pytest run
-    of one test file in a session that has the test report is the test cost
-    row's, and is not noted. The call ran in the
+    timed program or more than three, or ran for over an hour. A call
+    whose one timed program is a pytest run of one test file, in a session
+    that has the test report, is the test cost row's, and is not noted. The call ran in the
     checkout of the row the session read: the payload's folder and the
     folder the call's `cd` leads to from it are both the checkout's own.
   - **The state.** One line a noted call in the session's private state
@@ -2199,14 +2202,16 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     of a program this version does not time, is left out, and the next
     write drops it. A cost over an hour is no claim's. That bounds what a
     writer of the namespace can make the line say: two entries of three
-    names each, a program name and two short lower-case words, and a cost
-    of an hour at most.
+    names each (a program name, for python `-m` and a module name, and two
+    short lower-case words, 120 characters in all), and a cost of an hour
+    at most.
 
   - **What leaves the machine.** The names of each call's timed programs
     and seconds, under the repository's id, and the row only where the
-    secret redaction leaves its text as it is. No flag is sent, and no
-    word with a `/` or a `.`; a bare word after a program is part of its
-    name, a folder of one lower-case word too (`pytest tests`).
+    secret redaction leaves its text as it is. No flag but python's `-m`
+    is sent, and no word with a `/`; a `.` only in an interpreter's version
+    (`python3.11`). A bare word after a program is part of its name, a
+    folder of one lower-case word too (`pytest tests`).
   - **What it does not do.** It does not say which of a call's programs
     took the time: a call that ran a type check and a test run is told as
     that pair, and the time of a quick command, an inline script, a

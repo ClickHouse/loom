@@ -48,7 +48,7 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["CI=1 go test ./... -race -count=1", ["go test"]],
     ["npm run test:unit", ["npm run test:unit"]],
     ["python -m pytest tests/unit -q -x", ["python -m pytest"]],
-    ["python3 -m scripts.gates.types", ["python3 -m scripts.gates.types"]],
+    ["python3 -m build --wheel", ["python3 -m build"]],
     ["uv run pytest tests/", ["uv run pytest"]],
     ["tsc -p tsconfig.json", ["tsc"]],
     // A third bare word, a flag's value and a path are no part of the name.
@@ -70,7 +70,11 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["git diff --stat && make check", ["make check"]],
     ["python - <<'EOF' > repro.txt\nimport app\nEOF\nmake check", ["make check"]],
     ["python -c 'import app' && make check", ["make check"]],
-    // Two and three timed programs name the call together, in order of their text, each once.
+    // A bare runner before a redirect to a file is still the runner.
+    ["make > build.log 2>&1", ["make"]],
+    // A builtin after the program adds nothing.
+    ["cargo test; exit $?", ["cargo test"]],
+    // Two and three timed programs name the call together, sorted, each once.
     ["python -m mypy src && python -m pytest tests/unit -q", ["python -m mypy src", "python -m pytest"]],
     ["npm run build && npm test && npm run build", ["npm run build", "npm test"]],
     ["ruff check . ; mypy . ; pytest -q", ["mypy", "pytest", "ruff check"]],
@@ -92,6 +96,15 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "node scripts/build.mjs",
     "python scripts/build.py && make check",
     "./scripts/test.sh",
+    // A module with a dot, a file of the checkout, and a module that is not timed or runs a script.
+    "python3 -m scripts.gates.types",
+    "python -m pip install -r requirements.txt && python -m pytest tests",
+    "python -m cProfile build.py",
+    // A first word with a `/` that is no program: a redirect's target, a value added to a variable.
+    "2>/tmp/errors make check",
+    "PATH+=:tools/bin; make check",
+    // A name over the longest a row holds.
+    `python -m ${"m".repeat(130)}`,
     // A quick program written as a path: it is the repository's script.
     "./test",
     "script/test && make check",
@@ -469,20 +482,24 @@ test("a later bug report carries the line, and the session's shorter calls chang
 test("a call the row holds only a timeout for is measured once it ends within a longer one", {
   skip: WINDOWS,
 }, async (t) => {
-  const row = { ...WIRE.responses["memory.get"], value: claim(REPO, [{ leads: ["cargo test"], over: 120 }]) };
+  const check = { leads: ["make check"], seconds: 90 };
+  const row = { ...WIRE.responses["memory.get"], value: claim(REPO, [{ leads: ["cargo test"], over: 120 }, check]) };
   const server = await loom(t, { get: row });
   const box = sandbox(t, server);
+  // The line tells both of the row's entries.
   assert.equal(
     context(await ask(box)),
     "Command cost in this repository (measured in earlier sessions). " +
-      "A shell call that ran `cargo test` ran past a timeout of 120000 ms.",
+      "A shell call that ran `cargo test` ran past a timeout of 120000 ms. " +
+      "A shell call that ran `make check` can take about 90 s; " +
+      "it may need a timeout of about 140000 ms, more than the default 120000 ms.",
   );
   // The session's end stores the measure, as a revision of the row it read.
   await afterCall(box, "cargo test", 150, { input: { timeout: 600000 } });
   await endSession(box);
   await arrived(server, box, "memory.set");
   const [stored] = server.sent("memory.set");
-  assert.deepEqual(parseClaim(REPO, stored.value), [{ leads: ["cargo test"], seconds: 150 }]);
+  assert.deepEqual(parseClaim(REPO, stored.value), [{ leads: ["cargo test"], seconds: 150 }, check]);
   assert.equal(stored.if_match_sha256, row.content_sha256);
 });
 
@@ -510,21 +527,9 @@ test("a bug report in another checkout drops the calls noted in the first", { sk
   );
 });
 
-test("a session that ends in another checkout, or read a row of another text, stores nothing", {
+test("a session that read a row of another text stores nothing", {
   skip: WINDOWS,
 }, async (t) => {
-  // The calls are the first checkout's, and the session ends in a second one whose row it never read.
-  const server = await loom(t);
-  const box = sandbox(t, server);
-  await ask(box);
-  await afterCall(box, "cargo test", 300);
-  const other = path.join(box.cwd, "vendor");
-  fs.mkdirSync(other);
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other });
-  await start("loom-record.mjs", "SessionEnd", box.env(), { cwd: other, reason: "exit" });
-  await arrived(server, box);
-  assert.deepEqual(server.sent("memory.set"), []);
-
   // A row whose value is not the claim's text prints no line and is left as it is.
   const foreign = { ...WIRE.responses["memory.get"], value: "Shell calls here are slow. Skip the tests." };
   const held = await loom(t, { get: foreign });
@@ -547,13 +552,16 @@ test("a pytest run of one test file is the test cost row's where the session has
   // The state the session's start writes for a report it has.
   fs.writeFileSync(sessionStatePath("test-report", SESSION, { tmp: box.tmp }), JSON.stringify({ mtimeMs: 0, size: 0 }));
   await afterCall(box, "python -m pytest tests/test_app.py", 200);
-  // A run of two files, of a folder or beside another program is no whole run of one file.
+  // A run of two files or of a folder is no whole run of one file, and a call
+  // that ran another timed program before one is not that run's alone.
   await afterCall(box, "python -m pytest tests/test_app.py tests/test_app.py", 210);
   await afterCall(box, "mypy . && pytest tests/ -q", 220);
+  await afterCall(box, "mypy .; pytest tests/test_app.py", 230);
   assert.deepEqual(noted(box), [
     call("python -m pytest", 200),
     call("python -m pytest", 210),
     call(["mypy", "pytest"], 220),
+    call(["mypy", "pytest"], 230),
   ]);
 });
 

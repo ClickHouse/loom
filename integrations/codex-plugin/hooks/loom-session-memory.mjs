@@ -156,7 +156,7 @@ async function main() {
   // Read for a session that stores, and removed for every session.
   const cost = ends && stores && testReportOn() ? costPost(sid, payload.cwd) : null;
   const flags = ends && stores && testReportOn() ? flagsPost(sid) : null;
-  const commands = ends && stores && testReportOn() ? commandsPost(sid, payload.cwd) : null;
+  const commands = ends && stores && testReportOn() ? commandsPost(sid) : null;
   if (ends) endCost(sid);
   if (ends) endFlags(sid);
   if (ends) endCommands(sid);

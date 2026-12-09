@@ -2450,8 +2450,9 @@ for it. With the memory plane on and session memory not switched off, the plugin
 what each slow shell call took, with no model call, and a later session in the
 repository is told before it starts one. It does so in a Claude Code session on a POSIX
 host, in any checkout with a remote (or with `LOOM_REPO_REMOTE` set): the session needs
-no test report and no code index. A pytest run of one test file in a session that has
-the test report is the test cost row's ([what a whole run costs](#what-a-whole-run-costs)).
+no test report and no code index. A call whose one timed program is a pytest run of one
+test file, in a session that has the test report, is the test cost row's
+([what a whole run costs](#what-a-whole-run-costs)).
 
 **What is read.** After each shell call, failed or not, the launcher reads the time the
 host says the call ran (`duration_ms` in the hook's payload, which leaves out a
@@ -2473,8 +2474,10 @@ test run, or a build and an echo of its status. Each command of the call is one 
   variables adds nothing.
 - **Timed**, and named by its program and at most two bare words that follow it at once:
   `cargo test`, `npm run build`, `make check`, `uv run pytest`. `python -m <module>`
-  stands as the program, and a program written as a path is named by the path's last
-  part (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
+  stands as the program, for a module with no dot that is itself timed
+  (`python -m pytest`; not `python -m pip`, nor `python -m scripts.build`, a file of
+  the checkout). A program written as a plain path is named by the path's last part
+  (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
   out, so two calls that differ only in them are one. A build tool and a package runner
   are timed whatever they start, a script that deploys or publishes included
   (`make deploy`, `npm publish`). One whose first word is a flag has no name, and its
@@ -2523,14 +2526,15 @@ call's timeout for it.
 
 **What leaves the machine.** The names of each call's timed programs and seconds, under
 the repository's id, and the row only where the secret redaction leaves its text as it
-is. No flag is sent, and no word with a `/` or a `.`. A bare word after a program is part
-of its name, so a folder of one lower-case word is sent with it (`pytest tests`), and
+is. No flag but python's `-m` is sent, and no word with a `/`; a `.` only in an
+interpreter's version (`python3.11`). A bare word after a program is part of its name, so a folder of one lower-case word is sent with it (`pytest tests`), and
 `pytest` and `pytest tests` are two entries.
 
 **Who can write the row.** Anyone who can write the namespace. The line is made of the
 entry's parts and never of its text, and an entry is read only where each name is one
-the plugin itself would give: a program name and at most two short lower-case words,
-three names an entry, two entries, a cost of an hour at most. Within that, a writer can
+the plugin itself would give: a program name, for python `-m` and a module name, and at
+most two short lower-case words, 120 characters in all; three names an entry, two
+entries, a cost of an hour at most. Within that, a writer can
 make the line name programs no session ran, and since nothing lowers an entry, a cost
 that is too high stays until the row is written again by hand.
 
