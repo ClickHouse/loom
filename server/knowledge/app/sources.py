@@ -626,10 +626,9 @@ class _Caller:
 
 
 class _WorkerViewer:
-    """Who the caller is to a namespace's worker registrations: a namespace administrator,
-    or a registration's canonical owner who still writes there. Each grant and the
-    caller's subject are read at most once per request, and only once a registration
-    needs them."""
+    """Who the caller is to a namespace's sources: a namespace administrator, or a worker
+    registration's canonical owner who still writes there. Each grant and the caller's
+    subject are read at most once per request, and only once a source needs them."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
@@ -640,11 +639,11 @@ class _WorkerViewer:
         if key not in self._roles:
             with private_work():
                 try:
-                    # What a listing shows; a refusal here refuses nothing the caller asked.
+                    # What an answer shows; a refusal here refuses nothing the caller asked.
                     self._roles[key] = await authz.row_in_scope(
                         org, namespace, role, hides_answer=False
                     )
-                except Exception:  # noqa: BLE001 — an unverifiable grant shows no binding
+                except Exception:  # noqa: BLE001 — an unverifiable grant shows nothing
                     self._roles[key] = False
         return self._roles[key]
 
@@ -722,11 +721,35 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, False
 
 
+async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
+    """Whether the caller reads `src` as an administrator of its namespace: who connected
+    it, and the listing state of a source no person owns. Never with sign-in off or on
+    a call that carries no principal, which the grant check passes; never for a worker
+    source; and only on a request that can be marked, as the worker binding an
+    administrator is shown."""
+    if not settings.auth_actually_required() or current_auth() is None:
+        return False
+    if domain.is_worker_source(src):
+        return False
+    return request_work.mark_mirrored() and await viewer.admin(src)
+
+
+async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewer) -> str:
+    """`owner_subject` as list and inspect answer it: to a caller shown the source's
+    details, and a connected source's to an administrator of its namespace, who is shown
+    nothing else of it."""
+    if details:
+        return src.owner_subject
+    if src.credential_mode != "connected" or not src.owner_subject:
+        return ""
+    return src.owner_subject if await _admin_reads(src, viewer) else ""
+
+
 def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> str:
-    """A connected source's listing state as its owner reads it, from the plan the request
-    prepared: `unknown` when the plan was not read, failed or bound no mirror; `fresh` when
-    it holds a current listing for the source; else `stale`, one code for any cause, since
-    a plan that dropped the source admits nobody to its copies."""
+    """A source's listing state, from the plan the request prepared: `unknown` when the
+    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
+    for the source; else `stale`, one code for any cause, since a plan that dropped the
+    source admits nobody to its copies."""
     if not plan.marked or plan.unread or plan.failed:
         return "unknown"
     return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
@@ -751,7 +774,7 @@ async def handle_knowledge_source_list(
                 kind=_wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
-                owner_subject=s.owner_subject if details else "",
+                owner_subject=await _owner_shown(s, details, viewer),
                 crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
                 owned_by_caller=owned,
                 **(assigned or {"items": s.items if details else []}),
@@ -796,6 +819,7 @@ async def handle_knowledge_source_inspect(
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
+        viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
         assigned, selection = _assignment(src)
         states = (
@@ -808,7 +832,7 @@ async def handle_knowledge_source_inspect(
             kind=_wire_kind(src),
             credential_mode=src.credential_mode,
             access=src.access,
-            owner_subject=src.owner_subject if details else "",
+            owner_subject=await _owner_shown(src, details, viewer),
             crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
             owned_by_caller=owned,
             **(assigned or {"items": src.items if details else []}),
@@ -823,7 +847,7 @@ async def handle_knowledge_source_inspect(
                 src, items_shown=details or bool(assigned), selection=selection
             ),
             mine_decisions=domain.mines(src),
-            worker=await _worker_registration(src, _WorkerViewer(caller)),
+            worker=await _worker_registration(src, viewer),
         )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
@@ -858,6 +882,15 @@ async def handle_knowledge_source_inspect(
                 )
                 for d in docs
             ]
+        if (
+            src.credential_mode in ("shared", "crawl")
+            and output.access_rule is not None
+            and output.access_rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
+            and await _admin_reads(src, viewer)
+        ):
+            # A source no person owns: its state says whether the collection's copies are
+            # current, which its administrators read. After the titles, as an owner's.
+            output.permission_evidence = _permission_evidence(plan, src)
         return output
 
 

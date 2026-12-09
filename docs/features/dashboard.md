@@ -210,12 +210,22 @@ moment ago; at the next scheduled pass, or for an assigned source at its worker'
 check; or not until sync is on, where it is off on the deployment. See
 [syncing a source](knowledge.md#syncing-a-source).
 
+A source connected with another person's account, whose sync state is not shown to
+you, reads "Sync state is not available to you" on its card. An administrator of the
+place reads instead who connected it: "Connected by" the owner, "who sees its sync
+state. Ask them to reconnect it if results are missing." The source's details show the
+owner in a **Connected by** row, to the owner and to an administrator.
+
 A source's details show a **Permissions** row under Access for a connected source whose
 copies the provider's permissions decide. Its owner reads there whether a current
 listing of those permissions stands behind the copies: current; not listed yet, until
 the first sync completes; not current, with a warning badge, when nobody can read the
 copies and **Sync now** on the source's row starts a listing; or that the state could
-not be read. Any other reader is told the row is shown to the source's owner. A state
+not be read. Any other reader is told the row is shown to the source's owner. A source
+no person owns (one added with a shared credential, or a crawl) whose copies the
+provider's permissions decide shows the row to the place's administrators: current; not
+current, with a warning badge, when nobody can read the copies until a sync completes
+its listing; or not known. Other readers of such a source see no row. A state
 this dashboard does not know reads as one that could not be read. See
 [whether a source's permissions are current](knowledge.md#whether-a-sources-permissions-are-current).
 

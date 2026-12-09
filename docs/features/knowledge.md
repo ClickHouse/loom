@@ -932,8 +932,14 @@ whole, and `loom call knowledge.source.inspect` reads one source.
 A `source_permission_checked` or `owner_only` source admits a reader only while the read
 check holds a current listing of the provider's permissions for it: a complete listing no
 older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. `knowledge.source.inspect` answers
-that state in `permission_evidence`, for a connected source, to its owner while their
-standing on it holds:
+that state in `permission_evidence`. Who is answered depends on whose account reads the
+source:
+
+- A source connected with one person's account: that person, while their standing on it
+  holds. The state says whether their account at the provider still lists the items.
+- A `source_permission_checked` source no person owns (one added with a shared
+  credential, or a crawl): the administrators of its collection. The state says whether
+  the collection's copies are current.
 
 | `permission_evidence` | Means                                                                                                                                                                                                                        |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -941,11 +947,15 @@ standing on it holds:
 | `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, or the owner's connection not confirmed for the request. |
 | `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                      |
 
-Every other case answers `""`: a source added with a shared credential or a crawl, a
-collection-wide source, a caller who is not the owner (an administrator of the
-collection included), a token that reads as no person, an owner whose standing lapsed,
-and a deployment with sign-in or permission-checked sources off. `""` is also what a
-source with no such state answers, so it confirms nothing. A source that has not
+Every other case answers `""`: a collection-wide source, a worker source, a connected
+source to a caller who is not its owner (an administrator of the collection included),
+a token that reads as no person, an owner whose standing lapsed, a source no person
+owns to a reader who is not an administrator of the collection or whose grant could not
+be verified, and a deployment with sign-in or permission-checked sources off. `""` is
+also what a source with no such state answers, so it confirms nothing. An administrator
+of the collection is also answered who connected a source, in `owner_subject` of
+`knowledge.source.list` and `knowledge.source.inspect`: the person to ask to reconnect
+it. Nothing else of a connected source is shown to them. A source that has not
 finished its first sync has no listing yet and reads `stale`; a sync that completes its
 listing makes it current. `knowledge.source.list` does not answer the state.
 `loom call knowledge.source.inspect` prints it, and a source's details in the dashboard
@@ -954,13 +964,13 @@ word it in a **Permissions** row.
 When a source's copies cannot be read, the cause is answered by its own field, to the
 callers entitled to it:
 
-| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                   |
-| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                            |
-| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                            |
-| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details |
-| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | The source's owner                    |
+| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                                                                     |
+| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                                                                              |
+| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                                                                              |
+| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details                                                   |
+| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | A connected source's owner; the collection's administrators for a source no person owns |
 
 ### Syncing a source
 
