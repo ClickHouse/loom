@@ -46,7 +46,12 @@ class OnlineIndex:
     @property
     def needs_print_check(self) -> bool:
         """Whether a key or the predicate is checked as the server prints it."""
-        return self.predicate is not None or any(c.startswith("(") for c in self.columns)
+        return self.predicate is not None or any(map(_is_field_key, self.columns))
+
+
+def _is_field_key(key: str) -> bool:
+    """Whether a declared key is a jsonb field, `(column->>'field')`, not a column."""
+    return key.startswith("(")
 
 
 def parse(sql: str) -> OnlineIndex | None:
@@ -161,8 +166,8 @@ async def ready(conn: Any, index: OnlineIndex) -> bool | None:
         "table_name": index.table,
         "amname": "btree",
         "plain": True,
-        # An expression key has no column name: its print is compared below.
-        "columns": [None if c.startswith("(") else c for c in index.columns],
+        # A field key has no column name: its print is compared below.
+        "columns": [None if _is_field_key(c) else c for c in index.columns],
         "collations": ["C" if collatable else None for collatable in row["collatable"]],
         "options": [0] * len(index.columns),
         "default_opclasses": [True] * len(index.columns),

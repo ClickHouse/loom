@@ -31,6 +31,7 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         c = await asyncpg.connect(dsn)
         try:
             await pg.init_connection(c)
+            await c.execute("CREATE TEMP SEQUENCE seqs")  # the commit order `_head` stamps
             monkeypatch.setattr(pg, "fetch", c.fetch)
             yield c
         finally:
@@ -62,7 +63,6 @@ async def _head(
 
 
 async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> None:
-    await conn.execute("CREATE TEMP SEQUENCE seqs")
     # the newer head commits first, so seq alone would pick the older one
     newest = await _head(conn, "n", ("a", "u2", "s2"), "k", "2026-01-01T11:00:00")
     own = await _head(conn, "n", ("a", "u1", "s1"), "k", "2026-01-01T10:00:00")
@@ -101,12 +101,15 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     }
 
 
-async def _scans(conn: Any, sql: str, plan: str, params: str, args: str) -> list[dict[str, Any]]:
-    """The plan nodes that read `memory_current` when `sql` runs under `plan`, checked to be
-    index scans of `memory_current_newest_live`."""
+async def _scans(
+    conn: Any, sql: str, plan: str, arg_types: str, arg_sql: str
+) -> list[dict[str, Any]]:
+    """The plan nodes that read `memory_current` when `sql`, prepared with `arg_types`, runs on
+    the SQL literals `arg_sql` under `plan`, checked to be index scans of
+    `memory_current_newest_live`."""
     await conn.execute(f"SET plan_cache_mode = {plan}")
-    await conn.execute(f"PREPARE q({params}) AS {sql}")
-    (plan_json,) = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE q({args})")
+    await conn.execute(f"PREPARE q({arg_types}) AS {sql}")
+    (plan_json,) = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE q({arg_sql})")
     # a generic plan keeps the parameters; a custom one has the values folded in
     assert ("$1" in json.dumps(plan_json)) == (plan == "force_generic_plan")
     nodes = []

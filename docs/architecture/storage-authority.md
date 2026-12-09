@@ -769,7 +769,17 @@ ClickHouse retrieves and ranks; Postgres says what is current
   rewrite (`pg_memory.fold_usage`) and a redaction's scrub each write new entries in
   `memory_current`'s indexes. Without the index a pick reads every copy of the key while it
   holds a pool connection, a cost that grows with the key's copies and that commits queue
-  behind; with it a pick reads one index entry per key.
+  behind; with it a pick reads one index entry per key. Keying on stored generated columns,
+  as `memory_current_consolidated` does on its flag, would keep the fold's rewrite and the
+  scrub heap-only, since neither changes `updated_at` or `tombstoned_at`. It is not done
+  because adding a stored generated column rewrites `memory_current` under an
+  `ACCESS EXCLUSIVE` lock that stops every read and write of the heads, and a column the
+  writers fill would stay empty in rows a build N-1 writes.
+- **After a rollback the index stays.** A build without the pick leaves the index unused,
+  but `020_memory_current_newest_live.sql` stays recorded, and a boot of a build that
+  carries it refuses a recorded index that is absent. An index dropped anyway is rebuilt
+  with that file's `CREATE INDEX CONCURRENTLY` statement before such a build boots: the
+  runner never rebuilds a recorded file's index.
 
 ## Delivery
 
