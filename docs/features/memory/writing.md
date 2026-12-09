@@ -223,6 +223,11 @@ with 422 `VALIDATION_FAILED`. A `keys` or `search` target carries the marks and 
 predicate. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry) shows a bulk
 expire that leaves pinned and verified rows out.
 
+An enforcing `memory.apply` writes each row only over the head the call resolved: a row
+that changed during the call answers `refused` with
+`PRECONDITION_FAILED: the row changed during the call`, and the write that changed it
+stays.
+
 ## Provenance fields
 
 The server stamps `actor` (`human:<subject>` or `process:<subject>`, from the token) and

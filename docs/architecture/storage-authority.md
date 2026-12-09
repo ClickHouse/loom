@@ -1074,7 +1074,9 @@ holds (`lifecycle.current_heads` where the read was ClickHouse's, leaving out a 
 whose head moved on since unless the newer head still qualifies) and commit only over
 that very version: a value, a delete, a pin, a lock, a status or a redaction since
 answers 503 `ADMISSION_CONTENDED`, for the whole call, and the retry reads the newer
-head. `namespace.rollback` commits a batch at a time over the heads read just before it,
+head. A row of a `memory.apply` call whose head moved answers `refused` in the call's
+answer, not a 503.
+`namespace.rollback` commits a batch at a time over the heads read just before it,
 so a head that moved answers 503 with the earlier batches written, which its audit row
 counts. A retry plans again from the heads as they are: a key an earlier batch already
 returned to its old content is written again, as a new version of the same content.
