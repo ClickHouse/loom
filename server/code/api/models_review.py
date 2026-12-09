@@ -182,7 +182,8 @@ class CodeReviewBriefOutput(BaseModel):
     # store read failed or the overlay's load raised, which `degraded` names), or '' when
     # the head was read and no brief was built from it. With a brief: '', why its overlay
     # was off (the same reasons), or how many changed files the overlay did not fully read,
-    # and `head moved: <sha>` when it parsed a later push than the brief's diff.
+    # and `head moved: <12-character sha prefix>` when it parsed a later push than the
+    # brief's diff.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
