@@ -110,12 +110,13 @@ function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
  *  plugin's own lines (hooks/loom-prompt-rows.mjs), under that hook's conditions:
  *  a bug report of a Claude Code session with an id, in a checkout whose
  *  repository has an id, with the test report on; the test cost row where the
- *  session has the report, the command conventions row and the command cost row
- *  where the session is told them (`conventionsOn`). The rows are memories of the namespace the recall
- *  searches and match every prompt about the repository: the pack is asked to
- *  leave them out (`exclude_keys`), so its hits are the next ones. A row that
- *  gives no line (lib/test-cost.mjs, lib/command-flags.mjs, lib/command-cost.mjs)
- *  is left out too.
+ *  session has the report, the command conventions row and the command cost
+ *  row where the session is told them (`conventionsOn`). The rows are
+ *  memories of the namespace the recall searches and match every prompt
+ *  about the repository: the pack is asked to leave them out
+ *  (`exclude_keys`), so its hits are the next ones. A row that gives no line
+ *  (lib/test-cost.mjs, lib/command-flags.mjs, lib/command-cost.mjs) is left
+ *  out too.
  *  The rows' libraries are loaded only for a bug report of Claude Code. */
 async function rowsInOwnLines(sessionId, prompt, token, cwd, scope) {
   if (hookClient() !== "claude-code" || !sessionId || !scope.repo?.id) return [];

@@ -286,16 +286,16 @@ Install either this plugin or `loom-code-skill`, not both; the plugin already sh
 `loom-code` skill. Update with `claude plugin update loom@loom`: hooks ship with the
 plugin, not the server.
 
-| Option           | Default                                                                                                                          | Meaning                                                                                                                                                                                                                                                   |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server_url`     | `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, else `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` | Full MCP endpoint; include the proxy prefix and desired toolset. The default is used as written, so set `LOOM_BASE_URL` with no trailing slash                                                                                                            |
-| `token`          | empty                                                                                                                            | a writer JWT, stored as a sensitive value                                                                                                                                                                                                                 |
-| `local_first`    | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                                                                                    |
-| `prompt_pack`    | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))                                                                   |
-| `prompt_recall`  | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                                                                                     |
-| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                           |
-| `stop_test_gate` | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                          |
-| `test_report`    | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a slow command's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report)) |
+| Option           | Default                                                                                                                          | Meaning                                                                                                                                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `server_url`     | `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, else `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` | Full MCP endpoint; include the proxy prefix and desired toolset. The default is used as written, so set `LOOM_BASE_URL` with no trailing slash                                                                                                         |
+| `token`          | empty                                                                                                                            | a writer JWT, stored as a sensitive value                                                                                                                                                                                                              |
+| `local_first`    | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                                                                                 |
+| `prompt_pack`    | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))                                                                |
+| `prompt_recall`  | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                                                                                  |
+| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                        |
+| `stop_test_gate` | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                       |
+| `test_report`    | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report)) |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
@@ -2450,16 +2450,16 @@ for it. With the memory plane on and session memory not switched off, the plugin
 what each slow shell call took, with no model call, and a later session in the
 repository is told before it starts one. It does so in a Claude Code session on a POSIX
 host, in any checkout with a remote (or with `LOOM_REPO_REMOTE` set): the session needs
-no test report and no code index. A call that ran pytest in a session that has the test
-report is the test cost row's ([what a whole run costs](#what-a-whole-run-costs)).
+no test report and no code index. A pytest run of one test file in a session that has
+the test report is the test cost row's ([what a whole run costs](#what-a-whole-run-costs)).
 
 **What is read.** After each shell call, failed or not, the launcher reads the time the
 host says the call ran (`duration_ms` in the hook's payload, which leaves out a
 permission prompt) and whether the call reached its timeout: the host moved it to the
 background there, or ended it and says so in the failure's text. A call is noted when it
 took 60 s or reached a timeout that long. A call in the background, one the person
-stopped or moved to the background, one the host gave no time for and one that ran
-outside the checkout are not noted.
+stopped or moved to the background, one the host gave no time for, one of over an hour
+and one that ran outside the checkout are not noted.
 
 **How a call is named.** By the programs it ran whose time is the repository's. The time
 is the call's, and a call often holds more than one command: an edit, a type check and a
@@ -2468,28 +2468,32 @@ test run, or a build and an echo of its status. Each command of the call is one 
 - **Quick**, whatever the repository, and no part of the name: a shell builtin (`echo`,
   `export`, `source`), a program that reads or moves files, a git command that works on
   the checkout alone (`git status`, `git diff`, `git checkout`), and `python` given its
-  script inline (`-c`, `-`, a here-document).
+  script inline (`-c`, `-`, a here-document). Each is quick by its bare name: `./test`
+  is the repository's script, and of unknown cost. A command that only assigns
+  variables adds nothing.
 - **Timed**, and named by its program and at most two bare words that follow it at once:
   `cargo test`, `npm run build`, `make check`, `uv run pytest`. `python -m <module>`
   stands as the program, and a program written as a path is named by the path's last
   part (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
   out, so two calls that differ only in them are one. A build tool and a package runner
   are timed whatever they start, a script that deploys or publishes included
-  (`make deploy`, `npm publish`).
+  (`make deploy`, `npm publish`). One whose first word is a flag has no name, and its
+  call is not noted (`make -j8 check`, `npm --prefix web run build`): the bare runner
+  would say nothing of what ran.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
   given a script file, `docker`, `ssh`, `curl`, a database client, a git command that
   reaches a remote, `sleep`. The call's time may be that command's, so the call is not
   noted.
 
-A call is named by its distinct timed programs, three at most: `python -m mypy` and
-`python -m pytest` for a call that ran both. A call that is not read (a substitution, a
-loop, a shell keyword as a word, a later `cd`), that puts a part in the background with
-`&`, or that ran no timed program is not noted. Only the first stage of a pipeline is
-read (`| tail -20` is left out).
+A call is named by its distinct timed programs, sorted, three at most: `python -m mypy`
+and `python -m pytest` for a call that ran both. A call that is not read (a
+substitution, a loop, a shell keyword as a word, a later `cd`), that puts a part in the
+background with `&` (a `&>` or `|&` redirect reads as one), or that ran no timed program
+is not noted. Only the first stage of a pipeline is read (`| tail -20` is left out).
 
 **The row.** At the session's end one `memory.set` stores the repository's row, key
 `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>` and `command-cost`,
-with at most four entries of 60 s or more:
+with at most two entries of 60 s or more:
 
 ```text
 In the repository tagged repo:<id>, shell calls that take a minute or more: a call that ran `cargo test` can take about 310 s; a call that ran `npm run build` and `npm test` ran past a timeout of 120 s.
@@ -2506,8 +2510,8 @@ where it costs over a quarter more. The write revises the row the session read a
 where another session wrote it since. A bug report in another checkout drops the calls
 the session noted before it.
 
-**The line.** A bug report carries one line for the row's two costliest calls, under the
-command conventions lines:
+**The line.** A bug report carries one line for the row's entries, under the command
+conventions lines:
 
 ```text
 Command cost in this repository (measured in earlier sessions). A shell call that ran `cargo test` can take about 310 s; it may need a timeout of about 470000 ms, more than the default 120000 ms.
@@ -2519,14 +2523,28 @@ call's timeout for it.
 
 **What leaves the machine.** The names of each call's timed programs and seconds, under
 the repository's id, and the row only where the secret redaction leaves its text as it
-is. No path, folder or flag of a command is sent.
+is. No flag is sent, and no word with a `/` or a `.`. A bare word after a program is part
+of its name, so a folder of one lower-case word is sent with it (`pytest tests`), and
+`pytest` and `pytest tests` are two entries.
+
+**Who can write the row.** Anyone who can write the namespace. The line is made of the
+entry's parts and never of its text, and an entry is read only where each name is one
+the plugin itself would give: a program name and at most two short lower-case words,
+three names an entry, two entries, a cost of an hour at most. Within that, a writer can
+make the line name programs no session ran, and since nothing lowers an entry, a cost
+that is too high stays until the row is written again by hand.
 
 **What it does not do.** It does not say which of a call's programs took the time: a call
 that ran a type check and a test run is told as that pair, and the time of a quick
 command or an inline script is charged to the call's programs. The same programs in two
-folders, or with different flags or paths, are one entry, which holds the longest. It
-notes no call with a wrapper or a script file, so a repository whose slow command is
-`bash scripts/test.sh` gets no line. A command that never ends, such as a development
+folders, or with different flags or paths, are one entry, which holds the longest. The
+time of a script that `source` runs, of what `find -exec` starts and of a later stage of
+a pipeline (`cat list | xargs make`) is charged to the call's programs too. A flag
+between a runner's subcommand and what it starts cuts the name there
+(`uv run --frozen pytest` is `uv run`). It notes no call with a wrapper or a script
+file, so a repository whose slow command is `bash scripts/test.sh` gets no line. A
+failed call whose own output starts a line with `Command timed out after` reads as one
+that reached its timeout. A command that never ends, such as a development
 server, is held as one that ran past its timeout and can take one of the line's two
 places. A bare word after the program is taken as a subcommand: one that is a secret the
 redaction does not know would be sent in the name. A Claude Code that gives hooks no

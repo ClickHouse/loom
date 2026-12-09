@@ -1274,7 +1274,7 @@ they had already run; none had the flag on its first <program> run.` The
   lines need a Claude Code session on a POSIX host, with or without the test
   report.
   **The command cost line.** Below those lines, or first where there are
-  none, the same prompt carries one line for the two costliest calls of the
+  none, the same prompt carries one line for the two entries of the
   repository's command cost row (**loom-record, command cost**, below):
 
   ```text
@@ -2146,22 +2146,26 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     moves files, a git command that works on the checkout alone (`status`,
     `diff`, `log`, `show`, `add`, `stash`, `checkout`, `restore`, `branch`,
     `rev-parse`, `apply`, `reset`), and `python` given its script inline
-    (`-c`, `-`, a here-document). A timed one is named: a bare program
+    (`-c`, `-`, a here-document), each by its bare name: `./test` is of
+    unknown cost. A command that only assigns variables adds nothing. A
+    timed one is named: a bare program
     name the command conventions count, or a build tool or a package
     runner they leave out (`RUNNERS`), with at most two bare words that
     follow it at once (lower-case letters, digits and `:_-`):
     `cargo test`, `npm run build`, `make check`. `python -m <module>` stands as
     the program, and a program written as a path is named by the path's
     last part (`./gradlew test` is `gradlew test`). Flags, paths and every
-    later word are left out. Any other command is of unknown cost: a
+    later word are left out, and a runner whose first word is no bare word
+    has no name (`make -j8 check`). Any other command is of unknown cost: a
     wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter given a
     script file, a program that acts outside the checkout (`docker`,
     `ssh`, `git fetch`), `sleep` and `wait`. The call is named by its
-    distinct timed programs in order of their text (`leadsOf`), and is not
-    noted where it is not read, holds a command of unknown cost, puts a
-    part in the background with `&`, or names no timed program or more
-    than three. A call that ran pytest in a session that has the test
-    report is the test cost row's, and is not noted. The call ran in the
+    distinct timed programs, sorted (`leadsOf`), and is not noted where it
+    is not read, holds a command of unknown cost, puts a part in the
+    background with `&` (a `&>` or `|&` redirect reads as one), names no
+    timed program or more than three, or ran for over an hour. A pytest run
+    of one test file in a session that has the test report is the test cost
+    row's, and is not noted. The call ran in the
     checkout of the row the session read: the payload's folder and the
     folder the call's `cd` leads to from it are both the checkout's own.
   - **The state.** One line a noted call in the session's private state
@@ -2179,7 +2183,7 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     In the repository tagged repo:<id>, shell calls that take a minute or more: a call that ran `cargo test` can take about 310 s; a call that ran `npm run build` and `npm test` ran past a timeout of 120 s.
     ```
 
-    It holds four entries at most, each a set of programs whose call took
+    It holds two entries at most, each a set of programs whose call took
     60 s or more, with the longest time such a call took, whether it
     failed or not. A longer call raises the measure where it is more than
     a quarter and two seconds over it, and a shorter one lowers nothing: a
@@ -2191,24 +2195,34 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     the session read (`if_match_sha256`) and is create-only (`absent`)
     after a miss; a row another session wrote since refuses it. A value
     that is not that sentence is left as it is and prints no line
-    (`parseClaim`); an entry of it with a program this version does not
-    time is left out, and the next write drops it.
+    (`parseClaim`); an entry of it with a name `lead` would not give, as
+    of a program this version does not time, is left out, and the next
+    write drops it. A cost over an hour is no claim's. That bounds what a
+    writer of the namespace can make the line say: two entries of three
+    names each, a program name and two short lower-case words, and a cost
+    of an hour at most.
 
   - **What leaves the machine.** The names of each call's timed programs
     and seconds, under the repository's id, and the row only where the
-    secret redaction leaves its text as it is. No path, folder or flag of
-    a command is sent.
+    secret redaction leaves its text as it is. No flag is sent, and no
+    word with a `/` or a `.`; a bare word after a program is part of its
+    name, a folder of one lower-case word too (`pytest tests`).
   - **What it does not do.** It does not say which of a call's programs
     took the time: a call that ran a type check and a test run is told as
-    that pair, and the time of a quick command or an inline script is
-    charged to the call's programs. It notes no call with a substitution,
+    that pair, and the time of a quick command, an inline script, a
+    script that `source` runs, what `find -exec` starts and a later stage
+    of a pipeline is charged to the call's programs. A flag between a
+    runner's subcommand and what it starts cuts the name there
+    (`uv run --frozen pytest` is `uv run`). It notes no call with a substitution,
     a loop, a shell keyword as a word (`echo done`), a wrapper, a script
     file or a later `cd`, and reads no later stage of a pipeline. The same
     programs in two folders, or with different flags or paths, are one
     entry, which holds the longest. Nothing lowers an entry, so a measure
     taken on a slow machine stays. A command that never ends, such as a
     development server, is held as one that ran past its timeout and can
-    take one of the line's two places. A bare word after the program is
+    take one of the row's two places. A failed call whose own output
+    starts a line with `Command timed out after` reads as one that reached
+    its timeout. A bare word after the program is
     taken as a subcommand: one that is a secret the redaction does not
     know would be sent in the name. A session none of whose prompts read
     the row stores nothing. It is Claude Code only, on a POSIX host.

@@ -6,8 +6,9 @@
 // reads, so one process runs an event's recording scripts, and the host
 // waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
-// bug report's test cost, command conventions and command cost lines, the context and the
-// test line after a tool call, the gates at Stop) run in the hook itself,
+// bug report's test cost, command conventions and command cost lines, the
+// context and the test line after a tool call, the gates at Stop) run in the
+// hook itself,
 // side by side, and what they answer goes to the host as one answer: what has
 // come when the wait for each is over, so one that is still running then has
 // no answer and the others keep theirs. Of those it starts only the ones
@@ -135,9 +136,9 @@ const TEST_REPORT = {
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], on: (env) => promptPointersMode(env) !== "off" },
-    // A bug report's test cost, command conventions and command cost lines need neither the
-    // code plane nor the pointers: they come after the pointer block, or alone
-    // where there is none.
+    // A bug report's test cost, command conventions and command cost lines
+    // need neither the code plane nor the pointers: they come after the
+    // pointer block, or alone where there is none.
     { script: "loom-prompt-rows", planes: ["memory"], on: (env) => promptContextOn(env) && testReportOn(env) },
     { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
   ],

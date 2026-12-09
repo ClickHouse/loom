@@ -193,7 +193,7 @@ const LEAD = /^[ \t\n]*cd[ \t]+([\w./][\w./+@-]*)[ \t]*(?:&&|;|\n|$)/;
 // A word that changes the folder: after `builtin`, behind a `&`, a `|` or a
 // redirect, or in quotes it is no first word. `chdir` is zsh's `cd`.
 const MOVES = new Set(["cd", "pushd", "popd", "chdir"]);
-const MAX_CALL = 64 * 1024;
+export const MAX_CALL = 64 * 1024;
 const MAX_WORDS = 24;
 // The programs a session's state holds, the runs of each, and the names that
 // are not counted.
@@ -306,11 +306,12 @@ function withoutComments(text) {
 }
 
 /** The words of `part`, one stage of a simple command, after its variable
- *  assignments, which are ones only outside quotes. */
+ *  assignments, which are ones only outside quotes: none for a stage that
+ *  only assigns. */
 function commandWords(part) {
   const pieces = splitOutsideQuotes(part, [" ", "\t"]).filter(Boolean);
   const from = pieces.findIndex((piece) => !ASSIGNMENT.test(piece));
-  return shellWords(part).slice(Math.max(0, from));
+  return from < 0 ? [] : shellWords(part).slice(from);
 }
 
 /** The simple commands of `text`, a shell call without its here-document
