@@ -431,14 +431,15 @@ async def test_llm_response_cache_statements_pass_the_analyzer_and_round_trip(ch
 
 
 class _RecordingCH:
-    """Async stub for the erasure repo: records every statement, counts 0."""
+    """Async stub for the erasure repo: records every statement, counts 0 and answers
+    the pre-copy marker read (`m`) as a deployment with no pre-copy does."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_one(self, sql, params=None):
         self.calls.append((sql, params or {}))
-        return {"n": 0}
+        return {"n": 0, "m": []}
 
     async def query_all(self, sql, params=None):
         self.calls.append((sql, params or {}))
@@ -536,7 +537,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     statements = [
         (sql, params)
         for sql, params in ch.query_all_calls
-        if sql.lstrip().upper().startswith("SELECT")
+        if sql.lstrip().upper().startswith(("SELECT", "WITH"))
     ]
     assert len(statements) == 3, [s[:40] for s, _ in statements]
     for sql, params in statements:
@@ -1430,7 +1431,7 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
             if "loom._migration_lock" in sql:
                 return await self.leases.query_one(sql, params)
             # `engine` makes the run-claims step see its KeeperMap table and submit its delete.
-            return {"n": 1, "engine": "KeeperMap"}
+            return {"n": 1, "engine": "KeeperMap", "m": []}
 
         async def execute(self, sql, params=None):
             if "loom._migration_lock" in sql:

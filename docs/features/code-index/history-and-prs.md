@@ -376,20 +376,28 @@ the reason. That happens when:
   the namespace has not converged and the brief lists none or may list only part of its
   paths; the read builds nothing and marks nothing, and a later read builds the brief once
   placement runs on them. A listed file the PR deletes waits for the heal too. A build that
-  finds another file held back is not stored and marks nothing either, and the replica
-  serves that brief without building it for five minutes;
+  finds another file held back is not stored and marks nothing either, and that server
+  process serves that brief without building it for five minutes;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing (a merge commit whose subject names another PR
   included) or was not stored.
 
-In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
-build's notes. The stored row records the version that tried and those notes, and a
-later read by a build that has this rule, of the same or a lower version, serves it with
-the same notes and without a build. That holds whatever the cause, a passing failure on
-one host (a timed-out read, a git call that failed) included: the cost stays at one
-build per stored row and version, and the old brief answers until a build of a higher
-version tries again. Only a row whose marker could not be written is built again by the
-next read.
+In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the build's
+notes. The stored row records the version that tried and those notes, and a later read by a
+build that has this rule, of the same or a lower version, serves it with the same notes and
+without a build. That holds for every cause but an `OVERLOADED` refusal (below), including
+any other passing failure on one host (a timed-out read, a git call that failed): the cost
+stays at one build per stored row and version, and the old brief answers until a build of a
+higher version tries again. A row whose marker could not be written, whose notes name
+`OVERLOADED`, or whose build was refused (below) is built again by a later read.
+
+A build refused with `OVERLOADED` (no pool or share slot, ClickHouse short of memory, or a
+note naming `OVERLOADED`) is the exception: it writes no marker. For 30 seconds that server
+process does not build it again: a read that still finds the old brief serves it with
+`stale_brief_served (rebuild failed)` and the refusal's notes, and a read after that builds
+again. A stored marker whose notes name `OVERLOADED` does not stop a rebuild either: the
+read builds the brief, and stores it or replaces the marker with one that names the cause
+the build met instead.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.
