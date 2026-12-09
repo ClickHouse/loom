@@ -15,8 +15,9 @@ service and the schema guard write into it. `event_args` flattens it onto the
 ledger row. It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, which `server.auth.fail_closed` sets when the request hid a
 row because a read the check needed failed.
-Like the cost accumulator, nothing is recorded when no bag is bound (a
-worker pass, a test) — a long-lived task never accumulates across requests.
+Like the cost accumulator, nothing is recorded when no bag is bound (the
+publication flush, a test) — a long-lived task never accumulates across requests. A
+worker pass binds a fresh bag of its own (`server.workers.supervisor`).
 Accounting helpers are best effort. A new marked-event claim refuses without
 a marked logical call and a live required request tail.
 """

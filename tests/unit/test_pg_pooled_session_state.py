@@ -23,9 +23,11 @@ _SESSION_STATE = re.compile(
 # Each statement counted here runs on a connection outside the pool. A file may use the
 # pool too (pg_migrate reads `pending()` through `pg.fetch`), so the count is pinned.
 _DEDICATED = {
+    "server/cli/authority_mover.py": 1,  # the pre-copy pass lock (`pg.dedicated`)
     "server/cli/cell_attach_pg.py": 4,  # the attach session (`connect_dedicated`)
     "server/cli/cell_restore.py": 2,  # the restore session (`connect_dedicated`)
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
+    "server/core/schema/pg_online_index.py": 2,  # the migration session (`pg.dedicated`)
     "server/knowledge/store/pg_source_lock.py": 6,  # the source lease (`pg.dedicated`)
 }
 
