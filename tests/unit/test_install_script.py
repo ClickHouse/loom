@@ -1320,7 +1320,7 @@ def test_loom_connect_installs_the_claude_code_plugin(
     calls = claude.read_text().splitlines()
     assert "plugin marketplace add ClickHouse/loom" in calls
     assert (
-        "plugin install loom@loom --config "
+        "plugin install clickhouse-loom@loom --config "
         "server_url=http://localhost:28977/mcp?toolset=coding&schema_profile=plugin" in calls
     )
     assert "mcp list" not in calls
@@ -1445,7 +1445,7 @@ def test_loom_connect_all_connects_every_client(install, installer_env: dict[str
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="all")
     assert result.returncode == 0, result.stderr
     assert (
-        "plugin install loom@loom --config "
+        "plugin install clickhouse-loom@loom --config "
         "server_url=http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"
         in (claude.read_text().splitlines())
     )
@@ -1579,7 +1579,7 @@ def test_a_linux_terminal_with_no_display_opens_no_dashboard(installer_env: dict
         (
             "claude",
             "claude-code",
-            "claude plugin marketplace add ClickHouse/loom; claude plugin install loom@loom"
+            "claude plugin marketplace add ClickHouse/loom; claude plugin install clickhouse-loom@loom"
             ' --config "server_url=http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"',
         ),
         (
@@ -1613,7 +1613,7 @@ def test_a_terminal_is_asked_before_an_agent_is_connected(
     seen = _on_terminal({**env, "LOOM_SKIP_START": "0"}, [], b"[Y/n]", answer)
     assert b"Connect Claude Code to Loom? [Y/n]" in seen
     installed = (
-        "plugin install loom@loom --config "
+        "plugin install clickhouse-loom@loom --config "
         "server_url=http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"
     )
     assert (installed in claude.read_text().splitlines()) == installs

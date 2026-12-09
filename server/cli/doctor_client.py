@@ -474,7 +474,7 @@ def claude_code_checks(
                 WARN,
                 f"no user-scope MCP server in ~/.claude.json points at {base_url} "
                 "and the plugin is not installed. Fix: `claude plugin marketplace add "
-                "ClickHouse/loom && claude plugin install loom@loom --config "
+                "ClickHouse/loom && claude plugin install clickhouse-loom@loom --config "
                 f'"server_url={base_url.rstrip("/")}/mcp?toolset=coding&schema_profile=plugin"`,'
                 " or `loom install --client claude-code`.",
             )
@@ -487,22 +487,29 @@ def claude_code_checks(
             WARN,
             "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
             "`claude plugin marketplace add ClickHouse/loom && "
-            "claude plugin install loom@loom --config "
+            "claude plugin install clickhouse-loom@loom --config "
             f'"server_url={base_url.rstrip("/")}/mcp?toolset=coding&schema_profile=plugin"`.',
         )
     )
     return out
 
 
+# Claude Code records the plugin as <name>@<marketplace>. The marketplace stays
+# `loom`. `loom@loom` is an install from before the plugin name was clickhouse-loom.
+_CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
+
+
 def claude_plugin_installed(home: Path) -> bool:
     """Whether Claude Code has the loom plugin (hooks, skills and its own MCP
     mount from `.mcp.json`) — the same three signals the doctor always read."""
+    data = home / ".claude" / "plugins" / "data"
     return (
-        (home / ".claude" / "plugins" / "data" / "loom").is_dir()
+        (data / "clickhouse-loom").is_dir()
+        or (data / "loom").is_dir()
         or _mentions(
             home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
         )
-        or _mentions(home / ".claude" / "settings.json", "loom@loom")
+        or _mentions(home / ".claude" / "settings.json", *_CLAUDE_PLUGIN_IDS)
     )
 
 
@@ -895,16 +902,27 @@ def _plugin_version(name: str) -> tuple[int, ...]:
 def claude_plugin_install(home: Path) -> Path | None:
     """The user-scope loom plugin directory from Claude Code's own records;
     None when it is not installed there or user settings disable it. A
-    project-scope install is enabled per project and is not checked."""
-    if _claude_settings(home, "enabledPlugins").get("loom@loom") is False:
-        return None
+    project-scope install is enabled per project and is not checked.
+    `clickhouse-loom@loom` wins when both names are installed."""
+    enabled = _claude_settings(home, "enabledPlugins")
     try:
         installed = json.loads(_read(home / ".claude" / "plugins" / "installed_plugins.json"))
-        installs = installed["plugins"]["loom@loom"]
-        user = next(i for i in installs if i.get("scope") == "user")
-        return Path(user["installPath"])
-    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        plugins = installed["plugins"]
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
+    if not isinstance(plugins, dict):
+        return None
+    for plugin_id in _CLAUDE_PLUGIN_IDS:
+        if enabled.get(plugin_id) is False:
+            continue
+        installs = plugins.get(plugin_id)
+        if not isinstance(installs, list):
+            continue
+        user = next((i for i in installs if isinstance(i, dict) and i.get("scope") == "user"), None)
+        path = user.get("installPath") if user else None
+        if path:
+            return Path(path)
+    return None
 
 
 def _launcher_check(sh: str, launcher: Path, env: dict[str, str]) -> tuple[int, str]:
@@ -993,21 +1011,22 @@ def _claude_node_check(home: Path, env: dict[str, str], install: Path) -> Check:
             name,
             WARN,
             f"the installed plugin at {install} is not on disk. Fix: "
-            "`claude plugin uninstall loom@loom && claude plugin install loom@loom`.",
+            "`claude plugin uninstall clickhouse-loom@loom && "
+            "claude plugin install clickhouse-loom@loom`.",
         )
     if not _hooks_run_node(install):
         return (
             name,
             WARN,
             f"the installed plugin at {install} starts its hooks through an older wiring "
-            "this check does not judge. Fix: `claude plugin update loom@loom`.",
+            "this check does not judge. Fix: `claude plugin update clickhouse-loom@loom`.",
         )
     settings = _claude_settings_env(home)
     code, line = _path_node({**env, **settings})
     if code == 2:
         return (name, WARN, line)
     if code != 0:
-        return (name, FAIL, f"{line} {_NO_NODE} Fix: /loom:loom-status.")
+        return (name, FAIL, f"{line} {_NO_NODE} Fix: /clickhouse-loom:loom-status.")
     # Only a macOS Dock launch has the bare system PATH: a Windows GUI app
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:

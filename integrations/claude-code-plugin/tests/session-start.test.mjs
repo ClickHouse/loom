@@ -1086,7 +1086,7 @@ test("a checkout without the instruction block hears so once where its prompts g
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();
   t.after(loom.close);
-  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/loom:loom-setup\` writes it\. Tell the user once\.`;
+  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/clickhouse-loom:loom-setup\` writes it\. Tell the user once\.`;
   const env = { ...PLUGIN, ...UNPOINTED };
   const first = await startSession(loom.url, dir, home, { env });
   assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
@@ -1175,7 +1175,7 @@ test("a session that turns the prompt's context off hears about the block what o
   const { home, dir } = checkout(t);
   const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false", LOOM_PROMPT_CONTEXT: "off" };
   const out = await startSession(loom.url, dir, home, { env });
-  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/loom:loom-setup` writes it\./);
+  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/clickhouse-loom:loom-setup` writes it\./);
   assert.equal(installPointers({ tmp: home }), "off");
 });
 
@@ -1242,7 +1242,8 @@ test("the setup line needs this session's own lookup to find the checkout in an 
 /** The row `code.repos` lists for an index the caller may not read. */
 const refused = (more) => ({ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: false, ...more });
 /** What the code line may never be: an instruction, a command or a tool for the model to act on. */
-const ASKS = /Tell the user|`\/loom:|\$loom-|loom_op|code\.repo\.|namespace\.join|\b(run|call|ask|set|sign in)\b/i;
+const ASKS =
+  /Tell the user|`\/clickhouse-loom:|`\/loom:|\$loom-|loom_op|code\.repo\.|namespace\.join|\b(run|call|ask|set|sign in)\b/i;
 
 test("the code line says why the index is not read, as the server answered it", () => {
   const remotes = [{ slug: "x/y", via: "origin", name: "x/y" }];

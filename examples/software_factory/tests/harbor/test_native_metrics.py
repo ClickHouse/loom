@@ -40,7 +40,7 @@ class NativeMeasurements(TestCase):
                             {
                                 **call,
                                 "tool_call_id": "plugin",
-                                "function_name": "mcp__plugin_loom_loom__loom_code_search",
+                                "function_name": "mcp__plugin_clickhouse-loom_loom__loom_code_search",
                             },
                         ],
                     },
@@ -141,10 +141,12 @@ class NativeMeasurements(TestCase):
                 json.dumps(
                     {
                         **base,
-                        "mcp_servers": [{"name": "plugin:loom:loom", "status": "pending"}],
-                        "tools": ["Bash", "mcp__plugin_loom_loom__loom_code_search"],
-                        "plugins": [{"name": "loom"}],
-                        "skills": ["loom:loom-code", "loom:loom-memory"],
+                        "mcp_servers": [
+                            {"name": "plugin:clickhouse-loom:loom", "status": "pending"}
+                        ],
+                        "tools": ["Bash", "mcp__plugin_clickhouse-loom_loom__loom_code_search"],
+                        "plugins": [{"name": "clickhouse-loom"}],
+                        "skills": ["clickhouse-loom:loom-code", "clickhouse-loom:loom-memory"],
                     }
                 )
                 + "\n"
@@ -155,3 +157,20 @@ class NativeMeasurements(TestCase):
             self.assertTrue(row["loom_plugin_loaded"])
             self.assertTrue(row["loom_code_skill_loaded"])
             self.assertTrue(row["loom_memory_skill_loaded"])
+            path.write_text(
+                json.dumps(
+                    {
+                        **base,
+                        "mcp_servers": [{"name": "plugin:loom:loom", "status": "connected"}],
+                        "tools": ["mcp__plugin_loom_loom__loom_code_search"],
+                        "plugins": [{"name": "loom"}],
+                        "skills": ["loom:loom-code", "loom:loom-memory"],
+                    }
+                )
+                + "\n"
+            )
+            old = initialization(root)
+            self.assertEqual(old["loom_connection_at_start"], "connected")
+            self.assertEqual(old["loom_tools_advertised"], 1)
+            self.assertTrue(old["loom_plugin_loaded"])
+            self.assertTrue(old["loom_code_skill_loaded"])

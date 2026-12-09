@@ -367,7 +367,7 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
     assert g["client:claude-code:mcp"] == "PASS"
     assert g["client:claude-code:plugin"] == "WARN"
     assert (
-        'claude plugin install loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
+        'claude plugin install clickhouse-loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
         '&schema_profile=plugin"' in _detail(checks, "client:claude-code:plugin")
     )
     # a trailing slash on the base gives no empty path segment
