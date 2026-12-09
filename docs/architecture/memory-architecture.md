@@ -173,8 +173,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     conflict resolver judges same-key rows, see below, and under `append_only` nothing is
     marked) and the hash-only audit row are awaited in one round trip. The entity-graph
     projection is scheduled beside the response (`memory/app/after_write.py`) and repaired
-    by `entity_extractor` if lost. A long value is also split into `memory_chunks`,
-    fail-open.
+    by `entity_extractor` if lost. The stated relations follow the supersession. A long
+    value is also split into `memory_chunks`, fail-open, while those steps run: neither
+    reads what the other writes. The first failure is raised once both have ended.
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after

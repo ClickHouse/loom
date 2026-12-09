@@ -11,6 +11,7 @@ never fails the write.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from datetime import datetime, timedelta
@@ -904,15 +905,22 @@ def stubbed_after_write(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(set_commit, "peer_id_in_read_scope", lambda *_: "")
 
 
-async def _after_write(duplicate_of: str) -> list[dict[str, Any]]:
-    # one memory.set's after-write step over a key that holds a long value's chunks
+def _served_chunks() -> _CH:
+    # a key that holds a long value's chunks
     served = [_live_row(0, "the served long value's first passage")]
-    ch = _CH(routes=[("FROM loom.memory_chunks FINAL", served)])
+    return _CH(routes=[("FROM loom.memory_chunks FINAL", served)])
+
+
+async def _after_write(
+    duplicate_of: str, *, ch: _CH | None = None, embedder: Any = None
+) -> list[dict[str, Any]]:
+    # one memory.set's after-write step over a key that holds a long value's chunks
+    ch = ch or _served_chunks()
     w = set_commit._SetWrite(
         input=_input(_NOTE_5KB), version=1, retyped_from="", existing=None, expires_at=None
     )
     w.memory_row = {"status": "duplicate" if duplicate_of else "active"}
-    w.embedder = _BatchEmbedder()
+    w.embedder = embedder or _BatchEmbedder()
     await set_commit._set_after_write(
         w, ch, None, SimpleNamespace(verdict="clear"), duplicate_of, []
     )
@@ -933,3 +941,61 @@ async def test_an_active_write_replaces_the_keys_chunks_with_its_own(
     written = await _after_write("")
     assert any(r["tombstoned_at"] is not None for r in written)
     assert any(r["tombstoned_at"] is None for r in written)
+
+
+class _SignallingEmbedder(_BatchEmbedder):
+    """Sets `started` once the chunks begin to embed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.started.set()
+        return await super().embed_many(texts)
+
+
+@pytest.mark.asyncio
+async def test_the_chunks_embed_while_the_graph_steps_run(
+    stubbed_after_write: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The post-insert projections wait for nothing the chunks write, so the chunks embed
+    while they run; the stated relations still follow them."""
+    embedder = _SignallingEmbedder()
+    steps: list[str] = []
+
+    async def post_insert(*_: Any, **__: Any) -> None:
+        await asyncio.wait_for(embedder.started.wait(), timeout=1)
+        steps.append("post_insert")
+
+    async def relations(*_: Any, **__: Any) -> None:
+        steps.append("relations")
+
+    monkeypatch.setattr(set_commit, "_set_post_insert", post_insert)
+    monkeypatch.setattr(set_commit, "project_stated_relations", relations)
+    written = await _after_write("", embedder=embedder)
+    assert steps == ["post_insert", "relations"]
+    assert any(r["tombstoned_at"] is None for r in written)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_post_insert_step_is_raised_once_the_chunks_are_in(
+    stubbed_after_write: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is committed when its post-insert step fails: its chunks still land, the
+    relations after the failed step do not run, and the failure is what the write raises."""
+    relations: list[str] = []
+
+    async def post_insert(*_: Any, **__: Any) -> None:
+        raise RuntimeError("supersession unavailable")
+
+    async def project(*_: Any, **__: Any) -> None:
+        relations.append("projected")
+
+    monkeypatch.setattr(set_commit, "_set_post_insert", post_insert)
+    monkeypatch.setattr(set_commit, "project_stated_relations", project)
+    ch = _served_chunks()
+    with pytest.raises(RuntimeError, match="supersession unavailable"):
+        await _after_write("", ch=ch)
+    assert relations == []
+    assert any(r["tombstoned_at"] is None for r in ch.rows_for("loom.memory_chunks"))
