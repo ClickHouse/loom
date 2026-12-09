@@ -282,8 +282,11 @@ async def test_a_clickhouse_outage_after_the_startup_gates_passed_is_an_incident
     gates = {n: e for n, e in readiness._CHECKS.items() if e.startup}
     assert sorted(gates) == ["clickhouse", "migrations"]
     monkeypatch.setattr(readiness, "_CHECKS", gates)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)  # incidents' ping cache keeps the real clock
     await readiness.run_startup_gates()
     down = True  # the gates read this same client
+    clock.advance(10)  # past the gates' TTL: a 200 below comes from the passed gate
 
     out = await _incidents()
 
