@@ -607,7 +607,7 @@ def _claims_refusal(
 
     is_read = required_role.value <= Role.VIEWER.value
     reader = is_read or (member_write and write_ceiling(auth, org, namespace) is not None)
-    join = _access_hint(auth, reader=reader)
+    join = _access_hint(auth, org, namespace, reader=reader)
     # The note offers the role wielded, so it goes only where that admits the call: on a
     # repository at writer or above, the hint names the remedy instead. This refusal tells
     # a repository by its hint, and a restricted namespace went to its own gate.
@@ -638,10 +638,8 @@ def _claims_refusal(
             noted,
         )
     if not covered:
-        # A closed repository answers a caller with no grant or request there as an absent
-        # name does (`namespace.join`, `code.repos`), so its refusal says what a name that
-        # does not exist gets.
-        if _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace):
+        # As `namespace.join` and `code.repos` answer it: as a name that does not exist.
+        if _closed_repository(org, namespace):
             return _refusal(_unnamed_message(auth, required_role, org, namespace), noted)
         # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
@@ -795,7 +793,9 @@ async def _check_delegated(
                 and await _for_wording(_grant()) is None
                 and await _for_wording(_creator_join_admits_member(auth, org, namespace))
             ):
-                raise _refused(denied, org, namespace, hint=_access_hint(auth, reader=True))
+                raise _refused(
+                    denied, org, namespace, hint=_access_hint(auth, org, namespace, reader=True)
+                )
             raise PermissionError(denied)
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
@@ -812,7 +812,9 @@ async def _check_delegated(
             and _is_code_namespace(org, namespace)
             and await _for_wording(_creator_join_admits_member(auth, org, namespace))
         )
-        raise _refused(denied, org, namespace, hint=_access_hint(auth, reader=reader))
+        raise _refused(
+            denied, org, namespace, hint=_access_hint(auth, org, namespace, reader=reader)
+        )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
@@ -1069,7 +1071,7 @@ def _scoped_refusal(
             f"{held.name if held else 'no access'} there.{minted}",
             org,
             namespace,
-            hint=_access_hint(auth, reader=True),
+            hint=_access_hint(auth, org, namespace, reader=True),
         )
     live = rank_role(cap) if cap is not None else None
     if cap is not None and own is not None and (live is None or live < required_role):
@@ -1084,7 +1086,7 @@ def _scoped_refusal(
             namespace,
             # Reached on a repository above viewer only (`_code_namespace_read`), and not for a
             # member's write, which the branch above takes.
-            hint=_access_hint(auth, reader=False)
+            hint=_access_hint(auth, org, namespace, reader=False)
             if live is None and own.value >= required_role.value
             else "",
         )
@@ -1367,20 +1369,28 @@ _ASK_MAINTAINERS = (
 )
 
 
-def _access_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
+def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader: bool) -> str:
     """A repository's join as a refusal's remedy: a reader's, or where only a maintainer's
     grant admits the call, a request for it. A delegated token is admitted through its
     creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
     names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
     subject is most often a bot's or an agent's, which holds no other token: a maintainer's
-    grant to the subject admits it. grants.create takes any subject's spelling. A closed
-    repository gets no hint (`_refused`)."""
+    grant to the subject admits it, on a closed repository too. grants.create takes any
+    subject's spelling. A closed repository takes no join, and `namespace.join` and
+    `code.repos` answer it as a name that does not exist to a caller with no grant or
+    request there: it gets no join hint, and the grant's only where the token's claim
+    names it (`_closed_repository`)."""
+    closed = _closed_repository(org, namespace)
     if auth.has_ns_roles() and not auth.creator:
+        if closed and not names_namespace(auth, org, namespace):
+            return ""
         role = "viewer" if reader else "admin"
         return (
             " This is a repository namespace: a maintainer of it can grant the token's "
             f"subject {role} there with grants.create."
         )
+    if closed:
+        return ""
     how = _JOIN_READER if reader else _ASK_MAINTAINERS
     if auth.creator:
         how = f"the account that created this token can {how}"
@@ -1395,20 +1405,13 @@ def _refused(
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an
     invitation the caller could not see. A refusal a join or grant would not lift passes
-    no hint, or is raised without this. A closed repository gets none: it takes no join, and
-    `namespace.join` and `code.repos` answer it as an absent name to a caller with no grant
-    or request there, which the hint would tell otherwise. The kind comes from the
-    in-memory repo config (`_is_code_namespace`) and the rule from the org's classification
-    snapshot, which the gate read before refusing (`may_be_restricted`; with none, no
-    hint): no CH, so the scoped-resolve path stays CH-free. The error class, and so the
-    AUTH_INSUFFICIENT code the transport maps it to, is unchanged; `noted` puts the note
-    before the hint (`UnwieldedRefusal`)."""
+    no hint, or is raised without this, and so does one on a closed repository
+    (`_access_hint`). The kind comes from the in-memory repo config this path already
+    consults (`_is_code_namespace`): no directory read, no CH, so the scoped-resolve path
+    stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps
+    it to, is unchanged; `noted` puts the note before the hint (`UnwieldedRefusal`)."""
     message = unwielded_note(message, noted)
-    if (
-        hint
-        and _is_code_namespace(org, namespace)
-        and not directory().may_be_closed(org, namespace)
-    ):
+    if hint and _is_code_namespace(org, namespace):
         message += ("" if message.endswith(".") else ".") + hint
     return (UnwieldedRefusal if noted else PermissionError)(message)
 
@@ -1416,6 +1419,13 @@ def _refused(
 def _is_code_namespace(org: str, namespace: str) -> bool:
     """True for a configured code-plane entry (no I/O)."""
     return directory().code_entry(org, namespace) is not None
+
+
+def _closed_repository(org: str, namespace: str) -> bool:
+    """A configured repository whose directory row may say `closed`: the org's
+    classification snapshot, which the gate reads before refusing (`may_be_restricted`),
+    lists it, or holds nothing for the org (`may_be_closed`). No I/O."""
+    return _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace)
 
 
 async def is_org_readable_code_namespace(org: str, namespace: str) -> bool:

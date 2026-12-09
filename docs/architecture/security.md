@@ -318,21 +318,26 @@ and the repository read authority adds a repository's read.
 
 No refusal tells what a namespace is to a caller that cannot read it, except the
 restricted gate's note (below). The gate's other refusals decide the note on the kind,
-which their join hint tells anyway (`_access_hint`, after the note where both apply). A
-closed repository gets no join hint, and a token whose claim does not cover it is
-refused in a missing name's words, since `namespace.join` and `code.repos` answer it as
-absent to a caller with no grant or request there. The gate reads the rule from the
-org's classification snapshot, read before the refusal, which notes each closed row
-(`directory().may_be_closed`); with no snapshot held, no refusal has the hint. A handler
-that takes a yes or no from
-`authz.row_in_scope` and refuses in its own words (`authz.scope_refusal`), and the MCP
-refusal of a code or tracker index, which replaces the gate's message, decide it on the
-kind only where the caller reads the namespace (`authz.wielding_admits_read`); over MCP
-that is the gate's own note (`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a
-read's refusal has the note from the token and the name alone, the same for a restricted
-namespace and a missing one, and a refusal above a read has none; the MCP namespace
-screen, which refuses any call on a namespace the caller cannot read, follows the call's
-role the same way.
+which their join hint tells anyway on any but a closed repository (`_access_hint`, after
+the note where both apply). A closed repository gets no join hint, and a token whose
+claim does not cover it is refused in a missing name's words, since `namespace.join` and
+`code.repos` answer it as absent to a caller with no grant or request there; only the
+note, for a token holding `platform_admin` without wielding it, still tells the two
+apart, as the restricted gate's does. A scoped token's grant hint stays where its claim
+names the repository, since a grant admits there. The gate reads the rule from the org's
+classification snapshot, read before the refusal, which notes each closed row
+(`directory().may_be_closed`); with no snapshot held, no repository's refusal has the
+join hint. The MCP namespace screen keeps a closed repository from such a caller as it
+keeps a restricted one (`namespace_resolve.kept_from`), and a missing name's suggestions
+leave it out unless the claim names it (`namespace_resolve.suggestable`). A handler that
+takes a yes or no from `authz.row_in_scope` and refuses in its own words
+(`authz.scope_refusal`), and the MCP refusal of a code or tracker index, which replaces
+the gate's message, decide it on the kind only where the caller reads the namespace
+(`authz.wielding_admits_read`); over MCP that is the gate's own note
+(`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a read's refusal has the note
+from the token and the name alone, the same for a restricted namespace and a missing one,
+and a refusal above a read has none; the MCP namespace screen, which refuses any call on
+a namespace the caller cannot read, follows the call's role the same way.
 
 So no refusal offers a remedy that would not admit the call, with one window: the note
 and the join hint read a namespace's kind from this process's snapshot

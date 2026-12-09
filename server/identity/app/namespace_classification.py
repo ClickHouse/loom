@@ -191,6 +191,7 @@ __all__ = [
     "is_restricted",
     "is_restricted_cached",
     "may_administer",
+    "may_be_closed",
     "note_restricted",
     "reset",
     "restricted_set",

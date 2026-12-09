@@ -84,6 +84,9 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
     ]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
     got = nr.suggestable("clickhouse", lambda org, ns: False)
     assert got == ["code-clickhouse"]
     assert "code-secret" in nr.suggestable("clickhouse", lambda org, ns: ns == "code-secret")
@@ -290,6 +293,9 @@ def _gate(
 
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
     _claim_gate(monkeypatch)
 
     async def one_request() -> tuple[Any, Any]:

@@ -251,13 +251,14 @@ def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
 
 def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
     """The namespaces a refusal may name to this caller: the configured code and tracker
-    namespaces, a restricted one only where `names(org, namespace)` says the token's claim
-    names it literally (`authz.names_namespace`: a `*` claim names none, as the restricted
-    gate reads it), and the checkout's own code scope first when it is one of them. The
+    namespaces, a restricted one, or a repository that may be closed (`may_be_closed`),
+    only where `names(org, namespace)` says the token's claim names it literally
+    (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads it),
+    and the checkout's own code scope first when it is one of them. The
     scope is the client's header, so it counts only as any other name does."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
-    from server.identity.app.namespace_classification import is_restricted_cached
+    from server.identity.app.namespace_classification import is_restricted_cached, may_be_closed
     from server.tracker.domain.namespaces import configured_namespaces
 
     out: list[str] = []
@@ -266,11 +267,12 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
         for r in _listed():
             if org and r.org != org:
                 continue
-            # The directory row may say restricted where the configuration does not yet.
+            # The directory row may say restricted where the configuration does not yet. A
+            # closed repository is kept as `code.repos` and the join keep it.
             restricted = r.classification == "restricted" or is_restricted_cached(
                 r.org, r.namespace
             )
-            if names(org, r.namespace) or not restricted:
+            if names(org, r.namespace) or not (restricted or may_be_closed(r.org, r.namespace)):
                 out.append(r.namespace)
         for ns, t in configured_namespaces().items():
             if org and t.org != org:
@@ -291,17 +293,27 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     restricted one is when it has no active directory row, or, unless it is a repository
     whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
     (a delegated token, its creator) holds no grant or request there
-    (`namespace_membership.holds_live_row`); any other is not. Beside it, whether a read it
-    needed failed, which keeps the name from the caller too. A namespace the cached
-    classification and the repository entries call standard reads nothing."""
+    (`namespace_membership.holds_live_row`); a closed one is when the caller holds none
+    there either; any other is not. Beside it, whether a read it needed failed, which keeps
+    the name from the caller too. A namespace the cached classification and the
+    repository entries call standard, and that the snapshot holds as not closed
+    (`may_be_closed`), reads nothing."""
     from server.auth.authz import may_be_restricted
     from server.core.logging_config import log_value
-    from server.identity.app.namespace_classification import RESTRICTED, is_restricted_cached
+    from server.identity.app.namespace_classification import (
+        RESTRICTED,
+        is_restricted_cached,
+        may_be_closed,
+    )
     from server.identity.app.namespace_membership import holds_live_row
     from server.identity.app.registration import namespace_row
-    from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
+    from server.identity.domain.join_policy import (
+        CLOSED,
+        effective_join_policy,
+        listed_when_restricted,
+    )
 
-    if not await may_be_restricted(org, namespace):
+    if not await may_be_restricted(org, namespace) and not may_be_closed(org, namespace):
         return False, False
     try:
         row = await namespace_row(org, namespace)
@@ -310,15 +322,19 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
             "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
         )
         return True, True
-    # `may_be_restricted` is True while the classification cannot be read: the repository
-    # entry, the last snapshot and the row just read decide then.
-    if not (
-        is_restricted_cached(org, namespace) or (row or {}).get("classification") == RESTRICTED
-    ):
+    # `may_be_restricted` is True while the classification cannot be read, and
+    # `may_be_closed` while the snapshot holds nothing: the repository entry, the last
+    # snapshot and the row just read decide then.
+    row = row or {}
+    restricted = is_restricted_cached(org, namespace) or row.get("classification") == RESTRICTED
+    active = bool(row.get("active"))
+    if not (restricted or (active and effective_join_policy(row) == CLOSED)):
         return False, False
-    if not (row and row.get("active")):
+    if not active:
         return True, False  # the join takes nothing there, and `code.repos` lists nothing
-    if listed_when_restricted(str(row.get("kind") or "memory"), effective_join_policy(row)):
+    if restricted and listed_when_restricted(
+        str(row.get("kind") or "memory"), effective_join_policy(row)
+    ):
         return False, False
     subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
     try:

@@ -1552,7 +1552,7 @@ def test_the_tracker_gate_reads_its_grant_outside_a_full_lane(monkeypatch, real_
         if "loom._migrations" in sql:
             return ledger
         if "FROM loom.namespaces FINAL" in sql and "'restricted'" in sql:
-            return [{"namespace": "tracker-priv"}]
+            return [{"namespace": "tracker-priv", "restricted": True, "closed": False}]
         if "FROM loom.namespace_grants" in sql:
             return [{"role": "viewer"}]
         return []

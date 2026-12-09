@@ -112,6 +112,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(
         namespace_classification, "restricted_set", AsyncMock(return_value=frozenset())
     )
+    # The snapshot the stubbed read would note: no row's rule is closed unless a test says so.
+    monkeypatch.setattr(namespace_classification, "_closed", {ORG: frozenset()})
     monkeypatch.setattr(repo_registry, "registered", AsyncMock(return_value=False))
     monkeypatch.setattr(registration, "namespace_row", namespace_row)
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
@@ -692,3 +694,41 @@ def test_the_gate_refuses_a_restricted_namespace_the_claim_covers_in_the_generic
     with pytest.raises(PermissionError) as refused:
         asyncio.run(check())
     assert str(refused.value) == f"principal 'bob' cannot access {ORG}/{HIDDEN}"
+
+
+def _closed_shown(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The standard repository's directory row says closed, as the snapshot notes."""
+    from server.identity.app import namespace_classification
+
+    world.rows[SHOWN] = {**_row("closed"), "namespace": SHOWN, "classification": "standard"}
+    monkeypatch.setitem(namespace_classification._closed, ORG, frozenset({SHOWN}))
+
+
+@pytest.mark.parametrize("tool", [READ_TOOL, WRITE_TOOL])
+def test_a_closed_repository_answers_a_stranger_as_a_missing_name(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """`namespace.join` and `code.repos` answer a closed repository as an absent name to a
+    caller with no grant or request there, and so does the screen: its own name, the
+    repository's short name (`nr.match`) and a missing name's suggestions."""
+    _closed_shown(world, monkeypatch)
+    said = {n: _screen(n, _member(), tool) for n in (SHOWN, "app", "ap")}
+    world.entries.pop(SHOWN)
+    world.rows.clear()
+    assert said == {n: _screen(n, _member(), tool) for n in said}
+    closed, near = said[SHOWN], said["ap"]
+    assert _body(closed)["code"] == nr.UNKNOWN_NAMESPACE
+    assert SHOWN not in _body(near)["did_you_mean"]
+
+
+@pytest.mark.parametrize("standing", ["grant", "request"])
+def test_a_closed_repository_keeps_the_refusal_that_names_it_for_its_member_and_requester(
+    world: _World, monkeypatch: pytest.MonkeyPatch, standing: str
+) -> None:
+    _closed_shown(world, monkeypatch)
+    if standing == "grant":
+        world.grants[(SHOWN, "bob")] = Role.VIEWER
+    else:
+        world.requests.add((SHOWN, "bob"))
+    body = _body(_screen(SHOWN, _member(), WRITE_TOOL))
+    assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == SHOWN

@@ -190,12 +190,17 @@ async def test_scoped_token_refused_on_a_repository_names_the_grant(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [frozenset(), frozenset({CODE_NS})], ids=["open", "closed"])
 async def test_scoped_token_capped_on_a_repository_it_names_names_the_grant(
-    plane, monkeypatch: pytest.MonkeyPatch
+    plane, monkeypatch: pytest.MonkeyPatch, closed: frozenset[str]
 ) -> None:
     """A scoped token whose role map names the repository, capped at a grant row that is not
     live (a pending request), is refused a read with the capped text and told of a
-    maintainer's viewer grant to its subject, and admitted once its subject holds one."""
+    maintainer's viewer grant to its subject, and admitted once its subject holds one. Its
+    claim names the repository, so on a closed one too: the grant admits there."""
+    from server.identity.app import namespace_classification
+
+    monkeypatch.setitem(namespace_classification._closed, ORG, closed)
     held: str | None = None
 
     async def _cap(*_a: object) -> int:
@@ -1192,8 +1197,13 @@ async def test_a_refusal_below_the_role_reads_no_grant(
     ],
 )
 @pytest.mark.parametrize("closed", [frozenset({CODE_NS}), None], ids=["closed", "rule-unread"])
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER])
 async def test_a_closed_repository_is_refused_as_a_name_that_does_not_exist(
-    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, closed: frozenset[str] | None
+    plane,
+    monkeypatch: pytest.MonkeyPatch,
+    auth: AuthInfo,
+    closed: frozenset[str] | None,
+    role: Role,
 ) -> None:
     """A closed repository takes no join, and to a caller with no grant or request there
     `namespace.join` and `code.repos` answer it as an absent name, so its refusal reads as
@@ -1213,7 +1223,48 @@ async def test_a_closed_repository_is_refused_as_a_name_that_does_not_exist(
 
     async def refusal(namespace: str) -> str:
         with pytest.raises(PermissionError) as ei:
-            await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=namespace)
+            await authz.check_authorized(auth, role, org=ORG, namespace=namespace)
         return str(ei.value).replace(namespace, "<ns>")
 
     assert await refusal(CODE_NS) == await refusal("code-nowhere")
+
+
+@pytest.mark.asyncio
+async def test_the_gate_reads_the_closed_rule_before_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the gate's own classification read, unpatched: an open repository's refusal
+    keeps the join hint, and a closed one's reads as a missing name's."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch
+    from server.identity.app import namespace_classification
+
+    closed_ns = "code-closed"
+
+    class _Cfg:
+        org_readable = False
+        classification = "standard"
+
+    class _Snapshot:
+        async def query_all(self, sql: str, params: dict[str, object] | None = None):
+            assert "join_policy = 'closed'" in sql and params == {"org": ORG}, sql
+            return [{"namespace": closed_ns, "restricted": False, "closed": True}]
+
+    async def _no_grant(*_a: object) -> None:
+        return None
+
+    monkeypatch.setattr(namespace_classification, "_cache", {})
+    monkeypatch.setattr(namespace_classification, "_closed", {})
+    monkeypatch.setattr(ch, "get_client", _Snapshot)
+    monkeypatch.setattr(
+        repos, "config_entry", lambda org, ns: _Cfg() if ns != "code-nowhere" else None
+    )
+    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+
+    async def refusal(namespace: str) -> str:
+        with pytest.raises(PermissionError) as ei:
+            await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=namespace)
+        return str(ei.value).replace(namespace, "<ns>")
+
+    assert await refusal(CODE_NS) == f"{_UNCOVERED}{JOIN}".replace(CODE_NS, "<ns>")
+    assert await refusal(closed_ns) == await refusal("code-nowhere")
