@@ -79,6 +79,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -715,10 +716,10 @@ def _resume_after(watermark: datetime) -> _Cursor:
 # the canonical of a `duplicate` row it wrote (a restatement under a run
 # inserts, so the pointer exists), or superseded through a write. One
 # statement per pass joins memory_exposures.returned_keys (the read side,
-# keyed by run) to memory_versions(run_id) (the write side); the events go
-# through record_usage_for_keys, the key→id funnel, one
-# call per (org, agent). event_type is LowCardinality(String), so no DDL;
-# the totals view ignores this kind, so ranking is untouched.
+# keyed by run) to memory_versions(run_id) (the write side); the keys resolve to
+# ids through newest_key_ids, the key→id funnel, one call per org.
+# event_type is LowCardinality(String), so no DDL; the totals view ignores this
+# kind, so ranking is untouched.
 #
 # The watermark is on the write's created_at, process-local like the fold's;
 # on a cold start it is the last `acted` event's time (else a day back). The
@@ -737,8 +738,10 @@ ACTED_WRITE_LAG_SECONDS = 120
 
 _acted_watermark: datetime = UNIX_EPOCH
 _acted_watermark_derived: bool = False
-# (org, namespace, run_id, key) credited inside the current lag window.
-_acted_recent: set[tuple[str, str, str, str]] = set()
+# (org, namespace, run_id, key) of an acted write.
+_Pair = tuple[str, str, str, str]
+# The pairs credited inside the current lag window.
+_acted_recent: set[_Pair] = set()
 _credits_warned = False
 
 ACTED_CREDITS_TABLE = "loom.usage_acted_credits"
@@ -834,10 +837,60 @@ def _warn_credits_once(what: str, e: BaseException) -> None:
         )
 
 
-def _pair_sha256(pair: tuple[str, str, str, str]) -> str:
+def _pair_sha256(pair: _Pair) -> str:
     """A credit mark names its (org, namespace, run, key) by hash only, so the
     table holds no memory content for the erasure saga to chase."""
     return hashlib.sha256("\x00".join(pair).encode()).hexdigest()
+
+
+async def _lookup_org_ids(
+    ch: _CHClient, pairs: Iterable[_Pair], pass_budget_s: float
+) -> dict[str, list[dict[str, Any]]]:
+    """The ids each org's keys resolve to, one lookup per org, within a quarter of the pass's
+    time budget. The orgs whose lookup failed are tried once more after the others; an org
+    missing from the answer failed twice or was skipped when the budget ran out."""
+    from server.memory.store.usage import newest_key_ids
+
+    keys_by_org: dict[str, dict[str, set[str]]] = {}
+    for org, ns, _run, key in pairs:
+        keys_by_org.setdefault(org, {}).setdefault(ns, set()).add(key)
+    deadline = time.monotonic() + pass_budget_s / 4
+    ids: dict[str, list[dict[str, Any]]] = {}
+    errors: dict[str, Exception] = {}
+
+    async def look_up(orgs: Iterable[str]) -> list[str]:
+        """Look each org up while the budget lasts; the orgs whose lookup failed."""
+        failed = []
+        for org in orgs:
+            if time.monotonic() >= deadline:
+                break
+            pass_context.check_stop()
+            try:
+                ids[org] = await newest_key_ids(org, keys_by_org[org], ch=ch)
+            except Exception as e:  # noqa: BLE001 — the fold goes on without this org's credits
+                if not errors:  # an outage fails every org: one line, the counts below
+                    log.warning("usage fold: acted id lookup failed for org %s: %s", org, e)
+                errors[org] = e
+                failed.append(org)
+        return failed
+
+    failed_twice = await look_up(await look_up(keys_by_org))
+    for org in failed_twice:
+        pass_context.note_failure(errors[org], "acted lookup")
+    skipped = len(keys_by_org) - len(ids) - len(failed_twice)
+    if skipped:
+        spent = TimeoutError("acted lookups spent their share of the pass budget")
+        pass_context.note_failure(spent, "acted lookup budget")
+    if failed_twice or skipped:
+        log.warning(
+            "usage fold: acted pairs of %d of %d orgs left uncredited: %d failed twice, "
+            "%d skipped when the budget ran out",
+            len(failed_twice) + skipped,
+            len(keys_by_org),
+            len(failed_twice),
+            skipped,
+        )
+    return ids
 
 
 async def _credited_pairs(ch: _CHClient, since: datetime) -> set[str]:
@@ -872,10 +925,12 @@ async def acted_pass(
     ch: _CHClient,
     result: UsageFoldResult | None = None,
     *,
+    pass_budget_s: float,
     now: datetime | None = None,
 ) -> UsageFoldResult:
-    """Derive and emit this pass's `acted` events. One join
-    statement, one key→id resolution per (org, agent), buffered inserts."""
+    """Derive and emit this pass's `acted` events. One join statement, one key→id
+    lookup per org (two for a failed one) within a quarter of `pass_budget_s`, buffered
+    inserts."""
     global _acted_watermark, _acted_watermark_derived, _acted_recent
     result = result or UsageFoldResult()
     now = now or datetime.now(UTC)
@@ -895,9 +950,9 @@ async def acted_pass(
     )
     result.acted_candidates += len(rows)
     credited = await _credited_pairs(ch, since) if rows else set()
-    seen_now: set[tuple[str, str, str, str]] = set()
-    by_org_agent: dict[tuple[str, str], dict[str, list[str]]] = {}
-    marks: list[dict[str, Any]] = []
+    seen_now: set[_Pair] = set()
+    # Per (org, agent): its new pairs, each with its credit mark.
+    pending: dict[tuple[str, str], list[tuple[_Pair, dict[str, Any]]]] = {}
     for r in rows:
         pair = (str(r["org"]), str(r["namespace"]), str(r["run_id"]), str(r["acted_key"]))
         seen_now.add(pair)
@@ -905,25 +960,39 @@ async def acted_pass(
         if pair in _acted_recent or digest in credited:
             continue
         credited.add(digest)
-        marks.append(
-            {
-                "pair_sha256": digest,
-                "first_write": _utc(r.get("first_write")).replace(tzinfo=None),
-            }
-        )
-        bucket = by_org_agent.setdefault((pair[0], str(r.get("agent") or "")), {})
-        keys = bucket.setdefault(pair[1], [])
-        if pair[3] not in keys:
-            keys.append(pair[3])
+        mark = {
+            "pair_sha256": digest,
+            "first_write": _utc(r.get("first_write")).replace(tzinfo=None),
+        }
+        org_agent = (pair[0], str(r.get("agent") or ""))
+        pending.setdefault(org_agent, []).append((pair, mark))
+    new_pairs = [pair for bucket in pending.values() for pair, _mark in bucket]
+    ids_by_org = await _lookup_org_ids(ch, new_pairs, pass_budget_s)
+    # An org's pairs without ids stay unmarked for the next pass, which re-reads only
+    # ACTED_WRITE_LAG_SECONDS back: its pairs older than that are lost.
+    seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
+    # A leader overlapping this one may have marked some of these pairs while the lookups
+    # ran: those credits are its own.
+    taken = await _credited_pairs(ch, since) if ids_by_org else set()
+    marks: list[dict[str, Any]] = []
+    emits: list[tuple[str, str, list[dict[str, Any]]]] = []
+    for (org, agent), bucket in pending.items():
+        if org not in ids_by_org:
+            continue
+        ours = [(pair, mark) for pair, mark in bucket if mark["pair_sha256"] not in taken]
+        keys = {(pair[1], pair[3]) for pair, _mark in ours}
+        marks.extend(mark for _pair, mark in ours)
+        ids = [r for r in ids_by_org[org] if (str(r["namespace"]), str(r["memory_key"])) in keys]
+        emits.append((org, agent, ids))
     if marks:
         await _record_credits(ch, marks)
-    if by_org_agent:
-        from server.memory.store.usage import record_usage_for_keys
+    from server.memory.store.usage import record_usage_for_rows
 
-        for (org, agent), ns_keys in by_org_agent.items():
-            result.acted_emitted += await record_usage_for_keys(
-                org, ns_keys, event_type="acted", agent=agent, ch=ch
-            )
+    # A pass that stops between the marks and the events loses those credits.
+    for org, agent, ids in emits:
+        result.acted_emitted += await record_usage_for_rows(
+            org, ids, event_type="acted", agent=agent, ch=ch
+        )
     full = len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass
     if full:
         # A full page: hold the watermark at the last write credited so the
@@ -970,7 +1039,7 @@ async def run_pass(
         # its own tables and fails open — a broken join must not stop the
         # fold, and vice versa; a failed one makes the pass partial.
         try:
-            await acted_pass(ch, result)
+            await acted_pass(ch, result, pass_budget_s=cfg.pass_time_budget_seconds)
         except Exception as e:  # noqa: BLE001 — telemetry never stops the fold
             log.warning("usage fold: acted pass failed (non-fatal): %s", e)
             pass_context.note_failure(e, "acted")

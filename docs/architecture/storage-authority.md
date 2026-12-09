@@ -749,6 +749,19 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
   same way and reads on past its stale rows, up to four for each hit still missing; the
   rest is the next page's. Its total stays the parked list's.
+- **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
+  each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
+  `memory_current_newest_live`, which holds the live heads by key, then `updated_at` and
+  commit. A served row is picked inside the reader's scope; the recall, cited-used,
+  contradicted and acted credits are picked namespace-wide. A namespace-wide pick reads one
+  index entry and one head per asked key, however many copies the key has. A scoped pick
+  also checks the reader's user and session, which the index does not hold, so it may read
+  more of a key's copies. A failed pick raises as any Postgres read does, and the request's
+  credit is not written. The acted pass looks up each org's keys once, and a failed lookup
+  once more after the others, within a quarter of the pass's time budget. It leaves unmarked
+  the pairs of an org whose lookup failed twice or was not reached in time. The next pass
+  re-reads only the last two minutes of writes (`ACTED_WRITE_LAG_SECONDS`): it credits the
+  pairs inside that window, and the older ones are lost.
 
 ## Delivery
 

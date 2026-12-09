@@ -13,13 +13,16 @@ import asyncio
 import itertools
 import logging
 import math
+from collections.abc import Iterable, Mapping
 from typing import Any
 
+from server.core import pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.store import pg_memory
 
 log = logging.getLogger(__name__)
 
@@ -343,6 +346,21 @@ async def record_usage_for_keys(
 
     ch = ch or _default_client()
     rows = await newest_key_ids(org, ns_keys, ch=ch)
+    return await record_usage_for_rows(
+        org, rows, event_type=event_type, agent=agent, consumer=consumer, ch=ch
+    )
+
+
+async def record_usage_for_rows(
+    org: str,
+    rows: list[dict[str, Any]],
+    *,
+    event_type: str,
+    agent: str = "",
+    consumer: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """One usage event of `event_type` per row `newest_key_ids` resolved."""
     credited = 0
     for r in rows:
         await record_usage_event(
@@ -361,7 +379,7 @@ async def record_usage_for_keys(
 
 async def newest_key_ids(
     org: str,
-    ns_keys: dict[str, list[str]],
+    ns_keys: Mapping[str, Iterable[str]],
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
@@ -370,10 +388,14 @@ async def newest_key_ids(
     `memory_key`. A key is shared by every session's copy of the same fact (hundreds of
     rows for a generic key); usage on each copy would turn one read into hundreds of
     events, so the newest live row carries it. `scope` keeps the pick inside a narrowed
-    reader's rows, the ones it could have been served."""
+    reader's rows, the ones it could have been served. Under Postgres, from the
+    authority's heads by key; ClickHouse sorts `loom.memory` by key last, so its read
+    scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
+    if pg.enabled():
+        return await pg_memory.newest_live_ids(org, pairs, scope=scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,

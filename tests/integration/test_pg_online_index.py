@@ -109,6 +109,41 @@ async def test_a_text_column_of_the_default_collation_needs_the_collate_clause(
         await pg_online_index.ready(conn, index)
 
 
+_FIELD_INDEX = (
+    "-- loom:online-index loom_router.docs_live_name ON loom_router.docs (org, (body->>'name')) "
+    "WHERE (body->>'gone') IS NULL\n"
+    "CREATE INDEX CONCURRENTLY docs_live_name ON loom_router.docs\n"
+    "USING btree (org, (body->>'name') COLLATE \"C\")\nWHERE (body->>'gone') IS NULL;\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("built", "refused"),
+    [
+        (None, None),
+        ("(org, (body->>'other') COLLATE \"C\") WHERE (body->>'gone') IS NULL", "printed_columns"),
+        ("(org, (body->>'name')) WHERE (body->>'gone') IS NULL", "collations"),
+        ("(org, lower(body->>'name') COLLATE \"C\") WHERE (body->>'gone') IS NULL", "printed"),
+        ("(org, (body->>'name') COLLATE \"C\") WHERE (body->>'other') IS NULL", "predicate"),
+    ],
+)
+async def test_a_jsonb_field_key_is_checked_as_the_server_prints_it(
+    database, built: str | None, refused: str | None
+) -> None:
+    conn, connect = database
+    await _migrate(connect)
+    await conn.execute('CREATE TABLE loom_router.docs (org text COLLATE "C", body jsonb)')
+    index = pg_online_index.parse(_FIELD_INDEX)
+    assert index is not None and index.columns == ("org", "(body->>'name')")
+    if built is None:
+        await conn.execute(index.sql)
+        assert await pg_online_index.ready(conn, index) is True
+        return
+    await conn.execute(f"CREATE INDEX docs_live_name ON loom_router.docs {built}")
+    with pytest.raises(ValueError, match=f"different definition.*{refused}"):
+        await pg_online_index.ready(conn, index)
+
+
 async def test_install_from_empty(database) -> None:
     _, connect = database
     assert await _migrate(connect) == _journal()
