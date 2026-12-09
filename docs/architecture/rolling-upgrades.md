@@ -2204,8 +2204,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mutation ([upgrades](../operations/upgrades.md#how-migrations-run)): one that
      outlasts `LOOM_MIGRATE_MUTATION_WAIT_S` stops the boot with the file unrecorded
      and goes on in ClickHouse, and the next boot runs the file again: its metadata
-     statements run twice, and each `MATERIALIZE PROJECTION` waits on the mutation an
-     earlier run started instead of being issued again. After a rollback the
+     statements run twice, and a `MATERIALIZE PROJECTION` whose mutation is still
+     running is waited on instead of being issued again. After a rollback the
      projection and the settings stay and N-1 keeps writing through them.
      `tests/integration/test_graph_link_projection.py` checks that the reads by fact
      use the projection, that parts stored before the migration carry it afterwards,

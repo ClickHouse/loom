@@ -3,10 +3,11 @@ waits on it instead of issuing the statement again.
 
 A statement that starts a mutation on a loom table goes out without waiting for it
 (`mutations_sync = 0`, `lightweight_deletes_sync = 0`). Before issuing it, the runner
-looks in system.mutations for a mutation of this statement that is not done, left by
-a run that timed out or was killed: a failed one stops the file, a running one is
-waited on. Otherwise the statement is issued, its new mutation is found by the same
-match, and the runner polls until it is done before the next statement. Every
+looks in system.mutations for a mutation that is not done and whose command is the
+whole statement, left by a run that timed out or was killed: a failed one stops the
+file, a running one is waited on. Otherwise the statement is issued, its new mutation
+is the one whose command the statement holds (the server may leave out commands that
+do not mutate), and the runner polls until it is done before the next statement. Every
 system.mutations read goes to every replica of `LOOM_CH_CLUSTER` where it is set; at
 level 3 a replica that does not answer is left out, at level 2 it fails the read,
 which is retried until the deadline. docs/development/migrations.md has the
@@ -62,6 +63,19 @@ def matches(command: str, formatted: str) -> bool:
     return _squeezed(command) in _squeezed(formatted)
 
 
+def is_whole(command: str, formatted: str) -> bool:
+    """Whether a system.mutations command is the whole formatted statement after its
+    `ALTER TABLE <db>.<table>` head, the check before issuing it. A command that is
+    only part of the statement may be an earlier, shorter version of it, so the
+    statement is issued again. The server may store one command without parentheses."""
+    if formatted.upper().startswith("DELETE FROM "):
+        return matches(command, formatted)
+    parts = formatted.split(" ", 3)
+    if len(parts) < 4 or [w.upper() for w in parts[:2]] != ["ALTER", "TABLE"]:
+        return False
+    return _squeezed(parts[3]) in (_squeezed(command), f"({_squeezed(command)})")
+
+
 def _no_answer(e: BaseException) -> bool:
     return (
         is_connection_failure(e)
@@ -97,10 +111,8 @@ class FileMutations:
     file's first wait. `level` is the run's wait level: 3 judges a mutation on the
     replicas that answer, 2 on every replica."""
 
-    def __init__(
-        self, ch: Any, filename: str, *, level: int, wait_s: float, cluster: str = ""
-    ) -> None:
-        self.ch, self.filename, self.level, self.wait_s = ch, filename, level, wait_s
+    def __init__(self, ch: Any, *, level: int, wait_s: float, cluster: str = "") -> None:
+        self.ch, self.level, self.wait_s = ch, level, wait_s
         self.cluster = cluster
         self._deadline: float | None = None
         self.seen: set[str] = set()
@@ -168,7 +180,7 @@ class FileMutations:
         formatted = self._formatted(qualify(stmt))
         listed = self._mutations(table)
         left = sorted(
-            mid for mid, m in listed.items() if m.state != "done" and matches(m.command, formatted)
+            mid for mid, m in listed.items() if m.state != "done" and is_whole(m.command, formatted)
         )
         if left:
             print(f"    ~ an earlier run started {', '.join(left)}: waiting on it")

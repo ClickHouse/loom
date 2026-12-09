@@ -752,7 +752,6 @@ def _run_file(
 
     mutations = FileMutations(
         ch,
-        f.name,
         level=sync.level,
         wait_s=float(_s.migrate_mutation_wait_s),
         cluster=str(_s.ch_cluster or ""),

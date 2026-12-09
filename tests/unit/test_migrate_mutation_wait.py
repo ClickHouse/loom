@@ -147,6 +147,30 @@ def test_a_command_matches_its_formatted_statement(command, formatted, want) -> 
     assert mm.matches(command, formatted) is want
 
 
+@pytest.mark.parametrize(
+    ("command", "formatted", "want"),
+    [
+        ("(MATERIALIZE INDEX a)", "ALTER TABLE loom.t (MATERIALIZE INDEX a)", True),
+        ("MATERIALIZE INDEX a", "ALTER TABLE loom.t (MATERIALIZE INDEX a)", True),
+        (
+            "(MATERIALIZE INDEX a), (MATERIALIZE INDEX b)",
+            "ALTER TABLE loom.t (MATERIALIZE INDEX a), (MATERIALIZE INDEX b)",
+            True,
+        ),
+        # Part of the statement: an earlier version of it, which is issued again.
+        (
+            "(MATERIALIZE INDEX a)",
+            "ALTER TABLE loom.t (MATERIALIZE INDEX a), (MATERIALIZE INDEX b)",
+            False,
+        ),
+        ("(UPDATE _row_exists = 0 WHERE c = 0)", "DELETE FROM loom.t WHERE c = 0", True),
+        ("(UPDATE _row_exists = 0 WHERE c = 1)", "DELETE FROM loom.t WHERE c = 0", False),
+    ],
+)
+def test_before_issuing_only_the_whole_statement_counts(command, formatted, want) -> None:
+    assert mm.is_whole(command, formatted) is want
+
+
 # -- a fake ClickHouse with system.mutations and a clock ------------------------------
 
 
@@ -174,20 +198,25 @@ class _Mutation:
     on_replica: dict[str, float | None] = field(default_factory=dict)
 
 
+def _commands(rest: str) -> list[str]:
+    """The comma-separated commands of an ALTER, each in parentheses."""
+    return [f"({c})" for c in re.split(r",\s*(?=MATERIALIZE )", rest)]
+
+
 def _command_of(stmt: str) -> str | None:
     """system.mutations.command for a statement, spaced as the server spaces it."""
     one = " ".join(stmt.split())
     if m := re.match(r"DELETE FROM \w+\.\w+ WHERE (.*)", one, re.I):
         return f"(UPDATE _row_exists = 0 WHERE {m.group(1)})"
     if m := re.match(r"ALTER TABLE \w+\.\w+ ((?:UPDATE|DELETE|MATERIALIZE) .*)", one, re.I):
-        return f"({m.group(1)})"
+        return ", ".join(_commands(m.group(1)))
     return None  # MODIFY COLUMN … DEFAULT and the like start no mutation
 
 
 def _formatted(stmt: str) -> str:
     one = " ".join(stmt.split())
     if m := re.match(r"(ALTER TABLE \w+\.\w+) (.*)", one):
-        return f"{m.group(1)} ({m.group(2).replace('UPDATE ', 'UPDATE  ')})"
+        return f"{m.group(1)} {', '.join(_commands(m.group(2).replace('UPDATE ', 'UPDATE  ')))}"
     return one
 
 
@@ -368,6 +397,16 @@ def test_a_done_mutation_of_the_statement_does_not_stop_it(clock, run) -> None:
     ch.start("t", "(UPDATE v = 'x' WHERE id IN (1, 2))")
     assert run(ch, UPDATE) == 0
     assert ch.issued("UPDATE") == 1 and ch.waited == [("t", ["0000000002"])]
+
+
+def test_a_running_mutation_of_part_of_the_statement_does_not_stop_it(clock, run) -> None:
+    """A file edited after its run timed out: the running mutation of its first
+    command is not the edited statement's, which is issued."""
+    ch = _CH(clock)
+    ch.start("t", "(MATERIALIZE INDEX a)", runs_for=None)
+    assert run(ch, "ALTER TABLE loom.t MATERIALIZE INDEX a, MATERIALIZE INDEX b;\n") == 0
+    assert ch.issued("MATERIALIZE INDEX b") == 1
+    assert ch.waited == [("t", ["0000000002"])] and ch.recorded == ["1999_mut.sql"]
 
 
 def test_a_failed_mutation_of_the_statement_stops_the_file_unissued(clock, run, capsys) -> None:
