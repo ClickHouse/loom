@@ -1,9 +1,10 @@
 """What the weekly reminder counts beyond stewardship: the pending proposals with the
 days the oldest has waited, the open problem reports, the pending drafts, from the
 newest stored finding counts the critical audit findings, the validation errors and
-whether the counts stopped being stored, and the schema checks that failed or went out
+whether the counts stopped being stored, the schema checks that failed or went out
 of date, derived as `knowledge.schema_checks.list` derives them over the in-memory
-table of test_schema_check_run. The pass of test_namespace_reminder_worker runs
+table of test_schema_check_run, and the assigned sources whose copies are withheld,
+with the earliest time a deletion is due. The pass of test_namespace_reminder_worker runs
 with the real `waiting` over reads that answer from lists, so a test sets what a
 namespace holds and reads the task the pass posts. The statements run on the server's
 store in tests/integration/test_namespace_reminder.py,
@@ -13,17 +14,19 @@ tests/integration/test_schema_check_runs.py."""
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.core.errors import OverloadedError
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
-from server.knowledge.app import schema_checks
+from server.knowledge.app import copy_freshness, schema_checks
 from server.knowledge.app.report_counts import OpenReportCounts
+from server.knowledge.store.sources import AssignedStamp
 from server.memory.app import finding_counts
 from server.memory.app import reminders as app
 from server.memory.domain import reminders as rules
@@ -57,6 +60,10 @@ ZEROS = {
 }
 # What a draft row holds beside its status: none of it may reach a task.
 TERM, DRAFT_KEY = "net revenue retention", "definition/net-revenue-retention"
+# The pass's moment as the stamps hold a time, and what a source's rows hold beside its
+# stamp: none of it may reach a task.
+AT = NOW.replace(tzinfo=UTC)
+SOURCE_NAME, COPY_TITLE = "payroll-handbook", "Salary bands of the platform group"
 
 
 @dataclass
@@ -81,6 +88,8 @@ class Counted:
     mode_off: set[str] = field(default_factory=set)
     # The schema-check table and the heads of its targets; every row is of `team`.
     checks: Checks = field(default_factory=lambda: Checks(ScriptedSource()))
+    # The assigned sources of a namespace: (name, how long ago its connection was verified).
+    sources: dict[str, list[tuple[str, timedelta]]] = field(default_factory=dict)
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -143,6 +152,33 @@ class Counted:
     async def fleet_at(self, _ch: object, migration: int) -> bool:
         return self.checks.fleet >= migration
 
+    async def assigned_in(
+        self, org: str, namespaces: list[str], *, limit: int, ch: Any = None
+    ) -> list[AssignedStamp]:
+        found = []
+        for namespace in namespaces:
+            self._read("sources", org, namespace)
+            for name, _verified in self.sources.get(namespace, []):
+                source_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{name}"))
+                found.append(AssignedStamp(namespace, name, source_id, AT - timedelta(days=30)))
+        return found[:limit]
+
+    async def read_states_of(
+        self, org: str, sources: list[tuple[str, str]], *, ch: Any = None
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        assert org == ORG
+        verified = {(ns, name): ago for ns, held in self.sources.items() for name, ago in held}
+        return {
+            key: {
+                "state_value": "",
+                # A field the stamp read does not take: it must not reach the brief.
+                "detail": json.dumps(
+                    {"verified_at": (AT - verified[key]).isoformat(), "title": COPY_TITLE}
+                ),
+            }
+            for key in sources
+        }
+
     def check(self, key: str, outcome: str = "", *, edited: bool = False, **columns: Any) -> None:
         """An attached check of the shared memory `key` of `team`: its newest result
         when `outcome` is given, and the memory rewritten since when `edited`."""
@@ -175,7 +211,12 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(schema_checks.document_reads, "document_heads", held.checks.document_heads)
     monkeypatch.setattr(schema_checks, "get_client", lambda: object())
     monkeypatch.setattr("server.auth.machines.fleet_at", held.fleet_at)
+    # The stamp read answers from `sources`, and no test reads another's kept stamps.
+    monkeypatch.setattr(copy_freshness.store, "assigned_in", held.assigned_in)
+    monkeypatch.setattr(copy_freshness.store, "read_states_of", held.read_states_of)
+    copy_freshness.reset()
     yield held
+    copy_freshness.reset()
 
 
 def _stored(
@@ -272,7 +313,7 @@ async def test_a_pending_draft_alone_posts_and_only_its_count_is_sent(counted: C
     assert {"knowledge_gap", "query_history", "curator_draft"} == set(PRIVATE_CANDIDATE_KINDS)
 
 
-@pytest.mark.parametrize("read", ["proposals", "reports", "drafts", "checks"])
+@pytest.mark.parametrize("read", ["proposals", "reports", "drafts", "checks", "sources"])
 async def test_a_count_that_cannot_be_read_skips_the_namespace(counted: Counted, read: str) -> None:
     """Fails when a task is posted from the counts that were read, or when one
     namespace's failed read stops the namespaces after it."""
@@ -306,6 +347,7 @@ async def test_a_restricted_namespace_reads_the_counts_after_the_audit_row(
         "drafts:vault",
         "proposals:vault",
         "reports:vault",
+        "sources:vault",
     ]
 
     await counted.land.add("vault-2", SETTLED)
@@ -676,3 +718,95 @@ async def test_two_failing_checks_read_in_the_plural(counted: Counted) -> None:
     )
     quiet = {**ZEROS, "reports_open": 1}
     assert rules.objective("team", {}, 0, quiet) == "Waiting in team: 1 open report."
+
+
+# ---- the assigned sources whose copies are withheld -----------------------------------
+
+MAX_AGE = timedelta(seconds=settings.knowledge_source_worker_copy_max_age_seconds)
+
+
+def _delete_at(verified: timedelta) -> int:
+    """The epoch second at which the copies of a source verified `verified` ago are due
+    for deletion."""
+    return int((AT - verified + MAX_AGE).timestamp())
+
+
+async def test_one_withheld_source_alone_posts(counted: Counted) -> None:
+    """Fails when the key has no trigger, the count or the deletion time is not read,
+    or the brief lacks either."""
+    assert rules.TRIGGERS["sources_withheld"] == 1
+    await counted.land.add("quiet", SETTLED)
+    await counted.land.add("team", SETTLED)
+    counted.sources["quiet"] = [("wiki", timedelta(hours=1))]
+    counted.sources["team"] = [("wiki", timedelta(hours=1)), ("handbook", timedelta(days=2))]
+    assert (await counted.land.run())[0] == _outcome(namespaces=2, posted=1)
+    assert [t["namespace"] for t in counted.land.tasks()] == ["team"]
+    brief = counted.brief("team")
+    due = _delete_at(timedelta(days=2))
+    assert brief["waiting"] == {**ZEROS, "sources_withheld": 1, "sources_delete_at": due}
+    assert brief["objective"] == (
+        "Waiting in team: 1 source with withheld copies (first deletion due 2026-03-16)."
+    )
+    # A namespace with no withheld source holds neither key.
+    assert await app.waiting(ORG, "quiet", NOW) == ZEROS
+
+
+async def test_the_deletion_date_alone_causes_nothing(land: Field) -> None:  # noqa: F811
+    """Fails when a deletion time with no count posts a task: the time has no trigger,
+    and an epoch second is far above any count's."""
+    assert "sources_delete_at" not in rules.TRIGGERS
+    await land.add("team", SETTLED)
+    land.waiting = {"sources_delete_at": _delete_at(timedelta(days=2))}
+    assert not rules.anything_waits({}, 0, land.waiting)
+    assert (await land.run())[0] == _outcome(namespaces=1)
+    assert land.tasks() == []
+    land.waiting = {**land.waiting, "sources_withheld": 1}
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+
+
+def test_the_objective_folds_the_date_into_the_sources_clause() -> None:
+    """Fails when the deletion time is written as a count, gets a clause of its own, is
+    not a UTC calendar date, or when two sources are worded as one."""
+    due = int(datetime(2026, 12, 14, 23, 59, 59, tzinfo=UTC).timestamp())
+    one = rules.objective("team", {}, 0, {"sources_withheld": 1, "sources_delete_at": due})
+    assert one == "Waiting in team: 1 source with withheld copies (first deletion due 2026-12-14)."
+    assert str(due) not in one and "sources delete at" not in one
+    many = {
+        **ZEROS,
+        "reports_open": 1,
+        "findings_not_stored": 1,
+        "sources_withheld": 2,
+        "sources_delete_at": due + 1,
+        "checks_failed": 3,
+    }
+    # After the clauses of the other counts and the flag, before a key with no words.
+    assert rules.objective("team", {"overdue": 1}, 0, many) == (
+        "Waiting in team: 1 overdue, 1 open report, daily findings are no longer stored, "
+        "2 sources with withheld copies (first deletion due 2026-12-15), 3 checks failed."
+    )
+    # A count without its time has no brackets, and a time without a count no clause.
+    assert rules.objective("team", {"due": 1}, 0, {"sources_withheld": 3}) == (
+        "Waiting in team: 1 due soon, 3 sources with withheld copies."
+    )
+    alone = {"reports_open": 1, "sources_withheld": 0, "sources_delete_at": due}
+    assert rules.objective("team", {}, 0, alone) == "Waiting in team: 1 open report."
+
+
+async def test_the_brief_holds_no_source_name(counted: Counted) -> None:
+    """Fails when a source's name, or a text its sync state holds, reaches the task:
+    the task holds a count and a time."""
+    await counted.land.add("team", SETTLED)
+    counted.sources["team"] = [
+        (SOURCE_NAME, timedelta(days=3)),
+        ("handbook", timedelta(days=2)),
+    ]
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    due = _delete_at(timedelta(days=3))
+    withheld = {"sources_withheld": 2, "sources_delete_at": due}
+    assert counted.brief("team")["waiting"] == {**ZEROS, **withheld}
+    stored = json.dumps(counted.land.tasks("team"), default=str)
+    for held in (SOURCE_NAME, COPY_TITLE, "handbook", "source-doc:"):
+        assert held not in stored, held
+    # The source's id is not in the row either.
+    source_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"team/{SOURCE_NAME}"))
+    assert source_id not in stored

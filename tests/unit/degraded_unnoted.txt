@@ -72,7 +72,7 @@ server/code/app/index/pr_overlay.py::_state_generation::1                       
 server/code/app/index/registry.py::ensure_registered::1                                write
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
-server/code/app/index/review_brief_build.py::build_for_merge::3                        write
+server/code/app/index/review_brief_build.py::build_for_merge::1                        write
 server/code/app/index/review_brief_build.py::build_for_open::2                         write
 server/code/app/index/risk_fit.py::refit_namespace::1                                  write  # the weekly refit
 server/code/app/index/sandbox.py::_kill_group::timeout::1                              logged_only_nonanswer  # reaping a killed job: its pipes are closed on our side and it is awaited
@@ -428,6 +428,7 @@ server/memory/app/restore.py::_restore_landed::1                                
 server/memory/app/restore.py::handle_memory_restore::1                                 write
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/run_retention.py::apply::1                                           write
+server/memory/app/scan_ceiling.py::refresh::1                                          logged_only_nonanswer  # the deferred count beside a write
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry

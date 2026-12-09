@@ -368,7 +368,6 @@ _NEVER_ZERO = [
     "memory_entity_extract_parse_fail_max",
     "memory_observe_extract_session_context_limit",
     "memory_usage_fold_acted_max_rows_per_pass",
-    "memory_usage_fold_max_pending_mutations",
     "code_citations_git_call_cap",
     "code_merge_shas_max_log_commits",
     "code_blame_introduced_max_diff_calls",

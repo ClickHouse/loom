@@ -11,8 +11,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from loom.errors import LoomError
+
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+
+class NamespaceRows(list[dict[str, Any]]):
+    """One page of `NamespaceClient.list`: the registry rows in namespace-name order
+    (it IS a ``list`` of rows), plus ``next_cursor``, which reads the next page and
+    is None when this page is the last."""
+
+    next_cursor: str | None = None
 
 
 class NamespaceClient:
@@ -126,17 +136,25 @@ class NamespaceClient:
         active_only: bool = True,
         tags: list[str] | None = None,
         limit: int = 200,
-    ) -> list[dict[str, Any]]:
-        result = await self._agent.transport.post(
-            "/v1/namespace.list",
-            {
-                "org": self._agent.org,
-                "active_only": active_only,
-                "tags": tags or [],
-                "limit": limit,
-            },
-        )
-        rows: list[dict[str, Any]] = result["rows"]
+        cursor: str | None = None,
+    ) -> NamespaceRows:
+        """One page of the org's registry rows, `limit` at most. While the answer's
+        `next_cursor` is set, call again with the same filters and
+        `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
+        in `ignored_args`: it answered the first page."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "active_only": active_only,
+            "tags": tags or [],
+            "limit": limit,
+        }
+        if cursor is not None:
+            payload["cursor"] = cursor
+        result = await self._agent.transport.post("/v1/namespace.list", payload)
+        if "cursor" in (result.get("ignored_args") or ()):
+            raise LoomError("namespace.list: this server does not page; it answered the first page")
+        rows = NamespaceRows(result["rows"])
+        rows.next_cursor = result.get("next_cursor")
         return rows
 
     async def delete(self, *, namespace: str | None = None) -> dict[str, Any]:

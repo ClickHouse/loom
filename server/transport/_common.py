@@ -17,6 +17,7 @@ from server.core.errors import (
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
 if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
 
 # The actor recorded when a request carries no auth. One spelling for both
@@ -25,14 +26,13 @@ if TYPE_CHECKING:
 ANONYMOUS_ACTOR = "anonymous"
 
 
-def op_audit_actor(auth: Any) -> str:
+def op_audit_actor(auth: AuthInfo | None) -> str:
     """The actor of an op's own audit row: the token's subject; with no token, the one
     user of a single-user server only this machine reaches (`you`,
     `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
     and copies name it; else `ANONYMOUS_ACTOR`."""
     if auth is not None:
-        subject: str = auth.subject
-        return subject
+        return auth.subject
     return single_user_subject() or ANONYMOUS_ACTOR
 
 

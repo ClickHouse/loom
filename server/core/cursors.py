@@ -67,6 +67,26 @@ def decode_bound_cursor(cursor: str, scope: Sequence[str]) -> tuple[datetime, st
     raise not_issued()
 
 
+def encode_bound_key(scope: Sequence[str], key: str) -> str:
+    """A bound cursor for a list in the order of one string key (a subject, a
+    namespace name): base64 of `<mac>|<key>`."""
+    return base64.urlsafe_b64encode(f"{_mac(scope, key)}|{key}".encode()).decode("ascii")
+
+
+def decode_bound_key(cursor: str, scope: Sequence[str]) -> str:
+    """Reverse of `encode_bound_key` under the same `scope`; anything else is the
+    caller's error: `ValidationError` (422)."""
+    try:
+        mac, _, key = (
+            base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8").partition("|")
+        )
+    except ValueError:
+        raise not_issued() from None
+    if not hmac.compare_digest(mac.encode(), _mac(scope, key).encode()):
+        raise not_issued()
+    return key
+
+
 def not_issued() -> ValidationError:
     """The refusal of a bound cursor that does not read back under its request: the
     scope differs, or the position it carries is not one the op wrote."""

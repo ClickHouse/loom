@@ -47,12 +47,15 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `limit` | `int` | `50` | At most this many sagas, newest first; the server caps it at 500. |
+| `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
+| `cursor` | `str \| None` | `None` | Resume after the previous page with the same status; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
 
 ## `erasure.request`
 

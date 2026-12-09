@@ -3364,24 +3364,29 @@ def test_an_org_admin_neither_reads_nor_sets_another_orgs_model_calls(
 
 
 @pytest.mark.parametrize("who", ["writer", "ns admin", "other org admin", "end user"])
-def test_only_the_orgs_admin_sets_reads_or_clears_its_extraction_policy(
+def test_only_the_orgs_admin_sets_or_clears_its_extraction_policy_and_a_namespaces_admin_reads_its_own(
     control_plane_url, mint_test_token, who: str
 ) -> None:
-    """A writer, a namespace admin, an end user and another org's admin are each
-    refused the policy of org A and of its chat namespace, every way, and it is
-    as A's admin left it."""
+    """A writer, an end user and another org's admin are each refused the policy of org
+    A, of its chat namespace and of a second namespace, every way. An admin of the chat
+    namespace reads the rules that namespace runs under and nothing else: the org's
+    scope, the second namespace, set and clear are refused. No refusal holds a rule, and
+    every policy is as A's admin left it."""
     from tests import end_user_issuer
 
     if who == "end user" and not end_user_issuer.configured():
         pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
     org, other = unique_org("xpol-a"), unique_org("xpol-b")
-    ns = f"chat-{uuid.uuid4().hex[:6]}"
-    policy = "Never store payment card data."
+    ns, second = f"chat-{uuid.uuid4().hex[:6]}", f"hr-{uuid.uuid4().hex[:6]}"
+    policy, added = "Never store payment card data.", "Never store salaries."
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="ann")
     body = {"org": org, "scope": "org", "policy": policy}
     r = _post(control_plane_url, admin, "extraction_policy.set", body)
     assert r.status_code == 200, r.text[:300]
     assert r.json()["effective"] == policy
+    body = {"org": org, "scope": "namespace", "namespace": second, "policy": added}
+    r = _post(control_plane_url, admin, "extraction_policy.set", body)
+    assert r.status_code == 200, r.text[:300]
     if who == "writer":
         token = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="app")
     elif who == "ns admin":
@@ -3390,9 +3395,11 @@ def test_only_the_orgs_admin_sets_reads_or_clears_its_extraction_policy(
         token = mint_test_token(org=other, namespaces=["*"], roles=["org_admin"], subject="ben")
     else:
         token = end_user_issuer.mint(org, "u1")
+    own = {"org": org, "scope": "namespace", "namespace": ns}
     for scope in (
         {"org": org, "scope": "org"},
-        {"org": org, "scope": "namespace", "namespace": ns},
+        own,
+        {"org": org, "scope": "namespace", "namespace": second},
     ):
         for op, extra in (
             ("extraction_policy.set", {"policy": "Store everything."}),
@@ -3400,15 +3407,27 @@ def test_only_the_orgs_admin_sets_reads_or_clears_its_extraction_policy(
             ("extraction_policy.get", {}),
         ):
             r = _post(control_plane_url, token, op, {**scope, **extra})
+            if who == "ns admin" and op == "extraction_policy.get" and scope is own:
+                # Its own namespace: the rules in force, and no other namespace's name.
+                assert r.status_code == 200, r.text[:300]
+                read = r.json()
+                assert (read["org_policy"], read["policy"], read["effective"]) == (
+                    policy,
+                    "",
+                    policy,
+                )
+                assert read["namespace_policies"] == []
+                assert added not in r.text and second not in r.text
+                continue
             assert r.status_code == 403, (op, scope, r.text[:300])
-            assert policy not in r.text
-    body = {"org": org, "scope": "namespace", "namespace": ns}
-    r = _post(control_plane_url, admin, "extraction_policy.get", body)
+            assert policy not in r.text and added not in r.text
+    r = _post(control_plane_url, admin, "extraction_policy.get", own)
     assert r.status_code == 200, r.text[:300]
     read = r.json()
     assert (read["policy"], read["effective"]) == ("", policy)
     r = _post(control_plane_url, admin, "extraction_policy.get", {"org": org, "scope": "org"})
     assert (r.json()["policy"], r.json()["updated_by"]) == (policy, "ann")
+    assert [p["namespace"] for p in r.json()["namespace_policies"]] == [second]
 
 
 def test_an_end_users_at_me_extraction_runs_under_the_policy_of_the_collection_it_resolves_to(

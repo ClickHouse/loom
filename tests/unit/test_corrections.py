@@ -1483,7 +1483,8 @@ def test_a_correction_the_single_user_s_agent_opens_is_the_agent_s(
     """Fails when a correction opened without a token over MCP (no HTTP peer) or from
     another host of a local single-user server is recorded as the person `human:you`:
     only the user's own call over HTTP from this machine is the person; the agent's is
-    `process:you`, and a listing from there matches the agent's own corrections."""
+    `process:you`, and a listing from there matches the agent's own corrections; or when
+    the agent's cancel stores `decided_by` as `-` instead of `you`."""
     _as(monkeypatch, None)
     _erasure(monkeypatch, False)
     serve(monkeypatch)

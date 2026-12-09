@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as mem_handlers
+from server.core import usage_counters
 from server.memory.api.models_common import MemorySetPeer, set_next_hint, set_peer_excerpt
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import conflicts as cf
@@ -25,6 +26,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.store import MemoryRow
+from server.memory.store import reads as memory_reads
 from server.memory.store.rows import identity_key
 from server.observability.event_args import project_result
 
@@ -36,6 +38,7 @@ class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
         self.heads = {}
+        self.usage_totals: list[dict[str, Any]] = []
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         """The graph-write marks a scheduled projection flushes are not the write under test."""
@@ -50,6 +53,8 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
         if "FROM loom.memory FINAL" in sql and "keys" in (params or {}):
             return [self.heads[key] for key in params["keys"] if key in self.heads]
+        if sql == usage_counters.TOTALS_BY_ID:
+            return self.usage_totals
         return []
 
     async def execute(self, *_: Any, **__: Any) -> None:
@@ -137,8 +142,11 @@ def _wire(
     async def _none(*_: Any, **__: Any) -> None:
         return None
 
-    async def _by_id(*_: Any, **__: Any) -> MemoryRow | None:
-        return existing_by_id
+    async def _by_id(*_: Any, include_usage_totals: bool = False, **__: Any) -> MemoryRow | None:
+        if existing_by_id is None or not include_usage_totals:
+            return existing_by_id
+        [raised] = await memory_reads.overlay_usage_totals_many([existing_by_id], ch=ch)
+        return raised
 
     monkeypatch.setattr("server.memory.store.get_by_key", _none)
     monkeypatch.setattr("server.memory.store.get_by_id", _by_id)
@@ -352,6 +360,24 @@ async def test_a_repeated_merge_names_memory_pin(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_merge_after_an_unfolded_merge_names_memory_pin(monkeypatch) -> None:
+    """The row still holds its write's count; an earlier merge's evidence event in the
+    usage totals is enough to make this merge a repeat."""
+    ch, _ = _wire(
+        monkeypatch,
+        ConflictResult(
+            verdict="merge", peers=[_peer(similarity=0.99)], existing_memory_id=_PEER_ID
+        ),
+        existing_by_id=_existing_row(evidence_count=1),
+    )
+    ch.usage_totals = [
+        {"memory_id": _PEER_ID, "evidence_count": 1, "recall_count": 0, "last_recalled_at": None}
+    ]
+    out = await write_mod.handle_memory_set(_input())
+    assert "memory.pin(memory_key='deploy_day'" in out.next
+
+
+@pytest.mark.asyncio
 async def test_a_merge_without_cosine_peers_names_the_row_it_merged_into(monkeypatch) -> None:
     _, _ = _wire(
         monkeypatch,
@@ -463,3 +489,26 @@ def test_set_input_dry_run_defaults_off_and_output_defaults_are_empty() -> None:
     out = MemorySetOutput(version=1)
     assert out.conflict_verdict == "" and out.peers == [] and out.next == ""
     assert out.noop is False and out.dry_run is False
+
+
+@pytest.mark.asyncio
+async def test_only_a_stored_write_is_judged_against_the_scan_ceiling(monkeypatch) -> None:
+    from server.memory.app import scan_ceiling
+
+    flagged: list[tuple[str, str]] = []
+    monkeypatch.setattr(scan_ceiling, "flag_write", lambda org, ns: flagged.append((org, ns)))
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    await write_mod.handle_memory_set(_input(dry_run=True))
+    assert flagged == [] and ch.inserts == []
+    await write_mod.handle_memory_set(_input())
+    assert flagged == [("test", "personal")] and ch.inserts
+    # a merge stores nothing either
+    _wire(
+        monkeypatch,
+        ConflictResult(
+            verdict="merge", peers=[_peer(similarity=0.99)], existing_memory_id=_PEER_ID
+        ),
+        existing_by_id=_existing_row(),
+    )
+    assert (await write_mod.handle_memory_set(_input())).noop
+    assert flagged == [("test", "personal")]
