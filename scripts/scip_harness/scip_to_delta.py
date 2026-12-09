@@ -628,8 +628,8 @@ def _direct_targets(targets: set[str], ancestors: dict[str, set[str]]) -> set[st
 
 
 class _AncestorsIncomplete(Exception):
-    """A symbol with several bases in a run whose ancestor scan skipped a document: which
-    of them the source declares is unknown."""
+    """An edge from a symbol left with several bases in a run whose ancestor scan skipped
+    a document: the skipped document may show that one of them reaches another."""
 
 
 def _relationship_edges(
@@ -660,11 +660,9 @@ def _relationship_edges(
         line = def_lines.get(si.symbol, 0)
         targets = {rel.symbol for rel in rels if getattr(rel, "is_implementation", False)}
         if ancestors is not None:
-            if len(targets) > 1 and not ancestors_complete:
-                raise _AncestorsIncomplete(
-                    f"{si.symbol} names several bases, and the ancestor scan skipped a document"
-                )
             targets = _direct_targets(targets, ancestors)
+        # a fuller map only drops more targets: one left is exact, several may not be
+        unsure = len(targets) > 1 and not ancestors_complete
         for rel in rels:
             if not getattr(rel, "is_implementation", False) or rel.symbol not in targets:
                 continue
@@ -681,6 +679,10 @@ def _relationship_edges(
                 continue
             if (tq, tsig) == (sq, ssig):
                 continue
+            if unsure:
+                raise _AncestorsIncomplete(
+                    f"{si.symbol} keeps several bases, and the ancestor scan skipped a document"
+                )
             edges.append(
                 {
                     "edge_kind": kind,

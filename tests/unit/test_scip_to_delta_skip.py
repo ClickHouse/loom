@@ -336,10 +336,10 @@ def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_
     assert whole["features"] == ["ctor_calls"]
 
 
-def _hierarchy_index(tmp_path: Path, *, bad: bool) -> tuple[Path, Path]:
+def _hierarchy_index(tmp_path: Path, bad: str) -> tuple[Path, Path]:
     """(index, checkout): TypeScript classes where C extends B, and B and D extend A. As
-    scip-typescript writes it, C's symbol relates to every ancestor, B and A. B's document
-    holds a symbol that fails to decode when `bad`."""
+    scip-typescript writes it, C's symbol relates to every ancestor, B and A. The document
+    of the class named `bad` holds a symbol that fails to decode; "" for none."""
     pb = _pb()
     index = pb.Index()
     for name, bases in (("A", ""), ("B", "A"), ("C", "BA"), ("D", "A")):
@@ -355,14 +355,12 @@ def _hierarchy_index(tmp_path: Path, *, bad: bool) -> tuple[Path, Path]:
             rel = info.relationships.add()
             rel.symbol = f"scip-typescript npm pkg 1.0.0 src/`{base.lower()}.ts`/{base}#"
             rel.is_implementation = True
-        if name == "B":
-            doc.symbols.add().symbol = f"scip-typescript npm pkg 1.0.0 src/`b.ts`/{_MARK.decode()}#"
+        if name == bad:
+            doc.symbols.add().symbol = f"{sym}{_MARK.decode()}#"
     raw = index.SerializeToString()
-    assert raw.count(_MARK) == 1
-    if bad:
-        raw = raw.replace(_MARK, b"\xff\xfe" + _MARK[2:])
-    out = tmp_path / ("bad.scip" if bad else "good.scip")
-    out.write_bytes(raw)
+    assert raw.count(_MARK) == (1 if bad else 0)
+    out = tmp_path / f"index{bad}.scip"
+    out.write_bytes(raw.replace(_MARK, b"\xff\xfe" + _MARK[2:]))
     root = tmp_path / "checkout"
     root.mkdir(exist_ok=True)
     (root / "package.json").write_text('{"name": "pkg", "version": "1.0.0"}')
@@ -385,9 +383,11 @@ def test_a_subclass_keeps_its_rows_when_the_ancestor_scan_misses_a_document(
     B. B's document fails to decode, so converted without them C would publish an
     `inherits` edge to A that its source does not declare, with C's file unmarked. C is
     listed in `skipped_files` instead, in a full run and in a window that holds only C. D
-    names one base, which needs no ancestor to tell, and converts as before."""
+    names one base, which needs no ancestor to tell, and converts as before. When D's
+    document is the one that fails, B's relations still narrow C's bases to B, and C
+    converts."""
     conv = _converter()
-    index, root = _hierarchy_index(tmp_path, bad=False)
+    index, root = _hierarchy_index(tmp_path, "")
     whole = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert _inherits(whole) == {
         "src/a.ts": [],
@@ -397,7 +397,7 @@ def test_a_subclass_keeps_its_rows_when_the_ancestor_scan_misses_a_document(
     }
     assert whole["skipped_files"] == []
 
-    index, root = _hierarchy_index(tmp_path, bad=True)
+    index, root = _hierarchy_index(tmp_path, "B")
     full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert _inherits(full) == {"src/a.ts": [], "src/d.ts": ["src.a::A"]}
     assert full["skipped_files"] == ["src/b.ts", "src/c.ts"]
@@ -407,6 +407,11 @@ def test_a_subclass_keeps_its_rows_when_the_ancestor_scan_misses_a_document(
     assert window["files"] == []
     assert window["skipped_files"] == ["src/c.ts"]
     assert window["delta_version"] == 2
+
+    index, root = _hierarchy_index(tmp_path, "D")
+    full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert _inherits(full) == {"src/a.ts": [], "src/b.ts": ["src.a::A"], "src/c.ts": ["src.b::B"]}
+    assert full["skipped_files"] == ["src/d.ts"]
 
 
 def _varint(n: int) -> bytes:

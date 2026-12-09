@@ -129,18 +129,26 @@ def test_only_the_declared_base_survives_when_the_emitter_lists_every_ancestor()
 def test_a_symbol_with_several_bases_fails_its_document_on_an_incomplete_ancestor_map() -> None:
     """An ancestor scan that skipped a document may lack the relation showing that one
     base reaches another. A method that overrides members of two bases fails its document
-    (the converter lists it as skipped), and one that overrides a single base converts."""
+    (the converter lists it as skipped). One whose bases the map narrows to one converts:
+    a fuller map could only drop more. So does a symbol whose bases give it no edge."""
     mid = "cxx . . $ DB/MergeTreeData#read(a81648bb8024aece)."
     with pytest.raises(scip_to_delta._AncestorsIncomplete):
         scip_to_delta._relationship_edges(
             [_si(OVR_M, mid, BASE_M)], {}, {}, ancestors_complete=False
         )
     edges = scip_to_delta._relationship_edges(
-        [_si(OVR_M, BASE_M)], {OVR_M: 7}, {}, ancestors_complete=False
+        [_si(OVR_M, mid, BASE_M)], {OVR_M: 7}, {mid: {BASE_M}}, ancestors_complete=False
     )
     assert [(e["edge_kind"], e["to_qualified_name"]) for e in edges] == [
-        ("overrides", "DB::IStorage::read")
+        ("overrides", "DB::MergeTreeData::read")
     ]
+    # a method related to two types: mixed pairs are skipped, so nothing is unsure
+    assert (
+        scip_to_delta._relationship_edges(
+            [_si(OVR_M, BASE_T, DER_T)], {}, {}, ancestors_complete=False
+        )
+        == []
+    )
 
 
 @pytest.mark.asyncio
