@@ -84,15 +84,15 @@ plugin asks `code.repos` about the checkout's git remotes and prints one line th
 with one of the sentences below (a session with the memory plane on adds the repository's
 memory tag to the same line). The sentences are the Claude Code plugin's.
 
-| State                                                                            | The line starts with                                                                                                                            |
-| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Not indexed                                                                      | `# Loom code index: <owner>/<name> is not in this Loom's code index.`                                                                           |
-| Indexed and readable                                                             | `# Loom code index: <repo> @ <branch>; pass namespace "<namespace>" on loom_code_* calls.`                                                      |
-| Indexed, not readable: the namespace is open to join                             | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal is not a reader of it (the namespace is open to join).` |
-| Indexed, not readable: a maintainer approves each reader                         | the same sentence, with `(a maintainer approves readers).`                                                                                      |
-| Indexed, not readable: the member's request is waiting                           | the same sentence, with `(a request to join is pending).`                                                                                       |
-| Indexed, closed: an org admin with no grant or request there                     | the same sentence, with `(the namespace is closed: an admin grants readers).`                                                                   |
-| Indexed, restricted: the member holds a grant, the token names no such namespace | `# Loom code index: <repo> is indexed here as <namespace>, and this session's token does not name that namespace.`                              |
+| State                                                                              | The line starts with                                                                                                                            |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not indexed                                                                        | `# Loom code index: <owner>/<name> is not in this Loom's code index.`                                                                           |
+| Indexed and readable                                                               | `# Loom code index: <repo> @ <branch>; pass namespace "<namespace>" on loom_code_* calls.`                                                      |
+| Indexed, not readable: the namespace is open to join                               | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal is not a reader of it (the namespace is open to join).` |
+| Indexed, not readable: a maintainer approves each reader                           | the same sentence, with `(a maintainer approves readers).`                                                                                      |
+| Indexed, not readable: the member's request is waiting                             | the same sentence, with `(a request to join is pending).`                                                                                       |
+| Indexed, closed: a token whose own role is `admin`, with no grant or request there | the same sentence, with `(the namespace is closed: a maintainer adds readers).`                                                                 |
+| Indexed, restricted: the member holds a grant, the token names no such namespace   | `# Loom code index: <repo> is indexed here as <namespace>, and this session's token does not name that namespace.`                              |
 
 - A session whose MCP connection already carries the checkout's namespace prints no line
   for a readable index: the server applies the namespace to its `loom_code_*` calls.

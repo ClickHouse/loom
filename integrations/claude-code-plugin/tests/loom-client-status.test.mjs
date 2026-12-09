@@ -470,7 +470,7 @@ test("pointers: an index the caller may not read warns with the server's reason,
       // `code.repos` lists a closed repository to a flat admin, who may adopt it.
       { unreadable_reason: "not_member", join_policy: "closed", my_status: "none" },
       "not_member",
-      /is not a reader of it \(the namespace is closed: an admin grants readers\): prompts here get no code pointers/,
+      /is not a reader of it \(the namespace is closed: a maintainer adds readers\): prompts here get no code pointers/,
     ],
     [
       { unreadable_reason: "token_scope" },

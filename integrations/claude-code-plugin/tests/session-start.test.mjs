@@ -1261,7 +1261,7 @@ test("the code line says why the index is not read, as the server answered it", 
   // it to a flat admin, who may adopt it).
   assert.equal(
     line({ ...row, reason: "not_member", joinPolicy: "closed", standing: "none" }),
-    `${held}and this session's principal is not a reader of it (the namespace is closed: an admin grants readers).\n\n`,
+    `${held}and this session's principal is not a reader of it (the namespace is closed: a maintainer adds readers).\n\n`,
   );
   assert.equal(
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending" }),
