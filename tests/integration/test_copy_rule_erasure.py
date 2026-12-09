@@ -13,7 +13,15 @@ from typing import Any
 import pytest
 
 from tests.integration._resources import unique_org
-from tests.integration.test_copy_rules_stored import ok, person, run_of, store_runs, utc
+from tests.integration.test_copy_rules_stored import (
+    grant_owner,
+    needs_sign_in,
+    ok,
+    person,
+    run_of,
+    store_runs,
+    utc,
+)
 
 
 @pytest.mark.slow
@@ -72,9 +80,11 @@ def test_an_erasure_of_either_namespace_deletes_the_rule(
 
 class _Org:
     """A fresh org where `alice` saves copy rules and stores each one's last run, and an
-    org administrator erases a namespace."""
+    org administrator erases a namespace. Her consent to a schedule needs a server that
+    requires sign-in."""
 
     def __init__(self, base: str, mint: Any, ch: Any) -> None:
+        needs_sign_in(base)
         self.base, self.ch = base, ch
         self.org, self.tag = unique_org("copy-run-erasure"), uuid.uuid4().hex[:6]
         self.admin = mint(org=self.org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
@@ -100,6 +110,7 @@ class _Org:
             "enabled": True,
         }
         saved = ok(self.base, self.alice, "memory.copy_rule.set", body)["rule"]
+        grant_owner(self.base, self.org, "alice", from_namespace, namespace)
         consent = {"schedule_hours": 24, "schedule_revision": saved["revision"]}
         ok(self.base, self.alice, "memory.copy_rule.set", {**body, **consent})
         started = utc(saved["created_at"]) + timedelta(milliseconds=1)

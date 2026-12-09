@@ -1,4 +1,5 @@
-"""knowledge.schema_checks.set.
+"""knowledge.schema_checks.set, knowledge.schema_checks.get and
+knowledge.schema_checks.list.
 
 A namespace admin attaches a schema check to a shared memory or a document of the
 namespace: the databases, tables, columns and types of a registered source the content
@@ -17,14 +18,22 @@ The target's head is read by the readers stewardship uses, so a check and a revi
 bind the same hash and refuse the same targets. Only a head is read: no stewardship
 state is derived here.
 
+Whoever reads the namespace reads its checks. `get` answers one target's check and
+`list` every attached check of the namespace, each with a state derived from the
+target's live head on that read and stored nowhere. Neither reads the registration, so
+its name is all of it an answer can carry, and no answer carries a content hash. A
+check's state changes no read, rank, approval or review of its target.
+
 Every statement on the table runs under `own_write_reads()`: a call that lands on
 another replica than the last write still reads it.
 """
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
@@ -33,16 +42,23 @@ from server.core import lease_writes, leases
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.errors import (
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.knowledge.api.models_schema_checks import (
+    SchemaCheckCounts,
+    SchemaCheckGetInput,
+    SchemaCheckGetOutput,
     SchemaCheckItem,
+    SchemaCheckListInput,
+    SchemaCheckListOutput,
     SchemaCheckObject,
     SchemaCheckSetInput,
     SchemaCheckSetOutput,
+    SchemaCheckSummary,
 )
 from server.knowledge.app import document_reads
 from server.knowledge.app.gaps import erasure_since
@@ -79,7 +95,7 @@ async def require_fleet() -> None:
         )
 
 
-def _target(input: SchemaCheckSetInput) -> _Target:
+def _target(input: SchemaCheckSetInput | SchemaCheckGetInput) -> _Target:
     """The target a call addresses. A document is addressed by its `source_uri` alone,
     whatever `agent` the call carries: the SDK, the CLI and MCP put the caller's agent
     on a call that leaves it out."""
@@ -216,14 +232,96 @@ async def _detach(org: str, ns: str, target: _Target, started: int) -> SchemaChe
     return SchemaCheckSetOutput(changed=True)
 
 
+async def handle_schema_checks_get(input: SchemaCheckGetInput) -> SchemaCheckGetOutput:
+    """The target's attached check and its state. A target with no check, or whose
+    check was detached, is `found: false`, and its head is not read."""
+    target = _target(input)
+    org, ns = input.org, input.namespace
+    with own_write_reads():
+        newest = await store.newest_definition_event(org, ns, *target)
+    if newest is None or newest["event"] != rules.DEFINE:
+        return SchemaCheckGetOutput(found=False)
+    head = (await _heads(org, ns, [target]))[target]
+    return SchemaCheckGetOutput(
+        found=True,
+        item=_item(
+            target,
+            str(newest["source_name"]),
+            [rules.DeclaredObject(**o) for o in json.loads(newest["objects"])],
+            definition_id=str(newest["definition_id"]),
+            defined_by=str(newest["actor"]),
+            defined_at=to_naive_utc(newest["at"]),
+            state=rules.state_of(head, str(newest["target_sha256"])),
+        ),
+    )
+
+
+async def handle_schema_checks_list(input: SchemaCheckListInput) -> SchemaCheckListOutput:
+    """Every attached check of the namespace in the statement's order (target_kind,
+    target_key, agent), each with its state. The counts cover every attached check;
+    `state` filters the items alone. A result that reaches the read's bound fails the
+    call: a cut list is never served as the whole."""
+    org, ns = input.org, input.namespace
+    with own_write_reads():
+        rows = await store.attached(org, ns, rules.MAX_CHECKS + 1)
+    if len(rows) > rules.MAX_CHECKS:
+        raise LoomServerError(f"{ns} holds more schema checks than one list reads")
+    # A kind a newer build wrote is no target this build can read a head of.
+    rows = [r for r in rows if r["target_kind"] in rules.TARGET_KINDS]
+    heads = await _heads(org, ns, [_row_target(r) for r in rows])
+    items = [_summary(r, heads[_row_target(r)]) for r in rows]
+    keep = set(input.state)
+    return SchemaCheckListOutput(
+        items=[i for i in items if not keep or i.state in keep],
+        counts=SchemaCheckCounts(total=len(items), by_state=dict(Counter(i.state for i in items))),
+    )
+
+
+def _row_target(row: dict[str, Any]) -> _Target:
+    return (row["target_kind"], str(row["target_key"]), str(row["agent"]))
+
+
+def _summary(row: dict[str, Any], head: Head) -> SchemaCheckSummary:
+    """A list item from one row of the namespace statement, whose `d` is the target's
+    newest definition: (event, event_id, at, target_sha256, target_version,
+    source_name). A `define` row is its own event, so its `event_id` is the
+    definition's id."""
+    _event, definition_id, at, target_sha256, _version, source = row["d"]
+    kind, key, agent = _row_target(row)
+    state = rules.state_of(head, str(target_sha256))
+    return SchemaCheckSummary(
+        target_kind=kind,
+        target_key=key,
+        agent=agent,
+        source=str(source),
+        definition_id=str(definition_id),
+        defined_at=as_aware_utc(to_naive_utc(at)),
+        of_current_content=state == "never_run",
+        state=state,
+    )
+
+
+async def _heads(org: str, ns: str, targets: list[_Target]) -> dict[_Target, Head]:
+    """The live head of each target: the memories in one read, the documents in
+    another, and no read for a kind with no target. A memory revised while it is read,
+    or one ClickHouse does not hold yet, raises the 503 of `stewardship_heads`."""
+    memories = [(agent, key) for kind, key, agent in targets if kind == "memory"]
+    uris = [key for kind, key, _ in targets if kind == "document"]
+    by_key = await stewardship_heads(org, ns, memories) if memories else {}
+    by_uri = await document_reads.document_heads(org, ns, uris) if uris else {}
+    return {
+        (kind, key, agent): (
+            by_key[(agent, key)] if kind == "memory" else document_head_of(by_uri.get(key))
+        )
+        for kind, key, agent in targets
+    }
+
+
 async def _reviewable_head(org: str, ns: str, target: _Target) -> Head:
     """The target's live head, or the refusal of a target that has no hash to bind: the
     same heads and the same refusals as putting an item under stewardship."""
-    kind, key, agent = target
-    if kind == "memory":
-        head = (await stewardship_heads(org, ns, [(agent, key)]))[(agent, key)]
-    else:
-        head = document_head_of((await document_reads.document_heads(org, ns, [key])).get(key))
+    kind, key, _ = target
+    head = (await _heads(org, ns, [target]))[target]
     if head.unavailable == "absent":
         raise NotFoundError(f"no live {kind} {key} in {ns}")
     if head.unavailable == "unhashed":
@@ -273,9 +371,10 @@ def _item(
     definition_id: str,
     defined_by: str,
     defined_at: datetime,
+    state: rules.State = "never_run",
 ) -> SchemaCheckItem:
-    """The check a set answers: it was written for, or equals one written for, the
-    content the call just read, so it is of the current content."""
+    """The check as an answer serves it. A set leaves `state` out: its definition was
+    written for, or equals one written for, the content the call just read."""
     kind, key, agent = target
     return SchemaCheckItem(
         target_kind=kind,
@@ -289,7 +388,8 @@ def _item(
         definition_id=definition_id,
         defined_by=defined_by,
         defined_at=as_aware_utc(defined_at),
-        of_current_content=True,
+        of_current_content=state == "never_run",
+        state=state,
     )
 
 
