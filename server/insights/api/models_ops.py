@@ -194,7 +194,8 @@ class OpsIncidentsInput(BaseModel):
 
 
 class OpsIncident(BaseModel):
-    # `readiness` (a check this server must pass to take traffic, such as `clickhouse`),
+    # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
+    # also listed when this server's own `SELECT 1` fails),
     # `provider` (an embedder, model, reranker or other dependency whose last call this
     # server made failed), `worker` (a background loop with failed passes in a row) or
     # `requests` (the org's calls of one SLO class failing on the server's side).
