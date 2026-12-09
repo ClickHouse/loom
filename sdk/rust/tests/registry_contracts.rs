@@ -10623,6 +10623,11 @@ fn code_impact() {
         "code.impact:touched_symbols"
     );
     assert_eq!(
+        encoded["touched_source_left_out"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.impact:touched_source_left_out"
+    );
+    assert_eq!(
         encoded["co_change_missing"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.impact:co_change_missing"

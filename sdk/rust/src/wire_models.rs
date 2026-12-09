@@ -12458,6 +12458,8 @@ pub struct CodeImpactOutput {
     pub blast_radius_score: f64,
     #[serde(default = "default_code_impact_output_touched_symbols")]
     pub touched_symbols: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_impact_output_touched_source_left_out")]
+    pub touched_source_left_out: Integer,
     #[serde(default = "default_code_impact_output_co_change_missing")]
     pub co_change_missing: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_impact_output_owners")]
@@ -12631,6 +12633,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub new_side_sha: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub touched_ids: Option<bool>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -12662,6 +12670,7 @@ impl CodeImpactInput {
             offset: None,
             pr_number: None,
             new_side_sha: None,
+            touched_ids: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -12756,6 +12765,10 @@ impl CodeImpactInput {
     }
     pub fn new_side_sha(mut self, new_side_sha: impl Into<String>) -> Self {
         self.new_side_sha = Some(new_side_sha.into());
+        self
+    }
+    pub fn touched_ids(mut self, touched_ids: bool) -> Self {
+        self.touched_ids = Some(touched_ids);
         self
     }
     pub async fn send(
@@ -76893,6 +76906,9 @@ fn default_code_impact_output_blast_radius_score() -> f64 {
 }
 fn default_code_impact_output_touched_symbols() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_touched_source_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_code_impact_output_co_change_missing() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

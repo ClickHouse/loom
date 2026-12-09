@@ -8196,6 +8196,7 @@ class CodeImpactInput(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8223,6 +8224,7 @@ class CodeImpactBody(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8233,6 +8235,7 @@ class CodeImpactOutput(TypedDict, total=False):
     co_change_files: Required[list[dict[str, Any]]]
     blast_radius_score: NotRequired[float]
     touched_symbols: NotRequired[list[dict[str, Any]]]
+    touched_source_left_out: NotRequired[int]
     co_change_missing: NotRequired[list[dict[str, Any]]]
     owners: NotRequired[list[dict[str, Any]]]
     reverts: NotRequired[list[dict[str, Any]]]

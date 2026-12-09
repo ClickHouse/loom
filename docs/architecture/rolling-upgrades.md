@@ -1764,24 +1764,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
-     lower version on read and stores it under the same key, and once, the same way, a
-     merged brief of its own version stored drifted without `drift_placed`, or without
-     `history_ranked` with history verdict `regressions` or a `not_read` history cause; any
-     other brief keeps the read order it was stored with. Every merged build of N writes
-     these keys (the change that raises the version deletes them and these rebuilds). N also
-     writes `history_named`, which a build before `history_ranked` checks in its place, so
-     such a build serves N's briefs as stored; the release after N deletes that write. N-1
-     serves a brief of N's higher version as it is, answering its verdict (where N-1 has
-     one) by its own rules, and never rewrites a row of its own version or higher, or one a
-     newer build marked under `rebuilt_for`. So a bump that adds a cause N-1 does not know
-     ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N leaves
-     `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version, and N
-     rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may place
-     no line of the files the brief lists, or of any file when it lists none or may list
-     only part (`placement_pending`: the recorded symbol stage stamp is not N's, as while
-     N-1 holds the ingest, or N re-extracts after a parser change and has not healed those
-     files), and a brief N builds then whose build names `placement_pending` is not stored.
-     On a rebuild, that server process then serves the old brief for five minutes without
+     lower version on read and stores it under the same key; a brief of its own version
+     keeps what it was built with. N-1 serves a brief of N's higher version as it is,
+     answering its verdict (where N-1 has one) by its own rules, and never rewrites a row of
+     its own version or higher, or one a newer build marked under `rebuilt_for`. So a bump
+     that adds a cause N-1 does not know ships N-1's reading of that cause first (rule 3),
+     or N-1 can settle a brief N leaves `unsettled`. N-1 serves only the stored sections
+     and the payload keys it knows, and budgets only a section's `rows`, so a list N adds
+     that a budget must trim is stored beside the sections and put in its section by N's
+     `serve` (the symbols section's `not_read` is stored as `symbols_not_read`). A brief
+     N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
+     rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
+     the brief lists, or of any file when it lists none or may list only part
+     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
+     the ingest, or N re-extracts after a parser change and has not healed those files), and
+     a brief N builds then whose build names `placement_pending` is not stored. On a
+     rebuild, that server process then serves the old brief for five minutes without
      building it; a later read once placement runs builds it. Which files N holds during its
      re-extraction is rule 4's. A build that finds nothing and notes nothing writes the old
      brief again with `found_nothing_for` set to its version, with the replaced row's
