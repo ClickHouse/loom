@@ -148,15 +148,6 @@ two groups:
   and the `read_receipts` sender, which sends one insert each half second per process and so
   holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
 
-The `memory_exposures` row a read writes after its answer stays fire-and-forget
-(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py`). Its insert starts
-after the answer, so waiting for it cannot order the row before an erasure the caller asks
-for next: waited or not, a row that lands between the erasure's delete and its residue
-census fails the erasure. Waiting would hold a pooled connection for every read that returns
-memories. Measured on one node at 200 single-row inserts a second, the waited insert made 17
-parts a second and held 7 connections on average on the request window, and 5 parts and 25
-connections on the background window; fire-and-forget made 5 parts and held under one.
-
 ClickHouse collects the concurrent inserts into one table in one part per partition and
 answers each once those parts are written. On return the row is as durable and as visible as
 a committed insert's, and a caller's next insert lands in a later part, so the order of one
@@ -169,11 +160,10 @@ sends `async_insert_use_adaptive_busy_timeout = 1` so these bounds hold whatever
 profile sets; with it off, every flush waits the full maximum. Under steady load a table
 gets about 1000 / `ch_batched_insert_wait_max_ms` parts a second per ClickHouse node, insert
 shape (ClickHouse keeps one buffer per column list and settings) and partition written: more
-when a buffer fills before the wait ends, at most one per insert when writes are sparse.
-Measured on one node with the default bounds, single-row inserts into one table made about
-one part each at 25 a second and about 17 parts a second at 200. The insert also sends
-`async_insert_max_query_number = 10000`, so at high rates the window, not ClickHouse's
-default of 450 statements, decides the flush.
+when a buffer fills before the wait ends, at most one per insert when writes are sparse:
+inserts further apart than `ch_batched_insert_wait_min_ms` make one part each. The insert
+also sends `async_insert_max_query_number = 10000`, so at high rates the window, not
+ClickHouse's default of 450 statements, decides the flush.
 
 Two windows: the usage-event flusher and shutdown drain, the write-mark flush, the
 `memory_served_daily` rows and the `read_receipts` sender wait up to
@@ -220,6 +210,13 @@ same bounds either way, and fire-and-forget inserts are unchanged. Turn it off
 above and whose pool cannot grow, or on a deployment with little traffic where latency
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
+
+The `memory_exposures` row a read writes after its answer stays fire-and-forget
+(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py` (`record_exposure`)).
+Its insert starts after the answer, so waiting for it cannot order the row before an erasure
+the caller asks for next: waited or not, a row that lands between the erasure's delete and
+its residue census fails the erasure. Waiting would hold a pooled connection for the batch
+wait of every read that returns memories.
 
 ClickHouse keys the async buffer by table, statement shape, settings and user, so one
 flush can hold rows from several orgs, and one row that fails (a vector of the wrong
