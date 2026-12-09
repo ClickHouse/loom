@@ -1,12 +1,10 @@
 <clickhouse>
-    <!-- Bound how long the server keeps statements and errors. A refused statement's
-         error can quote a metadata value it failed on, and erasure reaches neither log.
-         The image also keeps the trace, part, metric and error logs with no TTL, and
-         they grow while the server runs. text_log keeps Information and above: at the
-         default trace level nearly every row is Trace or Debug, which the log file keeps.
-         Changing a log's definition, such as its TTL but not its level, makes ClickHouse
-         rename the existing table to <table>_0 on the next start and keep it: drop that
-         table to remove its rows. -->
+    <!-- Bound how long the server keeps statements and errors: a refused statement's
+         error can quote a metadata value it failed on, and erasure reaches neither
+         query_log nor text_log. The image keeps the other logs here with no TTL either.
+         text_log takes Information and above; the log file keeps every level. A new TTL
+         renames a log's table on the next start, and the old table stays until dropped
+         (docs/operations/deployment.md, "Log retention"). -->
     <query_log>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </query_log>

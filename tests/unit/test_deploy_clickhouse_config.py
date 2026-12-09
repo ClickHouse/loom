@@ -77,8 +77,8 @@ def test_the_reader_profile_caps_equal_the_caller_shaped_defaults(
     assert float(profile.findtext(f"constraints/{ch_setting}/min") or "nan") == min_
 
 
-# Logs the image keeps with no TTL: two that can quote a statement's values, and the
-# trace, part, metric and error logs, which grow while the server runs.
+# The logs the file bounds: two that can quote a statement's values, and the trace,
+# part, metric and error logs, which the image also keeps with no TTL.
 SYSTEM_LOGS = (
     "query_log",
     "text_log",
@@ -90,7 +90,14 @@ SYSTEM_LOGS = (
 )
 
 
-def test_every_log_without_its_own_ttl_keeps_30_days() -> None:
+def _canonical_system_logs(xml: str | None = None) -> str:
+    """The file, or a copy of it, without its comments and layout."""
+    if xml is None:
+        return ET.canonicalize(from_file=CFG / "system_logs.xml", strip_text=True)
+    return ET.canonicalize(xml, strip_text=True)
+
+
+def test_each_bounded_log_keeps_30_days() -> None:
     """A refused statement's error can quote a metadata value, and erasure reaches
     neither query_log nor text_log; the others grow by the second or by the part.
     A block turns its log on where it was off, so the file names no other log."""
@@ -100,7 +107,7 @@ def test_every_log_without_its_own_ttl_keeps_30_days() -> None:
 
 
 def test_the_text_log_keeps_information_and_above() -> None:
-    """At the image's trace level nearly every row is Trace or Debug; the server's
+    """At the default trace level nearly every row is Trace or Debug; the server's
     log file still keeps them."""
     root = ET.parse(CFG / "system_logs.xml").getroot()
     assert root.findtext("text_log/level") == "information"
@@ -113,6 +120,14 @@ def test_the_helm_dev_clickhouse_keeps_the_same_system_logs() -> None:
     assert block, "the dev ClickHouse ConfigMap has no system_logs.xml"
     assert "mountPath: /etc/clickhouse-server/config.d/system_logs.xml" in text
     assert "subPath: system_logs.xml" in text
-    assert ET.canonicalize(block.group(1), strip_text=True) == ET.canonicalize(
-        from_file=CFG / "system_logs.xml", strip_text=True
-    )
+    assert _canonical_system_logs(block.group(1)) == _canonical_system_logs()
+
+
+def test_the_deployment_guide_shows_the_same_system_logs() -> None:
+    """A self-managed server takes the guide's copy of the file."""
+    guide = CFG.parents[1] / "docs" / "operations" / "deployment.md"
+    _, heading, section = guide.read_text(encoding="utf-8").partition("\n### Log retention\n")
+    assert heading, "the deployment guide has no log retention section"
+    block = re.search(r"^```xml\n(.*?)^```$", section, re.M | re.S)
+    assert block, "the log retention section shows no system_logs.xml"
+    assert _canonical_system_logs(block.group(1)) == _canonical_system_logs()

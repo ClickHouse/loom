@@ -152,7 +152,7 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                              |
 | `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.            |
 | `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                         |
-| `system_logs.xml`                       | The system logs keep 30 days of rows, `system.text_log` from Information up ([log retention](#log-retention)).          |
+| `system_logs.xml`                       | The system logs that [log retention](#log-retention) names keep 30 days; `text_log` from Information up.                |
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
@@ -662,9 +662,12 @@ the default trace level nearly every row is Trace or Debug, several for each sta
 The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each of these
 logs, and `system.text_log` from Information up, from
 `deploy/clickhouse-config/system_logs.xml`. The server's log file still keeps every
-level, and `send_logs_level = 'trace'` returns one statement's lines to the client. On a
-self-managed server, put the same file in `/etc/clickhouse-server/config.d/` and restart
-the server:
+level, and `send_logs_level = 'trace'` returns one statement's lines to the client.
+ClickHouse reads the file when it starts, and an upgrade that keeps its image does not
+restart it: after one that changes the file, run
+`docker compose --project-directory ~/.loom restart clickhouse` for an install, or
+`kubectl rollout restart` the dev ClickHouse's StatefulSet. On a self-managed server, put
+the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
 ```xml
 <clickhouse>
@@ -700,28 +703,21 @@ When a log's definition changes, ClickHouse renames the existing table on the ne
 to the first free name of `<log>_0`, `<log>_1` and so on, keeps it with its rows and its
 old TTL, and creates the log again. A TTL is part of the definition, and so are the
 columns a ClickHouse release can change; a `<level>` is not. The first start with this
-file renames each log it gives a TTL, and a server that ran with no TTL keeps those rows
-until you drop them. List the renamed tables and their size:
+file renames each log whose TTL it adds or changes, and a server that ran with no TTL
+keeps those rows until you drop them. List the renamed tables, their size and the
+statement that drops each:
 
 ```sql
-SELECT name, formatReadableSize(total_bytes) AS size
+SELECT name, formatReadableSize(total_bytes) AS size,
+       concat('DROP TABLE system.', name) AS drop_statement
 FROM system.tables
 WHERE database = 'system' AND match(name, '_log_[0-9]+$')
 ORDER BY name;
 ```
 
-Read what you need from them, then drop each by the name the list shows. After the first
-start with this file on a server that had none of its TTLs, those are:
-
-```sql
-DROP TABLE IF EXISTS system.query_log_0;
-DROP TABLE IF EXISTS system.text_log_0;
-DROP TABLE IF EXISTS system.trace_log_0;
-DROP TABLE IF EXISTS system.part_log_0;
-DROP TABLE IF EXISTS system.metric_log_0;
-DROP TABLE IF EXISTS system.asynchronous_metric_log_0;
-DROP TABLE IF EXISTS system.error_log_0;
-```
+Read what you need from a table, then run its statement. ClickHouse refuses to drop a
+table larger than `max_table_size_to_drop` (50 GB by default): end that table's
+statement with `SETTINGS max_table_size_to_drop = 0`.
 
 ## Providers
 
