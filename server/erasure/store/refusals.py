@@ -237,6 +237,7 @@ async def _pages(
     A page keeps every row of its last key, and the next reads on from that key."""
     keys = _SORT_KEYS[table]
     columns = ", ".join(column for column, _ in keys)
+    after = f" AND {_after(keys)}"
     cursor = ""
     while True:
         set_query_tag(tag)
@@ -255,7 +256,7 @@ async def _pages(
         if len(rows) < _PAGE:  # a short page is the last: `WITH TIES` only adds rows
             return
         params = {**params, **{f"after{n}": v for n, v in enumerate(last)}}
-        cursor = f" AND {_after(keys)}"
+        cursor = after
 
 
 def _after(keys: Sequence[tuple[str, str]]) -> str:
