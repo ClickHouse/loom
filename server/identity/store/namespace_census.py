@@ -29,36 +29,29 @@ WHERE m.tombstoned_at IS NULL
 GROUP BY m.org, m.namespace
 """
 
-# Each `IN bench` builds its own set and `marks` is inlined at both references, so a pass
-# reads the registry three times and the bench names' write marks twice. The NOT IN drops
-# names with a recent mark before the memory read.
+# A candidate is a registered bench namespace whose registry row, newest write mark and
+# newest live memory row are all older than the idle window, and which still holds live
+# memory. The registry check keeps a name registered ahead of its first write out until
+# the window has passed since it was registered. `bench` is inlined at both references,
+# so a pass reads the registry twice and the write marks once.
 BENCH_GC_CANDIDATES_SQL = """
 WITH bench AS (
     SELECT org, namespace FROM loom.namespaces FINAL
     WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
       AND ({org:String} = '' OR org = {org:String})
       AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))
-),
-marks AS (
-    SELECT org, namespace, max(last_write) AS last_mark
-    FROM loom.namespace_write_marks
-    WHERE (org, namespace) IN bench
-    GROUP BY org, namespace
 )
-SELECT live.org AS org, live.namespace AS namespace, live.live_rows AS live_rows,
-       greatest(ifNull(m.last_mark, toDateTime64(0, 3)),
-                toDateTime64(live.last_created, 3)) AS last_write
-FROM (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
-      FROM loom.memory FINAL
+SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
+FROM loom.memory FINAL
+WHERE (org, namespace) IN bench
+  AND (org, namespace) NOT IN (
+      SELECT org, namespace FROM loom.namespace_write_marks
       WHERE (org, namespace) IN bench
-        AND (org, namespace) NOT IN (
-            SELECT org, namespace FROM marks
-            WHERE last_mark >= now64(3) - INTERVAL {idle:UInt32} HOUR)
-        AND tombstoned_at IS NULL
-      GROUP BY org, namespace
-      HAVING max(created_at) < now() - INTERVAL {idle:UInt32} HOUR) AS live
-LEFT JOIN marks AS m ON live.org = m.org AND live.namespace = m.namespace
-ORDER BY last_write, namespace"""
+        AND last_write >= now64(3) - INTERVAL {idle:UInt32} HOUR)
+  AND tombstoned_at IS NULL
+GROUP BY org, namespace
+HAVING last_created < now() - INTERVAL {idle:UInt32} HOUR
+ORDER BY last_created, org, namespace"""
 
 
 async def unregistered_live(
@@ -153,8 +146,8 @@ async def bench_gc_candidates(
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
     """Registered bench namespaces idle past `idle_hours` that still hold
-    live memory, oldest write first. `org` / `namespaces` narrow the scan
-    (the CLI's one-off run); `limit` bounds a pass."""
+    live memory, the one whose newest live row is oldest first. `org` /
+    `namespaces` narrow the scan (the CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
     sql = BENCH_GC_CANDIDATES_SQL
     params: dict[str, Any] = {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}

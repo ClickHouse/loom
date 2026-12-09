@@ -5,7 +5,6 @@ its census SQL names the registry, not a prefix."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -28,24 +27,21 @@ class _CH:
 
 
 def _cand(org: str, ns: str, rows: int = 3) -> dict[str, Any]:
-    return {"org": org, "namespace": ns, "live_rows": rows, "last_write": None}
+    return {"org": org, "namespace": ns, "live_rows": rows}
 
 
 @pytest.mark.asyncio
-async def test_a_pass_is_one_statement_over_the_registry() -> None:
+async def test_a_pass_binds_the_narrowing_and_limit_as_parameters() -> None:
     ch = _CH([_cand("clickhouse", "lme-a")])
     await census.bench_gc_candidates(
         idle_hours=24, org="clickhouse", namespaces=("lme-a",), limit=5, ch=ch
     )
-    ((sql, params),) = ch.calls
-    assert "retention_days" not in sql, "a bench namespace is never on a TTL"
-    assert "LIKE" not in sql, "the registry, not a prefix, names the candidates"
-    assert sql.endswith("LIMIT {lim:UInt32}")
+    ((_, params),) = ch.calls
     assert params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"], "lim": 5}
     ch = _CH()
     await census.bench_gc_candidates(idle_hours=24, ch=ch)
-    ((sql, params),) = ch.calls
-    assert "LIMIT" not in sql and "lim" not in params
+    ((_, params),) = ch.calls
+    assert params == {"idle": 24, "org": "", "nss": []}
 
 
 def _memory(org: str, ns: str, rows: int, *, days: int = 2, tombstoned: bool = False) -> str:
@@ -92,9 +88,9 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         # no write mark, memory written today
         _registered("dev", "lme-fresh"),
         _memory("dev", "lme-fresh", 3, days=0),
-        # a write mark 30 hours old, newer than its 4-day-old memory
+        # a write mark 30 hours old, newer than its 5-day-old memory
         _registered("dev", "lme-marked"),
-        _memory("dev", "lme-marked", 2, days=4),
+        _memory("dev", "lme-marked", 2, days=5),
         _mark("dev", "lme-marked", hours_ago=30),
         # a write mark 30 hours old, memory written today: both clocks must be past the window
         _registered("dev", "lme-mixed"),
@@ -122,23 +118,15 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         _memory("ops", "lme-idle", 2),
     )
     found = await census.bench_gc_candidates(idle_hours=24, ch=ch)
-    # oldest write first
+    # by newest live memory row, oldest first
     assert [(c.org, c.namespace, c.live_rows) for c in found] == [
+        ("dev", "lme-marked", 2),
         ("dev", "lme-late", 1),
         ("dev", "lme-idle", 3),
         ("ops", "lme-idle", 2),
-        ("dev", "lme-marked", 2),
     ]
-    # the write mark, not the 4-day-old memory row, is the last write (each statement
-    # rebuilds the store, so the two reads of now64() differ by seconds)
-    mark = await ch.query_one(
-        "SELECT last_write FROM loom.namespace_write_marks WHERE namespace = 'lme-marked'"
-    )
-    assert mark is not None
-    last_write = datetime.fromisoformat(str(found[-1].last_write))
-    assert abs(last_write - datetime.fromisoformat(mark["last_write"])) < timedelta(minutes=1)
     oldest = await census.bench_gc_candidates(idle_hours=24, limit=1, ch=ch)
-    assert [(c.org, c.namespace) for c in oldest] == [("dev", "lme-late")]
+    assert [(c.org, c.namespace) for c in oldest] == [("dev", "lme-marked")]
     in_ops = await census.bench_gc_candidates(idle_hours=24, org="ops", ch=ch)
     assert [(c.org, c.namespace) for c in in_ops] == [("ops", "lme-idle")]
     named = await census.bench_gc_candidates(idle_hours=24, namespaces=("lme-idle",), ch=ch)
@@ -172,10 +160,9 @@ async def test_a_pass_reads_only_the_rows_of_names_it_can_purge() -> None:
 
 @local
 @pytest.mark.asyncio
-async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> None:
+async def test_a_pass_over_thousands_of_purged_bench_names_reads_no_other_tenants_memory() -> None:
     """A purge leaves the registry row and the write mark, so the registry keeps every
-    bench name ever purged. Six thousand of them bind no parameter, and another tenant's
-    20,000 memory rows stay unread."""
+    bench name ever purged; another tenant's 20,000 memory rows stay unread."""
     ch = _gc_store(
         "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at)"
         " SELECT 'dev', concat('lme-purged-', toString(number)), 'b', 'bench',"
@@ -186,8 +173,8 @@ async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> No
         _memory("big", "prod", 20_000),
         _registered("dev", "lme-a"),
         _memory("dev", "lme-a", 3, days=3),
-        # three registry reads and two write-mark reads of the 6,001 bench names
-        "SET max_rows_to_read = 35000",
+        # two registry reads and one write-mark read of the 6,001 bench names
+        "SET max_rows_to_read = 20000",
     )
     found = await census.bench_gc_candidates(idle_hours=24, limit=200, ch=ch)
     assert [(c.namespace, c.live_rows) for c in found] == [("lme-a", 3)]

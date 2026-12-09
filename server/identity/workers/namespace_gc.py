@@ -9,7 +9,7 @@ rows of kind bench that still hold live memory and have no write mark and no
 live memory row newer than `namespace_gc_idle_hours`.
 
 One pass submits at most `namespace_gc_sagas_per_pass` sagas of
-`namespace_gc_batch` namespaces each, oldest write first, and awaits each
+`namespace_gc_batch` namespaces each, by newest live row, oldest first, and awaits each
 (the saga polls its mutations by state, so a pass can run for
 the mutation wait budget). A saga that does not complete stops the pass;
 the ledger row says why and the next pass finds the same candidates.
