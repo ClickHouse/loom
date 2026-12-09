@@ -1,7 +1,6 @@
 """The server wheel's build hook: the files the server reads at runtime, in the
-checkout's layout under `server/_shipped/` (`server.core.paths.SHIPPED_ROOT`), and the
-reference extractor (`loom_extractor`) beside the `server` package, so that an
-installed wheel runs on its own.
+checkout's layout under `server/_shipped/` (`server.core.paths.SHIPPED_ROOT`), so that
+an installed wheel runs on its own.
 
 A file that is absent is left out: the image builds this wheel from `server/` alone
 and runs the server from its own copy of the checkout. A release build sets
@@ -17,6 +16,8 @@ from typing import Any
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
+# Where the wheel puts them: `server.core.paths` reads them from there.
+DESTINATION = "server/_shipped"
 SHIPPED = (
     "schemas/migrations",
     "schemas/pg_migrations",
@@ -52,7 +53,7 @@ class ShippedFiles(BuildHookInterface):  # type: ignore[type-arg]
     PLUGIN_NAME = "custom"
 
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
-        if self.target_name != "wheel" or version == "editable":
+        if version == "editable":
             return
         root = Path(self.root)
         required = os.environ.get("LOOM_WHEEL_SHIPPED") == "require"
@@ -61,14 +62,7 @@ class ShippedFiles(BuildHookInterface):  # type: ignore[type-arg]
         if (root / "docs").is_dir():
             found["docs"] = files(root / "docs", skipped=DOCS_SKIPPED, suffix=".md")
         for file in (f for group in found.values() for f in group):
-            include[str(file)] = f"server/_shipped/{file.relative_to(root).as_posix()}"
-        extractor = root / "extractor"
-        if (extractor / "loom_extractor").is_dir():
-            found["extractor/loom_extractor"] = files(extractor / "loom_extractor")
-            for file in found["extractor/loom_extractor"]:
-                include[str(file)] = file.relative_to(extractor).as_posix()
-        missing = [
-            rel for rel in (*SHIPPED, "docs", "extractor/loom_extractor") if rel not in found
-        ]
+            include[str(file)] = f"{DESTINATION}/{file.relative_to(root).as_posix()}"
+        missing = [rel for rel in (*SHIPPED, "docs") if rel not in found]
         if required and missing:
             raise RuntimeError(f"LOOM_WHEEL_SHIPPED=require: missing {', '.join(missing)}")

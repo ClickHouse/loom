@@ -42,5 +42,9 @@ def test_every_path_the_server_reads_from_the_shipped_root_is_in_the_wheel() -> 
         assert any(rel.is_relative_to(s) for s in shipped), f"{name} ({rel}) is not shipped"
 
 
+def test_the_wheel_puts_its_files_where_the_server_reads_them() -> None:
+    assert paths._WHEEL_FILES == paths.REPO_ROOT / _hook_literal("DESTINATION")
+
+
 def test_the_wheel_ships_the_pages_help_reads() -> None:
     assert _hook_literal("DOCS_SKIPPED") == docs._SKIPPED_DIRS

@@ -190,8 +190,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 # The server wheel: the image installs it.
-# hatch_build.py adds the files the server reads at runtime and the reference
-# extractor. The SDK has its own pyproject at sdk/python/ (`clickhouse-loom`).
+# hatch_build.py adds the files the server reads at runtime. The SDK has its own pyproject at sdk/python/ (`clickhouse-loom`).
 packages = ["server"]
 
 [tool.hatch.build.targets.wheel.hooks.custom]
