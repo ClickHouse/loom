@@ -90,9 +90,9 @@ def test_journals_leave_no_new_gap(directory: Path, old_gaps: set[int]) -> None:
     )
     repeated = sorted(n for n, count in Counter(numbers).items() if count > 1)
     assert not repeated, f"{directory.name} repeats {repeated}: {renumber}"
-    gaps = set(range(max(numbers))) - set(numbers)
-    assert gaps == old_gaps, (
-        f"{directory.name} leaves free {sorted(gaps - old_gaps)}, "
-        f"fills {sorted(old_gaps - gaps)}: {renumber}; a baseline squash adds the "
-        "numbers it frees to the pinned set"
+    new_gaps = sorted(set(range(max(numbers))) - set(numbers) - old_gaps)
+    taken = sorted(old_gaps & set(numbers))
+    assert not new_gaps and not taken, (
+        f"{directory.name} leaves free {new_gaps}, takes {taken}: {renumber}; a baseline "
+        "squash adds the numbers it frees to the pinned set"
     )

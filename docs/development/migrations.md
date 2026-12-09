@@ -40,11 +40,9 @@ database that already ran the higher file runs it afterwards, unlike a fresh ins
 and a Postgres build that carries the higher file but not this one refuses to boot once
 a newer build has applied it ([Postgres migrations](#postgres-migrations)). So a
 backport to `release/X.Y` carries no migration: `main`'s number leaves a gap on the
-release line, and the release line's next number is already another file on `main`. A
-Postgres build of the next minor refuses a ledger that holds that number, and a
-ClickHouse database runs `main`'s file after the fix, the reverse of a fresh install's
-order. The numbering test catches the gap; only review catches the reused number. A fix
-that needs a migration ships in the next minor release.
+release line, and the line's next number is already another file on `main`. The
+numbering test catches the gap on a release line that carries the test; only review
+catches the reused number. Such a fix ships in the next minor release.
 
 ## Rules for writing a migration
 
