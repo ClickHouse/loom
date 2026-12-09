@@ -195,7 +195,7 @@ async def commit(
     lease_s = float(settings.pg_request_lease_seconds)
     started = time.monotonic()  # before the commit: the lease runs from its start
     async with pg.transaction() as conn:
-        await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
+        await pg.bound_lock_waits(conn)
         # Shared with every commit of the namespace; an erasure of it holds it alone.
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
