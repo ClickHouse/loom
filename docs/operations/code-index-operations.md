@@ -1687,9 +1687,12 @@ record written beside a hold keeps the refusal's own line, so the next record's 
 names the cap.
 
 For an entry another Loom instance indexes, the `ingest` tier's record is the outcome
-of its last shipment. An upload refused because the indexer's build, extractor stamps or
-settings differ, and a batch that fails in the apply, record kind `shipment` with Loom's
-own sentence as the error; the next batch that applies clears it. The fix is to run the
+of its last shipment. An upload refused because the indexer's build, extractor stamps,
+repository or settings differ, and a batch that fails in the apply, record kind
+`shipment` with Loom's own sentence as the error; the next batch that applies clears it.
+The upload writes its record under the lease a batch of the namespace is started under:
+one that finds the lease held is refused the same and leaves the record to the next, and
+one that finds the namespace erased since it began writes none. The fix is to run the
 indexer instance at this deployment's build with the same entry settings and ship a
 complete snapshot ([an index built by another Loom instance](#an-index-built-by-another-loom-instance)).
 

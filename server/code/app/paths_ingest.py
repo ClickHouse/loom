@@ -148,13 +148,34 @@ async def _require_not_erased_since(org: str, ns: str, began: int) -> None:
         )
 
 
+async def _record_refusal(repo: CodeRepo, cfg: RepoConfig, message: str, began: int) -> None:
+    """Record a refused header on the entry's ingest tier: the one refusal that writes a
+    row, so that this deployment's operator reads why the index stopped moving. The row
+    is a state row of the namespace, so it is written as a batch row is: under the
+    namespace's start lease, which bounds the insert and which the namespace's purge
+    waits for, and after the erasure ledger is asked since the second the upload began.
+    An erasure found there is the upload's answer, and nothing is written.
+
+    The refusal itself does not wait for the lease. When another upload holds it, or the
+    lease store does not answer, the record is skipped: the next upload of the shipment
+    writes it."""
+    name = start_lease_name(cfg.org, cfg.namespace)
+    try:
+        async with leases.holding(name, ttl_s=_START_LEASE_TTL_S, settle_writes=True) as held:
+            if held:
+                await _require_not_erased_since(cfg.org, cfg.namespace, began)
+                failure = tier_health.ToolOutputError(message, kind="shipment")
+                await tier_health.record(repo, cfg.org, cfg.namespace, "ingest", failure)
+    except leases.LeaseUnavailable as e:
+        logger.warning("code.paths_ingest lease %s: %s; no record", name, e.__cause__ or e)
+
+
 async def _fitting_header(
-    repo: CodeRepo, cfg: RepoConfig, input: CodePathsIngestInput
+    repo: CodeRepo, cfg: RepoConfig, input: CodePathsIngestInput, began: int
 ) -> PathsHeader | None:
     """Part 0's header, which must fit this deployment; None for a later part, which
     carries none. A header that does not fit is refused whole and recorded on the
-    entry's ingest tier: the one refusal that writes a row, so that this deployment's
-    operator reads why the index stopped moving."""
+    entry's ingest tier (`_record_refusal`)."""
     if input.seq != 0:
         if input.header is not None:
             raise ValidationError("only part 0 of a batch carries its header")
@@ -163,8 +184,7 @@ async def _fitting_header(
         raise ValidationError("part 0 of a batch carries its header")
     if why := path_snapshot.mismatch(input.header, cfg):
         message = path_snapshot.refusal(why)
-        failure = tier_health.ToolOutputError(message, kind="shipment")
-        await tier_health.record(repo, cfg.org, cfg.namespace, "ingest", failure)
+        await _record_refusal(repo, cfg, message, began)
         raise ValidationError(message, code="INDEXER_MISMATCH")
     return input.header
 
@@ -319,7 +339,7 @@ async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsInge
     if why := path_snapshot.part_problem(input.payload):
         raise ValidationError(why)
     repo = CodeRepo()
-    header = await _fitting_header(repo, cfg, input)
+    header = await _fitting_header(repo, cfg, input, began)
     total, status = await _batch_of(repo, org, ns, input, header, began)
     await _store_part(repo, org, ns, input, status, began)
     with sequential_reads():

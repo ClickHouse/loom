@@ -262,18 +262,13 @@ def test_a_part_is_refused_while_the_namespace_is_erased(
     assert asked == [(ORG, NS)] and not repo.stored() and not repo.state
 
 
-@pytest.mark.parametrize("seq", [0, 1], ids=["part 0", "a later part"])
-@pytest.mark.parametrize("erasure", ["running", "complete"])
-def test_an_upload_held_up_past_an_erasure_stores_nothing(
-    repo: _Repo, monkeypatch: pytest.MonkeyPatch, seq: int, erasure: str
-) -> None:
-    """The upload passes its first erasure check and is then held up. An erasure of the
-    namespace is recorded meanwhile; in one case it has completed and is minutes old by
-    the time the upload reaches its lease. Under the lease, before it inserts, the
-    upload asks the ledger since the second it began: it finds the erasure either way,
-    stores nothing, and answers the erasure refusal."""
-    if seq:
-        _ingest(0)  # the batch was started before the erasure
+def _erased_after_the_first_check(
+    monkeypatch: pytest.MonkeyPatch, erasure: str
+) -> tuple[Any, list[int]]:
+    """The real erasure check, over a ledger that holds nothing at an upload's first
+    read. After that read an erasure of the namespace is recorded, running or complete
+    100 seconds later, and 300 seconds pass before the upload goes on. (The pinned
+    clock, the `since` of each read.)"""
     clock = SimpleNamespace(now=1_700_000_000)
     monkeypatch.setattr(h, "time", SimpleNamespace(time=lambda: clock.now))
     monkeypatch.setattr(erasing, "time", SimpleNamespace(time=lambda: clock.now))
@@ -292,6 +287,22 @@ def test_an_upload_held_up_past_an_erasure_stores_nothing(
 
     monkeypatch.setattr(ledger_reads, "unfinished_reaching", unfinished_reaching)
     monkeypatch.setattr(erasing, "being_erased", BEING_ERASED)
+    return clock, asked
+
+
+@pytest.mark.parametrize("seq", [0, 1], ids=["part 0", "a later part"])
+@pytest.mark.parametrize("erasure", ["running", "complete"])
+def test_an_upload_held_up_past_an_erasure_stores_nothing(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, seq: int, erasure: str
+) -> None:
+    """The upload passes its first erasure check and is then held up. An erasure of the
+    namespace is recorded meanwhile; in one case it has completed and is minutes old by
+    the time the upload reaches its lease. Under the lease, before it inserts, the
+    upload asks the ledger since the second it began: it finds the erasure either way,
+    stores nothing, and answers the erasure refusal."""
+    if seq:
+        _ingest(0)  # the batch was started before the erasure
+    clock, asked = _erased_after_the_first_check(monkeypatch, erasure)
     began, stored = clock.now, (repo.batch_inserts, repo.part_inserts)
     with pytest.raises(ErasureRunningError) as refused:
         _ingest(seq)
@@ -301,6 +312,56 @@ def test_an_upload_held_up_past_an_erasure_stores_nothing(
     assert (repo.batch_inserts, repo.part_inserts) == stored
     # both reads ask since the second the upload began, however long it was held up
     assert asked == [began, began] and clock.now == began + 300
+
+
+@pytest.mark.parametrize("erasure", ["running", "complete"])
+def test_a_refused_header_held_up_past_an_erasure_records_nothing(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, erasure: str
+) -> None:
+    """The refusal of a header that does not fit writes a state row of the namespace. An
+    upload held up after its first erasure check, with an erasure recorded meanwhile,
+    asks the ledger again under the start lease, before that row: it is answered the
+    erasure refusal and writes nothing."""
+    clock, asked = _erased_after_the_first_check(monkeypatch, erasure)
+    began = clock.now
+    theirs = kit.header(_cfg(), total_parts=2).model_copy(update={"build": "0.0.1"})
+    with pytest.raises(ErasureRunningError, match="is being erased, or was erased since"):
+        _ingest(header=theirs)
+    assert not repo.state and not repo.stored() and asked == [began, began]
+
+
+def test_a_refused_header_is_recorded_under_the_start_lease_or_not_at_all(
+    repo: _Repo, locks: FakeLockTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record of a refused header is written under the namespace's start lease,
+    which bounds the insert and which the namespace's purge waits for. The refusal does
+    not wait for the lease: while another upload holds it, and while the lease table
+    does not answer, the upload is refused the same and the record is left to the next
+    upload of the shipment."""
+    theirs = kit.header(_cfg(), total_parts=2).model_copy(update={"build": "0.0.1"})
+    name = h.start_lease_name(ORG, NS)
+    locks.seed(name, "other-host:7:zz")
+    assert "the indexer's build is 0.0.1" in _refused("INDEXER_MISMATCH", header=theirs).message
+    assert not repo.state and locks.holder(name) == "other-host:7:zz"
+    locks.keys.clear()
+    locks.down = True
+    assert "the indexer's build is 0.0.1" in _refused("INDEXER_MISMATCH", header=theirs).message
+    assert not repo.state
+    locks.down = False
+
+    held: list[bool] = []
+    set_state = repo.set_state
+
+    async def written_under_the_lease(
+        org: str, ns: str, key: str, value: str, detail: str = ""
+    ) -> None:
+        held.append(locks.holder(name) is not None)
+        await set_state(org, ns, key, value, detail)
+
+    monkeypatch.setattr(repo, "set_state", written_under_the_lease)
+    _refused("INDEXER_MISMATCH", header=theirs)
+    assert held == [True] and locks.holder(name) is None
+    assert list(repo.state) == [(ORG, NS, "tier_health:ingest")] and not repo.stored()
 
 
 def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:
