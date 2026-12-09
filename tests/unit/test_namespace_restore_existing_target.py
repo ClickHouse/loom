@@ -553,7 +553,7 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["legacy", "incompatible", "new"])
+@pytest.mark.parametrize("scenario", ["legacy", "incompatible", "new", "new_rebind"])
 async def test_restore_of_authenticated_capture_waits_for_every_resolver(
     wire, monkeypatch, scenario
 ) -> None:
@@ -569,7 +569,7 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
     grants[(ORG, NS, "owner@x")] = Role.ADMIN
     target = (
         None
-        if scenario == "new"
+        if scenario in {"new", "new_rebind"}
         else _deleted_row(active=True, default_conflict_policy="auto_reinforce")
     )
     ch = install(target, "owner@x", Role.ADMIN)
@@ -597,6 +597,9 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
                     "content_sha256": content_sha256,
                     "value": value,
                     "value_json": value_json,
+                    "agent": "agent",
+                    "user_id": "-",
+                    "session_id": "-",
                 }
             ),
         }
@@ -627,12 +630,15 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
     )
     payload = inp.payload.model_copy(update={"memories": [memory], "memory_count": 1})
 
-    request = inp.model_copy(update={"payload": payload})
-    if scenario == "new":
+    request = inp.model_copy(
+        update={"payload": payload, "rebind_agent": "other" if scenario == "new_rebind" else None}
+    )
+    if scenario in {"new", "new_rebind"}:
 
         async def insert(rows, **kwargs):
-            assert ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
-            assert rows[0]["capture_origin"] == "codex"
+            if scenario == "new":
+                assert ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
+            assert rows[0]["capture_origin"] == ("" if scenario == "new_rebind" else "codex")
             return False
 
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "insert_version_rows", insert)

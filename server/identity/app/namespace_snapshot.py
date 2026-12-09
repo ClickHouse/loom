@@ -56,18 +56,10 @@ async def handle_namespace_snapshot(
     # Memories — active, non-tombstoned.
     memory_rows = await memory_snapshot.read_namespace(ch, org=input.org, namespace=input.namespace)
     memories = [snapshot_memory_row(r) for r in memory_rows]
-    from server.core.hashing import sha256_value
-
     captured_origins = {
         str(m.memory_id): {
             "origin": str(m.capture_origin),
-            "row_hash": sha256_value(
-                {
-                    "content_sha256": str(m.content_sha256 or ""),
-                    "value": str(m.value or ""),
-                    "value_json": str(m.value_json or "{}"),
-                }
-            ),
+            "row_hash": memory_snapshot.capture_snapshot_hash(m),
         }
         for m in memories
         if m.capture_origin in {"claude-code", "codex"}

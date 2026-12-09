@@ -130,22 +130,31 @@ def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any
     return data
 
 
+def capture_snapshot_hash(memory: Any) -> str:
+    """Bind trusted capture provenance to the snapshot's content and identity."""
+    from server.core.hashing import sha256_value
+
+    return sha256_value(
+        {
+            "content_sha256": str(memory.content_sha256 or ""),
+            "value": str(memory.value or ""),
+            "value_json": str(memory.value_json or "{}"),
+            "agent": str(memory.agent),
+            "user_id": str(memory.user_id),
+            "session_id": str(memory.session_id),
+        }
+    )
+
+
 def authenticated_capture_origins(memories: Sequence[Any], origins: Mapping[str, Any]) -> list[Any]:
     """Apply only server-recorded capture provenance; restore payload values are untrusted."""
-    from server.core.hashing import sha256_value
 
     def authenticated(memory: Any) -> str:
         record = origins.get(str(memory.memory_id))
         if not isinstance(record, Mapping):
             return ""
         origin = record.get("origin")
-        digest = sha256_value(
-            {
-                "content_sha256": str(memory.content_sha256 or ""),
-                "value": str(memory.value or ""),
-                "value_json": str(memory.value_json or "{}"),
-            }
-        )
+        digest = capture_snapshot_hash(memory)
         return (
             str(origin)
             if origin in {"claude-code", "codex"} and digest == record.get("row_hash")
@@ -184,6 +193,7 @@ def restore_rows(
                 org=org,
                 namespace=target_namespace,
                 agent=agent,
+                capture_origin=m.capture_origin if agent == m.agent else "",
                 actor=actor or m.actor,
                 source_class="imported",
                 source_trace=copied_trace(source.source_trace),

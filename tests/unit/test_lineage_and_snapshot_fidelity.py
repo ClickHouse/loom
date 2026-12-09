@@ -6,6 +6,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from server.identity.api.models import _SnapshotMemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,7 +124,14 @@ def test_restore_replaces_payload_capture_origin_with_snapshot_record() -> None:
         pinned=False,
         capture_origin="codex",
     )
-    source = {"content_sha256": "", "value": row.value, "value_json": row.value_json}
+    source = {
+        "content_sha256": "",
+        "value": row.value,
+        "value_json": row.value_json,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+    }
     record = {"origin": "claude-code", "row_hash": sha256_value(source)}
     assert authenticated_capture_origins([row], {})[0].capture_origin == ""
     assert (
@@ -131,6 +140,62 @@ def test_restore_replaces_payload_capture_origin_with_snapshot_record() -> None:
     )
     changed = row.model_copy(update={"value": '"caller changed this"'})
     assert authenticated_capture_origins([changed], {row.memory_id: record})[0].capture_origin == ""
+
+
+@pytest.mark.parametrize(
+    ("changes", "rebind", "expected"),
+    [
+        ({}, None, "codex"),
+        ({"agent": "other"}, None, ""),
+        ({"user_id": "other"}, None, ""),
+        ({"session_id": "other"}, None, ""),
+        ({"user_id": "other", "session_id": "other"}, None, ""),
+        ({"value": '"changed"'}, None, ""),
+        ({}, "other", ""),
+    ],
+)
+def test_restore_capture_provenance_tracks_original_identity(changes, rebind, expected) -> None:
+    from server.core.hashing import sha256_value
+    from server.memory.app.snapshot_rows import authenticated_capture_origins, restore_rows
+
+    row = _SnapshotMemoryRow(
+        memory_id="55555555-5555-5555-5555-555555555555",
+        agent="a",
+        user_id="u",
+        session_id="s",
+        run_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value='"v"',
+        confidence=1.0,
+        source_trace="",
+        pinned=False,
+        capture_origin="codex",
+    )
+    record = {
+        "origin": "codex",
+        "row_hash": sha256_value(
+            {
+                "content_sha256": "",
+                "value": row.value,
+                "value_json": row.value_json,
+                "agent": "a",
+                "user_id": "u",
+                "session_id": "s",
+            }
+        ),
+    }
+    payload = row.model_copy(update=changes)
+    (trusted,) = authenticated_capture_origins([payload], {row.memory_id: record})
+    (restored,) = restore_rows(
+        [trusted],
+        org="o",
+        target_namespace="n",
+        rebind_agent=rebind,
+        version_base=7,
+        actor="human:restorer",
+    )
+    assert restored["capture_origin"] == expected
 
 
 def test_a_restored_row_drops_a_copy_rules_marker() -> None:

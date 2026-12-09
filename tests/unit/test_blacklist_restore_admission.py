@@ -93,6 +93,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
                     "content_sha256": memory.content_sha256 or "",
                     "value": memory.value,
                     "value_json": memory.value_json or "{}",
+                    "agent": memory.agent,
+                    "user_id": memory.user_id,
+                    "session_id": memory.session_id,
                 }
             )
             return {
