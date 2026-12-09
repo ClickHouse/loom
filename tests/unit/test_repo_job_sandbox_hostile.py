@@ -114,7 +114,7 @@ async def test_a_link_clone_or_copy_of_an_unreadable_file_reads_nothing(
     sources = [home / ".ssh" / "id_ed25519", repos / "checkout-other" / "packed-refs"]
     done = await _python(
         f"""
-        import ctypes, os, shutil, sys
+        import ctypes, os, shutil, sys, tempfile
         libc = ctypes.CDLL(None, use_errno=True)
 
         def clone(src, dest):
@@ -126,7 +126,7 @@ async def test_a_link_clone_or_copy_of_an_unreadable_file_reads_nothing(
         ways = {{"link": os.link, "clone": clone, "copy": shutil.copyfile,
                  "rename": os.rename}}
         for n, src in enumerate({[str(p) for p in sources]!r}):
-            for where in (os.environ["TMPDIR"], {str(mine)!r}):
+            for where in (tempfile.gettempdir(), {str(mine)!r}):
                 for name, way in ways.items():
                     dest = os.path.join(where, f"{{name}}-{{n}}")
                     try:

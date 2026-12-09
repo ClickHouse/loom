@@ -325,7 +325,7 @@ def _probe_seatbelt() -> bool:
     """A trivial job under a profile like every job's."""
     scratch = tempfile.mkdtemp(prefix="loom-probe-")
     try:
-        argv = _seatbelt_argv(["true"], _seatbelt_profile([Path(scratch)], [], None))
+        argv = _seatbelt_argv(["true"], _seatbelt_profile([Path(scratch)], [], None), budget=False)
         done = subprocess.run(
             argv,
             capture_output=True,
@@ -504,16 +504,19 @@ def _seatbelt_profile(
     return "".join(rules)
 
 
-def _seatbelt_argv(argv: Sequence[str], profile: str) -> list[str]:
+def _seatbelt_argv(argv: Sequence[str], profile: str, *, budget: bool = True) -> list[str]:
     """seatbelt_exec.py setting the job's rlimits and running `argv` confined to
     `profile`: macOS has no prlimit, and no Python of the server's runs between fork and
-    exec. No memory limit: macOS refuses to lower RLIMIT_DATA and RLIMIT_AS."""
+    exec. No memory limit: macOS refuses to lower RLIMIT_DATA and RLIMIT_AS. Without
+    `budget` (the probe) the uid's process count is not checked: a busy uid at start
+    must not read as no sandbox, which would leave every later job unconfined."""
     mib = 1024 * 1024
     limits = {
         "cpu": settings.code_sandbox_cpu_seconds,
         "fsize": settings.code_sandbox_max_file_mb * mib,
-        "nproc": settings.code_sandbox_max_pids,
     }
+    if budget:
+        limits["nproc"] = settings.code_sandbox_max_pids
     return [sys.executable, "-I", str(_SEATBELT_EXEC), json.dumps(limits), profile, "--", *argv]
 
 

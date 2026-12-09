@@ -2,7 +2,8 @@
 
   LIMITS PROFILE -- ARGV...
       set the job's rlimits from LIMITS (JSON: `cpu` seconds, `fsize` bytes and
-      `nproc`, the job's process budget (`nproc_limit` caps it)), then run
+      `nproc`, the job's process budget (`nproc_limit` caps it; absent for the
+      sandbox probe)), then run
       ARGV as a child confined to the Seatbelt PROFILE, which holds for every process
       it starts. When ARGV exits, every other process left in this process group is
       killed (no pid namespace ends them; the caller starts this as a session leader,
@@ -72,6 +73,8 @@ def limit(limits: dict[str, int]) -> str:
     reached. macOS refuses to lower RLIMIT_DATA or RLIMIT_AS."""
     resource.setrlimit(resource.RLIMIT_CPU, (limits["cpu"], limits["cpu"]))
     resource.setrlimit(resource.RLIMIT_FSIZE, (limits["fsize"], limits["fsize"]))
+    if "nproc" not in limits:  # the sandbox probe: it checks the profile, not the budget
+        return ""
     ceiling = min(resource.getrlimit(resource.RLIMIT_NPROC)[0], _maxprocperuid())
     running = len(_pids(_PROC_UID_ONLY, os.getuid()))
     nproc = nproc_limit(running, ceiling, limits["nproc"])

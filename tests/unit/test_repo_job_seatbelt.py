@@ -184,7 +184,7 @@ def test_a_budget_below_the_floor_is_the_setting_itself() -> None:
 
 @darwin_only
 def test_the_launcher_refuses_a_job_the_uid_has_no_processes_left_for() -> None:
-    """A hard limit below what the uid already runs: the launcher runs nothing, exit 126."""
+    """A process limit below what the uid already runs: the launcher runs nothing, exit 126."""
     limits = json.dumps({"cpu": 60, "fsize": 1 << 20, "nproc": 2048})
     launcher = f"{sys.executable} -I {sandbox._SEATBELT_EXEC} '{limits}' '(version 1)' --"
     done = subprocess.run(
@@ -195,6 +195,21 @@ def test_the_launcher_refuses_a_job_the_uid_has_no_processes_left_for() -> None:
     assert done.returncode == 126, done
     assert b"RAN" not in done.stdout
     assert b"too few left for the job" in done.stderr, done.stderr
+
+
+@darwin_only
+def test_the_probe_finds_the_sandbox_while_the_uid_has_few_processes_left() -> None:
+    """The probe checks that the profile applies, not the uid's process budget: a busy
+    uid at start must not leave every later job unconfined."""
+    running = len(seatbelt_exec._pids(seatbelt_exec._PROC_UID_ONLY, os.getuid()))
+    probe = "from server.code.app.index import sandbox; print(sandbox._probe_seatbelt())"
+    done = subprocess.run(
+        ["/bin/sh", "-c", f'ulimit -S -u {running + 20} && exec {sys.executable} -c "{probe}"'],
+        capture_output=True,
+        timeout=60,
+        cwd=Path(__file__).resolve().parents[2],
+    )
+    assert done.stdout.strip().splitlines()[-1:] == [b"True"], done
 
 
 @darwin_only
