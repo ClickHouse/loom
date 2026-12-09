@@ -252,7 +252,7 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
   });
 
   it.each([
-    ["a platform admin", { roles: ["platform_admin"], wielded_roles: ["platform_admin"] }],
+    ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim does not name the namespace", { roles: ["writer"], namespaces: ["*"] }],
   ])("tells %s who holds a grant that they keep their current access, which may exceed it", async (_, claims) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
@@ -320,14 +320,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
 
   it("says nothing of a platform admin's access, which no grant caps, and shows no cap notice", async () => {
     useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "alice",
-        org: "acme",
-        roles: ["platform_admin"],
-        wielded_roles: ["platform_admin"],
-        namespaces: ["alpha"],
-      },
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"], namespaces: ["alpha"] },
     });
     listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
     const user = userEvent.setup();
@@ -342,7 +335,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   });
 
   it.each([
-    ["a platform admin", { roles: ["platform_admin"], wielded_roles: ["platform_admin"] }],
+    ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
     [
       "a service account, which may read through its creator's grant",
@@ -483,7 +476,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
       { whoami: { namespaces: ["alpha"] }, rows: [{ role: "jwt" }] },
       false,
     ],
-    ["a platform admin", { whoami: { roles: ["platform_admin"], wielded_roles: ["platform_admin"] }, rows: [] }, false],
+    ["a platform admin", { whoami: { roles: ["platform_admin"] }, rows: [] }, false],
   ])(
     "tells %s asking for viewer where every join needs approval whether the request gives access",
     async (_, at, told) => {
@@ -587,9 +580,7 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
       ["platform_admin"],
     ],
   ])("tells %s what withdrawing leaves", async (_, rows, named, said, roles = []) => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles, wielded_roles: roles, namespaces: named },
-    });
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles, namespaces: named } });
     listMine.mockResolvedValue(rows);
     const user = userEvent.setup();
     render(<Browse />);

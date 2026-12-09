@@ -2594,19 +2594,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `platform_admin` the token does not wield counts as `writer`
      ([who wields platform_admin](security.md#who-wields-platform_admin)), and N's
      dashboard decides its role checks on them. N-1 answers without the field, and N's
-     dashboard reads such an answer as one whose `platform_admin` is not wielded: it
-     counts as `writer`. So a tab on N's bundle whose whoami an N-1 replica answered
-     shows a platform admin a writer's dashboard: no platform page (Health › Workers,
-     Settings › Models & keys, Deployment settings, Instance transfers), no org admin's
-     page or org-wide erasure, and a namespace admin's control only where a grant gives
-     it. The server still admits every call the token makes, and the command line and
-     the SDKs read `roles` as before. This lasts until the tab reads whoami again from
-     an N replica (a reload), and after a rollback for every tab still on N's bundle.
-     Reading `roles` instead would offer those pages to a token the server refuses on
-     them, which the field ends. N-1's dashboard reads `roles` and ignores the field.
-     No gate holds the rollout. `tests/unit/test_auth_routes.py` and
-     `frontend/src/lib/role.test.ts` check N's side, and the mixed-version gate does not
-     check this rule.
+     dashboard then decides on `roles`, as N-1's dashboard does: a tab on N's bundle
+     whose whoami an N-1 replica answered offers what N-1's dashboard offers. A platform
+     admin who wields the role keeps Health › Workers and every platform page through
+     the rollout. A token that holds `platform_admin` without wielding it (a scoped or
+     delegated token, or a third-party client's session) is offered those pages there,
+     and each of their requests answers 403, as before N. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. It lasts until the tab reads whoami again from an N replica (a
+     reload), and after a rollback for every tab still on N's bundle. The command line
+     and the SDKs read `roles` on both builds. N-1's dashboard ignores the field. No
+     gate holds the rollout. `tests/unit/test_auth_routes.py`,
+     `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
+     N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

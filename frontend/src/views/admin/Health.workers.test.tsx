@@ -423,7 +423,7 @@ describe("Health tabs", () => {
   const as = (roles: string[]) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles, wielded_roles: roles },
+      whoami: { authenticated: true, subject: "o@example.com", org: "dev", roles },
     });
   beforeEach(() => respond({ rows: [], workers: {} }));
   afterEach(() => {

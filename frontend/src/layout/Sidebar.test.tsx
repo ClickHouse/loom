@@ -554,7 +554,7 @@ describe("Sidebar admin drawer", () => {
   });
 
   it("is shown for a platform admin regardless of grants, with the Users entry", async () => {
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] }, []);
+    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, []);
     render(<Sidebar />);
     expect(screen.getByRole("button", { name: /Admin/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Admin/ })).toHaveAttribute("aria-expanded", "false");
@@ -582,7 +582,7 @@ describe("the admin list on every width", () => {
 
   it("is the same on the phone's More sheet: the drawer's entries in its order, and the rail's Review queue with its count", async () => {
     vi.mocked(countReview).mockResolvedValueOnce({ total: 3, proposals: 0 });
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
+    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();
@@ -664,7 +664,7 @@ describe("the admin list on every width", () => {
 
   it("shows no badge from the other org after an org switch", async () => {
     vi.mocked(countReview).mockResolvedValueOnce({ total: 3, proposals: 0 });
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] }, null);
+    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, null);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();

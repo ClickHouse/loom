@@ -975,7 +975,6 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     org: "dev",
     namespaces,
     roles,
-    wielded_roles: roles,
   });
 
   async function verbs(over: Partial<CodeRepoSummary>, whoami: WhoAmI | null, authOff = false) {

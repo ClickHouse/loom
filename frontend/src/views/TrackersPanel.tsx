@@ -12,6 +12,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { checkTrackerSource } from "../api";
 import { fmtInt, relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
+import { wieldedRoles } from "../lib/role";
 import {
   canAdminister,
   freshnessOf,
@@ -124,7 +125,8 @@ function TrackerRow({
 }) {
   const status = trackerStatus(s);
   const whoami = useStore((st) => st.whoami);
-  const verbs = trackerVerbs(s, org, whoami);
+  // The roles the server counts: a platform_admin the token does not wield is no admin role.
+  const verbs = trackerVerbs(s, org, whoami && { org: whoami.org, roles: wieldedRoles(whoami) });
   const f = freshnessOf(s);
   const repos = [...new Set(s.namespaces.flatMap((n) => n.repos))];
   const [check, setCheck] = useState<{ busy: boolean; result?: TrackerSourceCheckResult; error?: string }>({

@@ -33,13 +33,7 @@ const row = (
   is_new: false,
 });
 
-const user = (roles: string[]): WhoAmI => ({
-  authenticated: true,
-  subject: "u@example.com",
-  org: "dev",
-  roles,
-  wielded_roles: roles,
-});
+const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@example.com", org: "dev", roles });
 
 describe("roleOnNamespace", () => {
   it("is unknown without whoami or a namespace", () => {

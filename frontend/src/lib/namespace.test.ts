@@ -415,7 +415,7 @@ describe("claimStanding: whether a grant row caps what the token reaches", () =>
   });
 
   it.each([
-    ["platform authority", { roles: ["platform_admin"], wielded_roles: ["platform_admin"] }],
+    ["platform authority", { roles: ["platform_admin"] }],
     // A delegated token always, and an inheriting account's where its own row grants nothing live.
     ["a service account, which may read through its creator's grant", { subject: "sa:bot", is_service_account: true }],
   ])("%s is uncapped and never claimed", (_, extra) => {

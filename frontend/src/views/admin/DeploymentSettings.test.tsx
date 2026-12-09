@@ -53,9 +53,7 @@ beforeEach(() => {
   api.adminSettingsList.mockResolvedValue(ROWS);
   api.adminSettingsHistory.mockResolvedValue([CHANGE]);
   api.adminSettingSet.mockResolvedValue(row({ value: 0.4 }));
-  useStore.setState({
-    whoami: { authenticated: true, roles: ["platform_admin"], wielded_roles: ["platform_admin"] } as never,
-  });
+  useStore.setState({ whoami: { authenticated: true, roles: ["platform_admin"] } as never });
 });
 afterEach(() => {
   cleanup();

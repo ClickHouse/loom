@@ -966,7 +966,6 @@ async function installDemoApi(page: Page): Promise<void> {
           org: ORG,
           namespaces: [NS, NS_SUPPORT],
           roles: ["PLATFORM_ADMIN"],
-          wielded_roles: ["PLATFORM_ADMIN"],
           is_service_account: false,
         });
       case "/v1/namespace.list_mine":

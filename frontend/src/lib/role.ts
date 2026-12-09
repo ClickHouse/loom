@@ -45,10 +45,11 @@ const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
 
 /** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` with a
  *  `platform_admin` the token does not wield counted as `writer`
- *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field; its
- *  `platform_admin` reads as not wielded, so no platform surface is offered on a guess. */
+ *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field, and
+ *  then the minted `roles` decide, as that replica's own dashboard reads them: the server
+ *  still checks every call, so this only chooses what is offered. */
 export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): string[] {
-  return whoami.wielded_roles ?? (whoami.roles ?? []).map((r) => (r.toLowerCase() === "platform_admin" ? "WRITER" : r));
+  return whoami.wielded_roles ?? whoami.roles ?? [];
 }
 
 function claimIn(whoami: WhoAmI | null, claims: ReadonlySet<string>): boolean {

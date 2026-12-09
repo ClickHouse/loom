@@ -183,7 +183,6 @@ describe("PendingRequestBanner", () => {
           subject,
           org: "dev",
           roles,
-          wielded_roles: roles,
           namespaces: named,
           is_service_account: sa,
         },

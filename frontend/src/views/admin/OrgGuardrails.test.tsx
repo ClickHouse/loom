@@ -113,15 +113,7 @@ describe("OrgGuardrails", () => {
   });
 
   it("lets a platform admin switch calls back on under the lock", async () => {
-    useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "root",
-        org: "*",
-        roles: ["platform_admin"],
-        wielded_roles: ["platform_admin"],
-      },
-    });
+    useStore.setState({ whoami: { authenticated: true, subject: "root", org: "*", roles: ["platform_admin"] } });
     vi.mocked(api.getOrgModelCalls).mockResolvedValue({ ...CALLS, enabled: false, locked: true, locked_by: "root" });
     render(<OrgGuardrails />);
     expect(await screen.findByRole("switch", { name: "Model calls" })).toBeEnabled();

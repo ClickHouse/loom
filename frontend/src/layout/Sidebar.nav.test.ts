@@ -19,13 +19,7 @@ import type { NamespaceRole, NamespaceRoleRead } from "../lib/namespaceRole";
 import { ALL_VIEWS, viewHref, type AdminBadges } from "../lib/state";
 import { must } from "../test/must";
 
-const admin = {
-  authenticated: true,
-  subject: "op@example.com",
-  org: "dev",
-  roles: ["PLATFORM_ADMIN"],
-  wielded_roles: ["PLATFORM_ADMIN"],
-};
+const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["PLATFORM_ADMIN"] };
 const writer = { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] };
 const NS = "team-a";
 const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
@@ -258,7 +252,7 @@ describe("Review queue in the rail", () => {
 });
 
 describe("operator entries", () => {
-  const who = (roles: string[]) => ({ authenticated: true, roles, wielded_roles: roles }) as never;
+  const who = (roles: string[]) => ({ authenticated: true, roles }) as never;
   it("open Users to an org admin and Deployment settings to a platform admin alone", () => {
     expect(operatorItems(who(["org_admin"])).map((i) => i.id)).toEqual(["admin:users"]);
     expect(operatorItems(who(["platform_admin"])).map((i) => i.id)).toEqual([

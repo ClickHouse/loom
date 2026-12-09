@@ -22,12 +22,10 @@ const viewerJwt: WhoAmI = {
 };
 const writerJwt: WhoAmI = { ...viewerJwt, roles: ["WRITER"] };
 const adminJwt: WhoAmI = { ...viewerJwt, roles: ["ADMIN"] };
-const platform: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] };
+const platform: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"] };
 // A scoped or delegated token, or a third-party client's session: it holds the role, and the
 // server counts it as writer (`wielded_roles`).
 const heldOnly: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
-// An older replica's whoami, which has no `wielded_roles`.
-const olderReplica: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"] };
 const authOff: WhoAmI = { authenticated: false };
 
 const row = (namespace: string, role: MyNamespaceEntry["role"], status?: "active" | "pending"): MyNamespaceEntry => ({
@@ -60,7 +58,7 @@ describe("hasOrgAdminClaim (admin.users, ops.health, claim_release, org-wide aud
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(true);
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["org_admin"] })).toBe(true);
     expect(hasOrgAdminClaim(platform)).toBe(true);
-    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["platform_admin"], wielded_roles: ["platform_admin"] })).toBe(true);
+    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(true);
   });
 
   it("an ADMIN claim, a lower claim or an unknown whoami does not reach it", () => {
@@ -78,9 +76,7 @@ describe("hasOrgAdminClaim (admin.users, ops.health, claim_release, org-wide aud
 describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*, Settings → Models & keys)", () => {
   it("is the JWT roles claim naming PLATFORM_ADMIN, case-insensitively", () => {
     expect(hasPlatformAdminClaim(platform)).toBe(true);
-    expect(hasPlatformAdminClaim({ ...viewerJwt, roles: ["platform_admin"], wielded_roles: ["platform_admin"] })).toBe(
-      true,
-    );
+    expect(hasPlatformAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(true);
   });
 
   it("an ORG_ADMIN claim, a lower claim or an unknown whoami does not reach it", () => {
@@ -96,26 +92,26 @@ describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*,
 
 describe("a platform_admin the token does not wield (whoami's wielded_roles)", () => {
   it("counts as writer in every claim check, as the server counts it", () => {
-    for (const who of [heldOnly, olderReplica]) {
-      expect(wieldedRoles(who)).toEqual(["WRITER"]);
-      expect(hasPlatformAdminClaim(who)).toBe(false);
-      expect(hasOrgAdminClaim(who)).toBe(false);
-      expect(hasAdminClaim(who)).toBe(false);
-      expect(hasWriterClaim(who)).toBe(true);
-      expect(isNamespaceAdmin(who, [row("team-a", "writer")], "team-a")).toBe(false);
-      expect(isNamespaceAdmin(who, [row("team-a", "admin")], "team-a")).toBe(true);
-    }
-  });
-
-  it("reads every other role as minted when an older replica leaves the field out", () => {
-    expect(wieldedRoles({ ...viewerJwt, roles: ["ORG_ADMIN", "VIEWER"] })).toEqual(["ORG_ADMIN", "VIEWER"]);
-    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(true);
-    expect(hasAdminClaim(adminJwt)).toBe(true);
+    expect(wieldedRoles(heldOnly)).toEqual(["WRITER"]);
+    expect(hasPlatformAdminClaim(heldOnly)).toBe(false);
+    expect(hasOrgAdminClaim(heldOnly)).toBe(false);
+    expect(hasAdminClaim(heldOnly)).toBe(false);
+    expect(hasWriterClaim(heldOnly)).toBe(true);
+    expect(isNamespaceAdmin(heldOnly, [row("team-a", "writer")], "team-a")).toBe(false);
+    expect(isNamespaceAdmin(heldOnly, [row("team-a", "admin")], "team-a")).toBe(true);
   });
 
   it("goes by the field over the minted roles", () => {
-    expect(wieldedRoles(platform)).toEqual(["PLATFORM_ADMIN"]);
+    expect(wieldedRoles({ ...platform, wielded_roles: ["PLATFORM_ADMIN"] })).toEqual(["PLATFORM_ADMIN"]);
     expect(hasPlatformAdminClaim({ ...viewerJwt, roles: ["WRITER"], wielded_roles: ["PLATFORM_ADMIN"] })).toBe(true);
+  });
+
+  it("reads the roles as minted from an older replica's whoami, which has no field", () => {
+    expect(wieldedRoles(platform)).toEqual(["PLATFORM_ADMIN"]);
+    expect(wieldedRoles({ ...viewerJwt, roles: ["ORG_ADMIN", "VIEWER"] })).toEqual(["ORG_ADMIN", "VIEWER"]);
+    expect(wieldedRoles({})).toEqual([]);
+    expect(hasPlatformAdminClaim(platform)).toBe(true);
+    expect(hasOrgAdminClaim(platform)).toBe(true);
   });
 });
 

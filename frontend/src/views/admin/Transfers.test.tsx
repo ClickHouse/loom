@@ -65,9 +65,7 @@ beforeEach(() => {
   api.getTransfer.mockImplementation(async (id: string) => (id === PLANNED.id ? PLANNED : transfer({})));
   api.exportOrgs.mockResolvedValue(transfer({ status: "queued" }));
   api.importBundle.mockResolvedValue(transfer({ kind: "import", status: "queued" }));
-  useStore.setState({
-    whoami: { authenticated: true, roles: ["platform_admin"], wielded_roles: ["platform_admin"] } as never,
-  });
+  useStore.setState({ whoami: { authenticated: true, roles: ["platform_admin"] } as never });
 });
 afterEach(() => {
   cleanup();

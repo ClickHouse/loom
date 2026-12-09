@@ -156,13 +156,7 @@ describe("HeaderSearch", () => {
 
   it("offers a namespace the platform admin role reached to jump to, though list_mine has no row, while whoami holds the role", async () => {
     useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "ada",
-        org: "dev",
-        roles: ["PLATFORM_ADMIN"],
-        wielded_roles: ["PLATFORM_ADMIN"],
-      },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",
@@ -204,13 +198,7 @@ describe("HeaderSearch", () => {
     );
     vi.mocked(sharedMine).mockResolvedValueOnce(listed);
     useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "ada",
-        org: "dev",
-        roles: ["PLATFORM_ADMIN"],
-        wielded_roles: ["PLATFORM_ADMIN"],
-      },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",

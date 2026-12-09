@@ -93,15 +93,7 @@ test("an organization name fits in the page scope at 320 px", async ({ page }) =
   await page.setViewportSize({ width: 320, height: 800 });
   await installApi(page);
   await page.route("**/v1/whoami", (route) =>
-    route.fulfill({
-      json: {
-        authenticated: true,
-        org,
-        namespaces: [NAMESPACE],
-        roles: ["PLATFORM_ADMIN"],
-        wielded_roles: ["PLATFORM_ADMIN"],
-      },
-    }),
+    route.fulfill({ json: { authenticated: true, org, namespaces: [NAMESPACE], roles: ["PLATFORM_ADMIN"] } }),
   );
   await page.goto("/repositories");
   const scope = page.locator("main [data-page-header]").getByText(org, { exact: true });

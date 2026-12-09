@@ -53,14 +53,7 @@ describe("Repositories page without the repository-job sandbox", () => {
 
   it("offers no add where health lists the missing sandbox as info", async () => {
     useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "op",
-        org: "dev",
-        roles: ["PLATFORM_ADMIN"],
-        wielded_roles: ["PLATFORM_ADMIN"],
-        namespaces: ["*"],
-      },
+      whoami: { authenticated: true, subject: "op", org: "dev", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
     });
     stubNetwork(() => [{ ...UNSANDBOXED, severity: "info" }]);
     await mount();
@@ -70,14 +63,7 @@ describe("Repositories page without the repository-job sandbox", () => {
 
   it("a first visit to an empty install offers no add and names the operator's route", async () => {
     useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "op",
-        org: "dev",
-        roles: ["PLATFORM_ADMIN"],
-        wielded_roles: ["PLATFORM_ADMIN"],
-        namespaces: ["*"],
-      },
+      whoami: { authenticated: true, subject: "op", org: "dev", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
     });
     stubNetwork(() => [UNSANDBOXED]);
     await mount();

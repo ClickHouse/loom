@@ -391,7 +391,6 @@ export default function App() {
             org: "dev",
             namespaces: [authOffNs],
             roles: ["PLATFORM_ADMIN"],
-            wielded_roles: ["PLATFORM_ADMIN"],
             is_service_account: false,
           });
           bootIdentity({ org: "dev", namespace: authOffNs, agent: "loom-ui" });

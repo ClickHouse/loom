@@ -78,7 +78,6 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     org,
     namespaces,
     roles,
-    wielded_roles: roles,
   });
 
   it("a standard namespace: an admin claim, or the grant the row states", () => {

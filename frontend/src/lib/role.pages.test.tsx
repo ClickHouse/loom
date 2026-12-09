@@ -15,7 +15,8 @@ import { useStore } from "./state";
 // third-party client's sign-in issued. The server counts the role as writer there
 // (`AuthorizationClaims.wielded_roles`) and refuses every platform call, so the dashboard
 // reads whoami's `wielded_roles` and offers such a token no platform page, no org-wide
-// erasure and no request a platform admin alone may send.
+// erasure and no request a platform admin alone may send. An older replica's whoami has no
+// such field, and the roles as minted decide, as that replica's own dashboard reads them.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -33,7 +34,7 @@ vi.mock("../api", async (importOriginal) => {
 const base = { authenticated: true, subject: "ada@example.com", org: "dev", namespaces: ["team-a"] };
 const WIELDS: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] };
 const HOLDS_ONLY: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
-// An older replica answers without the field: its platform_admin reads as not wielded.
+// A platform admin's whoami from an older replica, which answers without the field.
 const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 
 const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.)/;
@@ -95,12 +96,9 @@ afterEach(() => {
 });
 
 describe("platform pages follow the roles the server counts", () => {
-  it.each([
-    ["a token holding platform_admin without wielding it", HOLDS_ONLY],
-    ["an older replica's whoami, without wielded_roles", OLDER_REPLICA],
-  ])("offer %s no platform page or org-wide erasure, and send no platform request", async (_, whoami) => {
-    signIn(whoami);
-    expect(operatorItems(whoami)).toEqual([]);
+  it("offer a token holding platform_admin without wielding it no platform page or org-wide erasure, and send no platform request", async () => {
+    signIn(HOLDS_ONLY);
+    expect(operatorItems(HOLDS_ONLY)).toEqual([]);
     expect(await offered()).toEqual({
       workers: false,
       settings: false,
@@ -111,9 +109,12 @@ describe("platform pages follow the roles the server counts", () => {
     expect(sent().filter((u) => PLATFORM_ONLY.test(u))).toEqual([]);
   });
 
-  it("offer a platform admin who wields the role every one, and read them", async () => {
-    signIn(WIELDS);
-    expect(operatorItems(WIELDS).map((i) => i.id)).toEqual(["admin:users", "admin:settings", "admin:transfers"]);
+  it.each([
+    ["who wields the role", WIELDS],
+    ["answered by an older replica, without wielded_roles", OLDER_REPLICA],
+  ])("offer a platform admin %s every one, and read them", async (_, whoami) => {
+    signIn(whoami);
+    expect(operatorItems(whoami).map((i) => i.id)).toEqual(["admin:users", "admin:settings", "admin:transfers"]);
     expect(await offered()).toEqual({ workers: true, settings: true, transfers: true, models: true, orgWide: true });
     const platform = sent().filter((u) => PLATFORM_ONLY.test(u));
     for (const path of ["/v1/admin/workers.status", "/v1/admin/settings.list", "/v1/instance.transfer.list"]) {

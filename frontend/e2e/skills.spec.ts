@@ -289,7 +289,6 @@ test("a second administrator publishes the draft its author cannot, and a viewer
           org: "dev",
           namespaces: [NAMESPACE],
           roles: [session.role === "admin" ? "PLATFORM_ADMIN" : "VIEWER"],
-          wielded_roles: [session.role === "admin" ? "PLATFORM_ADMIN" : "VIEWER"],
           is_service_account: false,
         }),
       }),
