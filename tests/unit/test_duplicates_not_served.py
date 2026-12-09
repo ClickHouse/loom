@@ -204,8 +204,11 @@ async def test_a_seated_canonical_carries_its_own_content_hash(
         "files": [],
     }
 
+    seen: list[list[tuple[str, ...]]] = []
+
     async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
-        assert keys == [("o", "ns", "a", "-", "s1", "canon_a")]
+        # an assert here would be swallowed by the guidance read's broad except
+        seen.append(keys)
         return {keys[0]: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
@@ -214,6 +217,7 @@ async def test_a_seated_canonical_carries_its_own_content_hash(
     ctx = _ctx([dup])
     await sd.hide_pool_duplicates(ctx)
     kept = await guidance.attach_search_guidance(ctx.input, ctx.all_hits)
+    assert seen == [[("o", "ns", "a", "-", "s1", "canon_a")]]
     assert [h.memory_key for h in kept] == ["canon_a"]
     assert kept[0].use_guidance is not None and kept[0].use_guidance.review == "human"
 
