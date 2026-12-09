@@ -489,6 +489,7 @@ RETURNING org, scope, generation
 # A head `c`'s row with the usage fold's counters beside it as columns (`fold_usage`),
 # which `_counted` lays over the decoded row, so the stored row is sent through unchanged.
 _COUNTED_ROW = "c.row, uc.folded_evidence, uc.folded_recall, uc.folded_recalled_at"
+# A subquery, so the heads' unqualified columns stay unambiguous.
 _COUNTERS = """
 LEFT JOIN LATERAL (
     SELECT u.evidence_count AS folded_evidence, u.recall_count AS folded_recall,
@@ -497,6 +498,8 @@ LEFT JOIN LATERAL (
     WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id
 ) uc ON true
 """
+# The heads with their counters, for a read that names no other table.
+_COUNTED_HEADS = f"FROM loom.memory_current c {_COUNTERS}"
 
 
 def _counted(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -1650,7 +1653,7 @@ async def head_by_key(
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}WHERE {where} "
+        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} WHERE {where} "
         "ORDER BY version DESC, c.row->>'created_at' DESC LIMIT 1",
         *args,
     )
@@ -1688,7 +1691,7 @@ async def heads_for_identity(
         where += f" AND NOT (row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED})"
     rows = await pg.fetch(
         f"SELECT DISTINCT ON (memory_key) memory_key, {_COUNTED_ROW} "
-        f"FROM loom.memory_current c{_COUNTERS}WHERE {where} "
+        f"{_COUNTED_HEADS} WHERE {where} "
         "ORDER BY memory_key, version DESC, c.row->>'created_at' DESC",
         *args,
     )
@@ -1890,8 +1893,7 @@ async def head_by_id(
     where = "memory_id = $1 AND org = $2 AND namespace = $3"
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}WHERE {where} "
-        "ORDER BY version DESC LIMIT 1",
+        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} WHERE {where} ORDER BY version DESC LIMIT 1",
         *args,
     )
     return _counted(row) if row else None
@@ -1906,7 +1908,7 @@ async def heads_by_ids(
         return {}
     rows = await pg.fetch(
         f"SELECT DISTINCT ON (memory_id) memory_id, {_COUNTED_ROW} "
-        f"FROM loom.memory_current c{_COUNTERS}WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
+        f"{_COUNTED_HEADS} WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
         "AND namespace = $3"
         + _live_sql(include_tombstoned=False, include_expired=True)
         + " ORDER BY memory_id, version DESC",
@@ -2285,7 +2287,7 @@ async def live_heads_in(
             f" AND (agent, user_id, session_id, memory_key) > (${n - 3}, ${n - 2}, ${n - 1}, ${n})"
         )
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}WHERE {where} "
+        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} WHERE {where} "
         "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
         *args,
     )
@@ -2397,7 +2399,7 @@ async def live_key_heads(
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, wanted]
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}"
+        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
         f"{_scope_sql(scope, args)}",
@@ -2448,7 +2450,7 @@ async def live_heads_of(
     if pg.unstorable((org, namespace, agent, user_id, memory_key)):
         return []  # no head holds what Postgres cannot store
     rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c{_COUNTERS}"
+        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND agent = $3 AND user_id = $4 AND memory_key = $5 "
         "AND row->>'tombstoned_at' IS NULL",

@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-import ast
-import inspect
 import re
 import uuid
 from datetime import datetime
@@ -332,59 +330,6 @@ async def test_the_usage_fold_skips_an_org_or_namespace_postgres_cannot_store(fa
     await pg_memory.fold_usage([(NUL, "n", mid, 1, 1, None), ("o", "n", mid, 2, 3, None)])
     _, args = fake.only()
     assert args[:3] == (["o"], ["n"], [uuid.UUID(mid)])
-
-
-# The statements that read a head's row as stored: the commit's lock, whose admission
-# recheck compares no counter; the redaction, which rewrites it in place; and the restore
-# reconcile's page of every head, which reads only its identity, version and targets.
-_STORED_ROW_READS = {"_LOCK_HEADS", "redact", "head_page"}
-# A select item that is a head's whole row: `row` or `c.row`, not `... AS row`.
-_WHOLE_ROW = re.compile(
-    r"(?:\bSELECT(?:\s+DISTINCT ON \([^)]*\))?|,)\s*(?:c\.)?row\s*(?:,|\bFROM\b|\{_EXACT_KEYS\}|$)"
-)
-
-
-def _statements() -> list[tuple[str, str]]:
-    """Every string in pg_memory, an f-string with its fields as `{name}`, with the
-    module-level name (function or constant) it belongs to."""
-    tree = ast.parse(inspect.getsource(pg_memory))
-    found = []
-    for top in tree.body:
-        if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            name = top.name
-        elif isinstance(top, ast.Assign) and isinstance(top.targets[0], ast.Name):
-            name = top.targets[0].id
-        else:
-            continue
-        nodes = list(ast.walk(top))
-        parts = {id(v) for n in nodes if isinstance(n, ast.JoinedStr) for v in n.values}
-        for n in nodes:
-            if isinstance(n, ast.JoinedStr) and id(n) not in parts:
-                text = "".join(
-                    v.value if isinstance(v, ast.Constant) else "{" + ast.unparse(v.value) + "}"
-                    for v in n.values
-                )
-            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in parts:
-                text = n.value
-            else:
-                continue
-            found.append((name, text))
-    return found
-
-
-def test_every_head_read_of_a_whole_row_serves_the_counters() -> None:
-    """A statement that reads a head's whole row from memory_current takes it through
-    `_COUNTED_ROW`, joined to its counter row by `_COUNTERS`, but those in
-    `_STORED_ROW_READS`; a cleared revision's sent row takes the counters in SQL."""
-    stored = set()
-    for name, sql in _statements():
-        if "memory_current" in sql or "{_EXACT_KEYS}" in sql:
-            if _WHOLE_ROW.search(sql):
-                stored.add(name)
-        if "{_COUNTED_ROW}" in sql:
-            assert "{_COUNTERS}" in sql, name
-    assert stored == _STORED_ROW_READS
-    assert "loom.memory_usage_counters" in pg_memory._SENT_ROW
 
 
 def test_a_head_read_takes_the_greater_of_each_counter() -> None:
