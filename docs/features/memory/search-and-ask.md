@@ -137,7 +137,10 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                 |
 
 `entity_filter` accepts at most 64 names before deduplication. Canonical aliases
-expand the filter to at most 256 names. A full page of 257 distinct aliases or a
+expand the filter to at most 256 names, and so do the other spellings of a name that
+the namespace holds (`repo` for `repos`, `toma` that an older version stored for
+`Tomas`; see [looking a name up](../entity-graph.md#looking-a-name-up)). Like an
+alias, such a spelling counts in the share of filter names that sets a row's boost. A full page of 257 distinct aliases or a
 larger combined filter returns 422 `VECTOR_INPUT_TOO_LARGE`; aliases are never
 truncated. Entity-summary seeds use the ordered distinct union of that filter,
 query handles and query tokens found in the summary vocabulary. The 257th distinct

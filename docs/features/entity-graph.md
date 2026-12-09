@@ -139,6 +139,19 @@ Field lists: [facts](../reference/operations/facts.md), [memory](../reference/op
 mode, `entity_filter` boosts rows about the named entities, and search's entity legs find rows about an entity the
 query names in other words ([retrieval and ranking](../concepts/retrieval-and-ranking.md)).
 
+### Looking a name up
+
+A name given to `facts.list`, `facts.related`, `facts.traverse` or `facts.path` matches every spelling a stored node
+can have for it, in the one statement the operation sends: its canonical form, the name as given in lower case (a
+`commit:` or `error:` facet row can hold it), and the canonical form in the other number. That last one finds a plural
+that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and `webhook`), and a node an
+older version stored without its final "s" (`toma` for `Tomas`). A plural is offered only where a writer keeps it, so
+`kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`. Rows keep the
+spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
+from every spelling with edges at once and reports the first of them as `seed`; `facts.path` starts each end from all
+its spellings, and its `path` names the stored nodes. In `memory.search`, an `entity_filter` name also matches the
+other spellings of it that the namespace holds.
+
 ### `facts.list`
 
 Unfiltered, it returns the top triples by `co_occur`; `sort_by="recency"` orders by `last_seen`.
@@ -253,6 +266,10 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   call that sent it carries a `coverage` block whose graph kind is at level `today_only`, whose gap is
   `todays` and whose `complete` is false. The graph reads have no `known_as_of`: sending it is refused
   with `PAST_TIME_UNSUPPORTED` ([past-time reads](memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
+- **Names stored before the noun lexicon keep their old spelling.** A row written when every final "s" was cut still
+  says `toma` or `kubernete`; lookups by `Tomas` or `Kubernetes` find it, and a new write of the name stores `tomas`
+  beside it. A lookup by a name also reaches a lookalike that differs by a final "s" (`Lucas` reaches `luca`), as it
+  did when both were stored `luca`.
 
 ## Related
 

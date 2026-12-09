@@ -27,17 +27,19 @@ _DEFAULT_LIMIT = 50
 class FactsListInput(BaseModel):
     org: str
     namespace: str
-    # Only triples with this subject, canonicalised like a write (or as given, lowered);
-    # subject/object/relation AND together, and unfiltered returns top triples by co_occur.
+    # Only triples with this subject, in any spelling a stored node can have for it:
+    # canonicalised like a write, as given lowered, or in the other number (`repo` for
+    # `repos`, `toma` stored before for `Tomas`); subject/object/relation AND together,
+    # and unfiltered returns top triples by co_occur.
     subject: str | None = None
-    # Only triples with this object, canonicalised like a write (or as given, lowered);
-    # ignored when `entity` is set.
+    # Only triples with this object, in any spelling of it, as `subject`; ignored when
+    # `entity` is set.
     object: str | None = None
     # Only triples with this relation, normalised the way writes store it (`works_at` ->
     # `work_at`).
     relation: str | None = None
-    # Triples with this subject or object, canonicalised like a write (or as given,
-    # lowered). Wins over subject/object when both are passed.
+    # Triples with this subject or object, in any spelling of it, as `subject`. Wins over
+    # subject/object when both are passed.
     entity: str | None = None
     # At most this many triples; the server caps it at 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
@@ -102,8 +104,9 @@ class FactsListOutput(BaseModel):
 class FactsRelatedInput(BaseModel):
     org: str
     namespace: str
-    # The entity whose neighbours to list, matched as subject or object: as the write path
-    # stores it (canonicalised) or as given, lowered.
+    # The entity whose neighbours to list, matched as subject or object in any spelling a
+    # stored node can have for it: canonicalised like a write, as given lowered, or in the
+    # other number (`repo` for `repos`).
     entity: str
     # At most this many neighbours; the server caps it at 200.
     top_k: int = Field(default=20, ge=1, le=200)
@@ -146,7 +149,8 @@ class FactsTraverseInput(BaseModel):
     org: str
     namespace: str
     # Entity to walk from; canonicalised like the write path (articles, possessives,
-    # plurals) before the lookup.
+    # plurals), and walked from every spelling a stored node can have for it (`repo` and
+    # `repos`).
     seed_entity: str
     # How many hops out from the seed to walk (1–4).
     max_hops: int = Field(default=2, ge=1, le=4)
@@ -232,7 +236,7 @@ class _TraversalNode(BaseModel):
 
 
 class FactsTraverseOutput(BaseModel):
-    seed: str  # the entity actually walked from (canonicalised; see handler)
+    seed: str  # the seed's first spelling with edges, else its canonical form
     # Community of the seed in the latest community pass; `None` when unclustered.
     seed_community_id: int | None = None
     nodes: list[_TraversalNode]  # ordered by hop ASC, then cumulative_weight DESC
@@ -261,7 +265,8 @@ class FactsPathInput(BaseModel):
 
     org: str
     namespace: str
-    # One end of the path; canonicalised like the write path before the search.
+    # One end of the path; canonicalised like the write path, and searched from every
+    # spelling a stored node can have for it (`repo` and `repos`).
     entity_a: str = Field(min_length=1, max_length=500)
     # The other end; canonicalised the same way.
     entity_b: str = Field(min_length=1, max_length=500)
@@ -296,9 +301,9 @@ class FactsPathOutput(BaseModel):
     entity_a: str  # canonical form searched
     # Canonical form searched for the other end.
     entity_b: str
-    # True when a path within `max_hops` exists; also True when both ends canonicalise alike.
+    # True when a path within `max_hops` exists; also True when both ends share a spelling.
     found: bool
-    path: list[str]  # entity_a ... entity_b when found; [] otherwise
+    path: list[str]  # the stored nodes from entity_a to entity_b when found; [] otherwise
     edges: list[_PathEdge]  # len(path) - 1 when found
     hops: int  # len(edges) when found; hops explored when not
     # True when the answer may be incomplete: the hop budget ran out with
