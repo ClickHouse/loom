@@ -28,7 +28,7 @@ from server.memory.api.models_proposals import (
     ProposalAdviceReason,
     ProposalChecks,
 )
-from server.memory.app import proposal_citations
+from server.memory.app import proposal_citations, proposal_sources
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
 from server.memory.domain.delete_marks import copy_rule_of
@@ -91,6 +91,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # Each row's stored hash by memory id: the checks of a high row are read with the
     # hash its proposal does not serve.
     stored: dict[str, str] = {}
+    # Each row's stated source by memory id: its class and its trace.
+    stated: dict[str, tuple[str, str]] = {}
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
@@ -101,6 +103,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
+        stated[mid] = (str(r.get("source_class") or ""), str(r.get("source_trace") or ""))
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
@@ -153,8 +156,13 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         op="memory.proposals",
         shape=proposal_citations.CITATIONS_SHAPE,
     )
-    for p, check in zip(page, counted, strict=True):
+    # As the text and the checks: the sources are read for the rows this answer returns.
+    read = await proposal_sources.sources(
+        input.org, input.namespace, [stated[p.memory_id] for p in page], scope
+    )
+    for p, check, source in zip(page, counted, read, strict=True):
         p.citation_check = check
+        p.source = source
     if scope.narrowed:
         # A contradicting row outside the scope is not named, not even by its id.
         visible = await conflicts_repo.ids_in_scope(
@@ -209,6 +217,7 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
         created_at=parse_iso_dt(p.created_at),
         now=now,
         checks_held=(p.checks is not None and p.checks.required and p.checks.state != "satisfied"),
+        source_unavailable=p.source is not None and p.source.state == "unavailable",
     )
     p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
 

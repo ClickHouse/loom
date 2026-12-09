@@ -1822,12 +1822,12 @@ Resolve a memory's origin for user-facing provenance.
 | --- | --- | --- |
 | `found` | `bool` | False when no live row has the key under the caller's identity; the rest is then empty. |
 | `source_trace` | `str` | The row's raw `source_trace` as written; empty for a memory added manually. |
-| `source_kind` | `str` | conversation \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention) |
+| `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
 | `source_label` | `str` | human-readable origin |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
-| `thread_exists` | `bool` | Whether the source conversation transcript is still retained (recording may be off per-namespace, or the 180-day conversation TTL may have lapsed). |
+| `thread_exists` | `bool` | Whether the source conversation transcript is still retained (recording may be off per-namespace, or the 180-day conversation TTL may have lapsed) where the caller's read scope reads it. |
 | `thread_title` | `str` | The retained thread's title; empty when the thread is gone or untitled. |
 | `agent` | `str` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |

@@ -42,6 +42,7 @@ import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { ProposalSourceRow } from "./ProposalSource";
 
 const HEADERS = [
   { label: "Fact" },
@@ -693,6 +694,7 @@ function ProposalFacts({
         {proposal.memory_key}
       </MetaRow>
       {source && <MetaRow label="Copied from">{source}</MetaRow>}
+      <ProposalSourceRow proposal={proposal} />
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />

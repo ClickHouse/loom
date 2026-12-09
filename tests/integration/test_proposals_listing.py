@@ -1,17 +1,25 @@
 """`memory.proposals` answers each returned proposal's own preview, whatever page is cut:
 the text is read after the page is located, by the located row. `order` names the end of
-the queue the listing and its page start from."""
+the queue the listing and its page start from. Each row names the source its writer
+stated and whether the caller can still read it."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import math
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import pytest
 
+from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._eventually import eventually
-from tests.integration._resources import minted_identity
+from tests.integration._resources import minted_identity, past_rate_limit, unique_org
 
 _TEXTS = {
     "deploy_window": "Deploys run on Tuesday mornings before ten",
@@ -135,3 +143,470 @@ async def test_order_oldest_lists_the_longest_waiting_first(
             "/v1/memory.proposals", json={**scope, "order": "key"}, headers=headers
         )
         assert unknown.status_code == 422, unknown.text
+
+
+class _Desk:
+    """One namespace of a fresh org, with a call as each of its people: `admin` (a
+    namespace administrator), `writer`, and `narrowed`, a writer whose token reads the
+    rows of user `u-1` alone."""
+
+    def __init__(self, client: httpx.AsyncClient, mint: Callable[..., str], label: str) -> None:
+        self.client = client
+        self.org, self.namespace = unique_org(label), label
+        self.scope = {"org": self.org, "namespace": self.namespace}
+        self.tokens = {
+            "admin": mint(org=self.org, namespaces=[label], roles=["admin"], subject="avery"),
+            "writer": mint(org=self.org, namespaces=[label], roles=["writer"], subject="wren"),
+            "narrowed": mint(
+                org=self.org,
+                namespaces=[label],
+                roles=["writer"],
+                subject="nico",
+                read_scope="own_user",
+                read_user_id="u-1",
+            ),
+        }
+
+    async def call(self, op: str, body: dict[str, Any], *, who: str = "writer") -> dict[str, Any]:
+        r = await past_rate_limit(
+            lambda: self.client.post(
+                f"/v1/{op}",
+                json={**self.scope, **body},
+                headers={"Authorization": f"Bearer {self.tokens[who]}"},
+            )
+        )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+        answer: dict[str, Any] = r.json()
+        return answer
+
+    async def propose(self, key: str, trace: str, **fields: Any) -> None:
+        """A pending proposal under `key` whose writer states `trace` as its source."""
+        wrote = await self.call(
+            "memory.set",
+            {
+                "agent": "release-bot",
+                "memory_key": key,
+                "value": f"What the team agreed about {key}",
+                "proposed": True,
+                "source_trace": trace,
+                **fields,
+            },
+        )
+        assert wrote["status"] == "proposed", wrote
+
+    async def listed(self, *, who: str = "writer") -> dict[str, dict[str, Any]]:
+        """Every listed proposal by key, as `who` reads it."""
+        answer = await self.call("memory.proposals", {}, who=who)
+        return {p["memory_key"]: p for p in answer["proposals"]}
+
+    async def source(self, key: str, *, who: str = "writer") -> dict[str, Any]:
+        source: dict[str, Any] = (await self.listed(who=who))[key]["source"]
+        return source
+
+    async def say(self, thread: str, text: str, *, user: str = "-") -> None:
+        """One recorded turn of `thread`, in a namespace that records conversations."""
+        await self.call("conversation.set_logging", {"enabled": True}, who="admin")
+        await self.call(
+            "conversation.append",
+            {
+                "agent": "release-bot",
+                "thread_id": thread,
+                "role": "user",
+                "content": text,
+                "user_id": user,
+            },
+        )
+
+
+@pytest.fixture
+async def desk(
+    control_plane_url: str, mint_test_token: Callable[..., str], request: pytest.FixtureRequest
+) -> AsyncIterator[_Desk]:
+    label = "src-" + request.node.name.removeprefix("test_").replace("_", "-")[:24].strip("-")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as client:
+        yield _Desk(client, mint_test_token, label)
+
+
+def _reasons(proposal: dict[str, Any]) -> list[str]:
+    return [reason["code"] for reason in proposal["advice_reasons"]]
+
+
+_UNAVAILABLE = {"kind": "conversation", "refs": [], "state": "unavailable"}
+
+
+async def test_a_deleted_source_reads_unavailable_with_no_ref(desk: _Desk) -> None:
+    """Fails when a proposal that names a stored conversation does not serve the thread
+    as readable, or when, once the conversation is deleted, it keeps the reference, a
+    readable state, or carries no `source_unavailable` reason."""
+    await desk.say("thr-standup", "We deploy on Tuesday mornings")
+    await desk.propose("deploy_day", "conversation:thr-standup")
+    await desk.propose("typed_in", "")
+
+    async def readable() -> bool:
+        return (await desk.source("deploy_day"))["state"] == "readable"
+
+    await eventually(readable, description="the stored conversation read as the source")
+    listed = await desk.listed()
+    assert listed["deploy_day"]["source"] == {
+        "source_class": "extracted",
+        "kind": "conversation",
+        "refs": ["thr-standup"],
+        "state": "readable",
+    }
+    assert "source_unavailable" not in _reasons(listed["deploy_day"])
+    # A row with no trace is not one whose source cannot be read.
+    assert listed["typed_in"]["source"] == {
+        "source_class": "asserted",
+        "kind": "manual",
+        "refs": [],
+        "state": "not_recorded",
+    }
+    # memory.provenance names the same kind and reads the same thread.
+    asked = {"agent": "release-bot", "memory_key": "deploy_day"}
+    told = await desk.call("memory.provenance", asked)
+    assert (told["source_kind"], told["thread_id"], told["thread_exists"]) == (
+        "conversation",
+        "thr-standup",
+        True,
+    )
+
+    await desk.call(
+        "conversation.delete",
+        {"agent": "release-bot", "thread_id": "thr-standup", "confirm_thread_id": "thr-standup"},
+        who="admin",
+    )
+
+    async def unavailable() -> bool:
+        return (await desk.source("deploy_day"))["state"] == "unavailable"
+
+    await eventually(unavailable, description="the deleted conversation read as unavailable")
+    after = (await desk.listed())["deploy_day"]
+    assert after["source"] == {"source_class": "extracted", **_UNAVAILABLE}
+    assert _reasons(after)[-1] == "source_unavailable"
+    assert after["advice_reasons"][-1]["title"] == "Source cannot be read"
+    assert (await desk.call("memory.provenance", asked))["thread_exists"] is False
+
+
+async def test_a_source_outside_the_callers_scope_reads_the_same_as_a_deleted_one(
+    desk: _Desk,
+) -> None:
+    """Fails when a token narrowed to one user can tell, from any field of `source`, a
+    conversation of another user from one that does not exist."""
+    await desk.say("thr-theirs", "Their private planning notes", user="u-2")
+    await desk.say("thr-mine", "My own planning notes", user="u-1")
+    await desk.propose("names_theirs", "conversation:thr-theirs", user_id="u-1")
+    await desk.propose("names_nothing", "conversation:thr-never-written", user_id="u-1")
+    await desk.propose("names_mine", "conversation:thr-mine", user_id="u-1")
+
+    async def stored() -> bool:
+        listed = await desk.listed()
+        return {listed[key]["source"]["state"] for key in ("names_theirs", "names_mine")} == {
+            "readable"
+        }
+
+    # The whole namespace reads both threads: the other user's does exist.
+    await eventually(stored, description="both conversations stored")
+    narrowed = await desk.listed(who="narrowed")
+    assert sorted(narrowed) == ["names_mine", "names_nothing", "names_theirs"]
+    assert narrowed["names_theirs"]["source"] == narrowed["names_nothing"]["source"]
+    assert narrowed["names_theirs"]["source"] == {"source_class": "extracted", **_UNAVAILABLE}
+    # Its own user's conversation is the one reference a narrowed token is served.
+    assert narrowed["names_mine"]["source"]["refs"] == ["thr-mine"]
+
+
+async def test_a_private_candidate_reads_unavailable_to_a_writer(desk: _Desk) -> None:
+    """Fails when a writer learns from `source` that a private review candidate exists,
+    or an administrator, who reads the candidate, is not served it."""
+    from server.core.ch import get_client
+    from server.memory.store import learnings as repository
+    from server.memory.store.rows import next_version
+
+    private, ordinary = str(uuid.uuid4()), str(uuid.uuid4())
+    store = get_client()
+    await store.connect()
+    try:
+        for candidate, kind in ((private, "query_history"), (ordinary, "conversation_seeder")):
+            await repository.insert_row(
+                dict(
+                    org=desk.org,
+                    namespace=desk.namespace,
+                    candidate_id=candidate,
+                    memory_key=f"definition/{candidate}",
+                    memory_type="definition",
+                    proposed_value=json.dumps({"term": "ARR", "body": "a draft"}),
+                    supporter_count=0,
+                    confidence_avg=1.0,
+                    supporters=[],
+                    rationale="a draft",
+                    source_kind=kind,
+                    agent="-",
+                    status="pending",
+                    proposed_at=datetime(2026, 1, 1),
+                    version=next_version(),
+                ),
+                ch=store,
+            )
+    finally:
+        await store.disconnect()
+    await desk.propose("from_private", f"learning:{private}")
+    await desk.propose("from_ordinary", f"learning:{ordinary}")
+    await desk.propose("from_none", f"learning:{uuid.uuid4()}")
+
+    writer = await desk.listed(who="writer")
+    hidden = {"source_class": "extracted", "kind": "learning", "refs": [], "state": "unavailable"}
+    assert writer["from_private"]["source"] == hidden
+    # The same answer as for a candidate that does not exist.
+    assert writer["from_none"]["source"] == hidden
+    assert writer["from_ordinary"]["source"] == {**hidden, "refs": [ordinary], "state": "readable"}
+    admin = await desk.listed(who="admin")
+    assert admin["from_private"]["source"] == {**hidden, "refs": [private], "state": "readable"}
+    assert admin["from_none"]["source"] == hidden
+
+
+async def test_a_contrast_proposal_names_both_sessions(desk: _Desk) -> None:
+    """Fails when a contrast whose two sessions each hold a run is not served both
+    sessions in the trace's order, or one with an unknown session serves the other."""
+    for session in ("sess-bad", "sess-good"):
+        await desk.call(
+            "run.begin", {"agent": "release-bot", "goal": "ship it", "session_id": session}
+        )
+    await desk.propose("both_known", "contrast:sess-bad<sess-good")
+    await desk.propose("one_unknown", "contrast:sess-bad<sess-never-run")
+
+    async def both() -> bool:
+        return (await desk.source("both_known"))["state"] == "readable"
+
+    await eventually(both, description="both sessions' runs read")
+    listed = await desk.listed()
+    assert listed["both_known"]["source"] == {
+        "source_class": "derived",
+        "kind": "contrast",
+        "refs": ["sess-bad", "sess-good"],
+        "state": "readable",
+    }
+    assert listed["one_unknown"]["source"] == {
+        "source_class": "derived",
+        "kind": "contrast",
+        "refs": [],
+        "state": "unavailable",
+    }
+
+
+async def test_a_document_source_reads_the_namespaces_own_document(
+    desk: _Desk, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when a proposal that names a live document of its namespace does not serve
+    the address, or one that names an address only another namespace holds does."""
+    await desk.call(
+        "knowledge.add",
+        {
+            "content": "Deploys run on Tuesday.",
+            "source_uri": "runbooks/deploy.md",
+            "title": "Deploy",
+        },
+    )
+    # The same org, another namespace: its document is not this namespace's source.
+    elsewhere = mint_test_token(org=desk.org, namespaces=["other-desk"], roles=["writer"])
+    r = await desk.client.post(
+        "/v1/knowledge.add",
+        json={
+            "org": desk.org,
+            "namespace": "other-desk",
+            "content": "Invoices close on Friday.",
+            "source_uri": "runbooks/invoices.md",
+            "title": "Invoices",
+        },
+        headers={"Authorization": f"Bearer {elsewhere}"},
+    )
+    assert r.status_code == 200, r.text
+    await desk.propose(
+        "from_own", "curated_doc://runbooks/deploy.md#Deploys#Windows", user_id="u-1"
+    )
+    await desk.propose("from_theirs", "curated_doc://runbooks/invoices.md#Close", user_id="u-1")
+
+    async def own() -> bool:
+        return (await desk.source("from_own"))["state"] == "readable"
+
+    await eventually(own, description="the namespace's document read as the source")
+    # A document is the namespace's under any read scope: a token narrowed to the
+    # proposals' user reads the same sources as the whole namespace.
+    for who in ("writer", "narrowed"):
+        listed = await desk.listed(who=who)
+        assert listed["from_own"]["source"] == {
+            "source_class": "imported",
+            "kind": "document",
+            "refs": ["runbooks/deploy.md"],
+            "state": "readable",
+        }, who
+        assert listed["from_theirs"]["source"] == {
+            "source_class": "imported",
+            "kind": "document",
+            "refs": [],
+            "state": "unavailable",
+        }, who
+
+
+async def test_a_namespace_that_keeps_no_transcripts_still_advises_accept(desk: _Desk) -> None:
+    """Fails when a proposal whose conversation was never kept loses the `accept` its
+    graded runs earned, or is listed without the reason that says so."""
+    await desk.propose("lesson_kept", "conversation:thr-not-recorded")
+    for _ in range(2):
+        began = await desk.call(
+            "run.begin", {"agent": "release-bot", "goal": "review", "session_id": "pr-7"}
+        )
+        await desk.call(
+            "run.complete",
+            {"run_id": began["run_id"], "status": "completed", "memories_used": ["lesson_kept"]},
+        )
+    await desk.call(
+        "run.grade",
+        {"session_id": "pr-7", "grade": "pass", "source": "maintainer", "ref": "review-7"},
+        who="admin",
+    )
+
+    async def graded() -> bool:
+        return (await desk.listed())["lesson_kept"]["graded_passes"] == 2
+
+    await eventually(graded, description="both graded runs counted")
+    row = (await desk.listed())["lesson_kept"]
+    assert row["source"]["state"] == "unavailable"
+    assert (row["ready"], row["advice"]) == ("accept", "accept")
+    assert _reasons(row) == ["policy_ready", "source_unavailable"]
+
+
+_STRESS_ROWS = 500
+_STRESS_READS = 20
+
+
+def _seed_stress(ch_client: Any, org: str, namespace: str) -> None:
+    """500 pending proposals over the five kinds, a hundred a kind, each naming a source
+    of its own that exists: rows written straight to the store, as no op writes 500
+    proposals inside this test's time."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    version = int(now.timestamp() * 1_000_000_000)
+    kinds = ("conversation", "learning", "run", "contrast", "document")
+    candidates = [str(uuid.uuid4()) for _ in range(_STRESS_ROWS)]
+    traces = {
+        "conversation": lambda i: f"conversation:thr-{i}",
+        "learning": lambda i: f"learning:{candidates[i]}",
+        "run": lambda i: f"run:run-{i}",
+        "contrast": lambda i: f"contrast:bad-{i}<good-{i}",
+        "document": lambda i: f"curated_doc://stress/{i % 10}.md#Section",
+    }
+    of_kind = {kind: [i for i in range(_STRESS_ROWS) if kinds[i % 5] == kind] for kind in kinds}
+    ch_client.insert(
+        "loom.memory",
+        [
+            [
+                org,
+                namespace,
+                "release-bot",
+                str(uuid.uuid4()),
+                f"stress_{i:03d}",
+                "lesson",
+                json.dumps(f"lesson {i}"),
+                "proposed",
+                "process:seed",
+                "ab" * 32,
+                traces[kinds[i % 5]](i),
+                "derived",
+                now,
+                version + i,
+            ]
+            for i in range(_STRESS_ROWS)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "memory_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "status",
+            "actor",
+            "content_sha256",
+            "source_trace",
+            "source_class",
+            "created_at",
+            "version",
+        ],
+    )
+    ch_client.insert(
+        "loom.conversations",
+        [
+            [org, namespace, "release-bot", f"thr-{i}", f"msg-{i}", "user", "a turn"]
+            for i in of_kind["conversation"]
+        ],
+        column_names=["org", "namespace", "agent", "thread_id", "msg_id", "role", "content"],
+    )
+    ch_client.insert(
+        "loom.learnings_queue",
+        [
+            [org, namespace, candidates[i], f"lesson/{i}", "lesson", "a rule", "review", now]
+            + [version + i]
+            for i in of_kind["learning"]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "candidate_id",
+            "memory_key",
+            "memory_type",
+            "proposed_value",
+            "source_kind",
+            "proposed_at",
+            "version",
+        ],
+    )
+    runs = [(f"run-{i}", "-") for i in of_kind["run"]]
+    runs += [
+        (f"run-{side}-{i}", f"{side}-{i}") for i in of_kind["contrast"] for side in ("bad", "good")
+    ]
+    ch_client.insert(
+        "loom.agent_runs",
+        [
+            [org, namespace, "release-bot", session, run, "completed", version]
+            for run, session in runs
+        ],
+        column_names=["org", "namespace", "agent", "session_id", "run_id", "status", "version"],
+    )
+
+
+async def test_a_page_of_500_proposals_with_sources_stays_inside_the_budget(
+    desk: _Desk, ch_client: Any
+) -> None:
+    """Fails when a listing of 500 proposals whose sources are read is over the op's
+    budget at the 95th percentile of 20 calls, or when a source of the page is not
+    read."""
+    for i in range(10):
+        await desk.call(
+            "knowledge.add",
+            {"content": f"Section {i} of the runbook.", "source_uri": f"stress/{i}.md"},
+        )
+    _seed_stress(ch_client, desk.org, desk.namespace)
+
+    async def page() -> dict[str, Any]:
+        return await desk.call("memory.proposals", {"limit": _STRESS_ROWS})
+
+    async def every_source_read() -> bool:
+        states = [p["source"]["state"] for p in (await page())["proposals"]]
+        return states == ["readable"] * _STRESS_ROWS
+
+    await eventually(every_source_read, max_wait=60, description="500 readable sources listed")
+    took = []
+    for _ in range(_STRESS_READS):
+        started = time.perf_counter()
+        answer = await page()
+        took.append(time.perf_counter() - started)
+        assert len(answer["proposals"]) == _STRESS_ROWS and "degraded" not in answer
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["memory.proposals"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\nmemory.proposals, {_STRESS_ROWS} proposals with sources, {_STRESS_READS} calls:"
+        f" p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms, p95 {p95 * 1000:.0f} ms,"
+        f" budget {budget * 1000:.0f} ms"
+    )
+    assert p95 <= budget, (
+        f"a page of 500 took {p95 * 1000:.0f} ms at p95, budget {budget * 1000:.0f} ms"
+    )

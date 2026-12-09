@@ -10033,6 +10033,7 @@ type MemoryProposal struct {
 	CopiedFrom    *string                         `json:"copied_from,omitempty"`
 	CopyRule      *string                         `json:"copy_rule,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
+	Source        Optional[ProposalSource]        `json:"source,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -13364,6 +13365,14 @@ type ProposalPolicy struct {
 	MinPasses        *int64  `json:"min_passes,omitempty"`
 	MaxFails         *int64  `json:"max_fails,omitempty"`
 	RejectAfterFails *int64  `json:"reject_after_fails,omitempty"`
+}
+
+// ProposalSource is a model used by Loom operations.
+type ProposalSource struct {
+	SourceClass *string   `json:"source_class,omitempty"`
+	Kind        *string   `json:"kind,omitempty"`
+	Refs        *[]string `json:"refs,omitempty"`
+	State       *string   `json:"state,omitempty"`
 }
 
 // PushConfigureInput is a model used by Loom operations.

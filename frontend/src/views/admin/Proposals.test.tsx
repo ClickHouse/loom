@@ -765,6 +765,28 @@ describe("ProposalsPanel", () => {
     }
   });
 
+  // Fails when the Source row is missing from the review, stands anywhere but after the
+  // copy origin, or the reason the server gave for an unreadable source is not a chip.
+  it("the review shows the source after the copy origin", async () => {
+    const state = "unavailable" as const;
+    const gone = { source_class: "extracted", kind: "conversation", refs: [], state };
+    const reasons = [
+      { code: "untested", title: "No graded run relied on it" },
+      { code: "source_unavailable", title: "Source cannot be read" },
+    ];
+    const copy = { copied_from: "field-notes", copy_rule: "shared@3" };
+    await show([{ ...P, ...copy, source: gone, advice: "", advice_reasons: reasons }]);
+    // The reason is a chip of the list row, in the server's words.
+    expect(screen.getByRole("table")).toHaveTextContent("Source cannot be read");
+    const dialog = await open();
+    expect(fact(dialog, "Copied from").nextElementSibling).toHaveTextContent(/^Source$/);
+    expect(fact(dialog, "Source")).toHaveTextContent(
+      "A conversation. Cannot be read: it no longer exists, or you may not read it.",
+    );
+    expect(fact(dialog, "Source").nextElementSibling).toHaveTextContent(/^Proposed by$/);
+    expect(fact(dialog, "Advice")).toHaveTextContent("Source cannot be read");
+  });
+
   it("omits the line when the server names no rule's run", async () => {
     // A server a release behind sends neither field, and a proposal no rule's run wrote has
     // both empty. A source without a rule is no answer of the server: no line either.

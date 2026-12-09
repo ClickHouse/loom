@@ -9556,6 +9556,7 @@ export interface MemoryProposal {
   copied_from?: string;
   copy_rule?: string;
   citation_check?: ProposalCitationCheck | null;
+  source?: ProposalSource | null;
 }
 
 export interface ProposalAdviceReason {
@@ -9571,6 +9572,13 @@ export interface ProposalChecks {
   failed: number;
   unavailable: number;
   required?: boolean;
+}
+
+export interface ProposalSource {
+  source_class?: string;
+  kind?: string;
+  refs?: string[];
+  state?: "readable" | "unavailable" | "none" | "not_recorded" | "";
 }
 
 export interface ProposalPolicy {

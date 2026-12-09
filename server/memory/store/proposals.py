@@ -7,11 +7,11 @@ rows of 8,000 bytes). The listing locates the rows under FINAL with no value, th
 a preview by (memory_id, version) without FINAL for the rows it returns (13.4 MB for
 the same page).
 
-The locate statement does read the two columns of a proposal's origin,
-`cross_promoted_from_namespace` and `source_trace`: a `high` row has an origin too, and
-the preview read names no `high` row. With a 49-byte trace on every row of such a
-namespace they add at most 0.7 MB to the 2.3 MB the statement reads, and a 1,023-byte
-trace on every row adds up to 12.4 MB.
+The locate statement does read the columns of a proposal's origin,
+`cross_promoted_from_namespace`, `source_trace` and `source_class`: a `high` row has an
+origin too, and the preview read names no `high` row. With a 49-byte trace on every row
+of such a namespace the lineage and the trace add at most 0.7 MB to the 2.3 MB the
+statement reads, and a 1,023-byte trace on every row adds up to 12.4 MB.
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ async def locate_pending(
     those of one second in the same direction, and the id, in one order for both, those
     of one version. Each comes without its text: the key, the id (`mid`), the version, the
     stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
-    namespace in its lineage (`copied_from`) and `source_trace`."""
+    namespace in its lineage (`copied_from`), `source_trace` and `source_class`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
     direction = "ASC" if oldest_first else "DESC"
@@ -103,7 +103,7 @@ async def locate_pending(
         f"""
         SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, actor,
                memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with,
-               cross_promoted_from_namespace AS copied_from, source_trace
+               cross_promoted_from_namespace AS copied_from, source_trace, source_class
         FROM loom.memory FINAL
         WHERE {where}
         ORDER BY created_at {direction}, version {direction}, memory_id

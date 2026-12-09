@@ -20116,6 +20116,7 @@ class MemoryProposal(TypedDict, total=False):
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+    source: NotRequired[Optional["ProposalSource"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -20131,6 +20132,15 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+
+
+class ProposalSource(TypedDict, total=False):
+    "Where the proposal's writer said its text came from. Loom stores the trace a"
+
+    source_class: NotRequired[str]
+    kind: NotRequired[str]
+    refs: NotRequired[list[str]]
+    state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
 
 
 class ProposalPolicy(TypedDict, total=False):

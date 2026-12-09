@@ -272,6 +272,20 @@ export interface MemoryProposal {
   /** The proposal's citations as the server checked them for this caller on this read.
    *  Null for a proposal that cites nothing; absent from a server a release behind. */
   citation_check?: ProposalCitationCheck | null;
+  /** Where the writer said the text came from and whether this caller can read it now;
+   *  absent from a server a release behind. */
+  source?: ProposalSource | null;
+}
+
+/** `server/memory/api/models_proposals.py::ProposalSource`: the source a proposal's writer
+ *  stated, which the server stores and does not verify. `refs` holds ids only for
+ *  `readable`; `unavailable` covers a source that does not exist and one the caller may
+ *  not read; "" is a state the server could not read. */
+export interface ProposalSource {
+  source_class: string;
+  kind: string;
+  refs: string[];
+  state: "readable" | "unavailable" | "none" | "not_recorded" | "";
 }
 
 /** The fields of `server/memory/api/models_proposals.py::ProposalCitationCheck` the tab

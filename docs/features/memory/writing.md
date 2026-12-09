@@ -507,18 +507,19 @@ blocker removes it. `advice_reasons` is never empty: its entries, each a `code` 
 acceptance, then what informs. A client shows the server's `title`, also for a code it
 does not know.
 
-| Code               | Title                         | When                                                           | Effect           |
-| ------------------ | ----------------------------- | -------------------------------------------------------------- | ---------------- |
-| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
-| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
-| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
-| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
-| `usage_unread`     | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
-| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
-| `checks_required`  | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
-| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
-| `untested`         | No graded run relied on it    | no graded pass or fail                                         | none             |
-| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| Code                 | Title                         | When                                                           | Effect           |
+| -------------------- | ----------------------------- | -------------------------------------------------------------- | ---------------- |
+| `policy_ready`       | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
+| `policy_reject`      | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
+| `contradicts_fact`   | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
+| `harm_reported`      | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
+| `usage_unread`       | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
+| `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
+| `checks_required`    | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
+| `policy_unmet`       | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
+| `untested`           | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
@@ -530,6 +531,33 @@ also after a rejection, keeps that date, and a key deleted and proposed again st
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
 the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 `count_only` computes no advice.
+
+Each listed proposal carries `source`: where its writer said the text came from, and
+whether the caller can still read that source. It is the writer's statement: Loom stores
+the `source_trace` a write carried and does not verify that the text came from it.
+
+| Field          | Value                                                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `source_class` | The class the server stamped on the row, or "" for a row with none                                                                  |
+| `kind`         | What the trace names, as [`memory.provenance`](history-and-provenance.md#who-wrote-it-actor-and-source-class) answers `source_kind` |
+| `refs`         | At most two ids, in the trace's order; empty unless `state` is `readable`                                                           |
+| `state`        | `readable`, `unavailable`, `none`, `not_recorded`, or "" when the state could not be read                                           |
+
+`not_recorded` is a row with no trace. `none` is a kind with nothing Loom can look up
+(`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
+`readable` means the caller can read every id of `refs`: a conversation with a live
+message, a review candidate, a run, both sessions of a contrast, or a document of the
+namespace. `unavailable` means at least one cannot be read. A source that does not
+exist and one the caller may not read are that one state, and it serves no id, so the
+answer confirms neither. A private review candidate is `unavailable` to everyone but the
+namespace's administrators, and a document address that an assigned source's copy holds
+is `unavailable` to every caller. A token narrowed below the namespace is served an id
+only for a conversation of its own user and for a document of the namespace. A `high` row
+lists `source` like any other: an id is never content. When a source read fails, the rows
+of that kind carry the state "" with no id, the answer's `degraded` names
+`sources_unread`, and no advice changes. `source_unavailable` blocks nothing: a proposal
+whose conversation was deleted, or was never recorded, keeps its advice. `count_only`
+reads no source.
 
 Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
 carries `checks`: the suite, its current revision, the state of the row's stored content
@@ -564,7 +592,8 @@ at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it 
 its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
 opens the pending proposal under that key. The review shows the key, for a copy the
-namespace it came from with the copy rule and revision that proposed it, the proposer, the
+namespace it came from with the copy rule and revision that proposed it, the source its
+writer stated and whether it can still be read, the proposer, the
 agent, when the fact was first proposed, its graded runs and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
@@ -765,13 +794,14 @@ scheduled job:
 
 ```console
 $ loom proposals list --namespace platform-team
-deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  <listed hash>
-standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    <listed hash>
+deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  -            <listed hash>
+standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    unavailable  <listed hash>
 2 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
   proposed        2027-01-12 09:00:00.000 (3d ago)
+  source          run <run id> (readable); class extracted
   graded runs     2 pass, 0 fail
   advice          accept
     Meets the evidence thresholds
@@ -790,14 +820,19 @@ accept: 1 of 1 decided
 ```
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
-`verdict_counts` of its `citation_check`, the `state` of its `checks` and listed hash,
-and takes `--key` (repeatable), `--order`, `--limit` and `--json`. The advice column is
-`-` for an empty `advice`, and the checks column is `-` where `checks` is null. The
+`verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
+the listed hash, and takes `--key` (repeatable), `--order`, `--limit` and `--json`. The
+advice column is `-` for an empty `advice`, and the checks column is `-` where `checks`
+is null. The source column is `unavailable` where `source.state` is, and `-` otherwise.
+The
 citations column leaves out a verdict at 0, is `-` for a proposal with no
 `citation_check` and `not checked` for one the page's check did not read. `show` prints
 each pending proposal under the key whole, with the `content_sha256` that
-`memory.get_by_id` answered for that read: the command computes no hash. Above the hash
-it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
+`memory.get_by_id` answered for that read: the command computes no hash. Under the
+`proposed` line it prints the `source`: the `kind`, the `refs` when there are any, the
+`state` in brackets (`not checked` for an empty state) and the `source_class`; a
+proposal with no trace prints `not recorded` in place of the kind and the state. Above
+the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a
 `citation_check`: the verdict counts with each entry of `reason_counts`, one line for
@@ -829,7 +864,8 @@ Standup starts at half past nine
 
 The advice, its reasons, the citation counts and the checks are the ones
 `memory.proposals` answered: the command derives none of them, and prints `-` for an
-advice, a citation check or checks the server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
+advice, a citation check or checks the server did not send, and no source line for an
+answer with no `source`. `accept` and `reject` send the key with the hash given in `--sha256`
 and fill none from a read, so a key with no hash is not sent.
 Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
 the operation's arguments, and sends nothing. `--from <file>` (`-` for standard

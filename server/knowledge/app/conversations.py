@@ -1162,6 +1162,22 @@ def _conversation_read_scope() -> ReadFilters:
     return scope
 
 
+async def readable_threads(
+    org: str, namespace: str, thread_ids: list[str], scope: ReadFilters
+) -> set[str]:
+    """Those of `thread_ids` whose conversation a caller of `scope` can read in the
+    namespace: a thread with a live message, and for a scope bounded to one user one of
+    that user's. None under a session-bounded scope, which no conversation row can be
+    kept to. It answers a reader outside the conversation ops that names threads, and
+    refuses nothing: a thread it leaves out reads as one that does not exist."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    if scope.scope == "own_session":
+        return set()
+    user_id = scope.user_id if scope.narrowed else None
+    return await conversation_repo.live_threads(org, namespace, thread_ids, user_id)
+
+
 async def handle_conversation_search(
     input: ConversationSearchInput,
 ) -> ConversationSearchOutput:
