@@ -2425,7 +2425,8 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
     assert out["cosine_only"]["plugin_captured"] == 3
     sql, params = ch.sqls[0], ch.params[0]
     assert "FROM loom.memory FINAL" in sql and "FROM loom.memory_embeddings FINAL" in sql
-    assert "argMax(conflict_checked_at, version)" in sql
+    assert "argMax(tuple(conflict_checked_at), version).1" in sql
+    assert "ifNull(e.matched, 0) = 0, 'pending_judgement'" in sql
     assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
     assert "status = 'conflicted'" in sql and "GROUP BY judgement, provenance" in sql
     assert "m.capture_origin IN ('claude-code', 'codex')" in sql

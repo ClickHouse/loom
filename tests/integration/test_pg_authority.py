@@ -2542,6 +2542,36 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
 
 
 @pytest.mark.usefixtures("pg_authority", "process_ch")
+async def test_conflict_backlog_counts_a_published_postgres_head_without_a_vector(
+    call: Any, org: str
+) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts, lifecycle
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    created = await call("memory.set", {**_set(ns, "private", "Sensitive"), "sensitivity": "high"})
+    mid = created.json()["memory_id"]
+    assert (
+        await lifecycle.write_versions_by_ids(
+            org,
+            [mid],
+            lambda row: {"status": "conflicted", "capture_origin": "codex"},
+            namespace=ns,
+            exact=True,
+        )
+        == 1
+    )
+
+    async def published() -> bool:
+        return (await conflicts.count_review(org, ns, scope=WHOLE_NAMESPACE))[0] == 1
+
+    await eventually(published)
+    counts = await conflicts.count_conflict_backlog(org, ns, scope=WHOLE_NAMESPACE)
+    assert counts["pending_judgement"]["plugin_captured"] == 1
+    assert sum(sum(bucket.values()) for bucket in counts.values()) == 1
+
+
+@pytest.mark.usefixtures("pg_authority", "process_ch")
 @pytest.mark.parametrize("relabel_winner", [False, True])
 async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
     call: Any, org: str, monkeypatch: Any, relabel_winner: bool

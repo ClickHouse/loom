@@ -332,6 +332,7 @@ class ProfileReads:
 
         Capture provenance is unknown unless a server-authenticated source exists;
         operation traces identify a code path, not the client that invoked it.
+        Without a current embedding mark, an unresolved memory still needs review.
         """
         rows = await self.ch.query_all(
             """
@@ -339,7 +340,7 @@ class ProfileReads:
             FROM (
                 SELECT
                     multiIf(
-                        e.embedding_model = '', 'cosine_only',
+                        ifNull(e.matched, 0) = 0, 'pending_judgement',
                         e.conflict_checked_at < toDateTime(2, 'UTC')
                             AND (toUnixTimestamp(e.conflict_checked_at) = 1
                                  OR (toUnixTimestamp(e.conflict_checked_at) = 0
@@ -364,11 +365,12 @@ class ProfileReads:
                 ) AS m
                 LEFT JOIN (
                     SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
-                           argMax(conflict_checked_at, version) AS conflict_checked_at,
-                           argMax(embedding_model, version) AS embedding_model
+                           argMax(tuple(conflict_checked_at), version).1 AS conflict_checked_at,
+                           1 AS matched
                     FROM loom.memory_embeddings FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
-                      AND scope = 'private' AND status = 'conflicted'
+                      AND scope = 'private' AND status IN ('active', 'conflicted')
+                      AND tombstoned_at IS NULL
                     GROUP BY org, namespace, agent, user_id, session_id, memory_key, content_sha256
                 ) AS e
                 USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)

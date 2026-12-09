@@ -115,7 +115,8 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     sql, params = ch.query_all_calls[0]
     assert "FROM loom.memory FINAL" in sql
     assert "FROM loom.memory_embeddings FINAL" in sql
-    assert "argMax(conflict_checked_at, version)" in sql
+    assert "argMax(tuple(conflict_checked_at), version).1" in sql
+    assert "ifNull(e.matched, 0) = 0, 'pending_judgement'" in sql
     assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
     assert "GROUP BY judgement, provenance" in sql
     assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql

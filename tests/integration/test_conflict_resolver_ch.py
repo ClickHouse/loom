@@ -927,6 +927,110 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
         set_current_auth(None)
 
 
+async def test_conflict_backlog_uses_current_marks_and_counts_unmatched_rows(
+    ch: Any, wired, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.ch import sequential_reads
+    from server.core.datetimes import naive_utc_now_seconds
+    from server.insights.store.mentor import ProfileReads
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.app import after_write, conflicts
+    from server.memory.app.conflicts_ops import handle_conflicts_list
+    from server.memory.domain.conflicts import ConflictResult
+    from server.memory.store.conflict_resolver import JUDGED_MARK, OWED_MARK
+    from server.memory.store.embeddings import live_embedding_rows_for_key
+    from server.memory.store.rows import EMBEDDING_PERSISTED_COLS
+
+    org, _ = wired
+
+    async def clear(**kwargs: Any) -> ConflictResult:
+        return ConflictResult(verdict="clear", peers=[])
+
+    monkeypatch.setattr(conflicts, "check_on_commit", clear)
+    cases = {
+        "cosine": (None, "conflicted"),
+        "owed": (OWED_MARK, "conflicted"),
+        "owed-mirror-behind": (OWED_MARK, "active"),
+        "judged": (JUDGED_MARK, "conflicted"),
+        "judged-mirror-behind": (JUDGED_MARK, "active"),
+        "missing": (JUDGED_MARK, "conflicted"),
+        "shared": (JUDGED_MARK, "conflicted"),
+        "different-hash": (JUDGED_MARK, "conflicted"),
+    }
+    for key, (mark, status) in cases.items():
+        mid = await _set(org, "backlog", key, f"Value recorded for {key}")
+        await after_write.drain()
+        await lifecycle.write_versions_by_ids(
+            org,
+            [mid],
+            lambda row: {"status": "conflicted", "capture_origin": "codex"},
+            namespace=NS,
+            ch=ch,
+            exact=True,
+        )
+        with sequential_reads():
+            embeddings = await live_embedding_rows_for_key(
+                ch,
+                org=org,
+                namespace=NS,
+                agent="bot",
+                user_id=USER,
+                session_id="backlog",
+                memory_key=key,
+            )
+        assert len(embeddings) == 1
+        row = {col: embeddings[0][col] for col in EMBEDDING_PERSISTED_COLS}
+        row.update(version=int(row["version"]) + 2, conflict_checked_at=mark, status=status)
+        writes = [row]
+        if key == "cosine":
+            # An older model's mark cannot replace the latest model's explicit NULL.
+            writes.append(
+                {
+                    **row,
+                    "embedding_model": "older-model",
+                    "version": row["version"] - 1,
+                    "conflict_checked_at": JUDGED_MARK,
+                }
+            )
+        if key in ("missing", "shared"):
+            row["tombstoned_at"] = naive_utc_now_seconds()
+        if key == "shared":
+            writes.append({**row, "scope": "shared", "tombstoned_at": None})
+        if key == "different-hash":
+            row["content_sha256"] = "f" * 64
+        await ch.insert("loom.memory_embeddings", writes, settings={"async_insert": 0})
+
+    # SessionStart and the dashboard both request this count-only response.
+    result = await handle_conflicts_list(
+        ConflictsListInput(org=org, namespace=NS, count_only=True, fresh=True)
+    )
+    with sequential_reads():
+        mentor = await ProfileReads(
+            org,
+            NS,
+            "bot",
+            3600,
+            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
+            limits={
+                "ttl": 60,
+                "large": 1,
+                "huge": 2,
+                "advisory": 3,
+                "clip": 4,
+                "episodic_chars": 5,
+            },
+            ch=ch,
+        ).conflict_backlog()
+    assert result.total == len(cases)
+    assert result.backlog is not None
+    assert result.backlog.model_dump() == mentor
+    assert {kind: group["plugin_captured"] for kind, group in mentor.items()} == {
+        "cosine_only": 1,
+        "pending_judgement": 5,
+        "resolver_judged": 2,
+    }
+
+
 async def test_captured_conflict_confidence_round_trips_at_threshold(ch: Any) -> None:
     org = unique_org("resolver-confidence-roundtrip")
     await ch.insert(
