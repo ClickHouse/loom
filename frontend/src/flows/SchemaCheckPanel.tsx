@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import type { Identity } from "../api";
@@ -151,7 +151,11 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   // Bumped to read the check again: Retry, and a run the server refused.
   const [attempt, setAttempt] = useState(0);
   const [running, setRunning] = useState(false);
-  const [runLine, setRunLine] = useState<{ text: string; state: "warning" | "danger" } | null>(null);
+  // What a refused run said. `conflict` marks a 409, which the server answers for a check
+  // attached to earlier content and for a target with no content to check.
+  const [runLine, setRunLine] = useState<{ text: string; state: "warning" | "danger"; conflict?: boolean } | null>(
+    null,
+  );
   // When a refused run may be sent again, and the clock the countdown reads.
   const [waitUntil, setWaitUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -160,16 +164,25 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   const [olderFailure, setOlderFailure] = useState<string | null>(null);
   const historyId = useId();
   const mounted = useMounted();
+  // Whether a read of the first page is out: a run that answers meanwhile is followed by a
+  // read of its own, so the earlier read's answer never stands over the run's.
+  const reading = useRef(false);
+  // Counts the first pages shown: a page of older results belongs to the list it was asked from.
+  const firstPages = useRef(0);
 
   const name = target.kind === "document" ? target.uri : target.key;
   const agent = target.kind === "memory" ? target.agent : "";
   useAbortableEffect(
     async (signal, live) => {
+      reading.current = false;
       // An unread role reads nothing.
       if (readReason) return;
+      reading.current = true;
       try {
         const got = await getSchemaCheck(place, target, { signal });
         if (!live()) return;
+        reading.current = false;
+        firstPages.current += 1;
         setOlderFailure(null);
         setView(
           got.found && got.item
@@ -178,6 +191,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
         );
       } catch (e) {
         if (!live()) return;
+        reading.current = false;
         // A server without the op answers 404 with no code of a missing row.
         const absent = isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
         setView(absent ? { kind: "absent" } : { kind: "error", error: e });
@@ -209,6 +223,8 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
         results: joined([ran.result], cur.kind === "check" ? cur.results : []),
         nextBefore: cur.kind === "check" ? cur.nextBefore : null,
       }));
+      // A read that began before this run may answer the list as it was: read again.
+      if (reading.current) setAttempt((n) => n + 1);
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.status === 503) {
@@ -219,10 +235,8 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
         setWaitUntil(Date.now() + seconds * 1000);
         return;
       }
-      const outOfDate = e instanceof ApiError && e.status === 409;
-      setRunLine(
-        outOfDate ? { text: RUN_REFUSED_OUT_OF_DATE, state: "warning" } : { text: errorLine(e), state: "danger" },
-      );
+      const conflict = e instanceof ApiError && e.status === 409;
+      setRunLine({ text: errorLine(e), state: conflict ? "warning" : "danger", conflict });
       setAttempt((n) => n + 1);
     } finally {
       if (mounted.current) setRunning(false);
@@ -232,9 +246,11 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   const onOlder = async (before: string) => {
     setOlderBusy(true);
     setOlderFailure(null);
+    const asked = firstPages.current;
     try {
       const got = await getSchemaCheck(place, target, { before, limit: PAGE });
-      if (!mounted.current) return;
+      // A list read again since has its own next page: this one is not appended to it.
+      if (!mounted.current || asked !== firstPages.current) return;
       setView((cur) =>
         cur.kind === "check"
           ? { ...cur, results: joined(cur.results, got.results ?? []), nextBefore: got.next_before ?? null }
@@ -263,7 +279,17 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       />
     );
 
-  const refusedLine = runLine && <Alert role="alert" state={runLine.state} size="small" text={runLine.text} />;
+  // After a 409 the dashboard names the admin's step only beside the state it is the remedy
+  // for; beside any other state the line is the server's words.
+  const staleContent = runLine?.conflict && view.kind === "check" && view.item.state === "out_of_date";
+  const refusedLine = runLine && (
+    <Alert
+      role="alert"
+      state={runLine.state}
+      size="small"
+      text={staleContent ? RUN_REFUSED_OUT_OF_DATE : runLine.text}
+    />
+  );
   if (view.kind === "none")
     return (
       <div className="pb-4 space-y-2 text-xs">

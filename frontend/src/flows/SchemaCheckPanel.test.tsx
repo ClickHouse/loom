@@ -397,6 +397,85 @@ describe("the schema check panel", () => {
     expect(getSchemaCheck).toHaveBeenCalledTimes(2);
   });
 
+  // Fails when a 409 for a target with no content to check is worded as earlier content.
+  it("a 409 for a missing target shows the server's remedy, not the earlier-content line", async () => {
+    show();
+    await screen.findByText("Passed");
+    vi.mocked(runSchemaCheck).mockRejectedValue(
+      refusal(
+        409,
+        "PRECONDITION_FAILED",
+        "the checked item has no content to check; a namespace admin detaches the check or restores the item",
+      ),
+    );
+    vi.mocked(getSchemaCheck).mockResolvedValue(found("missing", []));
+    fireEvent.click(runButton());
+    expect(await screen.findByText("Target missing")).toBeVisible();
+    expect(screen.getByText(/a namespace admin detaches the check or restores the item/)).toBeVisible();
+    expect(screen.queryByText(/This check is attached to earlier content/)).toBeNull();
+  });
+
+  // Fails when a read that began before a run answers after it and puts the older list back.
+  it("a read that answers after a run does not undo the run", async () => {
+    let late: (read: SchemaCheckRead) => void = () => {};
+    vi.mocked(getSchemaCheck)
+      .mockReset()
+      .mockResolvedValueOnce(found("never_run", []))
+      .mockReturnValueOnce(new Promise((resolve) => (late = resolve)))
+      .mockResolvedValue(found("passed", [result("r-1")]));
+    const { rerender } = show();
+    await screen.findByText("Never run");
+    // The content on screen changes: the second read is out while the run is sent.
+    rerender(<SchemaCheckPanel place={PLACE} target={TARGET} read={{ ...READ, sha: "b".repeat(64) }} />);
+    await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(2));
+    vi.mocked(runSchemaCheck).mockResolvedValue({ item: item("passed"), result: result("r-1") });
+    await act(async () => {
+      fireEvent.click(runButton());
+    });
+    expect(screen.getByText("Passed")).toBeVisible();
+    await act(async () => {
+      late(found("never_run", []));
+    });
+    // The run is followed by a read of its own, and the earlier read's answer is dropped.
+    await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(3));
+    expect(screen.getByText("Passed")).toBeVisible();
+    expect(screen.queryByText("Never run")).toBeNull();
+    expect(screen.getAllByText(/^Checked/)).toHaveLength(1);
+  });
+
+  // Fails when a page of older results is appended to a list that was read again meanwhile.
+  it("an older page asked from a list that was read again is dropped", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      found("passed", [result("r-9"), result("r-8", { outcome: "drift" })], { next_before: "2026-03-01T09:00:00Z" }),
+    );
+    const { rerender } = show();
+    await screen.findByText("Passed");
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    let older: (read: SchemaCheckRead) => void = () => {};
+    vi.mocked(getSchemaCheck).mockReturnValueOnce(new Promise((resolve) => (older = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      found("drift", [result("r-10", { outcome: "drift" }), result("r-9")], { next_before: "2026-03-02T09:00:00Z" }),
+    );
+    rerender(<SchemaCheckPanel place={PLACE} target={TARGET} read={{ ...READ, sha: "b".repeat(64) }} />);
+    await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(3));
+    await act(async () => {
+      older(found("passed", [result("r-1", { outcome: "unable", reason: "timeout" })]));
+    });
+    const rows = within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Passed");
+    expect(screen.queryByText(/the source did not answer in time/)).toBeNull();
+    // The list read again keeps its own next page.
+    const more = screen.getByRole("button", { name: "Load older" });
+    expect(more).not.toHaveAttribute("aria-busy");
+    vi.mocked(getSchemaCheck).mockResolvedValue(found("drift", [result("r-8", { outcome: "drift" })]));
+    fireEvent.click(more);
+    await waitFor(() =>
+      expect(getSchemaCheck).toHaveBeenLastCalledWith(PLACE, TARGET, { before: "2026-03-02T09:00:00Z", limit: 20 }),
+    );
+  });
+
   // Fails when a result that a read and a run both answered is listed twice.
   it("a run's result that the panel already holds is shown once", async () => {
     vi.mocked(getSchemaCheck).mockResolvedValue(found("passed", [result("r-2"), result("r-1", { outcome: "drift" })]));
