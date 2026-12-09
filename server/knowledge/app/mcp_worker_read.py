@@ -252,7 +252,7 @@ class WorkerReadChannel:
         max_response_bytes: int,
         max_inflight: int = 8,
         copy_slots: int = 1,
-        tls: ssl.SSLContext | None = None,
+        tls: ssl.SSLContext,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         url = httpx.URL(origin)
@@ -265,7 +265,7 @@ class WorkerReadChannel:
             or url.fragment
         ):
             raise ValueError("worker must have an approved TLS origin")
-        if tls is not None and (tls.verify_mode != ssl.CERT_REQUIRED or not tls.check_hostname):
+        if tls.verify_mode != ssl.CERT_REQUIRED or not tls.check_hostname:
             raise ValueError("worker channel TLS verification is required")
         self._worker_id = worker_id
         self._origin = url
@@ -286,7 +286,7 @@ class WorkerReadChannel:
             follow_redirects=False,
             transport=_transport,
             timeout=grant_seconds,
-            verify=tls or True,
+            verify=tls,
             limits=httpx.Limits(
                 max_connections=sum(self._slots.values()),
                 max_keepalive_connections=max_inflight,
