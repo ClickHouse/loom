@@ -296,8 +296,9 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
     (a delegated token, its creator) holds no grant or request there
     (`namespace_membership.holds_live_row`); a closed one is when the caller holds none
-    there either and the token's claim does not name it (`authz.names_namespace`: the gate
-    keeps the grant hint for one that does); any other is not. Beside it, whether a read
+    there either and the token's claim does not name it (`authz.names_namespace`: such a
+    token knows the name, and the gate's refusal, which names it too, tells it nothing
+    new); any other is not. Beside it, whether a read
     it needed failed, which keeps the name from the caller too. A namespace the cached
     classification and the repository entries call standard, and that the snapshot holds
     as not closed (`may_be_closed`), reads nothing."""

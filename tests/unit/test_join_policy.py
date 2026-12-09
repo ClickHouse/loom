@@ -249,9 +249,10 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
 ) -> None:
     """To a caller with no grant or request there, `namespace.join` answers a closed
     namespace as an absent name, so browse lists one, with `include_closed`, only to its
-    member (under any of their spellings, or a delegated token's creator) or a flat admin.
-    It decides in SQL, before the LIMIT: a stranger's one-row page holds the open
-    repository, not nothing."""
+    member (under any of their spellings, or a delegated token's creator, with that
+    standing), a flat admin or a caller with auth off, as `code.repos` lists one. It
+    decides in SQL, before the LIMIT: a stranger's one-row page holds the open repository,
+    not nothing."""
     import asyncio
 
     from server.auth.directory import directory
@@ -292,24 +293,38 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
     async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
         return [subject, "carol@x.com"] if subject == "carol" else [subject]
 
-    monkeypatch.setattr("server.auth.aliases.subject_aliases", _spellings)
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
 
-    def listed(
+    def browse(
         subject: str, role: str, *, limit: int = 100, include_closed: bool = True, creator=""
-    ):
+    ) -> list[Any]:
         body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
         who = principal(role, org="o", subject=subject, namespaces=("*",), creator=creator)
-        with acting_as(who):
-            return [r.namespace for r in asyncio.run(ns_app.handle_namespace_browse(body)).rows]
+        with acting_as(who if subject else None):  # no subject: auth off
+            return asyncio.run(ns_app.handle_namespace_browse(body)).rows
+
+    def listed(*args: Any, **kwargs: Any) -> list[str]:
+        return [r.namespace for r in browse(*args, **kwargs)]
+
+    def standing(*args: Any, **kwargs: Any) -> dict[str, tuple[str, str]]:
+        return {r.namespace: (r.my_status, r.my_role) for r in browse(*args, **kwargs)}
 
     assert listed("bob", "viewer") == ["code-open"]
     assert listed("bob", "viewer", limit=1) == ["code-open"]
     assert listed("bob", "viewer", limit=1, include_closed=False) == ["code-open"]
-    assert sorted(listed("carol", "viewer")) == ["code-closed", "code-open"]
-    assert listed("tok", "viewer", creator="alice") == ["mem-closed", "code-open"]
+    assert standing("carol", "viewer") == {
+        "code-closed": ("pending", ""),
+        "code-open": ("none", ""),
+    }
+    assert standing("tok", "viewer", creator="alice") == {
+        "mem-closed": ("member", "viewer"),
+        "code-open": ("none", ""),
+    }
     assert listed("alice", "viewer") == ["mem-closed", "code-open"]
     assert listed("alice", "viewer", include_closed=False) == ["code-open"]
     assert sorted(listed("root", "admin")) == ["code-closed", "code-open", "mem-closed"]
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda *_a: "you")
+    assert sorted(listed("", "viewer")) == ["code-closed", "code-open", "mem-closed"]  # auth off
     assert listed("root", "admin", include_closed=False) == ["code-open"]
 
 
