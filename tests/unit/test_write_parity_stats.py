@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
+from bench import write_parity
 from bench import write_parity_store as store
 from bench.write_parity import (
     compare,
@@ -16,6 +19,7 @@ from bench.write_parity import (
     shape_lines,
     verdict,
 )
+from server.core.ch_statement_text import statement_shape
 
 SLOT = "memory.set/sequential"
 
@@ -53,12 +57,18 @@ def test_pairs_are_interleaved_a_b_b_a() -> None:
 
 
 def test_bar_uses_median_of_pair_ratios() -> None:
-    # Fails when the verdict is computed from pooled calls or from one pair. Three slow
-    # rounds of A lift A's pooled p50 above B's, yet B is 4% slower in every pair.
-    a = [10.0, 10.0, 10.0, 30.0, 30.0, 30.0]
-    pairs = [(_round(p), _round(p * 1.04)) for p in a]
+    # Fails when the verdict is computed from pooled calls or from one pair. Four pairs
+    # are 4% slower and two much faster: the pooled p50 favours B, the median pair
+    # ratio is 1.04.
+    a = [10.0, 10.0, 10.0, 30.0, 25.0, 25.0]
+    b = [10.4, 10.4, 10.4, 31.2, 10.0, 10.0]
+    pairs = [(_round(x), _round(y)) for x, y in zip(a, b, strict=True)]
+    pooled = [
+        np.percentile([ms for r in side for ms in r[SLOT]["ms"]], 50)
+        for side in zip(*pairs, strict=True)
+    ]
+    assert pooled[1] / pooled[0] <= 1.03, "the pooled p50 passes"
     client = pair_ratios(pairs, SLOT, "client")
-    assert sum(p * 1.04 for p in a[:3]) < sum(a[3:]), "the pooled figures favour B"
     over = verdict("memory.set", client, pair_ratios(pairs, SLOT, "server"))
     assert over["verdict"] == "fail" and over["p50"] == "over"
     assert over["bar"] == "hot path" and round(over["median"]["p50"], 2) == 1.04
@@ -136,6 +146,20 @@ def test_shape_lines_are_sorted_and_masked() -> None:
     assert [line.endswith(" x2") for line in lines].count(True) == 1
 
 
+def test_only_a_named_statement_is_left_out_of_the_lines() -> None:
+    # Fails when a statement is left out by its table: a new read of a registry table
+    # must show as a line beside the refresh read that is left out.
+    refresh = "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version"
+    added = "SELECT version FROM loom.blacklist_version WHERE singleton = 0"
+    rows = [
+        {**_statement("a"), "tables": ["loom.blacklist_version"], "query": query}
+        for query in (refresh, added, refresh)
+    ]
+    lines = shape_lines(shape_counts(rows, frozenset({statement_shape(refresh)})))
+    assert len(lines) == 1 and lines[0].endswith(f"shape={statement_shape(added)}")
+    assert len(shape_lines(shape_counts(rows))) == 2
+
+
 def test_a_clickhouse_that_never_answers_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,3 +199,75 @@ def test_a_container_the_run_did_not_make_is_never_removed(
         ch.start()
     ch.stop()
     assert ran == [["docker", "run"]]
+
+
+def test_a_container_docker_made_and_could_not_start_removes_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the container is started without `--rm`: a `docker run` that made the
+    # container and could not start it (its port was taken) exits non-zero and would
+    # leave the name held for the next round.
+    ran: list[list[str]] = []
+
+    def docker(cmd: list[str], **kw: Any) -> Any:
+        ran.append(cmd)
+        raise store.subprocess.CalledProcessError(125, cmd)
+
+    monkeypatch.setattr(store.subprocess, "run", docker)
+    with pytest.raises(store.subprocess.CalledProcessError):
+        store.Clickhouse("wp-test", tmp_path).start()
+    assert ran[0][:2] == ["docker", "run"] and "--rm" in ran[0][: ran[0].index(store.gate.CH_IMAGE)]
+
+
+def test_the_plan_runs_under_each_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a run measures one storage authority only, when `--authority` does not
+    # narrow it to the one named, or when a failed authority leaves the exit code 0.
+    asked: list[str] = []
+
+    def measured(authority: str, *a: Any) -> dict[str, Any]:
+        asked.append(authority)
+        return {"exit_code": int(authority == "postgres"), "noise": {"spread": {}, "valid": True}}
+
+    monkeypatch.setattr(write_parity, "measured", measured)
+    monkeypatch.setattr(store, "docker_reachable", lambda: True)
+    monkeypatch.setattr(write_parity, "_git", lambda *a: "base")
+    monkeypatch.setattr(write_parity.gate, "base_tree", lambda rev, into: into)
+    monkeypatch.setattr(write_parity.gate, "worktree_copy", lambda into: into)
+    out = tmp_path / "report.json"
+    assert write_parity.main(["--out", str(out)]) == 1
+    assert asked == ["clickhouse", "postgres"]
+    assert sorted(json.loads(out.read_text())["authorities"]) == ["clickhouse", "postgres"]
+    assert write_parity.main(["--out", str(out), "--authority", "clickhouse"]) == 0
+    assert asked[2:] == ["clickhouse"]
+    assert list(json.loads(out.read_text())["authorities"]) == ["clickhouse"]
+
+
+def test_a_build_server_runs_the_postgres_authority_on_the_run_database(tmp_path: Path) -> None:
+    # Fails when a round of the Postgres authority starts a server of the ClickHouse
+    # authority, or a round of the ClickHouse authority is given a Postgres.
+    server = store.BuildServer("a1", tmp_path, 8123, tmp_path)
+    assert not {"LOOM_STORAGE_AUTHORITY", "LOOM_PG_DSN"} & set(server.env())
+    server.pg_dsn = "postgres://loom:loomdev@127.0.0.1:5/loom"
+    env = server.env()
+    assert (env["LOOM_STORAGE_AUTHORITY"], env["LOOM_PG_DSN"]) == ("postgres", server.pg_dsn)
+
+
+def test_a_round_database_is_a_copy_of_the_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fails when a round of the Postgres authority keeps the rows of the round before
+    # it, or when a Postgres container the run did not start is removed.
+    ran: list[list[str]] = []
+
+    def docker(cmd: list[str], **kw: Any) -> Any:
+        ran.append(cmd)
+        return store.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(store.subprocess, "run", docker)
+    postgres = store.Postgres("wp-pg-test")
+    postgres.restore(write_parity.template("B"))
+    assert [cmd[:3] for cmd in ran] == [["docker", "exec", "wp-pg-test"]] * 2
+    assert ran[0][-1] == "DROP DATABASE IF EXISTS loom WITH (FORCE)"
+    assert ran[1][-1] == 'CREATE DATABASE loom TEMPLATE "loom_store_b"'
+    postgres.remove()
+    assert len(ran) == 2

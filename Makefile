@@ -190,11 +190,13 @@ write-shapes:
 	LOOM_UPDATE_WRITE_SHAPES=1 $(PYTHON) -m pytest tests/integration/test_write_statement_shapes.py -q
 
 # Write latency of the working tree against BASE (default the merge base with
-# origin/main), per op and mode, on a ClickHouse the run starts and removes (docker):
-# a noise check first, then six interleaved pairs held to the bar. OUT names the JSON.
+# origin/main), per op and mode, under each storage authority or the one AUTHORITY
+# names (clickhouse, postgres), on stores the run starts and removes (docker): a noise
+# check first, then six interleaved pairs held to the bar. OUT names the JSON.
 write-parity:
 	PYTHONPATH=$(CURDIR) $(PYTHON) bench/write_parity.py \
-		--out $(or $(OUT),bench/out/write_parity.json) $(if $(BASE),--base $(BASE),)
+		--out $(or $(OUT),bench/out/write_parity.json) $(if $(BASE),--base $(BASE),) \
+		$(if $(AUTHORITY),--authority $(AUTHORITY),)
 
 # Unit suite + coverage, as the CI `unit` parts and `unit-coverage` measure it
 # together: branch coverage, the 40% floor, then the per-module floors.

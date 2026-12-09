@@ -267,11 +267,13 @@ def _rows_from_ch(ch: Any, sql: str, params: dict[str, Any]) -> Iterator[dict[st
             yield dict(zip(names, row, strict=True))
 
 
-def load_pg(args: argparse.Namespace) -> None:
-    asyncio.run(_load_pg(args))
+def load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
+    """`ch` and `dsn`: the client of a ClickHouse and the DSN of a Postgres the caller
+    started, in place of the ones the env file names."""
+    asyncio.run(_load_pg(args, ch, dsn))
 
 
-async def _load_pg(args: argparse.Namespace) -> None:
+async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
     """Every version (`loom.memory_versions`) into memory_revisions, per (org,
     namespace), numbered by version as commits would have numbered them; each key's
     newest revision into memory_current; then the scope generations."""
@@ -279,8 +281,8 @@ async def _load_pg(args: argparse.Namespace) -> None:
 
     from server.memory.store.pg_memory import encode_row
 
-    env = _env(args.env)
-    ch = ch_client(env)
+    env = {} if ch is not None and dsn else _env(args.env)
+    ch = ch or ch_client(env)
     own_stores(ch)
     scopes = ch.query(
         "SELECT DISTINCT org, namespace FROM loom.memory_versions "
@@ -288,7 +290,7 @@ async def _load_pg(args: argparse.Namespace) -> None:
     ).result_rows
     t0 = time.monotonic()
     done = 0
-    pg = await asyncpg.connect(pg_dsn(env))
+    pg = await asyncpg.connect(dsn or pg_dsn(env))
     await own_pg_stores(pg)
     cols = (
         "org",

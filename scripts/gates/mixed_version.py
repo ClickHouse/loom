@@ -130,10 +130,9 @@ def _skip(why: str, *, required: bool) -> int:
     return 0
 
 
-@contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
-    port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+def clickhouse_run_args(name: str, port: int) -> list[str]:
+    """`docker run` for a throwaway ClickHouse named `name` on host port `port`, up to
+    the image: the caller appends its own options, then the image."""
     cfg = ROOT / "deploy" / "clickhouse-config"
     mounts = [
         (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
@@ -152,6 +151,14 @@ def clickhouse(keep: bool) -> Iterator[int]:
     cmd += ["--ulimit", "nofile=262144:262144"]
     for src, dst in mounts:
         cmd += ["-v", f"{src}:{dst}:ro"]
+    return cmd
+
+
+@contextlib.contextmanager
+def clickhouse(keep: bool) -> Iterator[int]:
+    port = _free_port()
+    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    cmd = clickhouse_run_args(name, port)
     subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
     try:
         deadline = time.monotonic() + 90

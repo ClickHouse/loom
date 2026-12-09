@@ -11,6 +11,11 @@ one server process on a fresh copy of that store: 200 discarded warm-up calls, t
 calls, and 200 `knowledge.add` calls of a 20-passage document. One seeded generator
 gives every round the same calls in the same order. Free: no provider is called.
 
+The whole plan runs once under each storage authority, or under the one `--authority`
+names. Under the Postgres authority the run starts one Postgres container beside
+ClickHouse, the store is copied into it and kept as a template database, and each
+round's database is created from the template.
+
 - Noise first: three pairs of A against A. The spread of an op and mode is
   (largest - smallest) / smallest over the six rounds. The rig is valid when it is at
   most 5% for p50 and 10% for p95; an invalid rig measures no branch and exits 1.
@@ -19,19 +24,24 @@ gives every round the same calls in the same order. Free: no provider is called.
 - The bar: the median of the six ratios. A hot path (every op but the two below) is
   inside it at 1.03 for p50 and 1.05 for p95; an administrative act
   (`memory.promote`, `memory.demote`) at 1.25 for both.
-- The cross-check: the same ratios from the server side, from the sum of
-  `query_duration_ms` of each request's statements in `system.query_log`. Where the
+- The cross-check: the same ratios from the server side, from the summed duration of
+  each request's statements in `system.query_log`, read in microseconds. Where the
   two medians differ by more than 0.02 the op is `inconclusive` and the run exits 1.
+  The server side holds the statements under the request's tag: not the ones
+  `memory.demote` sends after it replaces its tag, and not, under the Postgres
+  authority, the inserts its publication batch sends.
 - `--schema-pair` adds one pair of A on A's schema against A on B's schema, for a
   branch that adds a migration.
 
-The output is one JSON file: every round's p50, p95 and p99, the pair ratios, their
-medians, the noise spreads, each verdict (`pass`, `fail`, `inconclusive`) and the
-image tag. The run stops every server and removes the container and the folders it
-started, each by its exact name; without docker it exits 2 before any round.
+The output is one JSON file: for each authority every round's p50, p95 and p99, the
+pair ratios, their medians, the noise spreads and each verdict (`pass`, `fail`,
+`inconclusive`), and the image tag. The run stops every server and removes the
+containers and the folders it started, each by its exact name; without docker it
+exits 2 before any round.
 
     PYTHONPATH=$PWD .venv/bin/python bench/write_parity.py --out bench/out/write_parity.json \\
-        [--base REV] [--schema-pair] [--noise-only] [--noise-pairs 3] \\
+        [--base REV] [--authority clickhouse|postgres] [--schema-pair] \\
+        [--noise-only] [--noise-pairs 3] \\
         [--keys 250000] [--versions-per-key 10] [--calls-divisor 1]
 
 `tests/integration/test_write_statement_shapes.py` formats its snapshot lines with
@@ -102,13 +112,19 @@ Round = dict[str, dict[str, Any]]
 # --- statement shapes ---------------------------------------------------------------------
 
 
-def shape_counts(statements: list[dict[str, Any]]) -> Counter[str]:
+def shape_counts(
+    statements: list[dict[str, Any]], without: frozenset[str] = frozenset()
+) -> Counter[str]:
     """How many statements of a request share each line: a statement's kind, tables,
     written rows, the views it fired with their written rows, its settings by name,
     and the shape of its text. `statements`: rows of `system.query_log` with `views`
-    joined from `system.query_views_log`."""
+    joined from `system.query_views_log`. A statement whose shape is in `without` has
+    no line: another statement on the same tables keeps its own."""
     lines: Counter[str] = Counter()
     for s in statements:
+        shape = statement_shape(s["query"])
+        if shape in without:
+            continue
         sent = ", ".join(
             f"{name}={'*' if name in MASKED_SETTINGS else value}"
             for name, value in sorted(dict(s["settings"]).items())
@@ -116,7 +132,7 @@ def shape_counts(statements: list[dict[str, Any]]) -> Counter[str]:
         lines[
             f"{s['query_kind']} tables=[{', '.join(sorted(s['tables']))}] "
             f"written_rows={int(s['written_rows'])} views=[{', '.join(sorted(s['views']))}] "
-            f"settings=[{sent}] shape={statement_shape(s['query'])}"
+            f"settings=[{sent}] shape={shape}"
         ] += 1
     return lines
 
@@ -380,13 +396,16 @@ def drive(
 
 
 def server_side(ch: Any, run: str) -> dict[str, dict[str, float]]:
-    """p50 and p95, per slot, of the sum of `query_duration_ms` over each request's
-    statements in `system.query_log`."""
+    """p50 and p95, per slot, of the summed duration in ms of each request's statements
+    in `system.query_log`. A duration is read from the row's two microsecond columns:
+    `query_duration_ms` holds whole milliseconds, a step larger than the cross-check
+    resolves on a request of a few statements."""
     scale_load.flush_logs(ch, log="query_log")
     rows = ch.query(
         "SELECT splitByChar('-', request)[2] AS label, quantileExact(0.5)(ms), "
         "quantileExact(0.95)(ms) FROM ("
-        "SELECT splitByChar(' ', log_comment)[2] AS request, sum(query_duration_ms) AS ms "
+        "SELECT splitByChar(' ', log_comment)[2] AS request, sum(dateDiff('microsecond', "
+        "query_start_time_microseconds, event_time_microseconds)) / 1000 AS ms "
         "FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(splitByChar(' ', log_comment)[2], {run:String}) GROUP BY request"
         ") GROUP BY label",
@@ -395,14 +414,25 @@ def server_side(ch: Any, run: str) -> dict[str, dict[str, float]]:
     return {str(label): {"p50": float(p50), "p95": float(p95)} for label, p50, p95 in rows}
 
 
+def template(schema: str) -> str:
+    """The Postgres template database that holds the store on build `schema`'s schema."""
+    return f"loom_store_{schema.lower()}"
+
+
 class Rig:
     """The trees of both builds, the snapshots by schema, and the one container and
-    data folder a round uses."""
+    data folder a round uses. `postgres`: the run's Postgres, under that authority."""
 
     def __init__(
-        self, work: Path, trees: dict[str, Path], snapshots: dict[str, Path], args: Any
+        self,
+        work: Path,
+        trees: dict[str, Path],
+        snapshots: dict[str, Path],
+        args: Any,
+        postgres: store.Postgres | None = None,
     ) -> None:
         self.work, self.trees, self.snapshots = work, trees, snapshots
+        self.postgres = postgres
         self.steps = plan(args.keys, args.calls_divisor)
         self.ids: dict[str, str] | None = None
         self.rounds = 0
@@ -417,6 +447,9 @@ class Rig:
         )
         try:
             ch.start()
+            if self.postgres is not None:
+                self.postgres.restore(template(schema))
+                server.pg_dsn = self.postgres.dsn
             server.start()
             print(f"round {self.rounds}: build {build} on schema {schema}", flush=True)
             return self._measure(ch.client(), server.url)
@@ -450,10 +483,47 @@ class Rig:
         return out
 
 
+def measured(authority: str, work: Path, trees: dict[str, Path], args: Any) -> dict[str, Any]:
+    """The whole plan under one storage authority: its stores built, then `compare`.
+    The Postgres container and the snapshot folders are removed when it ends."""
+    postgres = store.Postgres(store.postgres_name()) if authority == "postgres" else None
+    snapshots: dict[str, Path] = {}
+    try:
+        if postgres is not None:
+            postgres.start()  # inside the block: a start that times out has run the container
+        for schema in ("B", "A") if args.schema_pair else ("B",):
+            snapshots[schema] = work / f"snapshot-{authority}-{schema.lower()}"
+            store.build(
+                snapshots[schema],
+                name=store.container_name(),
+                tree=trees[schema],
+                logs=work / "logs",
+                keys=args.keys,
+                versions=args.versions_per_key,
+                postgres=postgres,
+                template=template(schema),
+            )
+        print(f"storage authority {authority}", flush=True)
+        return compare(
+            Rig(work, trees, snapshots, args, postgres).run_round,
+            noise_pairs=args.noise_pairs,
+            noise_only=args.noise_only,
+            schema_pair=args.schema_pair,
+        )
+    finally:
+        if postgres is not None:
+            postgres.remove()
+        for snapshot in snapshots.values():
+            shutil.rmtree(snapshot, ignore_errors=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out", required=True, help="the JSON file of the run")
     p.add_argument("--base", default="", help="build A (default: the merge base with origin/main)")
+    p.add_argument(
+        "--authority", choices=store.AUTHORITIES, help="one storage authority (default: each)"
+    )
     p.add_argument("--schema-pair", action="store_true")
     p.add_argument("--noise-only", action="store_true", help="the A-against-A rounds alone")
     p.add_argument("--noise-pairs", type=int, default=NOISE_PAIRS)
@@ -466,36 +536,24 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     base = args.base or _git("merge-base", "HEAD", "origin/main")
     work = Path(tempfile.mkdtemp(prefix="loom-write-parity-"))
+    reports: dict[str, dict[str, Any]] = {}
     try:
         (work / "logs").mkdir()
         trees = {"A": gate.base_tree(base, work / "a"), "B": gate.worktree_copy(work / "b")}
-        snapshots = {}
-        for schema in ("B", "A") if args.schema_pair else ("B",):
-            snapshots[schema] = work / f"snapshot-{schema.lower()}"
-            store.build(
-                snapshots[schema],
-                name=store.container_name(),
-                tree=trees[schema],
-                logs=work / "logs",
-                keys=args.keys,
-                versions=args.versions_per_key,
-            )
-        report = compare(
-            Rig(work, trees, snapshots, args).run_round,
-            noise_pairs=args.noise_pairs,
-            noise_only=args.noise_only,
-            schema_pair=args.schema_pair,
-        )
+        for authority in (args.authority,) if args.authority else store.AUTHORITIES:
+            reports[authority] = measured(authority, work, trees, args)
     except RoundFailed as e:
         print(f"write-parity failed, the round is discarded: {e}")
         return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    report.update(image=gate.CH_IMAGE, authority="clickhouse", keys=args.keys)
+    report: dict[str, Any] = {"authorities": reports, "image": gate.CH_IMAGE, "keys": args.keys}
+    report["exit_code"] = max(int(r["exit_code"]) for r in reports.values())
     report.update(versions_per_key=args.versions_per_key, calls_divisor=args.calls_divisor)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    print("\n".join(verdict_lines(report, "clickhouse")))
+    for authority, seen in reports.items():
+        print("\n".join(verdict_lines(seen, authority)))
     return int(report["exit_code"])
 
 

@@ -10,7 +10,16 @@ publication it ran; the statements sent to Postgres are in no ClickHouse log.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
-Neither is the read of a registry that a process refreshes by time (`_REFRESHED_BY_TIME`).
+Neither is the read of a registry that a process refreshes by time (`_REFRESH_READS`):
+it is left out by the shape of its statement, so another read of the same table is a
+line.
+
+A request that retires an orphan row or reads a shared row's consent replaces its
+query tag (`_SWITCHED_TAGS`), and its later statements carry no request id. They are
+read by the tag and by the time between the send and the answer, so `memory.demote`'s
+file holds its writes. Under the Postgres authority a write's inserts are sent by its
+process's publication batch (`_PUBLICATION_TAGS`), which may start after the answer:
+they are read by the tag and from the send on.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -36,6 +45,7 @@ import pytest
 
 from bench.scale_load import WORDS
 from bench.write_parity import shape_counts, shape_lines
+from server.core.ch_statement_text import statement_shape
 from tests.integration._resources import unique_org
 
 SNAPSHOTS = Path(__file__).resolve().parents[1] / "snapshots" / "write_statement_shapes"
@@ -60,6 +70,10 @@ _REPEATS = 4
 _UPDATE_REPEATS = 6
 # How long the statements a request leaves running after its answer may take to end.
 _SETTLE_S = 30.0
+# How long a request's statements must stay the same, with none running, before they
+# are taken: a statement the request sends in the background (the served-reads insert
+# of a search) starts after its answer, up to most of a second later on a busy host.
+_QUIET_S = 2.0
 
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 Bodies = Callable[[Call, dict[str, str]], Awaitable[list[dict[str, Any]]]]
@@ -172,22 +186,45 @@ _BODIES: dict[str, Bodies] = {
 
 # Registries a process reads again once its copy is older than a period: the read is
 # made by whichever request comes first after it, so it is no statement of the op.
-_REFRESHED_BY_TIME = [
-    "loom._migrations",
-    "loom.blacklist_version",
-    "loom.memory_webhooks",
-    "loom.org_model_calls",
+# Named by statement, not by table: another read of one of these tables is a line.
+_REFRESH_READS = frozenset(
+    statement_shape(f"{sql} FORMAT Native")
+    for sql in (
+        "SELECT filename FROM loom._migrations FINAL",
+        "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
+        "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
+        " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
+        " LIMIT _CAST(100000, 'UInt32')",
+        "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
+    )
+)
+# Tags a request replaces its own with (`set_query_tag` in
+# server/memory/store/refusals.py): its statements from there on hold no request id.
+_SWITCHED_TAGS = [
+    "memory.retire_orphan_vector",
+    "memory.shared_consent",
+    "memory.retire_orphan_shared",
 ]
+# The tag of the batch that publishes a commit under the Postgres authority
+# (server/memory/store/pg_batch.py): a context of its own, no request's tag.
+_PUBLICATION_TAGS = ["pg_batch.flush"]
 
 
 def _tagged(q: str = "") -> str:
-    """The statements of a request, without the two kinds that are not its own. A flush
-    ClickHouse runs for queued inserts holds the rows of whichever requests queued
-    before it ran, under the tag of one of them."""
+    """The statements of a request: the ones under its tag, the ones under a tag it
+    switched to that started between its send and its answer, and the publication
+    batch's from its send on. A flush ClickHouse runs for queued inserts is not one:
+    it holds the rows of whichever requests queued before it ran, under the tag of
+    one of them."""
+    word, started = f"splitByChar(' ', {q}log_comment)[1]", f"{q}query_start_time_microseconds"
     return (
-        f"({q}log_comment = {{tag:String}} OR startsWith({q}log_comment, {{tag_sp:String}})) "
-        f"AND {q}query_kind != 'AsyncInsertFlush' "
-        f"AND NOT (length({q}tables) = 1 AND has({{refreshed:Array(String)}}, {q}tables[1]))"
+        f"({q}log_comment = {{tag:String}} OR startsWith({q}log_comment, {{tag_sp:String}}) "
+        f"OR (has({{switched:Array(String)}}, {word}) "
+        f"AND {started} >= fromUnixTimestamp64Micro({{sent:Int64}}) "
+        f"AND {started} <= fromUnixTimestamp64Micro({{answered:Int64}})) "
+        f"OR (has({{publication:Array(String)}}, {word}) "
+        f"AND {started} >= fromUnixTimestamp64Micro({{sent:Int64}}))) "
+        f"AND {q}query_kind != 'AsyncInsertFlush'"
     )
 
 
@@ -201,28 +238,39 @@ LEFT JOIN system.query_views_log AS v ON v.initial_query_id = q.query_id
 WHERE q.type != 'QueryStart' AND {_tagged("q.")}
 GROUP BY q.query_id, q.type, q.query_kind, q.tables, q.written_rows, q.Settings, q.query
 """
+# A statement that failed before it started has no `QueryStart` row.
 _RUNNING = f"""
-SELECT countIf(type = 'QueryStart') - countIf(type != 'QueryStart')
+SELECT countIf(type = 'QueryStart')
+     - countIf(type IN ('QueryFinish', 'ExceptionWhileProcessing'))
 FROM system.query_log
 WHERE {_tagged()}
 """
 
 
-async def _logged(ch_client: Any, tag: str) -> list[dict[str, Any]]:
-    """Every ended statement under `tag`, once none is running and two reads in a row
-    agree: a request may leave statements running after its answer."""
+def _micros(seconds: float) -> int:
+    return int(seconds * 1_000_000)
+
+
+async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> list[dict[str, Any]]:
+    """Every ended statement of the request tagged `tag`, sent at `sent` and answered
+    at `answered`, once none is running and none was added for `_QUIET_S`: a request
+    may leave statements running after its answer, and start others."""
     # A statement digest may follow the tag.
-    params = {"tag": tag, "tag_sp": f"{tag} ", "refreshed": _REFRESHED_BY_TIME}
+    params = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
+    params.update(sent=_micros(sent), answered=_micros(answered))
+    params["publication"] = _PUBLICATION_TAGS
     deadline = time.monotonic() + _SETTLE_S
-    before = -1
+    seen, quiet_since = -1, time.monotonic()
     while True:
         ch_client.command("SYSTEM FLUSH LOGS query_log, query_views_log")
         running = int(ch_client.query(_RUNNING, parameters=params).first_row[0])
         ended = list(ch_client.query(_LOGGED, parameters=params).named_results())
-        if running == 0 and len(ended) == before:
+        now = time.monotonic()
+        if running != 0 or len(ended) != seen:
+            seen, quiet_since = len(ended), now
+        elif now - quiet_since >= _QUIET_S:
             return ended
-        assert time.monotonic() < deadline, f"{tag}: {running} statements still run"
-        before = len(ended) if running == 0 else -1
+        assert now < deadline, f"{tag}: {running} statements still run"
         await asyncio.sleep(0.2)
 
 
@@ -244,11 +292,12 @@ async def _sent_once(op: str, http: httpx.AsyncClient, ch_client: Any) -> Counte
     fills_caches, read = await _BODIES[op](call, ident)
     await call(op, fills_caches)
     request_id = secrets.token_hex(8)
+    sent = time.time()
     await call(op, read, request_id)
-    rows = await _logged(ch_client, f"{op} {request_id}")
+    rows = await _logged(ch_client, f"{op} {request_id}", sent, time.time())
     failed = [r["query"][:200] for r in rows if r["type"] != "QueryFinish"]
     assert not failed, f"{op}: a statement of the request failed: {failed}"
-    return shape_counts(rows)
+    return shape_counts(rows, _REFRESH_READS)
 
 
 async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
@@ -306,3 +355,15 @@ async def test_read_shape_without_time_field(
     # Fails when a read sent with no time field issues another statement or sends
     # another setting than its file holds.
     await _check(op, http, ch_client)
+
+
+async def test_a_statement_that_failed_before_it_started_is_reported(ch_client: Any) -> None:
+    # Fails when a statement ClickHouse refused before running it is waited for as one
+    # that still runs: it has no `QueryStart` row, and the request's rows must hold it
+    # as a failed statement.
+    tag = f"shapes.refused {secrets.token_hex(8)}"
+    sent = time.time()
+    with pytest.raises(Exception, match="UNKNOWN_FUNCTION"):
+        ch_client.command("SELECT no_such_function_of_loom()", settings={"log_comment": tag})
+    rows = await _logged(ch_client, tag, sent, time.time())
+    assert [r["type"] for r in rows] == ["ExceptionBeforeStart"]
