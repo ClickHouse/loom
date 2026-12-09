@@ -215,7 +215,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/pg_pipeline.py::_readings": _CODE_KEYED,
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
-    "server/storage/frontend_assets.py::_CACHE": _FOLLOW_UP_KEYED,
+    "server/storage/frontend_assets.py::_CACHE": "code-keyed: dashboard bundle paths, bounded by _CACHE_MAX_BYTES",
     "server/tasks/app/budget_notifications.py::_serial": _PER_ORG,
     "server/tasks/app/wakeups.py::_waiters": _IN_FLIGHT,
     "server/tasks/store/runs.py::_keeper_errors_logged": _CODE_KEYED,
