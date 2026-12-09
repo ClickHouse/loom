@@ -67,12 +67,17 @@ async def check_arguments(input: CellActionInput) -> None:
             if not _selected(input.name):
                 raise ValidationError(f"{input.name} is not a non-secret live setting")
         if isinstance(input, CellSettingsSetInput):
+            # The value alone first, which needs no read: an argument no stored state can
+            # make valid is refused even with the store down.
             if not input.clear:
-                value = settings_overrides.check_field(input.name, input.value)
+                settings_overrides.check_field(input.name, input.value)
+            # Then judged with the overrides stored now, as the change judges it: a change
+            # stored through another process since is unsettled.
+            value = await settings_overrides.check_change(
+                input.name, input.value, clear=input.clear
+            )
+            if not input.clear:
                 json.dumps(to_json(Settings, input.name, value), allow_nan=False)
-            # Judged with the overrides stored now, as the change judges it: a change stored
-            # through another process since is unsettled.
-            await settings_overrides.check_change(input.name, input.value, clear=input.clear)
         elif isinstance(input, CellRatelimitNamespaceSetInput):
             if input.op_class not in DEFAULT_LIMITS:
                 raise ValidationError(f"no rate-limit class is named {input.op_class!r}")

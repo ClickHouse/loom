@@ -166,7 +166,14 @@ async def change(
     previous = before["value"] if before else None
     if expected is not NOT_GIVEN and known:
         try:
-            matches = coerce(Settings, name, expected) == getattr(settings, name)
+            wanted, current = coerce(Settings, name, expected), getattr(settings, name)
+            # A caller sends back what a listing showed it, a URL's userinfo as ***: no
+            # override holds userinfo, so the shown form hides only the environment's own.
+            matches = wanted == current or (
+                not is_secret_field(name)
+                and "***@" in str(expected)
+                and _shown(name, wanted) == _shown(name, current)
+            )
         except PydanticValidationError:
             matches = False
         if not matches:
@@ -189,8 +196,9 @@ async def change(
 async def check_change(
     name: str, value: Any = None, *, clear: bool = False, ch: _CHClient | None = None
 ) -> Any:
-    """What `change` refuses, judged with the overrides stored now, changing nothing: for a
-    caller that records that a change starts only once it holds. Returns the checked value
+    """What `change` refuses, judged with the overrides stored now, storing nothing: for a
+    caller that records that a change starts only once it holds. It adopts the stored
+    overrides first (`refresh`), as the periodic refresh does. Returns the checked value
     (None for `clear`); ValidationError otherwise."""
     return _judged(name, value, clear, await refresh(ch=ch))
 
@@ -263,7 +271,9 @@ def _together(
         said = ("", _rule(broken))
         if said not in _warned:
             _warned.add(said)
-            log.warning("setting overrides taken as stored, not judged: %s", _unheld(broken))
+            log.warning(
+                "setting overrides taken as stored, not judged: %s", _redacted(_unheld(broken))
+            )
         return dict(fields)
     taken: dict[str, Any] = {}
     pending = dict(sorted(fields.items()))

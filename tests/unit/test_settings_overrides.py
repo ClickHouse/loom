@@ -297,6 +297,20 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
     assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a@b"
 
 
+async def test_a_change_may_expect_the_value_it_was_shown(
+    stored: dict, no_assistant: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dashboard and the CLI send back as `expected` the value a listing showed, with
+    a URL's userinfo as ***: it matches the value in force it was shown for, and no other."""
+    name = "local_llm_base_url"
+    monkeypatch.setattr(settings, name, "http://user:s3cret@models.example/v1")
+    shown = so.row(name)["value"]
+    with pytest.raises(so.SettingMovedError):
+        await so.change(name, "http://127.0.0.1:8080/v1", expected="http://***@other.example/v1")
+    await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1"
+
+
 async def test_a_url_credential_from_the_environment_is_never_shown(
     stored: dict, no_assistant: None, audits: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:

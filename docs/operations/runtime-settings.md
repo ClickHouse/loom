@@ -68,7 +68,10 @@ writes a `setting.changed` audit row with the value before and after.
 `--expect <value>` (`expected` over HTTP) changes nothing unless that is the value in
 force after a fresh read of the stored overrides, and answers `409 PRECONDITION_FAILED`
 with the value it found: a change made since through another replica or the CLI is not
-overwritten unseen. Two changes sent in the same instant can still both pass.
+overwritten unseen. Two changes sent in the same instant can still both pass. A URL's
+userinfo shows as `***` in a listing, and the value shown matches as `--expect` (the
+dashboard sends it): it hides only a credential from the environment, since no override
+holds one.
 
 ## See and undo past changes
 
@@ -117,8 +120,10 @@ under another environment, such as a `builtin:cohere` rerank default where the i
 gateway is required), and keeps its started-with value. When two overrides each hold alone
 but not together, the one first in name order is kept on every process. When a process's
 started-with values do not hold together even with no override, it cannot judge the stored
-set: it applies every override its field takes, logs that once, and refuses every new
-change until its settings hold again. A build from before runtime settings existed ignores
+set: it applies every override its field takes, as a build without that check does, so the
+startup rules, the inference gateway's included, are not enforced on the stored overrides
+in that state; it logs that once, and refuses every new change until its settings hold
+again. A build from before runtime settings existed ignores
 the stored overrides without a word, so while one still serves, an override applies on the
 newer replicas only. Ranking settings change what `memory.search` returns: measure a change
 with a benchmark before you keep it ([running a benchmark](../benchmarks/running.md)).
