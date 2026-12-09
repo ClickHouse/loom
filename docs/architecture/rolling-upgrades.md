@@ -1415,6 +1415,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     policy. Captured writes check the live capability again, so a mixed rollout pauses them.
     The credential carries a signed format marker that N-1 rejects during JWT validation.
     N verifies the marker with the capture origin and grants only the token's ordinary roles.
+    A delegated token keeps the format restriction without receiving capture provenance.
     Once a captured credential has been issued, N refuses a namespace policy change away
     from `manual_review`; its name and service-account record remain reserved. Revocation
     and expiry do not lift this fence. A replica can keep accepting a token until it refreshes

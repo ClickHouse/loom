@@ -179,6 +179,9 @@ class AuthorizationClaims:
     # A server-issued, signed integration capture capability. It is deliberately
     # absent from request models and delegated tokens.
     capture_origin: str = ""
+    # A descendant of a capture credential still requires a verifier that
+    # understands this token format, even though it cannot claim capture origin.
+    requires_capture_support: bool = False
     # `traffic_class` claim: the operator's override of the
     # class every request under this token runs as — production |
     # interactive | bench. '' = the namespace row (then the request's hint,
@@ -324,6 +327,7 @@ def mint_token(
     traffic_class: str | None = None,
     consumer: str | None = None,
     capture_origin: str | None = None,
+    requires_capture_support: bool = False,
     jti: str | None = None,
     session_id: str | None = None,
     first_party: bool = False,
@@ -411,6 +415,14 @@ def mint_token(
             raise TokenError(f"consumer must be a printable name, got {consumer!r}")
         payload["consumer"] = c
     _add_capture_origin_claim(payload, capture_origin)
+    if requires_capture_support:
+        if not is_service_account or not parents:
+            raise TokenError("capture credential descendants must carry service-account ancestry")
+        payload["requires_capture_support"] = True
+    if capture_origin or requires_capture_support:
+        # Older verifiers refuse unknown role entries. This is a format marker,
+        # not a role the token can wield.
+        payload["roles"] = [*roles, _CAPTURE_CREDENTIAL_MARKER]
     if parents:
         payload["parents"] = list(parents)
     if parent_subjects:
@@ -505,7 +517,13 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     _check_not_revoked(decoded)
 
     capture_origin = _capture_origin_claim(decoded.get("capture_origin"))
-    roles = _roles_claim(decoded, capture_origin=capture_origin)
+    capture_descendant = _bool_claim(decoded, "requires_capture_support")
+    requires_capture_support = bool(capture_origin) or capture_descendant
+    if "capture_origin" in decoded and not capture_origin:
+        raise TokenError("invalid capture credential")
+    if capture_descendant and not _str_list(decoded, "parents"):
+        raise TokenError("invalid capture credential")
+    roles = _roles_claim(decoded, requires_capture_support=requires_capture_support)
 
     ns_roles_claim, org = _identity_claims(decoded)
     exp = decoded.get("exp")
@@ -524,6 +542,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         traffic_class=_traffic_class_claim(decoded.get("traffic_class")),
         consumer=_consumer_claim(decoded.get("consumer")),
         capture_origin=capture_origin,
+        requires_capture_support=requires_capture_support,
         parents=tuple(_str_list(decoded, "parents")),
         parent_subjects=tuple(_str_list(decoded, "parent_subjects")),
         parent_iats=tuple(_parent_iats(decoded)),
@@ -589,6 +608,7 @@ _NOT_FOR_END_USERS = (
     "saves_to",
     "parents",
     "capture_origin",
+    "requires_capture_support",
 )
 
 
@@ -788,12 +808,13 @@ def _str_list(decoded: dict[str, Any], claim: str) -> list[str]:
 _CAPTURE_CREDENTIAL_MARKER = "capture_credential_v1"
 
 
-def _roles_claim(decoded: dict[str, Any], *, capture_origin: str = "") -> list[Role]:
+def _roles_claim(decoded: dict[str, Any], *, requires_capture_support: bool = False) -> list[Role]:
     names = _str_list(decoded, "roles")
     markers = names.count(_CAPTURE_CREDENTIAL_MARKER)
-    if "capture_origin" in decoded or markers:
-        if not capture_origin or markers != 1 or not _bool_claim(decoded, "sa"):
-            raise TokenError("invalid capture credential")
+    if markers != int(requires_capture_support) or (
+        requires_capture_support and not _bool_claim(decoded, "sa")
+    ):
+        raise TokenError("invalid capture credential")
     roles: list[Role] = []
     for name in names:
         if name == _CAPTURE_CREDENTIAL_MARKER:
@@ -881,9 +902,6 @@ def _add_capture_origin_claim(payload: dict[str, Any], raw: str | None) -> None:
     if origin not in {"claude-code", "codex"}:
         raise TokenError("capture_origin must be claude-code or codex")
     payload["capture_origin"] = origin
-    # Older verifiers reject unknown role entries before authorizing any operation.
-    # The marker selects the credential format and never grants a role.
-    payload["roles"] = [*payload["roles"], _CAPTURE_CREDENTIAL_MARKER]
 
 
 def _traffic_class_claim(raw: Any) -> str:

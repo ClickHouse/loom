@@ -140,9 +140,26 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
 
 @pytest.mark.asyncio
 async def test_a_child_token_does_not_inherit_capture_origin(world) -> None:
+    import jwt
+
     parent = _login(capture_origin="claude-code")
     child = await _child(parent, {"a": "writer"})
     assert child.capture_origin == ""
+    assert child.requires_capture_support
+    descendant = await delegate(
+        child,
+        org=ORG,
+        requested={"a": "writer"},
+        scoped=False,
+        ttl_seconds=None,
+        is_service_account=True,
+    )
+    token = descendant.mint("sa:descendant")
+    claims = jwt.decode(token, options={"verify_signature": False})
+    with pytest.raises(KeyError):
+        [Role[name.upper()] for name in claims["roles"]]
+    auth = verify_token(token)
+    assert auth.capture_origin == "" and auth.requires_capture_support
 
 
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:
