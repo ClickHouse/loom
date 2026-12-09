@@ -10,7 +10,8 @@ memory rows for a check that an op wrote nothing. `minted_identity` gives a test
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
 registry rows a test wrote for a source worker, which the restore drills cannot run
 beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
-sends a call again after the namespace's rate limit refuses it.
+sends a call again after the namespace's rate limit refuses it. `as_person` runs an
+in-process handler call as a person's token.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -290,3 +292,51 @@ async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
         return left
     finally:
         await conn.close()
+
+
+@contextmanager
+def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
+    """In-process calls in this block act as a writer token for person `subject`: the name
+    a `human:` decision is recorded under comes from the token. With no caller, a
+    single-user server only this machine reaches takes one only from the user's own HTTP
+    call (`server.auth.single_user`), which an in-process call is not."""
+    from server.auth.context import current_auth, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    before = current_auth()
+    set_current_auth(
+        AuthInfo(
+            subject=subject,
+            org=org,
+            namespaces=(namespace,),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        yield
+    finally:
+        set_current_auth(before)
+
+
+def decides_as_single_user(base_url: str) -> bool:
+    """Whether an HTTP call with no token to `base_url` is the single user's own decision
+    (`server.auth.single_user.single_user_person`): a single-user server only this machine
+    reaches, called at a loopback address. Read from this process's settings and its
+    LOOM_LISTEN_HOST and FORWARDED_ALLOW_IPS, which are the server's only when the suite
+    runs in the environment the server was launched with, as CI's jobs run both. The
+    server says it only in its dashboard page (`window.__LOOM_SINGLE_USER`), which needs
+    a built frontend that these jobs do not build. Against a server launched with
+    another environment the answer can be wrong."""
+    from urllib.parse import urlsplit
+
+    from server.auth.public_url import is_loopback_host
+    from server.auth.single_user import reachable_only_locally
+    from server.settings import settings
+
+    return (
+        settings.effective_identity_provider() == "single-user"
+        and reachable_only_locally()
+        and is_loopback_host(urlsplit(base_url).hostname or "")
+    )

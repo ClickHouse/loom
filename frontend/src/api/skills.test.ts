@@ -4,6 +4,7 @@ import {
   countSkillDrafts,
   decideSkill,
   deleteSkill,
+  forkSkill,
   getLatestSkill,
   heldRevisions,
   listSkillDrafts,
@@ -13,7 +14,7 @@ import {
 } from "./skills";
 
 // The skills client's requests: what the list read asks for, how the latest revision of a
-// namespace's skill is found, and what a save, a delete and a decision send.
+// namespace's skill is found, and what a save, a fork, a delete and a decision send.
 
 function stubFetch(...bodies: unknown[]) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
@@ -204,6 +205,28 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", name: "deploy-notes", revision: 2 });
     await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 0);
     expect(sent(fetchMock, 1)).toMatchObject({ name: "deploy-notes", revision: 0 });
+  });
+});
+
+describe("forkSkill", () => {
+  // Fails if the call site is absent, or the browser sends files: the server reads the
+  // original's bytes, so the copy cannot differ from what was published.
+  it("forkSkill posts to the fork op", async () => {
+    const original = { namespace: "platform", name: "deploy-notes", revision: 4, content_sha256: "a".repeat(64) };
+    const answer = { written: true, conflict: false, revision: 1, refusals: [], current: null, forked_from: original };
+    const fetchMock = stubFetch(answer);
+    const forked = await forkSkill({ org: "acme", namespace: "apps" }, "platform", "deploy-notes", 0);
+    expect(forked.forked_from).toEqual(original);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.fork$/);
+    expect(sent(fetchMock)).toMatchObject({
+      org: "acme",
+      namespace: "apps",
+      from_namespace: "platform",
+      name: "deploy-notes",
+      expected_revision: 0,
+    });
+    expect(sent(fetchMock)).not.toHaveProperty("files");
+    expect(sent(fetchMock)).not.toHaveProperty("source");
   });
 });
 

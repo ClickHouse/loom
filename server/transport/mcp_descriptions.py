@@ -1333,6 +1333,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fetch a full conversation transcript by id. Use when the user "
         "asks about a specific past conversation."
     ),
+    "conversation.import": (
+        "Import one historical chat turn with its original timestamp and `imported` provenance."
+    ),
     "conversation.list": ("Enumerate stored conversation threads for an agent / namespace."),
     "conversation.search": (
         "Semantic search across stored conversations. Use when the user "

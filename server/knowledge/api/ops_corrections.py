@@ -27,7 +27,10 @@ from server.knowledge.app.corrections import (
     handle_knowledge_corrections_list,
     handle_knowledge_corrections_open,
 )
-from server.knowledge.app.corrections_apply import handle_knowledge_corrections_apply
+from server.knowledge.app.corrections_apply import (
+    apply_audit_subject,
+    handle_knowledge_corrections_apply,
+)
 from server.operations.base import Operation, Role
 
 # A repeat finds the stored correction by its id base and answers it with `resumed`, so a
@@ -117,6 +120,7 @@ knowledge_corrections_apply = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    audit_subject=apply_audit_subject,
 )
 
 OPERATIONS = [

@@ -187,6 +187,9 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "note": "first cut",
             }
         ],
+        # A save is no fork.
+        "forked": False,
+        "forked_from": None,
         # Filled by a read at a record time alone.
         "recorded_at": None,
         "since": "",

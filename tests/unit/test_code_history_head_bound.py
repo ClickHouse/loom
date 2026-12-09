@@ -378,6 +378,19 @@ async def test_an_earlier_checkout_is_bound_before_the_changes_merged_after_it(
     assert repo.state[HISTORY_UNTIL_KEY] == {"value": str(_COMMITTED + 1), "detail": first}
 
 
+@pytest.mark.asyncio
+async def test_bound_of_takes_the_newest_ledger_merge_else_the_heads_time() -> None:
+    """The head's first-parent commits are given, head first, so no mirror is read. The
+    newest merge the ledger records among them bounds the head; a chain the ledger
+    names no commit of is bound by the head's committer time."""
+    head, parent, root = "c" * 40, "b" * 40, "a" * 40
+    chain = [(head, _COMMITTED + 7200), (parent, _COMMITTED + 3600), (root, _COMMITTED)]
+    merged = {parent: _COMMITTED + 3640, root: _COMMITTED + 9}
+    cfg = _cfg("")
+    assert await history_bound.bound_of(cfg, _Ledger(head, merged), chain) == _COMMITTED + 3640
+    assert await history_bound.bound_of(cfg, _Ledger(head, {}), chain) == _COMMITTED + 7200
+
+
 @local
 @pytest.mark.asyncio
 async def test_the_row_a_pass_writes_bounds_the_reads_of_the_same_store(

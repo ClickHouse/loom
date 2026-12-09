@@ -161,6 +161,17 @@ def test_generated_client_binds_each_registered_operation_once() -> None:
     assert sorted(routes) == sorted(OPERATIONS_BY_NAME)
 
 
+@pytest.mark.parametrize("op", ["memory.update", "memory.amend"])
+def test_a_write_addressed_by_key_does_not_take_the_clients_agent(op: str) -> None:
+    """An omitted agent resolves the key namespace-wide, so a key two agents hold is
+    refused as ambiguous; the client's own agent would narrow it to one row."""
+    _, client = build_sources()
+    end = client.index(f'ctx, "{op}", in)')
+    method = client[client.rindex("\nfunc (s ", 0, end) : end]
+    assert "s.client.identity.Namespace" in method
+    assert "s.client.identity.Agent" not in method
+
+
 def test_retry_metadata_matches_every_registered_operation() -> None:
     _, client = build_sources()
     policies = {

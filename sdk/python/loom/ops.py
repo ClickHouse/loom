@@ -127,6 +127,7 @@ OpName = Literal[
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -271,6 +272,7 @@ OpName = Literal[
     "learnings.review",
     "memory.agents_list",
     "memory.aggregate",
+    "memory.amend",
     "memory.append_batch",
     "memory.apply",
     "memory.ask",
@@ -439,6 +441,7 @@ OpName = Literal[
     "skill.check",
     "skill.decide",
     "skill.delete",
+    "skill.fork",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -585,6 +588,7 @@ OP_NAMES: tuple[str, ...] = (
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -729,6 +733,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.review",
     "memory.agents_list",
     "memory.aggregate",
+    "memory.amend",
     "memory.append_batch",
     "memory.apply",
     "memory.ask",
@@ -897,6 +902,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.check",
     "skill.decide",
     "skill.delete",
+    "skill.fork",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -1967,6 +1973,18 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+    ),
+    "conversation.import": OpSpec(
+        "conversation.import",
+        "ConversationImportInput",
+        "ConversationImportBody",
+        "ConversationAppendOutput",
+        True,
+        "writer",
+        "experimental",
+        130,
+        False,
+        False,
     ),
     "conversation.list": OpSpec(
         "conversation.list",
@@ -3701,6 +3719,18 @@ OPS: dict[str, OpSpec] = {
         250,
         False,
         True,
+    ),
+    "memory.amend": OpSpec(
+        "memory.amend",
+        "MemoryAmendInput",
+        "MemoryAmendBody",
+        "MemoryAmendOutput",
+        False,
+        "writer",
+        "experimental",
+        170,
+        True,
+        False,
     ),
     "memory.append_batch": OpSpec(
         "memory.append_batch",
@@ -5717,6 +5747,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         600,
         False,
+        False,
+    ),
+    "skill.fork": OpSpec(
+        "skill.fork",
+        "SkillForkInput",
+        "SkillForkBody",
+        "SkillForkOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        True,
         False,
     ),
     "skill.get": OpSpec(
@@ -10434,6 +10476,44 @@ class ConversationEntry(TypedDict, total=False):
     metadata: Required[dict[str, Any]]
     tokens: Required[int]
     ts: Required[str]  # date-time as ISO-8601 text
+
+
+class ConversationImportInput(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
+
+
+class ConversationImportBody(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
 
 
 class ConversationListInput(TypedDict, total=False):
@@ -15869,7 +15949,8 @@ class SuiteCaseDraft(TypedDict, total=False):
 
 class SuiteOrigin(TypedDict, total=False):
     namespace: Required[str]
-    run_id: Required[str]
+    run_id: NotRequired[str]
+    report_id: NotRequired[str]
 
 
 class KnowledgeSuitesAddDraftBody(TypedDict, total=False):
@@ -16528,6 +16609,51 @@ class MemoryAggregateOutput(TypedDict, total=False):
 class AggregateRow(TypedDict, total=False):
     group: NotRequired[dict[str, str]]
     metric: Required[float]
+
+
+class MemoryAmendInput(TypedDict, total=False):
+    "Correct what a memory says about a past period that is over."
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    valid_from: Required[str]  # date-time as ISO-8601 text
+    valid_to: Required[str]  # date-time as ISO-8601 text
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    reason: NotRequired[str]
+    source_trace: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+
+
+class MemoryAmendBody(TypedDict, total=False):
+    "Correct what a memory says about a past period that is over."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    valid_from: Required[str]  # date-time as ISO-8601 text
+    valid_to: Required[str]  # date-time as ISO-8601 text
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    reason: NotRequired[str]
+    source_trace: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+
+
+class MemoryAmendOutput(TypedDict, total=False):
+    amended: Required[bool]
+    reason: NotRequired[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    correction_version: NotRequired[Optional[int]]
+    head_version: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
+    head_valid_from: NotRequired[Optional[str]]
 
 
 class MemoryAppendBatchInput(TypedDict, total=False):
@@ -24827,6 +24953,57 @@ class SkillDeleteOutput(TypedDict, total=False):
     text_removed: Required[bool]
 
 
+class SkillForkInput(TypedDict, total=False):
+    "Copy another namespace's published skill into this namespace as its next draft."
+
+    org: Required[str]
+    namespace: Required[str]
+    from_namespace: Required[str]
+    name: Required[str]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+
+
+class SkillForkBody(TypedDict, total=False):
+    "Copy another namespace's published skill into this namespace as its next draft."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    from_namespace: Required[str]
+    name: Required[str]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+
+
+class SkillForkOutput(TypedDict, total=False):
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    refusals: NotRequired[list["SkillNote"]]
+    findings: NotRequired[list["SkillNote"]]
+    operations: NotRequired[list["SkillOperation"]]
+    current: NotRequired[Optional["SkillCurrent"]]
+    forked_from: NotRequired[Optional["SkillForkedFrom"]]
+
+
+class SkillCurrent(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+
+
+class SkillForkedFrom(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    revision: Required[int]
+    content_sha256: Required[str]
+
+
 class SkillGetInput(TypedDict, total=False):
     "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
 
@@ -24883,6 +25060,8 @@ class SkillGetOutput(TypedDict, total=False):
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
+    forked: NotRequired[bool]
+    forked_from: NotRequired[Optional["SkillForkedFrom"]]
     history: NotRequired[list["SkillHistoryEntry"]]
     recorded_at: NotRequired[Optional[str]]
     since: NotRequired[Literal["", "current", "changed", "deleted"]]
@@ -25019,11 +25198,6 @@ class SkillSaveOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
-
-
-class SkillCurrent(TypedDict, total=False):
-    revision: Required[int]
-    content_sha256: Required[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

@@ -718,6 +718,7 @@ async def admin_settings_set(
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
     this one at once."""
+    from server.auth.single_user import single_user_subject
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
@@ -728,7 +729,7 @@ async def admin_settings_set(
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=info.subject if info is not None else "dev-admin",
+        actor=info.subject if info is not None else (single_user_subject() or "dev-admin"),
     )
     return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None)
 
@@ -1211,9 +1212,11 @@ async def admin_namespace_adopt(
     orphaned restricted namespace is an operator's to repair."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
+    from server.auth.single_user import single_user_subject
+
     info = await require_org_admin(request)
     await admit_org(info, input.org, "adopt a namespace in")
-    actor = info.subject if info is not None else "dev-admin"
+    actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace

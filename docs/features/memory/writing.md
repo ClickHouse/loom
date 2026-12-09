@@ -17,6 +17,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save a standing fact that later writes cannot replace | `memory.pin`                    | Same input as `memory.set`.                                                     |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
+| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
 | Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                          |
 | Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
 | Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
@@ -253,6 +254,38 @@ The call is idempotent. Sent again with the same `Idempotency-Key` and body, it 
 the stored answer and runs nothing; sent again without a key, it finds each row changed,
 gone or already as asked and writes nothing. A preview repeated under one key also
 returns the stored preview, so a preview takes a new key each time, or none.
+
+### Amend or update
+
+`memory.update` replaces the current text: the correction holds from now on, and the
+text it replaced answers only reads of the past. Use it when the fact changed or was
+wrong all along.
+
+`memory.amend` corrects a period that is over and leaves the current text alone. "The
+on-call owner from 5 to 15 January was B, not A" is an amend: `value` is recorded for
+the half-open span `[valid_from, valid_to)`, the head stays the key's newest version,
+and a read with no time field answers as before. A read about a date inside the span
+answers the corrected text ([past-time reads](./past-time-reads.md#corrections-of-a-past-period)).
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.amend" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","memory_key":"oncall/owner",
+       "value":"the on-call owner was B",
+       "valid_from":"<YYYY-MM-DD>T00:00:00Z","valid_to":"<YYYY-MM-DD>T00:00:00Z",
+       "reason":"roster fix"}'
+```
+
+The key is resolved as `memory.update` resolves it. The span must not be empty, end in
+the future or end after the current text's own `valid_to` (422 `VALIDATION_FAILED`
+naming the rule). The call writes nothing `memory.set` would refuse for the caller and
+the key: another member's row answers 403, a locked key 423 `LOCKED`, a refused value
+422 `BLACKLISTED`, and a deleted key `amended: false, reason: "not_found"`. An expired
+key answers 409 `EXPIRED`; revive it with `memory.update` first. `if_match_sha256`
+amends only while the current text carries that hash. The audit row holds the key, the
+span, `reason`, both versions written and the hash, never the text. A repeated call
+writes a second correction, which changes no answer. `loom history amend` and the
+memory drawer's History section send the same call.
 
 ## Provenance fields
 

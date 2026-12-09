@@ -143,6 +143,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's History: Correct a past period.
+  "memory.amend": "writer",
   "memory.delete": "writer",
   // The Memories list's Delete tombstones the listed revision of the row's own writer.
   "memory.delete_version": "writer",
@@ -160,6 +162,7 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
   "skill.save": "writer",
+  "skill.fork": "writer",
   "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it; the review dialog records a writer's review, and files a

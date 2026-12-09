@@ -785,6 +785,12 @@ type ConversationGetOutput = wire.ConversationGetOutput
 // ConversationHit is a model used by Loom operations.
 type ConversationHit = wire.ConversationHit
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput = wire.ConversationImportInput
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = wire.ConversationImportOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput = wire.ConversationListInput
 
@@ -2110,6 +2116,12 @@ type MemoryAggregateInput = wire.MemoryAggregateInput
 
 // MemoryAggregateOutput is the response from memory.aggregate.
 type MemoryAggregateOutput = wire.MemoryAggregateOutput
+
+// MemoryAmendInput is the request to memory.amend.
+type MemoryAmendInput = wire.MemoryAmendInput
+
+// MemoryAmendOutput is the response from memory.amend.
+type MemoryAmendOutput = wire.MemoryAmendOutput
 
 // MemoryAppendBatchInput is the request to memory.append_batch.
 type MemoryAppendBatchInput = wire.MemoryAppendBatchInput
@@ -3604,6 +3616,15 @@ type SkillFile = wire.SkillFile
 
 // SkillFileEntry is a model used by Loom operations.
 type SkillFileEntry = wire.SkillFileEntry
+
+// SkillForkInput is the request to skill.fork.
+type SkillForkInput = wire.SkillForkInput
+
+// SkillForkOutput is the response from skill.fork.
+type SkillForkOutput = wire.SkillForkOutput
+
+// SkillForkedFrom is a model used by Loom operations.
+type SkillForkedFrom = wire.SkillForkedFrom
 
 // SkillGetInput is the request to skill.get.
 type SkillGetInput = wire.SkillGetInput
@@ -5729,6 +5750,20 @@ func (s ConversationService) Get(ctx context.Context, threadID string, opts ...O
 	return callOperation[ConversationGetOutput](s.client, ctx, "conversation.get", in)
 }
 
+// Import calls conversation.import.
+func (s ConversationService) Import(ctx context.Context, in ConversationImportInput) (*ConversationImportOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationImportOutput](s.client, ctx, "conversation.import", in)
+}
+
 // List calls conversation.list.
 // Use WithInput to supply additional request fields.
 func (s ConversationService) List(ctx context.Context, threadID string, opts ...Option[ConversationListInput]) (*ConversationListOutput, error) {
@@ -7562,6 +7597,17 @@ func (s MemoryService) Aggregate(ctx context.Context, opts ...Option[MemoryAggre
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryAggregateOutput](s.client, ctx, "memory.aggregate", in)
+}
+
+// Amend calls memory.amend.
+func (s MemoryService) Amend(ctx context.Context, in MemoryAmendInput) (*MemoryAmendOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryAmendOutput](s.client, ctx, "memory.amend", in)
 }
 
 // AppendBatch calls memory.append_batch.
@@ -9896,6 +9942,17 @@ func (s SkillService) Delete(ctx context.Context, name string, opts ...Option[Sk
 	return callOperation[SkillDeleteOutput](s.client, ctx, "skill.delete", in)
 }
 
+// Fork calls skill.fork.
+func (s SkillService) Fork(ctx context.Context, in SkillForkInput) (*SkillForkOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillForkOutput](s.client, ctx, "skill.fork", in)
+}
+
 // Get calls skill.get.
 // Use WithInput to supply additional request fields.
 func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
@@ -10817,6 +10874,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.create":                {idempotent: true, readOnly: false},
 	"conversation.delete":                {idempotent: true, readOnly: false},
 	"conversation.get":                   {idempotent: true, readOnly: true},
+	"conversation.import":                {idempotent: true, readOnly: false},
 	"conversation.list":                  {idempotent: true, readOnly: true},
 	"conversation.list_saved_messages":   {idempotent: true, readOnly: true},
 	"conversation.save_message":          {idempotent: true, readOnly: false},
@@ -10961,6 +11019,7 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.review":                   {idempotent: true, readOnly: false},
 	"memory.agents_list":                 {idempotent: true, readOnly: true},
 	"memory.aggregate":                   {idempotent: true, readOnly: true},
+	"memory.amend":                       {idempotent: false, readOnly: false},
 	"memory.append_batch":                {idempotent: true, readOnly: false},
 	"memory.apply":                       {idempotent: true, readOnly: false},
 	"memory.ask":                         {idempotent: true, readOnly: true},
@@ -11129,6 +11188,7 @@ var operationPolicies = map[string]operationPolicy{
 	"skill.check":                        {idempotent: true, readOnly: true},
 	"skill.decide":                       {idempotent: true, readOnly: false},
 	"skill.delete":                       {idempotent: true, readOnly: false},
+	"skill.fork":                         {idempotent: true, readOnly: false},
 	"skill.get":                          {idempotent: true, readOnly: true},
 	"skill.list":                         {idempotent: true, readOnly: true},
 	"skill.save":                         {idempotent: true, readOnly: false},

@@ -1607,6 +1607,9 @@ end
     assert narrow_by_dialect(table, "clickhouse", dialects)["items"] == table["items"]
 
 
+# The linear-time judges below time this thread's CPU, as the GraphQL ones do: a worker
+# the runner preempts during the larger size adds wall time the code did not spend. The
+# parse's check in a child process is not counted; the same parse in this thread is.
 @pytest.mark.parametrize(
     "unit",
     [
@@ -1623,9 +1626,9 @@ end
 def test_a_file_of_many_units_parses_in_linear_time(unit: str) -> None:
     def cost(n: int) -> float:
         src = (unit * n).encode()
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         reference_sites(parse_ruby("a.rb", src))
-        return time.perf_counter() - t0
+        return time.thread_time() - t0
 
     assert_linear(cost, 1_000, 4_000)
 
@@ -1635,9 +1638,9 @@ def test_a_class_of_many_methods_is_chunked_in_linear_time() -> None:
         pf = parse_ruby(
             "a.rb", ("class A\n" + "  def a; end\n\n  attr :x\n" * n + "end\n").encode()
         )
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         span_chunks(pf, 6000, **CHUNK_OPTIONS)
-        return time.perf_counter() - t0
+        return time.thread_time() - t0
 
     assert_linear(cost, 1_000, 4_000)
 
@@ -1647,9 +1650,9 @@ def test_the_calls_of_a_class_of_many_methods_bind_in_linear_time() -> None:
         body = "".join(f"  def m{i}(a)\n    m{i + 1}(a)\n    a.go\n  end\n" for i in range(n))
         pf = parse_ruby("a.rb", f"class A\n{body}end\n".encode())
         sites, table = reference_sites(pf), _table(pf)
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         bind_sites(pf, sites, table, SITE_RULES)
-        return time.perf_counter() - t0
+        return time.thread_time() - t0
 
     assert_linear(cost, 500, 2_000)
 
@@ -1666,8 +1669,8 @@ def test_the_calls_of_a_class_of_many_methods_bind_in_linear_time() -> None:
 def test_the_sql_of_a_file_of_many_statements_is_lifted_in_linear_time(unit: str) -> None:
     def cost(n: int) -> float:
         pf = parse_ruby("a.rb", (unit * n).encode())
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         ruby_sql_units(pf)
-        return time.perf_counter() - t0
+        return time.thread_time() - t0
 
     assert_linear(cost, 500, 2_000)

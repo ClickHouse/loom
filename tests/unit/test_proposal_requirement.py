@@ -17,6 +17,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.hashing import sha256_value
 from server.core.paths import MIGRATIONS_DIR
+from server.identity.app.reviewers import Reviewer
 from server.knowledge.api.models_suites import KnowledgeSuitesPublishInput
 from server.knowledge.app import suite_checks
 from server.knowledge.app import suites as suites_app
@@ -35,6 +36,8 @@ from tests.unit.test_proposal_decide import bench as bench  # the fixture
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 _KEY = "billing/refunds"
+# A reviewer independent of the proposer `process:author`, and the proposer itself.
+_T, _AUTHOR = Reviewer(frozenset({"t"})), Reviewer(frozenset({"author"}))
 _TEXT = "Refunds take thirty days"
 
 
@@ -165,7 +168,7 @@ def test_each_state_has_its_refusal_text(checks: Any, said: str) -> None:
         memory_id=_id(1), actor="process:author", value=_TEXT, value_truncated=False
     )
     sent = sha256_value(_TEXT)
-    assert p._refusal(row, "accept", {"t"}, sent, checks) == triage.CHECKS_REQUIRED
+    assert p._refusal(row, _T, sent, checks) == triage.CHECKS_REQUIRED
     result = p._undecided(_KEY, triage.CHECKS_REQUIRED, row, checks)
     assert result.reason == f"suite finance (revision 5) is required: {said}"
     assert (result.decided, result.code, result.memory_id) == (False, "checks_required", _id(1))
@@ -177,17 +180,17 @@ def test_checks_refuse_last_and_only_when_required() -> None:
     row = SimpleNamespace(actor="process:author", value=_TEXT, value_truncated=False)
     sent = sha256_value(_TEXT)
     for allowed in (None, _checks("satisfied", passed=3), _checks("failed", required=False)):
-        assert p._refusal(row, "accept", {"t"}, sent, allowed) == ""
+        assert p._refusal(row, _T, sent, allowed) == ""
     held = _checks("failed", failed=1)
     passed = _checks("satisfied", passed=3)
     for checks in (held, passed):
         # The proposer, an unknown proposer and a stale hash are refused under either.
-        assert p._refusal(row, "accept", {"author"}, sent, checks) == triage.NOT_INDEPENDENT
+        assert p._refusal(row, _AUTHOR, sent, checks) == triage.NOT_INDEPENDENT
         nobody = SimpleNamespace(actor="", value=_TEXT, value_truncated=False)
-        assert p._refusal(nobody, "accept", {"t"}, sent, checks) == triage.PROPOSER_UNKNOWN
-        assert p._refusal(row, "accept", {"t"}, sha256_value("old"), checks) == triage.CHANGED
+        assert p._refusal(nobody, _T, sent, checks) == triage.PROPOSER_UNKNOWN
+        assert p._refusal(row, _T, sha256_value("old"), checks) == triage.CHANGED
     # A rejection is never held by a suite.
-    assert p._refusal(row, "reject", set(), None, held) == ""
+    assert p._refusal(row, None, None, held) == ""
 
 
 @needs_clickhouse

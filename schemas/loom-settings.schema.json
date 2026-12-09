@@ -6886,7 +6886,7 @@
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it."
         },
         "retention_memory_embeddings_days": {
           "default": 0,
@@ -7813,6 +7813,12 @@
           "default": 300,
           "type": "integer",
           "description": "How long a namespace's registry class is kept in the process cache."
+        },
+        "transcript_export_max_content_chars": {
+          "default": 8000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction."
         },
         "trusted_callers": {
           "default": "",

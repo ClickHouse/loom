@@ -454,7 +454,8 @@ Under the tabs, **Decision** holds the review of a draft:
   dropped, the server refuses the note) keeps its dialog open with the error and the note,
   to send again.
 - Where the server would refuse the publish, the page shows the reason in place of a live
-  button: the server runs without sign-in, the token is a service account's, you wrote the
+  button: the server runs without sign-in (other than one this machine alone reaches,
+  where you publish your own drafts), the token is a service account's, you wrote the
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
@@ -497,7 +498,8 @@ of that revision is shown the reason in place of the button.
 stores a [draft](skills.md#a-namespaces-skills): the namespace's writers read it, no
 session is served it, and a signed-in administrator of the namespace other than its author
 publishes it. The editor says so under the text, or that the server runs without sign-in
-and its skills stay drafts.
+and its skills stay drafts, or, on a single-user server this machine alone reaches, that
+you publish the draft yourself.
 
 - **Edit** opens the skill's latest revision and says who saved it and when. The save
   names that revision, so it never replaces one its author did not see.
@@ -1456,7 +1458,9 @@ The suite's page is where the suite is edited. A key or prefix is added in its f
 removed with its own button. **Add case** and a case's id open the case form: the id,
 the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
 withdrawn statement. The id of a case that a published revision holds is fixed, and the
-origin runs the server served the reader are shown as text. **Remove** in a case's menu
+origin the server served the reader is shown as text, under **Origin runs** and, for a
+case written from a problem report the reader can open, **Origin reports**: each entry
+is a namespace and an id, and neither is a link. **Remove** in a case's menu
 removes it, and **Restore** puts a published case back before the next publish. Removing
 a case that was added or edited in the page asks first, because that text is not
 published and **Restore** cannot bring it back. Each edit is an unpublished change,
@@ -1487,8 +1491,8 @@ behind did not turn the requirement on, or off. After **Publish**:
 
 Below the cases, **Draft cases** lists the suite's pending
 [drafts](regression-suites.md#file-a-draft-case-from-an-agent), the cases agents filed
-for it: each draft's prompt, its kind, who drafted it and when, and the origin runs the
-server served the reader. A suite with none says **Agents file cases here for a
+for it: each draft's prompt, its kind, who drafted it and when, and the origin runs and
+reports the server served the reader. A suite with none says **Agents file cases here for a
 maintainer to take.**, and the list of suites counts each suite's drafts under its cases.
 **Add to suite** on a draft makes it an unpublished **Added** case under the draft's id,
 which is fixed; the case opens in the case form like any other and is sent with

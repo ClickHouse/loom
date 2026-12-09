@@ -1,10 +1,11 @@
 """Regression suites against a running server that enforces auth: who reads a
-suite, which origin runs a reader is served, what a publish writes, and that
-case text is served by `knowledge.suites.get` alone and leaves with the
+suite, which origin runs and reports a reader is served, what a publish writes, and
+that case text is served by `knowledge.suites.get` alone and leaves with the
 namespace."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import unique_org
 
 _ROWS = (
@@ -77,6 +79,284 @@ def _run(url: str, mint_test_token: Any, org: str, ns: str) -> str:
     return str(begun["run_id"])
 
 
+def _as_served(origin: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Origin entries as `get` serves them: both ids, one of them empty."""
+    return [{"run_id": "", "report_id": "", **entry} for entry in origin]
+
+
+class _Desk:
+    """One org with a suite namespace and the namespace its reports are filed in. Each
+    person administers the suite namespace by their token and holds the role on the
+    report namespace that a grant gives them, so the two roles differ."""
+
+    def __init__(self, url: str, mint: Any, ch_client: Any) -> None:
+        self.url, self.mint, self.ch = url, mint, ch_client
+        self.org, self.ns, self.desk = unique_org("suites"), "support", "support-desk"
+        self.tag = uuid.uuid4().hex[:6]
+        self.base = {"org": self.org, "namespace": self.ns}
+        self.get = {**self.base, "suite": "billing"}
+        self.boss = mint(org=self.org, namespaces=["*"], roles=["org_admin"], subject="boss")
+        registered = {"org": self.org, "namespace": self.desk, "owner_email": "boss"}
+        _ok(url, self.boss, "namespace.register", {**registered, "visibility": "public"})
+
+    def name(self, who: str) -> str:
+        return f"{who}-{self.tag}"
+
+    def person(self, who: str, **grants: str) -> str:
+        """A token of the person `who`, an administrator of the suite namespace, after
+        the grants named as `desk="<role>"` were given."""
+        for role in grants.values():
+            grant = {"org": self.org, "namespace": self.desk, "subject": self.name(who)}
+            _ok(self.url, self.boss, "grants.create", {**grant, "role": role})
+        return str(
+            self.mint(
+                org=self.org,
+                namespaces=[self.ns],
+                roles=["admin"],
+                subject=self.name(who),
+                is_service_account=False,
+            )
+        )
+
+    def revoke(self, who: str) -> None:
+        grant = {"org": self.org, "namespace": self.desk, "subject": self.name(who)}
+        assert _ok(self.url, self.boss, "grants.revoke", grant)["revoked"]
+
+    def file(self, token: str) -> str:
+        """A report with no target, filed in the report namespace by the token's person."""
+        body = {"agent": "bot", "kind": "missing", "problem": "No page says how refunds work."}
+        filed = _ok(
+            self.url,
+            token,
+            "knowledge.reports.submit",
+            {"org": self.org, "namespace": self.desk, **body},
+        )
+        return str(filed["report_id"])
+
+    def publish(self, token: str, cases: list[dict[str, Any]], expected: int = 0) -> dict[str, Any]:
+        body = {**self.base, **_document(cases, expected)}
+        return _ok(self.url, token, "knowledge.suites.publish", body)
+
+    def read(self, token: str) -> dict[str, Any]:
+        return _ok(self.url, token, "knowledge.suites.get", self.get)
+
+    def origins(self, token: str) -> dict[str, list[dict[str, Any]]]:
+        return {c["case_id"]: c["origin"] for c in self.read(token)["cases"]}
+
+    def stored(self) -> list[str]:
+        """The `cases` column of every revision of the suite, oldest first."""
+        rows = self.ch.query(
+            "SELECT cases FROM loom.knowledge_suites WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND suite = 'billing' ORDER BY revision",
+            parameters={"org": self.org, "ns": self.ns},
+        ).result_rows
+        return [str(r[0]) for r in rows]
+
+
+@pytest.fixture
+def desk(url: str, mint_test_token: Any, ch_client: Any) -> _Desk:
+    return _Desk(url, mint_test_token, ch_client)
+
+
+def test_the_reporter_and_a_maintainer_get_the_report_id(desk: _Desk) -> None:
+    """Fails when a report entry is stored anywhere but the run id's place, or is not
+    served to its reporter or to an administrator of the report's namespace."""
+    rita, mia = desk.person("rita", desk="writer"), desk.person("mia", desk="admin")
+    acl_change_adopted()
+    report_id = desk.file(rita)
+    origin = [{"namespace": desk.desk, "report_id": report_id}]
+    first = desk.publish(rita, [_case(origin=origin)])
+    assert (first["written"], first["revision"]) == (True, 1)
+
+    [document] = desk.stored()
+    assert f'"origin":[{{"namespace":"{desk.desk}","run_id":"report:{report_id}"}}]' in document
+    assert "report_id" not in document
+    for who, token in (("reporter", rita), ("maintainer", mia)):
+        assert desk.origins(token) == {"refund-window": _as_served(origin)}, who
+    # the report's own read answers the same two callers
+    for token in (rita, mia):
+        report = {"org": desk.org, "namespace": desk.desk, "report_id": report_id}
+        assert _ok(desk.url, token, "knowledge.reports.get", report)["found"] is True
+
+
+def test_a_reader_the_report_read_refuses_gets_no_report_id(
+    desk: _Desk, mint_test_token: Any
+) -> None:
+    """An administrator of the suite's namespace who holds `viewer` on the report's
+    namespace and did not file the report. Fails when the namespace grant alone serves
+    the report id."""
+    rita, lead = desk.person("rita", desk="writer"), desk.person("lead", desk="viewer")
+    acl_change_adopted()
+    report_id = desk.file(rita)
+    run = {"namespace": desk.desk, "run_id": _run(desk.url, mint_test_token, desk.org, desk.desk)}
+    origin = [{"namespace": desk.desk, "report_id": report_id}, run]
+    desk.publish(rita, [_case(origin=origin)])
+
+    # A stored origin is sorted, and a run id sorts before `report:`.
+    assert desk.origins(rita) == {"refund-window": _as_served(origin[::-1])}
+    # The grant is in force: the run of the same namespace is served. The report is not.
+    read = desk.read(lead)
+    assert read["cases"][0]["origin"] == _as_served([run])
+    assert report_id not in str(read)
+    report = {"org": desk.org, "namespace": desk.desk, "report_id": report_id}
+    assert _ok(desk.url, lead, "knowledge.reports.get", report)["found"] is False
+
+
+def test_a_reporter_without_a_grant_on_the_namespace_gets_no_report_id(desk: _Desk) -> None:
+    """Fails when having filed the report serves its id to a person who no longer holds
+    a grant on the report's namespace."""
+    rita = desk.person("rita", desk="writer")
+    acl_change_adopted()
+    report_id = desk.file(rita)
+    origin = [{"namespace": desk.desk, "report_id": report_id}]
+    desk.publish(rita, [_case(origin=origin)])
+    assert desk.origins(rita) == {"refund-window": _as_served(origin)}
+
+    desk.revoke("rita")
+    acl_change_adopted()  # every server process, not only the one that took the revoke
+    read = desk.read(rita)
+    assert read["found"] is True and report_id not in str(read)
+    assert read["cases"] == [{**_case(), "withdrawn": "", "origin": []}]
+
+
+def test_republishing_what_get_served_keeps_a_report_origin_and_writes_nothing(
+    desk: _Desk, ch_client: Any
+) -> None:
+    """By the reader who is served the report entry and by the one who is not. Fails
+    when either publish writes a revision, or drops or doubles the stored entry."""
+    rita, local = desk.person("rita", desk="writer"), desk.person("maintainer")
+    acl_change_adopted()
+    report_id = desk.file(rita)
+    origin = [{"namespace": desk.desk, "report_id": report_id}]
+    desk.publish(rita, [_case(origin=origin)])
+
+    def file(read: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "suite": "billing",
+            "expected_revision": read["revision"],
+            "memory_keys": read["memory_keys"],
+            "memory_key_prefixes": read["memory_key_prefixes"],
+            "cases": read["cases"],
+        }
+
+    served, unserved = desk.read(rita), desk.read(local)
+    assert served["cases"][0]["origin"] == _as_served(origin)
+    assert unserved["cases"][0]["origin"] == [] and report_id not in str(unserved)
+    for who, read in (("served", served), ("unserved", unserved)):
+        again = _ok(
+            desk.url,
+            rita if who == "served" else local,
+            "knowledge.suites.publish",
+            {**desk.base, **file(read)},
+        )
+        assert (again["written"], again["conflict"], again["revision"]) == (False, False, 1), who
+
+    # An edit by the reader who is served nothing lands as the next revision: the two
+    # publishes above wrote none, and the edit keeps the stored entry.
+    edit = file(unserved)
+    edit["cases"] = [*unserved["cases"], _case("refund-method", prompt="How is a refund paid?")]
+    edited = _ok(desk.url, local, "knowledge.suites.publish", {**desk.base, **edit})
+    assert (edited["written"], edited["revision"]) == (True, 2)
+    assert _rows(ch_client, desk.org, desk.ns) == [(1, 1), (2, 1)]
+    assert desk.origins(rita) == {"refund-method": [], "refund-window": _as_served(origin)}
+    assert desk.stored()[1].count(f"report:{report_id}") == 1
+
+
+def test_a_user_erasure_deletes_the_origin_run_and_the_case_loads(
+    url: str, mint_test_token: Any
+) -> None:
+    """A user's erasure, not a namespace's. Fails when a case that names a run the
+    erasure deleted stops loading, or still serves the run id."""
+    org, ns, runs = unique_org("suites"), "support", "support-runs"
+    user = f"u-{uuid.uuid4().hex[:8]}"
+    both = mint_test_token(org=org, namespaces=[ns, runs], roles=["admin"], subject="lead")
+    writer = mint_test_token(org=org, namespaces=[runs], roles=["writer"], subject="runner")
+    begin = {"org": org, "namespace": runs, "agent": "bot", "goal": "answer"}
+    erased_run = str(_ok(url, writer, "run.begin", {**begin, "user_id": user})["run_id"])
+    kept_run = str(_ok(url, writer, "run.begin", begin)["run_id"])
+    origin = [{"namespace": runs, "run_id": r} for r in sorted((erased_run, kept_run))]
+    base = {"org": org, "namespace": ns}
+    _ok(url, both, "knowledge.suites.publish", {**base, **_document([_case(origin=origin)])})
+    get = {**base, "suite": "billing"}
+    assert _ok(url, both, "knowledge.suites.get", get)["cases"][0]["origin"] == _as_served(origin)
+
+    boss = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="boss")
+    erased = _ok(
+        url,
+        boss,
+        "erasure.request",
+        {"org": org, "scope_type": "user_id", "scope_value": user, "requester": "ops"},
+    )
+    assert erased["status"] == "completed", erased
+
+    after = _ok(url, both, "knowledge.suites.get", get)
+    assert erased_run not in str(after)
+    kept = _as_served([{"namespace": runs, "run_id": kept_run}])
+    assert after["cases"] == [{**_case(), "withdrawn": "", "origin": kept}]
+
+
+def test_an_erased_report_is_not_served_and_the_case_loads(
+    desk: _Desk, mint_test_token: Any, ch_client: Any
+) -> None:
+    """The reporter is erased while a case names their report. Fails when the next read
+    fails or serves the report's id, or when a publish of what was read writes a
+    revision or loses another entry."""
+    rita, mia = desk.person("rita", desk="writer"), desk.person("mia", desk="admin")
+    acl_change_adopted()
+    report_id = desk.file(rita)
+    run = {"namespace": desk.desk, "run_id": _run(desk.url, mint_test_token, desk.org, desk.desk)}
+    report = {"namespace": desk.desk, "report_id": report_id}
+    cases = [
+        _case(origin=[report, run]),
+        _case("refund-method", prompt="How is a refund paid?"),
+        _case("refund-fee", prompt="Is there a refund fee?", origin=[run]),
+    ]
+    desk.publish(mia, cases)
+    # A stored origin is sorted, and a run id sorts before `report:`.
+    assert desk.origins(mia)["refund-window"] == _as_served([run, report])
+
+    erased = _ok(
+        desk.url,
+        desk.boss,
+        "erasure.request",
+        {
+            "org": desk.org,
+            "scope_type": "user_id",
+            "scope_value": desk.name("rita"),
+            "requester": "ops",
+        },
+    )
+    assert erased["status"] == "completed", erased
+    gone = {"org": desk.org, "namespace": desk.desk, "report_id": report_id}
+    assert _ok(desk.url, mia, "knowledge.reports.get", gone)["found"] is False
+
+    read = desk.read(mia)
+    assert report_id not in str(read)
+    assert {c["case_id"]: c["origin"] for c in read["cases"]} == {
+        "refund-fee": _as_served([run]),
+        "refund-method": [],
+        "refund-window": _as_served([run]),
+    }
+    file = {
+        "suite": "billing",
+        "expected_revision": read["revision"],
+        "memory_keys": read["memory_keys"],
+        "memory_key_prefixes": read["memory_key_prefixes"],
+        "cases": read["cases"],
+    }
+    again = _ok(desk.url, mia, "knowledge.suites.publish", {**desk.base, **file})
+    assert (again["written"], again["conflict"], again["revision"]) == (False, False, 1)
+    # An edit lands as the next revision, so the publish above wrote none; the case
+    # keeps both stored entries, the id of the erased report included.
+    file["cases"] = [c | {"prompt": c["prompt"] + " Answer in days."} for c in read["cases"]]
+    edited = _ok(desk.url, mia, "knowledge.suites.publish", {**desk.base, **file})
+    assert (edited["written"], edited["revision"]) == (True, 2)
+    assert _rows(ch_client, desk.org, desk.ns) == [(1, 1), (2, 1)]
+    [kept] = [c for c in json.loads(desk.stored()[1]) if c["case_id"] == "refund-window"]
+    assert kept["origin"] == [run, {"namespace": desk.desk, "run_id": f"report:{report_id}"}]
+    assert desk.origins(mia)["refund-window"] == _as_served([run])
+
+
 def test_a_reader_with_no_role_on_the_run_namespace_gets_no_run_id(
     url: str, mint_test_token: Any
 ) -> None:
@@ -93,7 +373,7 @@ def test_a_reader_with_no_role_on_the_run_namespace_gets_no_run_id(
     assert (first["written"], first["revision"]) == (True, 1)
 
     served = _ok(url, both, "knowledge.suites.get", {**base, "suite": "billing"})
-    assert served["cases"][0]["origin"] == origin
+    assert served["cases"][0]["origin"] == _as_served(origin)
     unserved = _ok(url, local, "knowledge.suites.get", {**base, "suite": "billing"})
     assert unserved["found"] is True and run_id not in str(unserved)
     assert unserved["cases"] == [{**served["cases"][0], "origin": []}]
@@ -108,7 +388,7 @@ def test_an_erased_run_id_is_not_served_and_the_case_loads(url: str, mint_test_t
     origin = [{"namespace": runs, "run_id": run_id}]
     _ok(url, both, "knowledge.suites.publish", {**base, **_document([_case(origin=origin)])})
     get = {**base, "suite": "billing"}
-    assert _ok(url, both, "knowledge.suites.get", get)["cases"][0]["origin"] == origin
+    assert _ok(url, both, "knowledge.suites.get", get)["cases"][0]["origin"] == _as_served(origin)
 
     erased = _ok(
         url,
@@ -180,7 +460,7 @@ def test_republishing_what_get_served_writes_nothing(
     again = _ok(url, local, "knowledge.suites.publish", {**base, **file})
     assert (again["written"], again["conflict"], again["revision"]) == (False, False, 1)
     assert _rows(ch_client, org, ns) == [(1, 1)]
-    assert _ok(url, both, "knowledge.suites.get", get)["cases"][0]["origin"] == origin
+    assert _ok(url, both, "knowledge.suites.get", get)["cases"][0]["origin"] == _as_served(origin)
 
     # An edit by the same maintainer is the next revision and keeps the stored origin.
     file["cases"] = [*read["cases"], _case("refund-method", prompt="How is a refund paid?")]
@@ -188,7 +468,7 @@ def test_republishing_what_get_served_writes_nothing(
     assert (edited["written"], edited["revision"]) == (True, 2)
     assert _rows(ch_client, org, ns) == [(1, 1), (2, 1)]
     kept = {c["case_id"]: c["origin"] for c in _ok(url, both, "knowledge.suites.get", get)["cases"]}
-    assert kept == {"refund-method": [], "refund-window": origin}
+    assert kept == {"refund-method": [], "refund-window": _as_served(origin)}
 
 
 def test_a_writer_and_a_viewer_read_no_suite(url: str, mint_test_token: Any) -> None:

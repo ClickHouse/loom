@@ -95,7 +95,7 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(learnings.learnings_repo, "find_candidate", find)
     monkeypatch.setattr(learnings.learnings_repo, "insert_row", decide)
     monkeypatch.setattr(learnings, "private_candidates_visible", yes)
-    monkeypatch.setattr(learnings, "writer_actor", lambda _: "user:reviewer")
+    monkeypatch.setattr(learnings, "deciding_actor", lambda: "user:reviewer")
     monkeypatch.setattr(definition_review, "require_draft_fleet", none)
     monkeypatch.setattr(definition_review, "detect_level", grade)
     monkeypatch.setattr(definition_review.memory_repo, "get_by_key", head)

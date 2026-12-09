@@ -155,7 +155,9 @@ the row names who did. The namespace target takes no review.
 
 - **The caller is a person.** A service account and a call with no principal answer 403:
   a review says somebody read the text. `actor` comes from the token; no field of the
-  request names a reviewer or a date.
+  request names a reviewer or a date. On a single-user server only its own machine
+  reaches, a call without a token over the HTTP op transport from a loopback peer is the
+  one user, `human:you` ([the one user](security.md#the-one-user)).
 - **The item is under stewardship and its head is reviewable**, by the read the list
   derives `missing` from (`stewardship_heads`, `document_heads`); else 422.
 - **The hash names the live content.** The handler reads the head with sequential

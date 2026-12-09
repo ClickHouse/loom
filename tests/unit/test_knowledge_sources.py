@@ -53,6 +53,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names
+from tests.unit.single_user import serve
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -3113,3 +3114,16 @@ def test_sync_now_answers_when_the_turn_can_start(
     assert out.starts_after == "2026-01-01T12:05:00+00:00"
     fake.rows[MARK] = dataclasses.replace(fake.rows[MARK], access=domain.MIRRORED_ACCESS)
     assert asyncio.run(app.start_soon(fake.rows[MARK], fake.states["design-decks"])) == ""
+
+
+def test_the_local_single_user_is_the_sources_creator(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source added without a token on a single-user server only this
+    machine reaches records no creator, or records `you` on any other server."""
+    serve(monkeypatch, bind_host="0.0.0.0")
+    asyncio.run(app.handle_knowledge_source_add(_add(name="elsewhere")))
+    assert fake.rows[(ORG, NS, "elsewhere")].created_by == ""
+    serve(monkeypatch)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert fake.rows[(ORG, NS, "design-decks")].created_by == "you"
