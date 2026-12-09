@@ -264,7 +264,7 @@ describe("with auth off", () => {
     const api = await import("./api"); // reads the flag as it loads
     api.onSignInRejected(() => api.clearToken());
     // As App does: auth-off boot's stand-in identity is the page's person.
-    api.setPageOwner({ authenticated: true, subject: "local", org: "dev" });
+    api.setPageOwner({ authenticated: true, subject: "you", org: "dev" });
     api.setToken(jwtFor("alice"));
     const sentWith: string[] = [];
     vi.stubGlobal(

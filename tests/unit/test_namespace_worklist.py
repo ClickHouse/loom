@@ -538,12 +538,13 @@ def test_every_dispute_state_is_listed_except_the_two_that_let_both_stand(
     """Fails when `alternatives` or `allowed` is listed, or when any other state, one
     added later included, is dropped."""
     assert BOTH_STAND == {ALTERNATIVES, ALLOWED}
-    states = [*get_args(State), "confirmed"]
+    # `confirmed` records a disagreement, so it waits; `escalated` is no state yet.
+    states = [*get_args(State), "escalated"]
     disputed.disputes = [_dispute(f"name-{s}", state=s) for s in states]
     _ch([]).install(monkeypatch)
     out = _run()
     waiting = [s for s in states if s not in ("alternatives", "allowed")]
-    assert "suspected" in waiting and "confirmed" in waiting
+    assert waiting == ["suspected", "confirmed", "escalated"]
     assert [(e.kind, e.target_key, e.state) for e in out.entries] == [
         ("definition_dispute", f"name-{s}", s) for s in waiting
     ]

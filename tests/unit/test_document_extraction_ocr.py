@@ -488,6 +488,52 @@ def test_the_service_refuses_a_missing_model_it_was_set_to_and_warns_without_ocr
     assert "OCR cannot run (libtesseract.so.5 is not installed)" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("platform", "present", "loaded", "missing"),
+    [
+        ("linux", {"libtesseract.so.5", "libleptonica.so.6"}, "libtesseract.so.5", ""),
+        # A standalone Python's loader searches no Homebrew directory: by path,
+        # Apple silicon's first, then Intel's.
+        (
+            "darwin",
+            {"/usr/local/lib/libtesseract.5.dylib", "/usr/local/lib/libleptonica.6.dylib"},
+            "/usr/local/lib/libtesseract.5.dylib",
+            "",
+        ),
+        # What is missing is named where Apple silicon, the supported Mac, installs it.
+        ("darwin", set(), None, "/opt/homebrew/lib/libtesseract.5.dylib is not installed"),
+        (
+            "darwin",
+            {"/opt/homebrew/lib/libtesseract.5.dylib"},
+            None,
+            "/opt/homebrew/lib/libleptonica.6.dylib is not installed",
+        ),
+        ("win32", set(), None, "no Tesseract build is known for win32"),
+    ],
+)
+def test_the_check_and_the_loader_find_tesseract_where_each_system_installs_it(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    present: set[str],
+    loaded: str | None,
+    missing: str,
+) -> None:
+    def cdll(name: str) -> str:
+        if name not in present:
+            raise OSError(name)
+        return name
+
+    monkeypatch.setattr(ocr.sys, "platform", platform)
+    monkeypatch.setattr(ocr.ctypes, "CDLL", cdll)
+    monkeypatch.setattr(ocr, "_datapath", lambda languages: "/opt/homebrew/share/tessdata")
+    monkeypatch.setattr(ocr, "Engine", lambda tess, lept, datapath, languages: (tess, lept))
+    assert ocr.check("eng") == ("libraries" if missing else "", missing)
+    if loaded is None:
+        assert ocr._load("eng") is None
+    else:
+        assert ocr._load("eng")[0] == loaded  # type: ignore[index]
+
+
 def test_an_image_drawn_again_on_its_page_is_read_once_there(engine: FakeEngine) -> None:
     page = b"q 400 0 0 400 100 200 cm /Im1 Do Q\n" * 5
     a = extract(laid_out_pdf([page], image=GRAY), "s.pdf")

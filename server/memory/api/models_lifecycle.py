@@ -134,7 +134,9 @@ class MemoryDefinitionsDisputesInput(BaseModel):
     the whole namespace (agent, user and session `-`) under a `definition/` key are
     compared. A dispute whose `state` is `alternatives` holds definitions that declare
     different teams or products in `applies_to`; one whose `state` is `allowed` holds
-    definitions an administrator recorded as both applying. The read writes nothing."""
+    definitions an administrator recorded as both applying; one whose `state` is
+    `confirmed` holds definitions an administrator recorded as disagreeing, with nothing
+    settled. The read writes nothing."""
 
     org: str
     namespace: str
@@ -180,6 +182,23 @@ class DefinitionException(BaseModel):
     current: bool
 
 
+class DefinitionConfirmation(BaseModel):
+    """An administrator's record that two of a dispute's definitions disagree
+    (`conflicts.resolve` with `confirm`). It prefers neither and settles nothing."""
+
+    # The two definitions' keys; `memory_key_a` sorts before `memory_key_b`.
+    memory_key_a: str
+    memory_key_b: str
+    confirmed_at: datetime
+    # The actor of the token that recorded it.
+    confirmed_by: str
+    reason: str
+    # True while both definitions read as they did when the disagreement was confirmed.
+    # False once either was edited: the confirmation then counts for nothing, and the
+    # pair is looked at again.
+    current: bool
+
+
 class DefinitionDispute(BaseModel):
     # Every name (folded, sorted) exactly these definitions hold. A name is in at most one
     # dispute, so any of them is what `term` takes.
@@ -190,13 +209,20 @@ class DefinitionDispute(BaseModel):
     # key with different values (case and spacing folded): definitions for different teams
     # or products, so ask which applies. `allowed` when every two claims whose texts differ
     # are so separated or hold a current exception, and at least one pair holds one: an
-    # administrator recorded that both apply, so show both. `suspected` otherwise, and
-    # when the request's bound ended before every pair was checked: the definitions may
-    # contradict each other.
-    state: Literal["suspected", "alternatives", "allowed"] = "suspected"
-    # The decisions recorded for pairs of these claims, by key. One that is not `current`
-    # counts for nothing in `state`.
+    # administrator recorded that both apply, so show both. `confirmed` when every two
+    # claims whose texts differ are so separated, hold a current exception or hold a
+    # current confirmation, and at least one pair holds a confirmation: an administrator
+    # looked and recorded that the definitions disagree, and nothing is settled.
+    # `suspected` otherwise, and when the request's bound ended before every pair was
+    # checked: the definitions may contradict each other, and no current record covers
+    # every pair that differs.
+    state: Literal["suspected", "alternatives", "allowed", "confirmed"] = "suspected"
+    # The decisions that two of these claims both apply, by key. One that is not
+    # `current` counts for nothing in `state`.
     exceptions: list[DefinitionException] = Field(default_factory=list)
+    # The confirmations that two of these claims disagree, by key. One that is not
+    # `current` counts for nothing in `state`.
+    confirmations: list[DefinitionConfirmation] = Field(default_factory=list)
 
 
 class MemoryDefinitionsDisputesOutput(BaseModel):

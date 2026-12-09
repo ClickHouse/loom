@@ -22,6 +22,7 @@ import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
 import { canCallOwnConnections } from "../lib/ownConnections";
+import { isAuthDisabled } from "../api";
 
 export function ConnectedAccounts() {
   const whoami = useStore((s) => s.whoami);
@@ -48,7 +49,9 @@ export function ConnectedAccounts() {
         <OwnConnections key={JSON.stringify([org, whoami.subject])} org={org} subject={whoami.subject} />
       ) : (
         <p role="status" className="text-sm text-text-muted">
-          Sign in with a personal account to manage connected accounts.
+          {isAuthDisabled()
+            ? "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true)."
+            : "Sign in with a personal account to manage connected accounts."}
         </p>
       )}
     </PageContainer>

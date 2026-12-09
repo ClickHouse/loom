@@ -16,7 +16,6 @@ const api = vi.hoisted(() => ({
   getKnowledge: vi.fn(),
   fetchKnowledgePreview: vi.fn(),
   searchKnowledge: vi.fn(),
-  searchKnowledgeAt: vi.fn(),
   documentRevisions: vi.fn(),
   getDatasets: vi.fn(),
 }));
@@ -149,7 +148,7 @@ describe("The Library at a record time", () => {
   // Fails if the search runs on today's passages, searches other places, or draws a hit
   // of a document changed since without its mark.
   it("finds passages at the time and marks the hits", async () => {
-    api.searchKnowledgeAt.mockResolvedValue({
+    api.searchKnowledge.mockResolvedValue({
       results: [
         {
           source_uri: URI,
@@ -169,13 +168,12 @@ describe("The Library at a record time", () => {
     fireEvent.change(screen.getByLabelText("Passage to find"), { target: { value: "roll back" } });
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
     await settle();
-    expect(api.searchKnowledge).not.toHaveBeenCalled();
-    expect(api.searchKnowledgeAt).toHaveBeenCalledWith(
+    expect(api.searchKnowledge).toHaveBeenCalledTimes(1);
+    expect(api.searchKnowledge).toHaveBeenCalledWith(
       { org: "acme", namespace: "team" },
       "roll back",
       10,
-      THEN,
-      expect.anything(),
+      expect.objectContaining({ knownAsOf: THEN, namespaces: [] }),
     );
     const hits = screen.getByRole("list", { name: "Passages found" });
     expect(within(hits).getByText("changed since")).toBeInTheDocument();

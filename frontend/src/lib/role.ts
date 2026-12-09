@@ -32,7 +32,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * above that.
  *
  * `LOOM_AUTH_REQUIRED=false` (whoami says `authenticated: false` for the
- * synthesised local identity) means the operator is the user: admin.
+ * server's single user, `authOffWhoami`) means the operator is the user: admin.
  * `mine === null` means the grants read failed or hasn't happened; that is
  * "unknown", not "no access", so the drawer stays as it was rather than
  * vanishing on a transient failure.

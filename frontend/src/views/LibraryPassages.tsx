@@ -11,9 +11,9 @@ import {
   type Coverage,
   type Identity,
   type KnowledgeHit,
+  type KnowledgeSearchResult,
   type SyncedFrom,
   searchKnowledge,
-  searchKnowledgeAt,
 } from "../api";
 import { NOT_ANSWERED, SINCE } from "../components/PastTimeControl";
 import { Alert } from "../components/ui/Alert";
@@ -22,7 +22,7 @@ import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
 import { displayLink } from "../lib/displayLink";
-import { parseChTime, relativeTime, truncate } from "../lib/format";
+import { andList, parseChTime, relativeTime, truncate } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { citation } from "../lib/locator";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
@@ -48,6 +48,39 @@ function countText(hits: KnowledgeHit[] | null, done: boolean): string {
   if (hits.length === 0) return "No passage answers that.";
   if (!done) return hits.length === 1 ? "The best passage" : `The best ${hits.length} passages`;
   return `${hits.length} passage${hits.length === 1 ? "" : "s"}`;
+}
+
+// The methods that rank a search's vector leg, by the settings dialog's names without
+// the gloss on brute force, the approximate one first.
+const METHOD_LABELS = [
+  ["hnsw", "HNSW index"],
+  ["brute_force", "Brute force"],
+] as const;
+
+// Why a search ranked an indexed namespace by brute force, for each word the server sends.
+// A word a later server sends has none and is not shown.
+const SKIP_WORDS = new Map([
+  ["building", "index building"],
+  ["merging", "index merging"],
+  ["filtered", "filtered search"],
+  ["page_size", "large page"],
+  ["requested", "brute force requested"],
+  ["unverified", "index not verified"],
+  ["failed", "index failed"],
+]);
+
+/** What ranked the vector leg of the search on screen, and why any indexed namespace was
+ *  scanned (in a search of several places, with the place); "" for a search with no vector
+ *  leg and for a server that does not say. */
+function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
+  const ranked = found.vector_methods ?? [];
+  const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
+  if (!methods.length) return "";
+  const why = (found.vector_index_skipped ?? []).flatMap((skip) => {
+    const words = SKIP_WORDS.get(skip.reason);
+    return words ? [placeLabel ? `${words} in ${placeLabel(skip.namespace)}` : words] : [];
+  });
+  return `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.`;
 }
 
 /** A hit's name among the others: its document and its chunk. */
@@ -130,7 +163,9 @@ export function LibraryPassages({
   onOpen: (sourceUri: string, namespace?: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<KnowledgeHit[] | null>(null);
+  // The answer on screen: its hits, and how their vector leg was ranked.
+  const [answer, setAnswer] = useState<KnowledgeSearchResult | null>(null);
+  const hits = answer?.results ?? null;
   // What the hits on screen answer: the query searched, how many were asked for, and
   // whether asking for more found none (the op keeps one hit per section, so a short
   // answer is no sign that nothing is left).
@@ -185,30 +220,27 @@ export function LibraryPassages({
     setBusy(!unavailable);
     setError(unavailable ?? null);
     if (parked.current) {
-      setHits(null);
+      setAnswer(null);
       return;
     }
     // Hits of other places do not stand for these: a failure here keeps only these places'.
-    if (searchedFor.current !== placesKey) setHits(null);
+    if (searchedFor.current !== placesKey) setAnswer(null);
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
     try {
-      let found: KnowledgeHit[];
-      if (knownAsOf) {
-        const then = await searchKnowledgeAt(identity, q, topK, knownAsOf, { signal: ctrl.signal });
-        // No block: today's passages from a server that did not read the time.
-        if (!then.coverage) throw new Error(NOT_ANSWERED);
-        if (!ctrl.signal.aborted) onCoverage?.(then.coverage);
-        found = then.results;
-      } else {
-        found = await searchKnowledge(identity, q, topK, { signal: ctrl.signal, namespaces });
-        if (!ctrl.signal.aborted) onCoverage?.(null);
-      }
+      const found = await searchKnowledge(identity, q, topK, {
+        signal: ctrl.signal,
+        namespaces,
+        ...(knownAsOf ? { knownAsOf } : {}),
+      });
+      // No block: today's passages from a server that did not read the time.
+      if (knownAsOf && !found.coverage) throw new Error(NOT_ANSWERED);
       if (!ctrl.signal.aborted) {
+        onCoverage?.(found.coverage ?? null);
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
-        const added = found.some((h) => !before.has(hitKey(h)));
-        setHits(found);
+        const added = found.results.some((h) => !before.has(hitKey(h)));
+        setAnswer(found);
         setAsked({ query: q, topK, done: topK > TOP_K && !added });
       }
     } catch (e) {
@@ -242,6 +274,8 @@ export function LibraryPassages({
     fallback: () => fieldEl.current,
   });
   const count = countText(hits, asked.done);
+  // Beside the count of the hits it ranked; a search that found none says only that.
+  const method = shown && answer ? methodText(answer, placeLabel) : "";
 
   // Built once per answer, not per keystroke in the field above it.
   const list = useMemo(
@@ -368,7 +402,7 @@ export function LibraryPassages({
         {error && <Alert role="alert" state="danger" text={error} />}
         {/* In the page from the start, so a screen reader announces each new count. */}
         <p role="status" className="text-xs text-text-muted">
-          {count}
+          {method ? `${count}. ${method}` : count}
         </p>
         {shown && list}
         {more && hits && (

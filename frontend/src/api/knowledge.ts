@@ -451,31 +451,37 @@ export interface KnowledgeHit {
   restored_since?: boolean;
 }
 
-/** The passages of `id`'s namespace that answered `query` best at the record time
- *  `knownAsOf`, with the answer's coverage (`knowledge.search`); null coverage is a
- *  server that did not read the time. */
-export async function searchKnowledgeAt(
-  id: Pick<Identity, "org" | "namespace">,
-  query: string,
-  topK: number,
-  knownAsOf: string,
-  opts: RequestOpts = {},
-): Promise<{ results: KnowledgeHit[]; coverage?: Coverage | null }> {
-  return post<{ results: KnowledgeHit[]; coverage?: Coverage | null }>(
-    "/v1/knowledge.search",
-    { org: id.org, namespace: id.namespace, query, top_k: topK, known_as_of: knownAsOf },
-    opts.signal,
-  );
+/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+export interface VectorIndexSkip {
+  namespace: string;
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
+   *  `requested`, `unverified` or `failed`. */
+  reason: string;
 }
 
-/** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
+/** What `knowledge.search` answers: the passages, best first, and how their vector leg
+ *  was ranked. */
+export interface KnowledgeSearchResult {
+  results: KnowledgeHit[];
+  // A server older than the two fields sends neither.
+  /** The methods that ranked the vector leg: `brute_force`, `hnsw` or both; empty when no
+   *  vector leg ran. */
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
+  /** What the answer covers, on a search at a record time; an answer to one without it
+   *  is from a server that did not read the time. */
+  coverage?: Coverage | null;
+}
+
+/** The namespace's best `topK` passages that answer `query` (`knowledge.search`), as they
+ *  are now or, with `knownAsOf`, among the passages recorded by that time. */
 export async function searchKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[] } = {},
-): Promise<KnowledgeHit[]> {
-  const r = await post<{ results: KnowledgeHit[] }>(
+  opts: RequestOpts & { namespaces?: string[]; knownAsOf?: string } = {},
+): Promise<KnowledgeSearchResult> {
+  return post<KnowledgeSearchResult>(
     "/v1/knowledge.search",
     {
       org: id.org,
@@ -485,10 +491,77 @@ export async function searchKnowledge(
       namespace_scope: "this",
       // Exactly these besides `namespace`, in place of the scope.
       ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
     },
     opts.signal,
   );
-  return r.results;
+}
+
+/** A namespace's document vector search method. */
+export type VectorSearchMethod = "brute_force" | "hnsw";
+
+/** What `knowledge.vector_search_status` answers: the method chosen, the state of the
+ *  index, and what an index of the namespace costs. */
+export interface VectorSearchStatus {
+  /** What was chosen; `brute_force` for a namespace that never set it. */
+  method: VectorSearchMethod;
+  /** `off` (no index), `building`, `ready` or `failed`. */
+  state: string;
+  /** Whether a search that sets only its query uses the index now. */
+  serving: boolean;
+  /** One sentence on why such a search does not use the index; "" when it does. */
+  detail?: string;
+  /** The namespace's live chunks, and the rows the index holds. */
+  chunks_live: number;
+  chunks_indexed?: number;
+  /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
+   *  null before a build checked it. */
+  checked_recall?: number | null;
+  /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
+  index_bytes?: number;
+  memory_bytes?: number;
+  /** What an index of the namespace's live chunks would take. */
+  estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
+  /** The benchmark row nearest the namespace's size at the deployment's vector width, for
+   *  the default search on synthetic vectors; null when the benchmark has none. */
+  reference?: {
+    chunks: number;
+    recall_hnsw: number;
+    recall_brute_force: number;
+    p95_hnsw_ms: number;
+    p95_brute_force_ms: number;
+  } | null;
+  /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
+  eligible: boolean;
+  refusal?: string;
+}
+
+/** A namespace's document vector search method and the status of its index
+ *  (`knowledge.vector_search_status`). */
+export async function vectorSearchStatus(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: RequestOpts = {},
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>(
+    "/v1/knowledge.vector_search_status",
+    { org: id.org, namespace: id.namespace },
+    opts.signal,
+  );
+}
+
+/** Set a namespace's document vector search method (`knowledge.vector_search_set`); the
+ *  answer is the status after the call. A dry run changes nothing. */
+export async function vectorSearchSet(
+  id: Pick<Identity, "org" | "namespace">,
+  method: VectorSearchMethod,
+  dryRun = false,
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
+    org: id.org,
+    namespace: id.namespace,
+    method,
+    dry_run: dryRun,
+  });
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a
