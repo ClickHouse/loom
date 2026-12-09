@@ -38,17 +38,18 @@
 //   with no dot that is itself timed (`python -m pip` is not). A program
 //   written as a plain path is named by the path's last part (`./gradlew
 //   test` is `gradlew test`). Flags, paths and every later word are left
-//   out: two calls that differ in them are one. A name whose last word only
-//   carries another command, with a word after it, is no name: it would say
-//   nothing of what ran. Such a word is a runner (`make -j8 check`,
-//   `npm --prefix web run build`), a runner's `run`
-//   (`uv run --extra dev pytest`; `vitest run` is that program's own), an
-//   interpreter or a word of `OTHER_COMMAND`
-//   (`uv run python scripts/build.py`, `npx tsx build.ts`). A word carries
-//   where it is the program itself or follows a word that carries: after
-//   any other program it is a folder or a filter (`mypy python --strict`
-//   is `mypy python`). A runner with a redirect after it is the runner
-//   (`make > build.log`), as one with nothing after it (`make`).
+//   out: two calls that differ in them are one. A name that would say
+//   nothing of what ran is no name. There are three, each with a word after
+//   it: a runner that is the call's program (`make -j8 check`,
+//   `npm --prefix web run build`), where a redirect after it leaves the
+//   runner (`make > build.log`); the `run` of a tool whose `run` takes a
+//   program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
+//   `go run ./cmd/server`); and a shell, an interpreter or a wrapper that a
+//   word before it starts (`starts`: `uv run python scripts/build.py`,
+//   `npx tsx build.ts`, `pnpm exec node build.js`). Any other word after a
+//   program is its own: a target, a script, a folder or a filter
+//   (`make eval`, `npm run profile`, `tox run`, `vitest run`,
+//   `mypy python`).
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
 //   may be that command's, so the call is not noted.
@@ -108,6 +109,13 @@ export const RUNNERS = wordSet(
   "npm pnpm yarn cargo go make just rake tox nox invoke ninja cmake gradle mvn bazel " +
     "uv poetry pdm hatch pipenv npx bunx deno bun swift dart",
 );
+// The runners whose next word is a program (`npx tsc`), those whose `run`
+// takes one (`uv run pytest`), those whose `exec` does (`pnpm exec tsc`), and
+// those whose `run` takes a program, a script or a file.
+const LAUNCHERS = wordSet("npx bunx");
+const RUN_LAUNCHERS = wordSet("uv poetry pdm hatch pipenv");
+const EXEC_LAUNCHERS = wordSet("npm pnpm yarn");
+const RUN_TAKES = new Set([...RUN_LAUNCHERS, ...wordSet("npm pnpm yarn bun deno go cargo swift dart bazel")]);
 // A command whose time is not the repository's, beside the programs that
 // only read (`READ_PROGRAMS`): a shell builtin, a program that moves files
 // or says what the machine is, a feeder of a pipeline.
@@ -178,19 +186,19 @@ function lead(words) {
   } else if (!PROGRAM.test(program) || !timed(program)) return null;
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
-  // A last word that only carries another command, with a word after it: a
-  // runner's redirect is none. A word carries where it is the program itself
-  // or follows a word that carries (`led`).
-  const [before, last] = [named.at(-2), named.at(-1)];
-  const runner = RUNNERS.has(last);
-  const run = last === "run" && RUNNERS.has(before);
-  const led =
-    named.length === head ||
-    RUNNERS.has(before) ||
-    OTHER_COMMAND.has(before) ||
-    (before === "run" && RUNNERS.has(named.at(-3)));
-  const carries = run || (led && (runner || OTHER_COMMAND.has(last) || INTERPRETER.test(last)));
-  if (carries && rest.length && !(runner && REDIRECT.test(rest[0]))) return null;
+  // A name that says nothing of what ran, where a word follows it (the three
+  // are above). `starts(i)`: the word after `named[i]` is a program.
+  const starts = (i) =>
+    LAUNCHERS.has(named[i]) ||
+    (named[i] === "run" && RUN_LAUNCHERS.has(named[i - 1])) ||
+    (named[i] === "exec" && EXEC_LAUNCHERS.has(named[i - 1]));
+  const at = named.length - 1;
+  const last = named[at];
+  const runner = RUNNERS.has(last) && (named.length === head || starts(at - 1));
+  const run = last === "run" && RUN_TAKES.has(named[at - 1]);
+  const started = starts(at - 1) && (OTHER_COMMAND.has(last) || INTERPRETER.test(last));
+  const empty = runner || run || starts(at) || started;
+  if (empty && rest.length && !(runner && REDIRECT.test(rest[0]))) return null;
   const name = named.join(" ");
   const plain = name.length <= MAX_LEAD && !named.some((word) => KEYWORDS.has(word)) && redactSecrets(name) === name;
   return plain ? name : null;

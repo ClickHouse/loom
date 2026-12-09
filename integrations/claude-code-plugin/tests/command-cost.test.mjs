@@ -89,6 +89,12 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["ruff check node --fix", ["ruff check node"]],
     ["cargo test timeout --release", ["cargo test timeout"]],
     ["pytest go -q", ["pytest go"]],
+    ["pytest go python -q", ["pytest go python"]],
+    // A build tool's target or script is its own, whatever it is called.
+    ["make eval MODEL=small", ["make eval"]],
+    ["npm run profile -- --prod", ["npm run profile"]],
+    ["just watch --port 3000", ["just watch"]],
+    ["tox run -e py311", ["tox run"]],
     // A bare word after a carrying word reads as its subcommand.
     ["npx tsx build", ["npx tsx build"]],
     // A redirect between a runner and its target leaves the runner.
@@ -148,6 +154,8 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "go run ./cmd/server",
     "cargo run --release",
     "pnpm exec node build.js",
+    "npm exec -- tsc",
+    "uv run make -j8 check",
     "swift scripts/build.swift",
     "uv run python <<'EOF'\nimport build\nEOF",
     "uv run bash < deploy.sh",
@@ -248,6 +256,8 @@ test("the row's value is one claim that reads back, and any other text is not re
   assert.deepEqual(parseClaim(REPO, VALUE), ENTRIES);
   const entry = (text) => `In the repository tagged repo:${REPO}, shell calls that take a minute or more: ${text}.`;
   const ran = (name, seconds = 310) => `a call that ran \`${name}\` can take about ${seconds} s`;
+  // A name an earlier version gave and this one refuses where a word follows it still reads back.
+  assert.deepEqual(parseClaim(REPO, entry(ran("uv run python"))), [{ leads: ["uv run python"], seconds: 310 }]);
   for (const value of [
     // Another repository's, another sentence, no value.
     VALUE.replace(REPO, "0000000000"),
@@ -477,6 +487,9 @@ test("a session's calls are noted after its bug report read the row, and its end
   await afterCall(box, "cargo test", 4000);
   await afterCall(box, `mytool login ${TOKEN}`, 400);
   assert.equal(noted(box).length, 5);
+  // A call the host moved to the background is noted by the timeout it reached, with or without a time.
+  await post({ tool_response: { timedOutAfterMs: 130000, backgroundTaskId: "b3" } });
+  assert.deepEqual(noted(box).at(-1), call("cargo test", 130, true));
   // A call the host ended at its timeout is noted with that timeout.
   await afterCall(box, "make docs", 500.053, { error: "Exit code 143\nCommand timed out after 500s" });
   assert.deepEqual(noted(box).at(-1), call("make docs", 500, true));

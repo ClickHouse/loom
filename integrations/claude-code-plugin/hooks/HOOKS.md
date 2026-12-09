@@ -2159,15 +2159,17 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     the path's last part (`./gradlew test` is `gradlew test`); a first
     word with a `/` that is no plain path (a redirect's target, a value
     added to a variable) is of unknown cost. Flags, paths and every
-    later word are left out. A name whose last word only carries another
-    command (a runner, a runner's `run`, an interpreter or a word of
-    `OTHER_COMMAND`), with a word after it, is no name
-    (`make -j8 check`, `make V=1 check`, `uv run --extra dev pytest`,
-    `uv run python scripts/build.py`, `npx tsx build.ts`). Such a word
-    carries only where it is the program itself or follows a word that
-    carries: `vitest run` is that program's own subcommand and
-    `mypy python --strict` is `mypy python`. A runner with only a
-    redirect after it is the runner. The quick
+    later word are left out. A name that would say nothing of what ran is
+    no name. There are three, each with a word after it: a runner that
+    is the call's program (`make -j8 check`, `make V=1 check`), where a
+    redirect after it leaves the runner; the `run` of a tool whose `run`
+    takes a program or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
+    `go run ./cmd/server`); and a shell, an interpreter or a word of
+    `OTHER_COMMAND` that the word before it starts (`starts`:
+    `uv run python scripts/build.py`, `npx tsx build.ts`,
+    `pnpm exec node build.js`). Any other word after a program is its
+    own (`make eval`, `npm run profile`, `tox run`, `vitest run`,
+    `mypy python`). The quick
     programs are a closed list (`QUICK`, `READ_PROGRAMS`): any other
     program is timed, and the words after it, quoted or not, are read as
     its bare words. Any other command is of unknown cost: a
@@ -2229,9 +2231,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     took the time: a call that ran a type check and a test run is told as
     that pair, and the time of a quick command, an inline script, a
     script that `source` runs, what `find -exec` starts and a later stage
-    of a pipeline is charged to the call's programs. A flag between a
-    runner's subcommand and what it starts cuts the name there
-    (`uv run --frozen pytest` is `uv run`). It notes no call with a substitution,
+    of a pipeline is charged to the call's programs. A call with a flag
+    between such a `run` and what it starts is not noted
+    (`uv run --frozen pytest`), and a wrapper script of a build tool is
+    no runner (`./gradlew --info test` is `gradlew`). It notes no call with a substitution,
     a loop, a shell keyword as a word (`echo done`), a wrapper, a script
     file or a later `cd`, and reads no later stage of a pipeline. The same
     programs in two folders, or with different flags or paths, are one

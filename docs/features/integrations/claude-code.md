@@ -2459,7 +2459,8 @@ host says the call ran (`duration_ms` in the hook's payload, which leaves out a
 permission prompt) and whether the call reached its timeout: the host moved it to the
 background there, or ended it and says so in the failure's text. A call is noted when it
 took 60 s or reached a timeout that long. A call in the background, one the person
-stopped or moved to the background, one the host gave no time for, one of over an hour
+stopped or moved to the background, one the host gave neither a time nor a reached
+timeout for, one of over an hour
 and one that ran outside the checkout are not noted. Neither is a call before the
 session's first bug report: that prompt reads the repository's row, and the note starts
 there, so a session with no bug report measures nothing.
@@ -2483,15 +2484,17 @@ test run, or a build and an echo of its status. Each command of the call is one 
   (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
   out, so two calls that differ only in them are one. A build tool and a package runner
   are timed whatever they start, a script that deploys or publishes included
-  (`make deploy`, `npm publish`). A name whose last word only carries another command
-  (a runner, a runner's `run`, an interpreter, a wrapper or a shell), with a word after
-  it, is no name, and its call is not noted: `make -j8 check`, `make V=1 check`,
-  `npm --prefix web run build`, `uv run --extra dev pytest`,
-  `uv run python scripts/build.py`, `npx tsx build.ts`. It would say nothing of what
-  ran. Such a word carries only where it is the program itself or follows a word that
-  carries: `vitest run` is that program's own subcommand, and `mypy python --strict` is
-  `mypy python`, a folder. A runner with only a redirect after it is the runner
-  (`make > build.log`). The
+  (`make deploy`, `npm publish`). A name that would say nothing of what ran is no name,
+  and its call is not noted. There are three, each with a word after it: a runner that
+  is the call's program (`make -j8 check`, `make V=1 check`,
+  `npm --prefix web run build`), where a redirect after it leaves the runner
+  (`make > build.log`); the `run` of a tool whose `run` takes a program or a file
+  (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`); and a
+  shell, an interpreter or a wrapper started by `npx`, `bunx`, the `run` of `uv`,
+  `poetry`, `pdm`, `hatch` or `pipenv`, or the `exec` of `npm`, `pnpm` or `yarn`
+  (`uv run python scripts/build.py`, `npx tsx build.ts`, `pnpm exec node build.js`).
+  Any other word after a program is its own, a target, a script, a folder or a
+  filter: `make eval`, `npm run profile`, `tox run`, `vitest run`, `mypy python`. The
   quick programs are a closed list, so any other program is timed, and the words after
   it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
@@ -2556,16 +2559,19 @@ that ran a type check and a test run is told as that pair, and the time of a qui
 command or an inline script is charged to the call's programs. The same programs in two
 folders, or with different flags or paths, are one entry, which holds the longest. The
 time of a script that `source` runs, of what `find -exec` starts and of a later stage of
-a pipeline (`cat list | xargs make`) is charged to the call's programs too. A flag
-between a runner's subcommand and what it starts cuts the name there
-(`uv run --frozen pytest` is `uv run`). It notes no call with a wrapper or a script
+a pipeline (`cat list | xargs make`) is charged to the call's programs too. A call
+with a flag between such a `run` and what it starts is not noted
+(`uv run --frozen pytest`), and a wrapper script of a build tool is no runner
+(`./gradlew --info test` is `gradlew`). A redirect between a runner and its target
+leaves the runner (`make 2>err.log check` is `make`), and a bare word after a word
+that starts a program reads as that program (`npx tsx build` is named). It notes no call with a wrapper or a script
 file, so a repository whose slow command is `bash scripts/test.sh` gets no line. A
 failed call whose own output starts a line with `Command timed out after` reads as one
 that reached its timeout. A command that never ends, such as a development
 server, is held as one that ran past its timeout and can take one of the line's two
 places. A bare word after the program is taken as a subcommand: one that is a secret the
 redaction does not know would be sent in the name. A Claude Code that gives hooks no
-`duration_ms` notes nothing.
+`duration_ms` notes only the calls it moves to the background at their timeout.
 
 The switches are the command conventions': `LOOM_TEST_REPORT=off` and
 `LOOM_PROMPT_CONTEXT=off` each stop the note and the line, `LOOM_SESSION_MEMORY=off` the
