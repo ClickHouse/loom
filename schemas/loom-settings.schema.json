@@ -1091,7 +1091,7 @@
           "maximum": 64,
           "minimum": 8,
           "type": "integer",
-          "description": "How many files a `diff` code.edit_context takes, and how many definitions and runs outside any definition it answers in one call; the rest are listed in `names_not_read`. 8 to 64; `diff_batch` prices 64."
+          "description": "Files a `diff` code.edit_context takes, and definitions and runs in no definition it answers per call; the rest go to `names_not_read`. 8 to 64."
         },
         "code_egress_connect_timeout_s": {
           "default": 15.0,

@@ -295,7 +295,9 @@ the 256 names a response lists.
   they fall in the diff. A run in a nested function, such as a lambda, reads it with the
   function around it, a read apart from that function's own. Under `at_commit`, a file
   the head no longer holds is answered once too, `not_found`, by its first run; only the
-  runs the answer reads or lists keep an `at_commit.names` entry.
+  runs the answer reads or lists keep an `at_commit.names` entry. The definitions carry
+  head spans, so under `at_commit` a later run of a definition has no entry that places
+  it: send it as a `names` item with the same `at_commit` to read where the head holds it.
 - Answered without a read: the first runs taken in no definition, up to the bound, such
   as an include or a top-level registration. Each is `not_found` with the definitions
   near its line as `candidates`, as a `names` item is, from the read of its file.
