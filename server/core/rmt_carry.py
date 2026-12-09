@@ -469,8 +469,19 @@ def _deadline_at(now: float) -> float:
     return start + _TRANSIT_S
 
 
+def _id_column() -> str:
+    """A statement's id in `system.processes`: on chDB, which drops `query_id`, its
+    `loom_query_id` setting, which the processes table shows quoted (`server.core.chdb`);
+    a carry id holds no quote or backslash, so trimming the quotes gives it back."""
+    from server.settings import settings
+
+    if settings.storage == "chdb":
+        return "trim(BOTH '\\'' FROM Settings['loom_query_id'])"
+    return "query_id"
+
+
 def _processes_sql(source: str) -> str:
-    return f"SELECT count() AS n FROM {source} WHERE query_id IN {{ids:Array(String)}}"
+    return f"SELECT count() AS n FROM {source} WHERE {_id_column()} IN {{ids:Array(String)}}"
 
 
 async def _still_running(ch: Any, ids: list[str]) -> int | None:
@@ -493,8 +504,8 @@ async def _still_running(ch: Any, ids: list[str]) -> int | None:
 
 # A carried insert of another schema on the service never acknowledges in this one.
 _WRITERS_SQL = (
-    "SELECT DISTINCT splitByChar('/', query_id)[2] AS process FROM {source} "
-    "WHERE startsWith(query_id, {{prefix:String}}) AND current_database = {{db:String}}"
+    "SELECT DISTINCT splitByChar('/', {id})[2] AS process FROM {source} "
+    "WHERE startsWith({id}, {{prefix:String}}) AND current_database = {{db:String}}"
 )
 
 
@@ -509,7 +520,7 @@ async def _running_writers(ch: Any) -> set[str] | None:
     for source in [*sources, "system.processes"]:
         try:
             rows = await ch.query_all(
-                _WRITERS_SQL.format(source=source),
+                _WRITERS_SQL.format(source=source, id=_id_column()),
                 {"prefix": CARRY_QUERY_PREFIX, "db": database()},
             )
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server
@@ -525,10 +536,11 @@ async def _kill(ch: Any, ids: list[str]) -> None:
 
     cluster = settings.ch_cluster
     on = f" ON CLUSTER '{cluster}'" if cluster else ""
+    column = _id_column()
     for sql in dict.fromkeys(
         (
-            f"KILL QUERY{on} WHERE query_id IN {{ids:Array(String)}} SYNC",
-            "KILL QUERY WHERE query_id IN {ids:Array(String)} SYNC",
+            f"KILL QUERY{on} WHERE {column} IN {{ids:Array(String)}} SYNC",
+            f"KILL QUERY WHERE {column} IN {{ids:Array(String)}} SYNC",
         )
     ):
         try:

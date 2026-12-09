@@ -6,6 +6,10 @@ cycles); `destructive` stops merges, runs OPTIMIZE or deletes whole scopes;
 `provider` needs a real embedder or LLM and skips on the fakes; `recovery`
 drives a failure and the path back from it.
 
+Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server.py`),
+a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
+not have by design.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -73,13 +77,34 @@ _TIER_BY_FIXTURE = {
 def pytest_configure(config: pytest.Config) -> None:
     for name, doc in _TIERS.items():
         config.addinivalue_line("markers", f"{name}: {doc}")
+    config.addinivalue_line(
+        "markers",
+        "lite_zero_server_uuid: starts a second Loom process on the store, whose "
+        "session-protection proof refuses while the engine reports a zero serverUUID(); "
+        "skips under the Lite harness while it does",
+    )
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # Under the Lite harness, a test that needs what Lite does not have by design
+    # (another ClickHouse user, a second writer killed mid-insert) skips with its
+    # reason, and one that starts a second Loom process on the store skips while the
+    # engine reports a zero serverUUID() (the harness says so).
+    lite = os.environ.get("LOOM_IT_LITE") == "1"
+    zero_uuid = lite and os.environ.get("LOOM_IT_LITE_ZERO_SERVER_UUID") == "1"
     for item in items:
         for fixture, tier in _TIER_BY_FIXTURE.items():
             if fixture in getattr(item, "fixturenames", ()):
                 item.add_marker(tier)
+        if lite and (differs := item.get_closest_marker("lite_differs")):
+            item.add_marker(pytest.mark.skip(reason=f"Loom Lite: {differs.args[0]}"))
+        if zero_uuid and item.get_closest_marker("lite_zero_server_uuid"):
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="Loom Lite: a second Loom process's session-protection proof "
+                    "refuses (LatchUnavailable) while chdb-core reports a zero serverUUID()"
+                )
+            )
 
 
 @pytest.fixture(scope="session")

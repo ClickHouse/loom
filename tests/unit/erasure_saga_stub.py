@@ -25,7 +25,8 @@ class _AnyRow(dict[str, Any]):
     """A read row with a value in every column."""
 
     def __missing__(self, key: str) -> str | int:
-        return 1 if key == "h" else "x"  # `h` is a cityHash64
+        # h is a cityHash64; version an int the summary read parses
+        return 1 if key in ("h", "version") else "x"
 
 
 class _TraceCH:

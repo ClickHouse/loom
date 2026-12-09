@@ -174,6 +174,18 @@ def connect() -> Client:
     from server.core.ch_target import ch_secure, connection_kwargs
     from server.settings import settings
 
+    if settings.storage == "chdb":
+        from server.core.chdb import ChdbUnavailable, require_capabilities, sync_client
+
+        chdb_client = None
+        try:
+            chdb_client = sync_client(client_settings={"log_comment": "ch.preflight"})
+            require_capabilities(chdb_client)
+        except ChdbUnavailable as e:
+            if chdb_client is not None:
+                chdb_client.close()
+            raise PreflightError(str(e)) from None
+        return cast("Client", NamedClient(chdb_client))
     where = f"{settings.ch_host}:{settings.ch_port} ({'TLS' if ch_secure() else 'plain HTTP'})"
     if problem := host_problem(settings.ch_host):
         raise PreflightError(problem)

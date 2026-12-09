@@ -424,6 +424,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         namespace=ns,
         provider=cfg.provider,
         profile=cfg.profile,
+        indexer=cfg.indexer,
         compiler_candidates=candidates,
         quality_warnings=warnings + await _calibration_warnings(org, ns),
         git_head=git_head,
@@ -500,6 +501,7 @@ async def _index_quality(
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
+    from server.code.domain.index.repos import externally_indexed
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
@@ -507,6 +509,12 @@ async def _index_quality(
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
+    if externally_indexed(cfg):
+        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
+        # one gap to name is an index that has not arrived.
+        if git_head:
+            return candidates, []
+        return candidates, ["No index of this entry has been received from its indexer yet."]
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))

@@ -7825,3 +7825,70 @@ async def test_user_erasure_covers_every_appended_occurrence(
         },
     )
     assert got.status_code == 200 and not got.json()["found"], got.text
+
+
+def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: str) -> None:
+    """A memory row (copied into `loom.memory_versions` by its view) or a search document
+    of the scope, as a delivery's send lands it."""
+    identity = [org, ns, "a", user, "-", "late", "fact"]
+    columns = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+    if table == "loom.memory_versions":
+        ch_client.insert(
+            "loom.memory",
+            [[*identity, json.dumps(text), 1]],
+            column_names=[*columns, "value", "version"],
+        )
+        return
+    vector = [0.0] * 3072
+    ch_client.insert(
+        "loom.memory_embeddings",
+        [[*identity, "m", vector, 3072, vector, 3072, text]],
+        column_names=[
+            *columns,
+            "embedding_model",
+            "embedding",
+            "embedding_dim",
+            "memory_key_embedding",
+            "memory_key_embedding_dim",
+            "content_excerpt",
+        ],
+    )
+
+
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("table", ["loom.memory_versions", "loom.memory_embeddings"])
+@pytest.mark.parametrize("kind", ["namespace", "user_id"])
+async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, kind: str, table: str
+) -> None:
+    """A memory row or search document of the scope landed after the refusal step read
+    history is refused once `pg_memory.delete` and `memory.refusals.delivered` have run.
+    The unit order test pins `memory.refusals.delivered` right after `pg_memory.delete`."""
+    from server.core import pg
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:8]}"
+    text = f"a fact that landed late {uuid.uuid4().hex}"
+    scope = user if kind == "user_id" else ns
+    steps = authority_steps(USER_STEPS if kind == "user_id" else NAMESPACE_STEPS)
+    try:
+        assert steps[0][0] == "memory.refusals"
+        assert await steps[0][1](org, scope) == 0
+        _land_late(ch_client, table, org, ns, user, text)
+        run = dict(steps)
+        await run["pg_memory.delete"](org, scope)
+        await run["memory.refusals.delivered"](org, scope)
+    finally:
+        await pg.close_pool()
+    recorded = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_refusals WHERE org = $1 AND scope_kind = $2 "
+        "AND scope_value = $3",
+        org,
+        kind,
+        scope,
+    )
+    assert recorded > 0
+    target = "future" if kind == "user_id" else ns
+    returned = await call("memory.set", _set(target, "again", text, user_id=user, classify=False))
+    assert returned.status_code == 422, returned.text
+    assert returned.json()["detail"]["reason"] == "forgotten"

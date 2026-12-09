@@ -1186,7 +1186,7 @@ class VectorRebuild:
         waits for the fetch, attach and drop-range entries only, the ones the reads
         require, and not for a long merge that merges on the live table keep queuing.
         """
-        self.cmd(f"SYSTEM FLUSH ASYNC INSERT QUEUE loom.{self.t}")
+        tr.flush_async_queue(self.ch, self.t)
         if engine.startswith("Replicated"):
             self.cmd(f"SYSTEM SYNC REPLICA loom.{self.t} LIGHTWEIGHT")
         elif engine.startswith("Shared"):
