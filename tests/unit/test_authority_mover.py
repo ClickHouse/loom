@@ -24,6 +24,7 @@ from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
 from server.settings import settings
+from tests.fixtures.previous_usage_fold import fold_alter
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 NOW = datetime(2030, 1, 2, 3, 4, 5)
@@ -351,42 +352,12 @@ async def test_a_pass_reads_with_its_read_settings() -> None:
         ), sql
 
 
-class _NoLightweight:
-    """A ClickHouse refusing lightweight UPDATE, keeping the ALTER the fold falls back to."""
-
-    def __init__(self) -> None:
-        self.sent: list[tuple[str, Any]] = []
-
-    async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
-        if sql.startswith("UPDATE "):
-            raise RuntimeError("Code: 48. DB::Exception: lightweight updates are disabled")
-        self.sent.append((sql, params))
-
-
-async def _fold_statement(monkeypatch: pytest.MonkeyPatch) -> tuple[str, Any]:
-    """The usage fold's fallback ALTER UPDATE and its parameters, as the fold sends them."""
-    from server.memory.workers import usage_fold
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    ch = _NoLightweight()
+def _fold_statement() -> tuple[str, Any]:
+    """The previous build's usage fold fallback ALTER UPDATE and its parameters."""
     when = datetime(2026, 1, 1, tzinfo=UTC)
-    target = usage_fold._Target(
-        memory_id="00000000-0000-0000-0000-000000000001",
-        org="o",
-        namespace="n",
-        agent="a",
-        user_id="u",
-        memory_key="k",
-        evidence=3,
-        recall=2,
-        last_recalled=when,
-        reinforcement=None,
-        last_activity=when,
+    return fold_alter(
+        "o", "n", "00000000-0000-0000-0000-000000000001", evidence=3, recall=2, recalled=when
     )
-    await usage_fold._update_memory_counters(ch, [target])  # type: ignore[arg-type]
-    [(sql, params)] = ch.sent
-    assert sql.startswith("ALTER TABLE loom.memory UPDATE "), sql
-    return sql, params
 
 
 def _held_back(sql: str, params: Any) -> list[tuple[str, bool]]:
@@ -400,23 +371,21 @@ def _held_back(sql: str, params: Any) -> list[tuple[str, bool]]:
     return [(str(r["command"]), bool(int(r["held"]))) for r in rows]
 
 
-async def _fold_command(monkeypatch: pytest.MonkeyPatch) -> str:
+def _fold_command() -> str:
     """`system.mutations.command` of the usage fold's fallback, as ClickHouse spells it."""
-    [(command, held)] = _held_back(*await _fold_statement(monkeypatch))
+    [(command, held)] = _held_back(*_fold_statement())
     assert not held, command
     return command
 
 
 @needs_clickhouse
 @pytest.mark.asyncio
-async def test_only_the_usage_folds_counter_mutation_holds_no_pass_back(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the usage fold's counter-only fallback, as the fold writes it today,
-    holds passes back, or when a mutation that sets any column beside the recall
+async def test_only_the_usage_folds_counter_mutation_holds_no_pass_back() -> None:
+    """Fails when the usage fold's counter-only fallback, as the previous build's fold
+    writes it, holds passes back, or when a mutation that sets any column beside the recall
     counters (before, between or after them) or removes rows is left out of the
     hold-back."""
-    fold = await _fold_command(monkeypatch)
+    fold = _fold_command()
     # Spelt with or without the parentheses ClickHouse puts around it.
     assert re.match(mover.COUNTERS_ONLY, fold) and re.match(mover.COUNTERS_ONLY, fold[1:])
     first = "(UPDATE evidence_count = "
@@ -445,7 +414,7 @@ async def test_only_the_usage_folds_counter_mutation_holds_no_pass_back(
         )
         assert bool(int(row["held"])) is (command != fold), command
     # A further command in the fold's ALTER is a mutation of its own, held back.
-    sql, params = await _fold_statement(monkeypatch)
+    sql, params = _fold_statement()
     both = sql.replace(
         " SETTINGS mutations_sync", ", DELETE WHERE org = 'o' SETTINGS mutations_sync"
     )

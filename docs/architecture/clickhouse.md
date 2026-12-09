@@ -493,7 +493,7 @@ flowchart LR
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
   UF --> R[(memory_reinforcement)]
-  UF --> M
+  UT -. "read with memory" .-> M
 ```
 
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
@@ -1462,31 +1462,19 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   erasure reached, and the worker's pass over what a run cut off left. A part is up to
   4 MiB, so the bundle is never rewritten in place.
 
-- **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
-  `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
-  targets, with per-row values as parallel arrays through `transform()`
-  (`server/memory/workers/usage_fold.py`). On ClickHouse Cloud each statement is a patch part and
-  a Keeper entry, so cost is per statement. A pass is skipped while the table has too many
-  unfinished mutations. Only "lightweight update unsupported" errors fall back to
-  `ALTER TABLE … UPDATE`; a transient error is retried next pass. Every batch retains
-  its boundary second because `bumped_at` has second resolution. A cursor ordered by
-  `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
-  ties. Fixed-width digests fit supported identity sizes within the cursor limit.
-  `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass that pending mutations did not skip stores its watermark as
-  `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
-  table is empty, and an empty cursor tells the supervisor to keep its previous value. A
-  cold start resumes from the earlier of the earliest discrepancy and the saved watermark.
+- **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
+  counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
+  usage fold only inserts `memory_reinforcement` rows
+  (`server/memory/workers/usage_fold.py`). Every batch retains its boundary second because
+  `bumped_at` has second resolution. A cursor ordered by `bumped_at`, SHA-256 digests of
+  `org` and `namespace`, and `memory_id` pages through ties. Fixed-width digests fit
+  supported identity sizes within the cursor limit. `worker_status` stores the cursor when
+  a pass stops at its time budget, and a complete pass stores its watermark as
+  `(watermark + 1 s, "", "", "")`. A cold start resumes from the saved cursor.
 
-  A full-version insert can carry counters read before a fold and replace its result.
-  Every pass therefore compares the absolute totals and last-recall time with the live
-  rows, even when the usage high-water mark is unchanged, and rewinds to the earliest
-  discrepancy. Comparisons use the same UInt32 saturation as the counter writes, so
-  an unattainable total cannot keep rewinding the scan. This adds an aggregate join
-  per nonempty pass. Repair is eventual once
-  the competing writes are visible; a read followed by an insert is not atomic. Absolute
-  targets and `greatest` make counter repair idempotent across replicas. The usage events
-  remain authoritative; the counters on `memory` are a derived projection.
+  A row's counters are those of its last write, so a full-version insert cannot undo a
+  fold, and there is nothing to repair. The usage events remain authoritative; the
+  totals are their sum.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
   chunk, summary and evidence tables, and read receipts) a purge uses lightweight

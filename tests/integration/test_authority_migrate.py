@@ -35,6 +35,7 @@ from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import handle_memory_delete, handle_memory_get
 from server.memory.app.write import handle_memory_set
 from server.settings import settings
+from tests.fixtures.previous_usage_fold import fold_alter
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._resources import ch_client_from_env, unique_org
 
@@ -760,36 +761,17 @@ async def test_a_mutation_the_server_is_applying_holds_the_pass_back(
 
 
 async def _the_folds_mutation_holds_nothing_back(ch: Any, org: str, db: str) -> None:
-    """The usage fold's fallback ALTER UPDATE, as the fold sends it, reads on this server
-    as the counter-only form a pass does not wait for."""
-    from server.memory.workers import usage_fold
-
-    class NoLightweight:
-        async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
-            if sql.startswith("UPDATE "):
-                raise RuntimeError("Code: 48. DB::Exception: lightweight updates are disabled")
-            await ch.execute(sql, params=params, **kw)
-
+    """The previous build's usage fold fallback ALTER UPDATE reads on this server as the
+    counter-only form a pass does not wait for."""
     [head] = await ch.query_all(
-        "SELECT toString(memory_id) AS id, agent, user_id, memory_key FROM loom.memory FINAL "
+        "SELECT toString(memory_id) AS id FROM loom.memory FINAL "
         "WHERE org = {org:String} AND memory_key = 'k'",
         params={"org": org},
     )
-    when = datetime.now(UTC)
-    target = usage_fold._Target(
-        memory_id=head["id"],
-        org=org,
-        namespace=NAMESPACES[0],
-        agent=head["agent"],
-        user_id=head["user_id"],
-        memory_key="k",
-        evidence=3,
-        recall=2,
-        last_recalled=when,
-        reinforcement=None,
-        last_activity=when,
+    sql, params = fold_alter(
+        org, NAMESPACES[0], head["id"], evidence=3, recall=2, recalled=datetime.now(UTC)
     )
-    await usage_fold._update_memory_counters(NoLightweight(), [target])  # type: ignore[arg-type]
+    await ch.execute(sql, params=params)
     rows = await ch.query_all(
         "SELECT match(command, {c:String}) AS counters FROM system.mutations "
         "WHERE database = {db:String} AND table = 'memory' AND command LIKE {org:String}",

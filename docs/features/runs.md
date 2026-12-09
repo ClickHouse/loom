@@ -507,11 +507,11 @@ A retraction reaches only labels that carry a principal, never the server's own 
 events (recalls, an answer's citations); a label with no principal stamped on it is out of
 reach. It leaves:
 
-- the `evidence_count` and `recall_count` kept on the memory row, which only ever grow and
-  which the list score reads. `memory.get` shows the usage totals' evidence count instead
-  while it is above zero, so it drops as labels are retracted, and shows the row's count
-  again (the most it reached, plus one for the write) once a retraction brings the
-  totals to zero;
+- the `evidence_count` and `recall_count` kept on the memory row, the counts of its last
+  write. A read serves the greater of the row's evidence count and one more than the usage
+  totals', so the list score's evidence count drops as labels are retracted, down to the
+  row's. `memory.get` shows the usage totals' evidence count while it is above zero, and
+  the row's once a retraction brings the totals to zero;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second, and

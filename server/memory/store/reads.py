@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
@@ -1806,9 +1806,24 @@ async def overlay_usage_totals_many(
     rows: list[MemoryRow], *, ch: _CHClient | None = None
 ) -> list[MemoryRow]:
     """`_overlay_usage_totals` for rows of one namespace, in one statement."""
+    by_id = await _usage_totals_by_id(rows, ch or _default_client())
+    return [_with_usage(r, by_id.get(str(r.memory_id))) for r in rows]
+
+
+async def raise_to_usage_totals(
+    rows: list[MemoryRow], *, ch: _CHClient | None = None
+) -> list[MemoryRow]:
+    """Rows of one namespace with each usage counter as a read of loom.memory serves it
+    (`server.core.usage_counters`): the row's own, raised to its usage totals."""
+    by_id = await _usage_totals_by_id(rows, ch or _default_client())
+    return [_raised_to_usage(r, by_id.get(str(r.memory_id))) for r in rows]
+
+
+async def _usage_totals_by_id(rows: list[MemoryRow], ch: _CHClient) -> dict[str, dict[str, Any]]:
+    """The summed usage totals of each row's memory, by memory_id; none when the read
+    fails (noted as `memory: usage_totals_unread`)."""
     if not rows:
-        return rows
-    ch = ch or _default_client()
+        return {}
     try:
         totals = await ch.query_all(
             """
@@ -1832,9 +1847,8 @@ async def overlay_usage_totals_many(
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
-        return rows
-    by_id = {str(t["memory_id"]): t for t in totals}
-    return [_with_usage(r, by_id.get(str(r.memory_id))) for r in rows]
+        return {}
+    return {str(t["memory_id"]): t for t in totals}
 
 
 def _with_usage(row: MemoryRow, totals: dict[str, Any] | None) -> MemoryRow:
@@ -1852,6 +1866,25 @@ def _with_usage(row: MemoryRow, totals: dict[str, Any] | None) -> MemoryRow:
     if usage_last_recalled:
         updates["last_recalled_at"] = usage_last_recalled
     return row.model_copy(update=updates) if updates else row
+
+
+def _raised_to_usage(row: MemoryRow, totals: dict[str, Any] | None) -> MemoryRow:
+    """The row with each usage counter raised to its totals: evidence to the first write
+    plus each evidence event, recall to the recall credits, the last recall to the later
+    time (`server.core.usage_counters`, in Python)."""
+    if not totals:
+        return row
+    last = totals.get("last_recalled_at")
+    mine = row.last_recalled_at
+    if mine is not None and (last is None or to_naive_utc(mine) > to_naive_utc(last)):
+        last = mine
+    return row.model_copy(
+        update={
+            "evidence_count": max(row.evidence_count, 1 + int(totals.get("evidence_count") or 0)),
+            "recall_count": max(row.recall_count, int(totals.get("recall_count") or 0)),
+            "last_recalled_at": last,
+        }
+    )
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status

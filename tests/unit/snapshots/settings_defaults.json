@@ -1024,7 +1024,6 @@
  "memory_term_leg_wait_ms": 100,
  "memory_usage_fold_acted_max_rows_per_pass": 5000,
  "memory_usage_fold_max_memories_per_pass": 1000,
- "memory_usage_fold_max_pending_mutations": 20,
  "memory_usage_fold_pass_time_budget_s": 120.0,
  "memory_used_cited_reinforcement_weight": null,
  "memory_used_reinforcement_weight": 2,

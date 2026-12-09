@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.core import usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -134,6 +135,10 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
+# The usage totals a stack section reads: its namespace's.
+_NAMESPACE_USAGE = "org = {org:String} AND namespace = {ns:String}"
+
+
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 2: pinned memories."""
     params: dict[str, Any] = {
@@ -147,12 +152,13 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     scope = scope_and(request_scope(), params)
     pinned_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
+        SELECT memory_key, memory_type, value, {usage_counters.COUNTERS}, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
+        {usage_counters.usage_join(_NAMESPACE_USAGE)}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}
@@ -212,15 +218,16 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "medium_ok": 1 if medium_ok else 0,
     }
     scope = scope_and(request_scope(), params)
+    # The WHERE's and ORDER BY's counters are the select list's: raised to the usage totals.
     recent_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, recall_count,
-               evidence_count, last_recalled_at, actor,
+        SELECT memory_key, memory_type, value, {usage_counters.COUNTERS}, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
+        {usage_counters.usage_join(_NAMESPACE_USAGE)}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}

@@ -16,6 +16,7 @@ from datetime import UTC
 from typing import Any
 
 from server.core.naming import not_reserved_sql
+from server.core.usage_counters import LAST_RECALLED_AT, RECALL_COUNT, usage_join
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
 from server.settings import settings
@@ -421,7 +422,8 @@ _CODE_COUNTS_CACHE: dict[str, Any] = {"at": 0.0, "rows": []}
 
 # Retention census: what the store holds that nobody asks
 # for, per org, on the slow clock. One FINAL pass over loom.memory with the
-# narrow columns the census needs plus `value` for the length. The stale
+# narrow columns the census needs plus `value` for the length, its recall
+# counters raised to the usage totals (`usage_counters`). The stale
 # predicate is the age from when the fact entered the store (mentioned_at, else created_at),
 # never from valid_at — kept as a count of old, unpinned, non-durable rows
 # nobody recalled. Nothing retires them. Hourly (`otel_retention_census_s`)
@@ -430,7 +432,7 @@ _RETENTION_SQL = f"""
         SELECT org,
                count() AS active,
                countIf(created_at < now() - INTERVAL 7 DAY) AS older_7d,
-               countIf(recall_count = 0 AND created_at < now() - INTERVAL 7 DAY)
+               countIf({RECALL_COUNT} = 0 AND created_at < now() - INTERVAL 7 DAY)
                    AS never_recalled_7d,
                -- `value.size` is length(value) read from the size stream; FINAL skips
                -- that rewrite and would read every value's bytes.
@@ -440,10 +442,11 @@ _RETENTION_SQL = f"""
                        AND memory_type NOT IN ('preference', 'procedural')
                        AND coalesce(mentioned_at, created_at)
                            < now() - INTERVAL {{stale:UInt32}} DAY
-                       AND (last_recalled_at IS NULL
-                            OR last_recalled_at < now() - INTERVAL {{stale:UInt32}} DAY))
+                       AND ({LAST_RECALLED_AT} IS NULL
+                            OR {LAST_RECALLED_AT} < now() - INTERVAL {{stale:UInt32}} DAY))
                    AS stale_candidates
         FROM loom.memory FINAL
+        {usage_join("1")}
         WHERE tombstoned_at IS NULL AND status = 'active'
         GROUP BY org
         SETTINGS {_FINAL_SINGLE_PASS}

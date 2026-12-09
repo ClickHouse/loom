@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 import server.memory.store as store
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
@@ -37,9 +37,17 @@ def persisted_columns() -> tuple[str, ...]:
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c for c in persisted_columns() if c not in ("org", "namespace", "memory_id")
 )
+# A snapshot keeps the usage counters a read serves: each raised to the usage totals.
+_COUNTED = {
+    "evidence_count": usage_counters.EVIDENCE_COUNT,
+    "recall_count": usage_counters.RECALL_COUNT,
+    "last_recalled_at": usage_counters.LAST_RECALLED_AT,
+}
 SNAPSHOT_SELECT = ",\n            ".join(
     (
-        "toString(cross_promoted_from_memory_id) AS cross_promoted_from_memory_id"
+        f"{_COUNTED[c]} AS {c}"
+        if c in _COUNTED
+        else "toString(cross_promoted_from_memory_id) AS cross_promoted_from_memory_id"
         if c == "cross_promoted_from_memory_id"
         else "arrayMap(x -> toString(x), conflict_with) AS conflict_with"
         if c == "conflict_with"
@@ -51,6 +59,8 @@ SNAPSHOT_SELECT = ",\n            ".join(
     )
     for c in SNAPSHOT_COLUMNS
 )
+# What SNAPSHOT_SELECT's counters join, in a read of one namespace of loom.memory.
+SNAPSHOT_USAGE = usage_counters.usage_join("org = {org:String} AND namespace = {ns:String}")
 # Columns a restore sets itself; the rest are the source row's.
 RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -90,6 +100,7 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
                 toString(memory_id) AS memory_id,
                 {SNAPSHOT_SELECT}
             FROM loom.memory FINAL
+            {SNAPSHOT_USAGE}
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL

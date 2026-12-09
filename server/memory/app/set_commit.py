@@ -867,14 +867,16 @@ async def _set_merge(
     merged_into_id = conflict_result.existing_memory_id or ""
     if not _peer_in_read_scope(existing):
         existing, merged_into_id = None, ""
+    if existing is not None:
+        # Its evidence count with the evidence events of earlier merges.
+        [existing] = await memory_repo.raise_to_usage_totals([existing], ch=ch)
     existing_sha = (
         served_content_sha256(existing.value)
         if existing is not None and existing.value is not None
         else new_sha
     )
-    # A merge the store has seen before: the row was already reinforced — by a same-key
-    # restatement or by the usage fold carrying an earlier merge's evidence event onto it.
-    # The fold runs on its own cadence, so this can lag one pass.
+    # A merge the store has seen before: the row was already reinforced, by a same-key
+    # restatement or by an earlier merge's evidence event.
     repeated_merge = bool(
         existing is not None
         and (

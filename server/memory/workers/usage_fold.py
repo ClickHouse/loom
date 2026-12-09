@@ -1,13 +1,15 @@
 """Usage fold-back worker.
 
 Folds the SummingMergeTree usage totals (`loom.memory_usage_totals`) onto
-the denormalized columns that ranking/promotion read:
+the denormalized counters ranking reads:
 `loom.memory_reinforcement.reinforcement_count` / `last_reinforced_at`
 (search boost; a keyed side table the fact leg reads after
 its fetch, so the vector table takes no lightweight UPDATE and keeps its
-codes-first lazy read) and `loom.memory.evidence_count` / `recall_count` /
-`last_recalled_at` (list score + auto-promote gate), and under the Postgres
-authority the same three in `loom.memory_usage_counters`, beside the heads.
+codes-first lazy read), and under the Postgres authority a memory's
+`evidence_count` / `recall_count` / `last_recalled_at` in
+`loom.memory_usage_counters`, beside the heads. Nothing here writes
+`loom.memory`: its readers take those three from the totals themselves
+(`server.core.usage_counters`).
 
 Every target is an *absolute* value recomputed from the full totals,
 never an increment — so re-running the same totals is a fixed point and
@@ -35,42 +37,27 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     event; for a memory with a compensation, the later of the last recall, the
     newest credit that still counts, and the memory's own last write. An
     absolute value, so a retraction moves it back.
-  - last_recalled_at := greatest(existing, live max).
-  - recall_count := greatest(existing, recall_total).
-  - evidence_count := greatest(existing, 1 + evidence_total) — the +1 is
-    the schema DEFAULT write-time credit.
+  - the Postgres counters := evidence 1 + evidence_total, recall
+    recall_total, the last recall's time (`_counters`); `pg_memory.fold_usage`
+    only ever raises a counter row.
 
-greatest() preserves bulk-import-seeded counts until live traffic passes
-them.
+A statement that filters on memory_id reads the string id `AS mid`, never
+`AS memory_id`: a same-named alias shadows the column in a WHERE at its
+level, so `memory_id IN {ids:Array(UUID)}` would compare a String alias to
+UUIDs and match nothing, with green tests. `tests/unit/test_sql_alias_shadow.py`
+fails the build on that pattern anywhere under server/. Writes are batched:
+one Postgres statement and one INSERT into `loom.memory_reinforcement` per
+chunk of memories.
 
-Two shapes matter for correctness and cost:
-
-  - A statement that filters on memory_id reads the string id `AS mid`,
-    never `AS memory_id`: a same-named alias shadows the column in a WHERE
-    at its level, so `memory_id IN {ids:Array(UUID)}` would compare a String
-    alias to UUIDs and match nothing, with green tests.
-    `tests/unit/test_sql_alias_shadow.py` fails the build on that pattern
-    anywhere under server/.
-  - Writes are batched: one UPDATE per chunk of memories for `loom.memory`
-    (cut again by the keys' rendered size), carrying the per-row targets as
-    parallel arrays through `transform()`, and one INSERT per chunk into
-    `loom.memory_reinforcement` (not a lightweight UPDATE on
-    `loom.memory_embeddings`, whose patch parts would switch the codec's lazy
-    read off for every fact leg). A pass of 1,000 memories is a handful of
-    statements instead of 2,000; on ClickHouse Cloud each lightweight UPDATE
-    is a patch part and the cost is per statement, not per row.
-
-The watermark retains the boundary second. Every pass compares totals with
-the destination counters: a concurrent full-version insert can carry counts
-read before a fold and must be repaired even when no usage timestamp changes.
-This is eventual reconciliation, not an atomic update of future versions. A
-cursor on bumped_at, fixed-width identity digests, and memory_id pages through
-ties and is saved in worker_status when the time budget is spent; a complete
-pass saves its watermark there as a cursor with empty digests. A cold start
-begins at the earlier of the earliest discrepancy and that saved watermark,
-so a new leader folds what the last one had not reached, a retraction
-included, which lowers totals and so shows as no discrepancy. Digests keep
-supported identity sizes within its cursor limit.
+Each batch folds both stores, each whatever the other does, and the
+watermark moves past the batch only once both have it. The watermark
+retains the boundary second. A cursor on bumped_at, fixed-width identity
+digests, and memory_id pages through ties and is saved in worker_status
+after each batch; a complete pass saves its watermark there as a cursor
+with empty digests. A cold start resumes from that saved cursor, so a new
+leader folds what the last one had not reached, a retraction included
+(every usage event, a compensation too, bumps its memory's totals). Digests
+keep supported identity sizes within its cursor limit.
 """
 
 from __future__ import annotations
@@ -87,7 +74,6 @@ from typing import Any, Protocol
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, pg
-from server.core.ch_names import split_table
 from server.core.datetimes import UNIX_EPOCH
 from server.settings import settings
 from server.workers import pass_context
@@ -95,24 +81,16 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
-# Rows per UPDATE statement; keeps the transform() arrays and the IN list bounded.
+# Memories per write statement (a Postgres counter fold, a reinforcement insert).
 UPDATE_CHUNK_ROWS = 500
-# ClickHouse error codes that mean "lightweight UPDATE is not available here"
-# (syntax / support disabled / not implemented). Only these earn the ALTER
-# UPDATE fallback; a read-only replica (242), a Keeper session (999) or an
-# unfinished load (341) is a transient the next pass retries — turning it into
-# a heavy mutation queued in Keeper makes a Keeper incident worse.
-_LIGHTWEIGHT_UNSUPPORTED_CODES = (48, 62, 344)
 
 _UINT32_MAX = 2**32 - 1
 
 _Cursor = tuple[datetime, str, str, str]
-# Empty cursors preserve the supervisor's last value; an epoch cursor resets it (an
-# empty totals table).
-_RESET_CURSOR = json.dumps((UNIX_EPOCH.isoformat(), "", "", ""))
+_START: _Cursor = (UNIX_EPOCH, "", "", "")
 
 _watermark: datetime = UNIX_EPOCH
-_watermark_derived: bool = False
+_watermark_resumed: bool = False
 
 
 class _CHClient(Protocol):
@@ -168,9 +146,6 @@ class UsageFoldResult:
     batches: int = 0
     statements: int = 0
     watermark: datetime = UNIX_EPOCH
-    # Unfinished mutations seen on loom.memory when the pass was skipped for
-    # backpressure (0 = the pass ran).
-    skipped_pending_mutations: int = 0
     # The `acted` derivation of this pass — (run, key) pairs
     # the join found, events emitted, the statement's wall clock.
     acted_candidates: int = 0
@@ -180,10 +155,10 @@ class UsageFoldResult:
 
 def reset_watermark() -> None:
     """Reset the process-local watermarks (boot state). Test hook."""
-    global _watermark, _watermark_derived, _acted_watermark, _acted_watermark_derived
+    global _watermark, _watermark_resumed, _acted_watermark, _acted_watermark_derived
     global _credits_warned
     _watermark = UNIX_EPOCH
-    _watermark_derived = False
+    _watermark_resumed = False
     _acted_watermark = UNIX_EPOCH
     _acted_watermark_derived = False
     _acted_recent.clear()
@@ -205,45 +180,6 @@ def _utc(dt: datetime | None) -> datetime:
 
 def _u32(n: int) -> int:
     return max(0, min(int(n), _UINT32_MAX))
-
-
-def _lightweight_unsupported(e: BaseException) -> bool:
-    """True only when the server says lightweight UPDATE itself is
-    unavailable. Anything else — read-only replica, Keeper session, load
-    still in progress, a genuine SQL error in our statement — propagates so the
-    pass fails closed and retries next time from the same watermark."""
-    msg = str(e)
-    return any(f"Code: {code}." in msg for code in _LIGHTWEIGHT_UNSUPPORTED_CODES)
-
-
-async def _apply_update(
-    ch: _CHClient, table: str, set_clause: str, where: str, params: dict[str, Any]
-) -> None:
-    """Lightweight UPDATE; ALTER UPDATE only where lightweight is unsupported."""
-    try:
-        await ch.execute(f"UPDATE {table} SET {set_clause} WHERE {where}", params=params)
-    except Exception as e:
-        if not _lightweight_unsupported(e):
-            raise
-        await ch.execute(
-            f"ALTER TABLE {table} UPDATE {set_clause} WHERE {where} SETTINGS mutations_sync = 0",
-            params=params,
-        )
-
-
-async def _pending_mutations(ch: _CHClient, table: str) -> int:
-    """Unfinished mutations on `table` at the connected replica; 0 when the
-    probe itself fails (never block folding on an observability read)."""
-    db, name = split_table(table)
-    try:
-        row = await ch.query_one(
-            "SELECT count() AS n FROM system.mutations "
-            "WHERE database = {db:String} AND table = {t:String} AND NOT is_done",
-            params={"db": db, "t": name},
-        )
-    except Exception:  # noqa: BLE001 — a failed probe must not stop the fold
-        return 0
-    return int((row or {}).get("n") or 0)
 
 
 def _used_weight() -> int:
@@ -283,9 +219,6 @@ class _Target:
     agent: str
     user_id: str
     memory_key: str
-    evidence: int  # loom.memory.evidence_count floor (1 + evidence_total)
-    recall: int  # loom.memory.recall_count floor
-    last_recalled: datetime  # UNIX_EPOCH when never recalled
     reinforcement: int | None  # None: no reinforcing activity, embeddings untouched
     last_activity: datetime
 
@@ -318,8 +251,7 @@ def _cursor_identity(org: Any, namespace: Any, memory_id: Any) -> tuple[str, str
 
 
 def _scope_params(keys: list[tuple[str, str, str]]) -> dict[str, Any]:
-    """`_FOLD_SCOPE`'s parameters. `keys` stays in the caller's order: the UPDATE's
-    transform() pairs it with the targets by position."""
+    """`_FOLD_SCOPE`'s parameters."""
     return {
         "pairs": sorted({(org, ns) for org, ns, _ in keys}),
         "ids": sorted({mid for _, _, mid in keys}),
@@ -350,9 +282,7 @@ def _targets(
         evidence_total = int(row.get("evidence_total") or 0)
         used_total = int(row.get("used_total") or 0)
         harm_total = int(row.get("harm_total") or 0)
-        evidence, recall, recalled_at = _counters(row)
-        # The UPDATE's DateTime array carries no NULL: the epoch stands for never recalled.
-        last_recalled = recalled_at or UNIX_EPOCH
+        last_recalled = _utc(row.get("last_recalled"))
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.
         for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["memory_id"]), []):
@@ -390,9 +320,6 @@ def _targets(
                     agent=str(ident["agent"]),
                     user_id=str(ident["user_id"]),
                     memory_key=str(ident["memory_key"]),
-                    evidence=evidence,
-                    recall=recall,
-                    last_recalled=last_recalled,
                     # Harm subtracts, floored at the write-time base: a memory the
                     # agent relied on in failed runs loses the reinforcement it
                     # earned, never its cosine rank, and is never deleted here.
@@ -423,19 +350,6 @@ def _targets(
     return out
 
 
-async def _fold_memory_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
-    """loom.memory: one UPDATE per chunk of memories, across every (org, namespace)."""
-    # A memory two keys hold is one entry: its counters come from its totals alone.
-    memories = {_fold_key(t.org, t.namespace, t.memory_id): t for t in targets}
-    statements = 0
-    for batch in _chunks(list(memories), chunk):
-        # Cut again by the keys' rendered size: org and namespace names have no fixed width.
-        for keys in ch_params.chunks(batch):
-            await _update_memory_counters(ch, [memories[k] for k in keys])
-            statements += 1
-    return statements
-
-
 async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> None:
     """Raise the batch's counters in Postgres's counter rows straight from its totals
     rows, one statement per chunk. `pg_memory.fold_usage` keys them by (org, namespace,
@@ -448,33 +362,6 @@ async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> Non
         await pg_memory.fold_usage(
             [(str(r["org"]), str(r["namespace"]), str(r["memory_id"]), *_counters(r)) for r in part]
         )
-
-
-async def _update_memory_counters(ch: _CHClient, part: list[_Target]) -> None:
-    """One UPDATE of `part`'s counters."""
-    keys = [_fold_key(t.org, t.namespace, t.memory_id) for t in part]
-    pick = f"transform({_FOLD_KEY_SQL}, {{keys:Array(Tuple(String, String, String))}}, "
-    # last_recalled_at is Nullable: never-recalled rows must stay NULL,
-    # so the sentinel epoch means "leave the column alone".
-    lra = f"{pick}{{lras:Array(DateTime)}}, toDateTime(0))"
-    set_clause = (
-        f"evidence_count = greatest(evidence_count, {pick}{{evs:Array(UInt32)}}, toUInt32(0))), "
-        f"recall_count = greatest(recall_count, {pick}{{rcls:Array(UInt32)}}, toUInt32(0))), "
-        f"last_recalled_at = multiIf({lra} = toDateTime(0), last_recalled_at, "
-        f"last_recalled_at IS NULL, {lra}, greatest(last_recalled_at, {lra}))"
-    )
-    await _apply_update(
-        ch,
-        "loom.memory",
-        set_clause,
-        f"{_FOLD_SCOPE} AND tombstoned_at IS NULL",
-        {
-            **_scope_params(keys),
-            "evs": [t.evidence for t in part],
-            "rcls": [t.recall for t in part],
-            "lras": [t.last_recalled for t in part],
-        },
-    )
 
 
 async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
@@ -511,40 +398,6 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
         await insert_reinforcement_rows(rows, ch=ch)
         statements += 1
     return statements
-
-
-async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
-    """Reconcile from the earliest totals row ahead of a live memory. Targets
-    are absolute, so the join is exact for the two counters that live on
-    `loom.memory`; `used`-only activity has no destination counter there
-    and re-folds when its row is next bumped. With no discrepancy, retain the
-    high water mark's second for usage that becomes visible after this read."""
-    row = await ch.query_one(
-        f"""
-        SELECT min(t.bumped) AS first_unfolded
-        FROM (
-            SELECT org, namespace, memory_id,
-                   sum(recall_count)   AS recall_total,
-                   sum(evidence_count) AS evidence_total,
-                   max(last_recalled_at) AS last_recalled,
-                   max(bumped_at)      AS bumped
-            FROM loom.memory_usage_totals
-            GROUP BY org, namespace, memory_id
-        ) AS t
-        INNER JOIN (
-            SELECT org, namespace, memory_id, recall_count, evidence_count, last_recalled_at
-            FROM loom.memory FINAL
-            WHERE tombstoned_at IS NULL
-        ) AS m ON m.org = t.org AND m.namespace = t.namespace AND m.memory_id = t.memory_id
-        WHERE least(t.recall_total, {_UINT32_MAX}) > m.recall_count
-           OR (1 + least(t.evidence_total, {_UINT32_MAX - 1})) > m.evidence_count
-           OR t.last_recalled > coalesce(m.last_recalled_at, toDateTime(0))
-        """
-    )
-    first = _utc((row or {}).get("first_unfolded"))
-    if first <= UNIX_EPOCH:
-        return max(UNIX_EPOCH, hwm - timedelta(seconds=1))
-    return first - timedelta(seconds=1)
 
 
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
@@ -611,20 +464,6 @@ async def _fold_batch(
 ) -> _Cursor | None:
     """Fold one batch; return its tie-break cursor if more rows may remain."""
     global _watermark
-    # Backpressure: while loom.memory already carries a queue of unfinished mutations,
-    # folding more only lengthens it. Skip the pass, Postgres included; the watermark
-    # stays, so the first pass after the backlog clears folds the same rows into both.
-    pending = await _pending_mutations(ch, "loom.memory")
-    if pending > settings.memory_usage_fold_max_pending_mutations:
-        result.skipped_pending_mutations = pending
-        log.warning(
-            "usage_fold: %d unfinished mutations on loom.memory "
-            "(cap %d); skipping this pass, watermark held at %s",
-            pending,
-            settings.memory_usage_fold_max_pending_mutations,
-            _watermark.isoformat(),
-        )
-        return None
     # Absolute totals per memory. The HAVING filter must come AFTER
     # the GROUP BY (a row-level bumped_at predicate would drop the
     # older unmerged SummingMergeTree part-rows of a freshly-bumped
@@ -656,10 +495,13 @@ async def _fold_batch(
     if not rows:
         return None
     result.batches += 1
-    # Postgres first: a new leader finds unfolded rows by ClickHouse's counters alone
-    # (`_derive_watermark`), so a Postgres failure must stop the batch before ClickHouse
-    # takes it.
-    await _fold_postgres_counters(rows, cfg.update_chunk_rows)
+    # Each store folds the batch whatever the other does: a failure of either holds the
+    # watermark, and the next pass folds the batch into both again (a fixed point).
+    pg_failure: Exception | None = None
+    try:
+        await _fold_postgres_counters(rows, cfg.update_chunk_rows)
+    except Exception as e:  # noqa: BLE001 — ClickHouse still folds the batch; raised below
+        pg_failure = e
 
     # Resolve each (org, namespace, memory_id) to the keys holding it, with their
     # write-time reinforcement base, via loom.memory FINAL (loom.memory_reinforcement is
@@ -675,9 +517,10 @@ async def _fold_batch(
     result.skipped_no_memory += skipped
 
     if targets:
-        result.statements += await _fold_memory_rows(ch, targets, cfg.update_chunk_rows)
         result.statements += await _fold_reinforcement_rows(ch, targets, cfg.update_chunk_rows)
         result.folded += len(rows) - skipped
+    if pg_failure is not None:
+        raise pg_failure
 
     # Advance the watermark only after every fold in the batch landed — a
     # partial batch re-folds from the old watermark, which is safe because
@@ -692,18 +535,16 @@ async def _fold_batch(
     return cursor if len(rows) >= int(cfg.max_memories_per_pass) else None
 
 
-def _resume_after(watermark: datetime) -> _Cursor:
-    """Resume a partial scan unless reconciliation found an earlier second."""
+def _saved_cursor() -> _Cursor:
+    """The cursor the last pass saved; the start of the totals when there is none."""
     try:
         saved = json.loads(pass_context.resume_cursor() or "[]")
         if isinstance(saved, list) and len(saved) == 4 and all(isinstance(v, str) for v in saved):
             at, org_hash, namespace_hash, mid = saved
-            bumped = _utc(datetime.fromisoformat(at))
-            if bumped > UNIX_EPOCH and bumped - timedelta(seconds=1) <= watermark:
-                return bumped, org_hash, namespace_hash, mid
+            return _utc(datetime.fromisoformat(at)), org_hash, namespace_hash, mid
     except ValueError:
-        pass  # A truncated cursor restarts from destination reconciliation.
-    return UNIX_EPOCH, "", "", ""
+        pass  # A truncated cursor restarts from the start.
+    return _START
 
 
 # ---------------------------------------------------------------- acted
@@ -943,8 +784,8 @@ async def run_pass(
     cfg: UsageFoldConfig | None = None,
     ch: _CHClient | None = None,
 ) -> UsageFoldResult:
-    """Reconcile destination counters, then fold batches within the time budget."""
-    global _watermark, _watermark_derived
+    """Fold batches from the saved cursor on, within the time budget."""
+    global _watermark, _watermark_resumed
     cfg = cfg or UsageFoldConfig()
     result = UsageFoldResult(watermark=_watermark)
     started = time.monotonic()
@@ -975,19 +816,14 @@ async def run_pass(
             log.warning("usage fold: acted pass failed (non-fatal): %s", e)
             pass_context.note_failure(e, "acted")
 
-        # Only an empty totals table can skip destination reconciliation: a
-        # stale version may have replaced folded counts without another event.
-        probe = await ch.query_one("SELECT max(bumped_at) AS hwm FROM loom.memory_usage_totals")
-        hwm = _utc((probe or {}).get("hwm"))
-        if hwm <= UNIX_EPOCH:
-            pass_context.set_cursor(_RESET_CURSOR)
-            return _done({"candidates": 0, "folded": 0, "skipped_no_memory": 0})
-
-        resume = await _derive_watermark(ch, hwm)
-        _watermark = min(_watermark, resume) if _watermark_derived else resume
-        _watermark_derived = True
-
-        after = _resume_after(_watermark)
+        saved = _saved_cursor()
+        if not _watermark_resumed:
+            # A new leader starts where the last pass's saved cursor left off.
+            _watermark = max(UNIX_EPOCH, saved[0] - timedelta(seconds=1))
+            _watermark_resumed = True
+        # A saved cursor behind this process's watermark (another leader's that stopped
+        # short of it) takes the watermark back to it; a later one is skipped.
+        after = saved if saved[0] - timedelta(seconds=1) <= _watermark else _START
         if after[0] > UNIX_EPOCH:
             _watermark = min(_watermark, after[0] - timedelta(seconds=1))
         pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))
@@ -995,11 +831,10 @@ async def run_pass(
             pass_context.check_stop()
             cursor = await _fold_batch(ch, cfg, result, after)
             if cursor is None:
-                if not result.skipped_pending_mutations:
-                    # Rows from the watermark's next second on: what a new leader's cold
-                    # start resumes from, the same rows this process folds next.
-                    resume_at = _watermark + timedelta(seconds=1)
-                    pass_context.set_cursor(json.dumps((resume_at.isoformat(), "", "", "")))
+                # Rows from the watermark's next second on: what a new leader's cold
+                # start resumes from, the same rows this process folds next.
+                resume_at = _watermark + timedelta(seconds=1)
+                pass_context.set_cursor(json.dumps((resume_at.isoformat(), "", "", "")))
                 break
             after = cursor
             pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))

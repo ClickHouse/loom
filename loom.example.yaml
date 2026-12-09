@@ -4343,13 +4343,6 @@ settings:
   # watermark holds until a pass drains below it. [restart]
   # memory_usage_fold_acted_max_rows_per_pass: 5000
 
-  # Backpressure: a pass is skipped — watermark untouched — while the destination table
-  # already carries this many unfinished mutations on the connected replica. Every
-  # lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending
-  # on a large table can expire replicas' Keeper sessions and leave them read-only.
-  # [restart]
-  # memory_usage_fold_max_pending_mutations: 20
-
   # ===== memory.ask: evidence assembly and answer synthesis =====
 
   # memory.ask only: re-rank the synthesis window by similarity + weight * recency,

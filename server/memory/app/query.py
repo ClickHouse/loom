@@ -12,6 +12,7 @@ from typing import Any, Literal
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
+from server.core import usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -540,17 +541,19 @@ async def _list_by_score(
         params["lim"] = sum(input.quotas.values()) * 4 + 1
     # Cap value preview at 2 KB so long documents-as-memories don't bloat
     # the response; callers needing full value round-trip via memory.get.
+    # The ORDER BY's counters are the select list's: each raised to its usage totals.
     sql = f"""
         SELECT
             memory_key, memory_type, confidence, version,
             created_at, expires_at, valid_at, pinned, status,
-            evidence_count, recall_count, last_recalled_at,
+            {usage_counters.COUNTERS},
             tags, entities, source_trace, sensitivity,
             verified_by, verified_sha256, content_sha256,
             agent, user_id, session_id, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
+        {usage_counters.usage_join("org = {org:String} AND namespace = {ns:String}")}
         WHERE {" AND ".join(where)}
         ORDER BY (evidence_count + recall_count * 0.5) DESC, created_at DESC
         LIMIT {{lim:UInt64}}
