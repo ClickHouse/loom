@@ -5401,8 +5401,8 @@ settings:
   # otel_metrics_export_interval_s: 60
 
   # Most series per metric; past it, new attribute sets join one `otel.metric.overflow`
-  # series. Request metrics need about operations x namespaces x transports x outcomes.
-  # [restart]
+  # series. loom.requests and loom.request.duration need operations x 3 transports x 3
+  # status classes; loom.request.errors error codes x 3 transports x 2. [restart]
   # otel_metrics_cardinality_limit: 20000
 
   # Delta temporality for counters and histograms (an idle synchronous series writes no
