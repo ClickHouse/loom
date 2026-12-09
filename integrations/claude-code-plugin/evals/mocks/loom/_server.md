@@ -239,8 +239,10 @@ the session changes it.
 An op's call reads `op` and `arguments`, an object, and a help call reads
 `op` and `query`. A call with any other key that holds a value (`args`, an
 op argument beside `arguments`, `query` beside an op, `arguments` on help),
-or with an `arguments` that is not an object (a JSON string), runs nothing
-and writes nothing. It answers the object for its form, with the call's op
+or an op's call whose `arguments` is neither an object nor empty (a JSON
+string), runs nothing and writes nothing. An empty `arguments` (`null`, `""`,
+`[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is
+none. It answers the object for its form, with the call's op
 and keys in it. For `{"op": "memory.list", "args": {"namespace": "team"}}`:
 
 `{"code": "UNKNOWN_ARGUMENT", "error": "loom_op reads only op and arguments, not 'args'; nothing ran", "ignored_args": ["args"], "hint": "send its arguments as an object: {\"op\": \"memory.list\", \"arguments\": {...}}"}`

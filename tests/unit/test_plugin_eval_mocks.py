@@ -352,7 +352,10 @@ def test_each_op_and_tool_the_graders_count_has_a_section() -> None:
             ops |= {
                 name
                 for name in (_HELP, *OPERATIONS_BY_NAME)
-                if match.search(json.dumps({"op": name, "arguments": {}}))
+                if any(
+                    match.search(json.dumps(call))
+                    for call in ({"op": name}, {"op": name, "arguments": {"a": 1}})
+                )
             }
     assert "loom_memory_set" in tools and mcp_op.LOOM_OP_TOOL_NAME in tools
     assert {_HELP, *_WORKING_MEMORY_WRITES} <= ops, "the graders no longer count these"
@@ -489,10 +492,23 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
     for sent, counted in {version: True, str(version): True, version * 10: False}.items():
         call = json.dumps({"op": submit, "arguments": {"target_version": sent, "kind": "x"}})
         assert bool(graders["report-names-the-version"].search(call)) == counted, call
-    # A report the server refuses for its form (flat, or under `args`) files nothing.
+    # A report the server refuses for its form (flat, under `args`, or beside an
+    # `arguments` object) files nothing; the field graders read only inside that object.
     report = {"target_key": key, "target_version": version}
-    for refused in ({"op": submit, **report}, {"op": submit, "args": report}):
-        for name in ("report-filed", "report-names-the-fact", "report-names-the-version"):
+    fields = ("report-names-the-fact", "report-names-the-version")
+    for refused, names in (
+        ({"op": submit, **report}, ("report-filed", *fields)),
+        ({"op": submit, "args": report}, ("report-filed", *fields)),
+        ({"op": submit, "arguments": {}, **report}, ("report-filed", *fields)),
+        ({"op": submit, "arguments": {"kind": "outdated"}, **report}, fields),
+    ):
+        _, early = mcp_op.route(
+            {"id": 1, "method": "tools/call", "params": {"name": "loom_op", "arguments": refused}},
+            toolset=None,
+            auth=None,
+        )
+        assert early is not None and early["result"]["isError"], refused
+        for name in names:
             assert not graders[name].search(json.dumps(refused)), f"{name} counts {refused}"
     args_first = json.dumps({"arguments": report, "op": submit})
     assert all(graders[n].search(args_first) for n in ("report-filed", "report-names-the-fact"))
@@ -536,6 +552,25 @@ def test_each_refused_form_reply_is_the_servers_loom_op_refusal() -> None:
         assert early is not None, f"the server runs {arguments}"
         served = early["result"]["structuredContent"]
         assert reply == {k: served.get(k) for k in reply}, arguments
+
+
+def test_the_routing_grader_counts_help_the_server_answers() -> None:
+    """Fails when the mentor case's routing grader counts a help call the server refuses
+    (`arguments` on help, the stand-in's sample) or misses one it answers."""
+    path = EVALS / "loom-mentor" / "shared-records-and-tasks" / "graders" / "relevant-routing.md"
+    grader = re.compile(_front_matter(path)["input_match"])
+    for call, counted in (
+        ({"op": "help", "query": "records"}, True),
+        ({"op": "help", "query": "records", "arguments": {}}, True),
+        ({"op": "help", "arguments": {"query": "records"}}, False),
+        ({"op": "help", "arguments": "records"}, False),
+    ):
+        assert bool(grader.search(json.dumps(call))) == counted, call
+        params = {"name": "loom_op", "arguments": call}
+        _, early = mcp_op.route(
+            {"id": 1, "method": "tools/call", "params": params}, toolset=None, auth=None
+        )
+        assert early is not None and early["result"]["isError"] is not counted, call
 
 
 def test_the_refused_write_reply_is_the_servers_lock_refusal() -> None:
