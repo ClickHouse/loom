@@ -273,7 +273,7 @@ those as the writer's too. Chunks stamped with another user stay.
 
 A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
 erasure those of the namespace's items
-([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
+([read receipts](../../architecture/read-receipts.md#erasure)). Four things stay until
 the table's 190-day TTL:
 
 - another reader's receipt of a row the user wrote, with the row's key, version and
@@ -286,6 +286,12 @@ the table's 190-day TTL:
   `loom erasure-re-verify --completed-since <ISO timestamp> --resume`, which deletes it
   while the ledger lists the erasure, for 89 days after its request
   ([abandoned sagas](#abandoned-sagas));
+- after a `user_id` erasure, the receipt of a document read the user was served
+  through a token narrowed to a user or a session whose read scope did not resolve
+  ([a read scope that does not resolve](../../architecture/read-receipts.md#a-read-scope-that-does-not-resolve)).
+  It is filed under the token's subject with user `-`, names no end user and holds none
+  of the user's content. It leaves earlier with the erasure of its namespace or with a
+  `user_id` erasure of the token's subject;
 - after a `namespace` erasure, receipts of reads its agents made of other namespaces'
   items: a receipt is filed under the namespace that holds the item.
 
