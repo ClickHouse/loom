@@ -615,12 +615,49 @@ settings are live and neither is checked against the other: a full interval rais
 the bound or past it needs the bound raised first.
 
 Lowering the setting expires, on the next sweep, every source not verified within the
-new value. The worker's pass is private, so its status row carries no counts;
-the pass writes one log line with three of them and no name: `expired_silent` (sources
-expired while `ok`, `importing` or `failed`: their worker stopped), `expired_waiting`
-(expired while `needs_reconnect`, `blocked` or paused: a person must act) and
-`silent_over_day` (sources still inside the bound, `ok` or `importing`, not verified for
-more than a day).
+new value.
+
+Each pass counts three things, which name no org, namespace or source:
+
+| Count             | Sources                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `expired_silent`  | Expired by this pass while `ok`, `importing` or `failed`: their worker stopped.                        |
+| `expired_waiting` | Expired by this pass while `needs_reconnect`, `blocked`, `revoked` or paused: a person must act.       |
+| `silent_over_day` | Silent: still inside the bound, not paused, `ok` or `importing`, and not verified for more than a day. |
+
+"Silent" has one definition, `silent` in
+`server/knowledge/domain/source_worker_schedule.py`, which the pass and the source list
+both call. Each count is what one pass saw: one page of the scan, 1,000 sources or 15
+seconds, so on a deployment with more assigned sources than a page a single pass is not
+a total.
+
+The worker's pass is private, so its `loom.worker_status` row holds a code and no
+duration, outcome or error text. The three counts are the exception: the pass declares
+them (`pass_context.public_counts`), and the supervisor writes the keys
+`PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
+one and a pass that counted nothing included. A count of 0 therefore says that a pass
+ran. The pass also writes them to one log line when any is above zero.
+
+They are read from the stored rows, so every replica answers the same and a restart
+loses nothing:
+
+- `GET /v1/admin/workers.status` (a platform administrator) carries, on the
+  `knowledge_source_retire` entry, `counts` (the newest stored pass) and `counts_28d`:
+  `silent_over_day_max`, the largest `silent_over_day` of one pass in 28 days;
+  `expired_silent` and `expired_waiting`, summed over them; `passes`, how many passes
+  carry counts; `days`, the window; and `first_pass_at`, the start of the oldest of
+  them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
+  and `passes` say how much of the window the reading covers. Either key is absent
+  while no stored pass carries a count.
+- `loom workers status --worker knowledge_source_retire` prints both.
+- The dashboard's Health page shows both on the worker's row.
+
+The counts span every org, so no operation, health answer or in-process status a tenant
+reads carries them. A namespace's readers get their own namespace's numbers from
+`knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
+`sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
+`sync.copies_expired_at` is within the last seven days), counted over the sources the
+list shows.
 
 ### Many sources in one org
 

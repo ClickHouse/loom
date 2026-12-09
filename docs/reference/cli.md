@@ -308,6 +308,8 @@ python scripts/codegen/docs_reference.py
 | `loom instance` | Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan. |  |
 | `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out` |
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
+| `loom workers` | The background workers of a running server. |  |
+| `loom workers status` | Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--json`, `--server-url`, `--token` |
 | `loom reembed` | Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). | `--org`, `--namespace`, `--batch-size`, `--in-database`, `--dry-run`, `--delete-old`, `--key-only`, `--resume` |
 | `loom reextract` | Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is… | `--org`, `--namespace`, `--into`, `--base-url`, `--token`, `--dates`, `--concurrency`, `--limit-sessions`, `--dry-run` |
 | `loom deploy-delta` | What a colour swap changed: the deployment's ledger rows (volume, errors, p50/p95, upstream spend per operation) and its ClickHouse statement shapes (runs, bytes, seconds) for a window on each side… | `--swap-at`, `--window-min`, `--ch-os-user`, `--cluster`, `--top`, `--json` |
@@ -341,6 +343,8 @@ python scripts/codegen/docs_reference.py
 | `loom namespaces-gc` | List (default) or erase throwaway namespaces — finished bench runs under the bench prefixes that nobody registered and nobody has written to for --idle-hours — in one list-scoped erasure saga per… | `--org`, `--prefix`, `--namespace`, `--exclude-prefix`, `--idle-hours`, `--include-registered`, `--erase`, `--no-purge`, `--skip-external`, `--batch`, `--show`, `--requester`, `--worker-pass` |
 | `loom erasure-re-verify` | Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's… | `--org`, `--id`, `--resume`, `--skip-external`, `--completed-since`, `--orphan-graph`, `--erase`, `--batch`, `--show`, `--requester` |
 | `loom reconcile` | After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every… | `--restored`, `--point`, `--allow-live`, `--apply`, `--dry-run` |
+| `loom authority` | The deployment's memory authority. |  |
+| `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom router` | The router in front of a deployment's cells. |  |
 | `loom router serve` | Serve the placement, lookup and operator APIs; route other requests to cells. | `--host`, `--port`, `--log-level` |
 | `loom router migrate` | Apply the directory's pending migrations. |  |
@@ -395,6 +399,7 @@ python scripts/codegen/docs_reference.py
 | `loom history` | Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
+| `loom memory` | Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

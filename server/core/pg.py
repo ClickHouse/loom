@@ -301,6 +301,21 @@ def idle_timeout_ms() -> str:
     return str(settings.pg_statement_timeout_ms * 2)
 
 
+def idle_across_ch_read_ms() -> int:
+    """How long a transaction may sit idle while one ClickHouse read runs: every attempt
+    the client makes of it (`ch_replica_bound_retries` more after the first, each up to
+    the read timeout) and 10 s for its reconnects, never below the pool's own limit; 0
+    (none) when reads are unbounded. A process that stops mid-transaction then releases
+    its locks within that time."""
+    from server.core.ch import class_timeout_s
+
+    read_s = class_timeout_s("read")
+    if read_s <= 0:
+        return 0
+    attempts = 1 + settings.ch_replica_bound_retries
+    return max(int(idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
+
+
 def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
     _check_process()
     loop = asyncio.get_running_loop()

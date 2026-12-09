@@ -475,7 +475,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.corrections.apply": ("sdk_method",),
+    "knowledge.corrections.apply": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.corrections.cancel": (
         "sdk_method",
         "dashboard",
@@ -596,6 +599,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.schema_checks.get": ("sdk_method",),
+    "knowledge.schema_checks.list": ("sdk_method",),
     "knowledge.schema_checks.set": (
         "sdk_method",
         "sdk_example",

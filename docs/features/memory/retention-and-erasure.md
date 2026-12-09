@@ -108,6 +108,39 @@ new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expi
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
 keeps a live expiry.
 
+`memory.apply` expires every row a filter selects, up to `limit`. Its dry run marks each
+row that is pinned, verified or carries file rules and totals them in `protected`, and
+`pinned: false` with `verified: false` in the filter leaves pinned and verified rows out
+of the change:
+
+```bash
+loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
+  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+```
+
+The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
+without the two flags), then a line a row, and writes nothing until it is given `--apply`.
+It sends this `memory.apply` body with the session's org, and `dry_run: false` under `--apply`:
+
+```json
+{
+  "namespace": "team",
+  "agent": "bot",
+  "target": {
+    "filter": { "tags_all": ["old"], "pinned": false, "verified": false }
+  },
+  "action": "expire",
+  "expire": { "ttl_seconds": 86400 },
+  "reason": "old notes",
+  "limit": 100,
+  "dry_run": true
+}
+```
+
+The enforcing call selects again: a row pinned or verified after the preview is left
+out, and a row that matches since is taken in. A pin does not refuse a delete or an
+expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
+
 ### Configured retention
 
 All off by default (0 = keep forever).
@@ -363,11 +396,12 @@ store: a run in progress, a census that could not run or left a store uncounted,
 written by a build that keeps no census. The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
-  names, `pg:<table>` for the Postgres authority, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a provider
-  rebuild's copies, 0 when none exists (counted deployment-wide when a copy has no org
-  column). A count is the rows the census counts as residue in this scope: live rows, or
-  every row when the saga purges or the table keeps no tombstone ([the census
+  names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
+  `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
+  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
+  no org column). A count is the rows the census counts as residue in this scope: live
+  rows, or every row when the saga purges or the table keeps no tombstone ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
 - `purge`: the scope's delete-or-tombstone mode (a single namespace's is tombstone

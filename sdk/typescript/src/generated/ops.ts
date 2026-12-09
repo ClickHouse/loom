@@ -5533,22 +5533,12 @@ export interface KnowledgeRestoreOutput {
   original?: "kept" | "gone" | "none";
 }
 
-export interface SchemaCheckObject {
-  database: string;
-  table: string;
-  column: string;
-  type?: string;
-}
-
-export interface KnowledgeSchemaChecksSetInput {
+export interface KnowledgeSchemaChecksGetInput {
   org: string;
   namespace: string;
   target_kind: "memory" | "document";
   target_key: string;
   agent?: string;
-  if_match_sha256?: string | null;
-  source?: string;
-  objects: SchemaCheckObject[];
 }
 
 export interface SchemaCheckItem {
@@ -5561,6 +5551,57 @@ export interface SchemaCheckItem {
   defined_by: string;
   defined_at: string; // date-time
   of_current_content: boolean;
+  state: "missing" | "out_of_date" | "never_run";
+}
+
+export interface SchemaCheckObject {
+  database: string;
+  table: string;
+  column: string;
+  type?: string;
+}
+
+export interface KnowledgeSchemaChecksGetOutput {
+  found: boolean;
+  item?: SchemaCheckItem | null;
+}
+
+export interface KnowledgeSchemaChecksListInput {
+  org: string;
+  namespace: string;
+  state?: Array<"missing" | "out_of_date" | "never_run">;
+}
+
+export interface SchemaCheckSummary {
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  source: string;
+  definition_id: string;
+  defined_at: string; // date-time
+  of_current_content: boolean;
+  state: "missing" | "out_of_date" | "never_run";
+}
+
+export interface SchemaCheckCounts {
+  total?: number;
+  by_state?: Record<string, number>;
+}
+
+export interface KnowledgeSchemaChecksListOutput {
+  items?: SchemaCheckSummary[];
+  counts?: SchemaCheckCounts;
+}
+
+export interface KnowledgeSchemaChecksSetInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  if_match_sha256?: string | null;
+  source?: string;
+  objects: SchemaCheckObject[];
 }
 
 export interface KnowledgeSchemaChecksSetOutput {
@@ -5597,6 +5638,7 @@ export interface KnowledgeSearchInput {
   formats?: string[];
   block_types?: string[];
   rerank?: string;
+  brute_force?: boolean;
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
 }
@@ -5643,6 +5685,11 @@ export interface SyncedFrom {
   uploaded_by?: string;
 }
 
+export interface VectorIndexSkip {
+  namespace: string;
+  reason: string;
+}
+
 export interface KnowledgeLiveResults {
   results?: KnowledgeLiveHit[];
   sources?: LiveSourceOutcome[];
@@ -5672,6 +5719,8 @@ export interface KnowledgeSearchOutput {
   embedding_model: string;
   namespaces_skipped?: string[];
   stale_dropped?: number;
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
   next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
 }
@@ -5793,6 +5842,8 @@ export interface KnowledgeSourceSync {
   verified_at?: string;
   /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
   copies_expired_at?: string;
+  /** Only for a source assigned to a worker subject: true while it is not paused, its last turn ended ok or importing, and nobody verified it for more than a day; it */
+  silent?: boolean;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;
@@ -5885,8 +5936,17 @@ export interface KnowledgeSourceEntry {
   worker?: KnowledgeSourceWorker | null;
 }
 
+export interface KnowledgeSourceCopyCounts {
+  /** Assigned sources whose copies were retired for their age (`sync.copies_expired_at`) within the last seven days. */
+  expired_sources_week?: number;
+  /** Assigned sources for which `sync.silent` holds. */
+  silent_sources?: number;
+}
+
 export interface KnowledgeSourceListOutput {
   sources?: KnowledgeSourceEntry[];
+  /** How many of the listed assigned sources are silent, and how many lost their copies to the age bound this week; zeros in a namespace with none. */
+  copy_counts?: KnowledgeSourceCopyCounts;
   enabled?: boolean;
   accepts_sources?: boolean;
   self_service?: boolean;
@@ -7004,6 +7064,9 @@ export interface ApplyFilter {
   created_after?: string | null;
   confidence_lte?: number | null;
   source_trace?: string | null;
+  pinned?: boolean | null;
+  verified?: boolean | null;
+  has_files?: boolean | null;
 }
 
 export interface ApplySearch {
@@ -7052,6 +7115,12 @@ export interface MemoryApplyInput {
   demote?: ApplyDemote | null;
 }
 
+export interface ApplyProtected {
+  pinned?: number;
+  verified?: number;
+  has_files?: number;
+}
+
 export interface ApplyRow {
   memory_key: string;
   memory_id?: string;
@@ -7061,6 +7130,9 @@ export interface ApplyRow {
   status: "would_apply" | "applied" | "refused" | "noop" | "failed";
   version?: number | null;
   detail?: string;
+  pinned?: boolean;
+  verified?: boolean;
+  has_files?: boolean;
 }
 
 export interface MemoryApplyOutput {
@@ -7074,6 +7146,7 @@ export interface MemoryApplyOutput {
   noop?: number;
   failed?: number;
   truncated?: boolean;
+  protected?: ApplyProtected;
   rows?: ApplyRow[];
 }
 
@@ -7700,6 +7773,8 @@ export interface CopyRule {
   readable?: boolean;
   schedule?: CopyRuleSchedule | null;
   executed_as?: string;
+  last_run?: CopyRuleLastRun | null;
+  next_due?: string | null;
 }
 
 export interface CopyRuleSchedule {
@@ -7707,6 +7782,18 @@ export interface CopyRuleSchedule {
   revision: number;
   consented_at: string; // date-time
   live: boolean;
+}
+
+export interface CopyRuleLastRun {
+  revision: number;
+  trigger: string;
+  started_at: string; // date-time
+  finished_at: string; // date-time
+  outcome: string;
+  reason?: string | null;
+  applied: number;
+  failed: number;
+  pending: number;
 }
 
 export interface MemoryCopyRuleListOutput {
@@ -13914,6 +14001,8 @@ export type OpName =
   | "knowledge.reports.submit"
   | "knowledge.reports.update"
   | "knowledge.restore"
+  | "knowledge.schema_checks.get"
+  | "knowledge.schema_checks.list"
   | "knowledge.schema_checks.set"
   | "knowledge.search"
   | "knowledge.source.add"
@@ -14367,6 +14456,8 @@ export interface OpMap {
   "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
   "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
+  "knowledge.schema_checks.get": { input: KnowledgeSchemaChecksGetInput; output: KnowledgeSchemaChecksGetOutput };
+  "knowledge.schema_checks.list": { input: KnowledgeSchemaChecksListInput; output: KnowledgeSchemaChecksListOutput };
   "knowledge.schema_checks.set": { input: KnowledgeSchemaChecksSetInput; output: KnowledgeSchemaChecksSetOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
@@ -14820,6 +14911,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "knowledge.schema_checks.get", group: "knowledge", method: "schemaChecksGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
@@ -15096,4 +15189,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 450;
+export const GENERATED_OP_COUNT = 452;

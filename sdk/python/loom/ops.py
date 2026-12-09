@@ -223,6 +223,8 @@ OpName = Literal[
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.get",
+    "knowledge.schema_checks.list",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
@@ -676,6 +678,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.get",
+    "knowledge.schema_checks.list",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
@@ -3113,6 +3117,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=300,
+    ),
+    "knowledge.schema_checks.get": OpSpec(
+        "knowledge.schema_checks.get",
+        "KnowledgeSchemaChecksGetInput",
+        "KnowledgeSchemaChecksGetBody",
+        "KnowledgeSchemaChecksGetOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "knowledge.schema_checks.list": OpSpec(
+        "knowledge.schema_checks.list",
+        "KnowledgeSchemaChecksListInput",
+        "KnowledgeSchemaChecksListBody",
+        "KnowledgeSchemaChecksListOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
     ),
     "knowledge.schema_checks.set": OpSpec(
         "knowledge.schema_checks.set",
@@ -14375,6 +14403,94 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     original: NotRequired[Literal["kept", "gone", "none"]]
 
 
+class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
+    "The schema check attached to a shared memory or a document, with its state."
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
+    "The schema check attached to a shared memory or a document, with its state."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    item: NotRequired[Optional["SchemaCheckItem"]]
+
+
+class SchemaCheckItem(TypedDict, total=False):
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    objects: Required[list["SchemaCheckObject"]]
+    definition_id: Required[str]
+    defined_by: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    state: Required[Literal["missing", "out_of_date", "never_run"]]
+
+
+class SchemaCheckObject(TypedDict, total=False):
+    "One column the content depends on."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    type: NotRequired[str]
+
+
+class KnowledgeSchemaChecksListInput(TypedDict, total=False):
+    "Every schema check attached in the namespace, ordered by target, each with its"
+
+    org: Required[str]
+    namespace: Required[str]
+    state: NotRequired[list[Literal["missing", "out_of_date", "never_run"]]]
+
+
+class KnowledgeSchemaChecksListBody(TypedDict, total=False):
+    "Every schema check attached in the namespace, ordered by target, each with its"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    state: NotRequired[list[Literal["missing", "out_of_date", "never_run"]]]
+
+
+class KnowledgeSchemaChecksListOutput(TypedDict, total=False):
+    items: NotRequired[list["SchemaCheckSummary"]]
+    counts: NotRequired["SchemaCheckCounts"]
+
+
+class SchemaCheckSummary(TypedDict, total=False):
+    "An attached check as the list serves it: the item without `objects` and"
+
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    definition_id: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    state: Required[Literal["missing", "out_of_date", "never_run"]]
+
+
+class SchemaCheckCounts(TypedDict, total=False):
+    "Counts over every attached check of the namespace, whatever the `state` filter."
+
+    total: NotRequired[int]
+    by_state: NotRequired[dict[str, int]]
+
+
 class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
     "Attach a schema check to a shared memory or a document: the tables and columns of"
 
@@ -14386,15 +14502,6 @@ class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
     if_match_sha256: NotRequired[Optional[str]]
     source: NotRequired[str]
     objects: Required[list["SchemaCheckObject"]]
-
-
-class SchemaCheckObject(TypedDict, total=False):
-    "One column the content depends on."
-
-    database: Required[str]
-    table: Required[str]
-    column: Required[str]
-    type: NotRequired[str]
 
 
 class KnowledgeSchemaChecksSetBody(TypedDict, total=False):
@@ -14413,18 +14520,6 @@ class KnowledgeSchemaChecksSetBody(TypedDict, total=False):
 class KnowledgeSchemaChecksSetOutput(TypedDict, total=False):
     changed: Required[bool]
     item: NotRequired[Optional["SchemaCheckItem"]]
-
-
-class SchemaCheckItem(TypedDict, total=False):
-    target_kind: Required[Literal["memory", "document"]]
-    target_key: Required[str]
-    agent: NotRequired[str]
-    source: Required[str]
-    objects: Required[list["SchemaCheckObject"]]
-    definition_id: Required[str]
-    defined_by: Required[str]
-    defined_at: Required[str]  # date-time as ISO-8601 text
-    of_current_content: Required[bool]
 
 
 class KnowledgeSearchInput(TypedDict, total=False):
@@ -14451,6 +14546,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    brute_force: NotRequired[bool]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14485,6 +14581,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    brute_force: NotRequired[bool]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14494,6 +14591,8 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     embedding_model: Required[str]
     namespaces_skipped: NotRequired[list[str]]
     stale_dropped: NotRequired[int]
+    vector_methods: NotRequired[list[str]]
+    vector_index_skipped: NotRequired[list["VectorIndexSkip"]]
     next_cursor: NotRequired[Optional[str]]
     live: NotRequired[Optional["KnowledgeLiveResults"]]
 
@@ -14540,6 +14639,11 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class VectorIndexSkip(TypedDict, total=False):
+    namespace: Required[str]
+    reason: Required[str]
 
 
 class KnowledgeLiveResults(TypedDict, total=False):
@@ -14742,6 +14846,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     reason: NotRequired[str]
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
+    silent: NotRequired[bool]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -14796,6 +14901,7 @@ class KnowledgeSourceListBody(TypedDict, total=False):
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
     sources: NotRequired[list["KnowledgeSourceEntry"]]
+    copy_counts: NotRequired["KnowledgeSourceCopyCounts"]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
@@ -14823,6 +14929,13 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+
+
+class KnowledgeSourceCopyCounts(TypedDict, total=False):
+    "What the namespace's sources assigned to a worker subject count, from the sync"
+
+    expired_sources_week: NotRequired[int]
+    silent_sources: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -16268,6 +16381,9 @@ class ApplyFilter(TypedDict, total=False):
     created_after: NotRequired[Optional[str]]
     confidence_lte: NotRequired[Optional[float]]
     source_trace: NotRequired[Optional[str]]
+    pinned: NotRequired[Optional[bool]]
+    verified: NotRequired[Optional[bool]]
+    has_files: NotRequired[Optional[bool]]
 
 
 class ApplySearch(TypedDict, total=False):
@@ -16331,7 +16447,16 @@ class MemoryApplyOutput(TypedDict, total=False):
     noop: NotRequired[int]
     failed: NotRequired[int]
     truncated: NotRequired[bool]
+    protected: NotRequired["ApplyProtected"]
     rows: NotRequired[list["ApplyRow"]]
+
+
+class ApplyProtected(TypedDict, total=False):
+    "How many rows of the answer carry each mark. A row with two marks counts in both."
+
+    pinned: NotRequired[int]
+    verified: NotRequired[int]
+    has_files: NotRequired[int]
 
 
 class ApplyRow(TypedDict, total=False):
@@ -16343,6 +16468,9 @@ class ApplyRow(TypedDict, total=False):
     status: Required[Literal["would_apply", "applied", "refused", "noop", "failed"]]
     version: NotRequired[Optional[int]]
     detail: NotRequired[str]
+    pinned: NotRequired[bool]
+    verified: NotRequired[bool]
+    has_files: NotRequired[bool]
 
 
 class MemoryAskInput(TypedDict, total=False):
@@ -17272,6 +17400,8 @@ class CopyRule(TypedDict, total=False):
     readable: NotRequired[bool]
     schedule: NotRequired[Optional["CopyRuleSchedule"]]
     executed_as: NotRequired[str]
+    last_run: NotRequired[Optional["CopyRuleLastRun"]]
+    next_due: NotRequired[Optional[str]]
 
 
 class CopyRuleSchedule(TypedDict, total=False):
@@ -17279,6 +17409,18 @@ class CopyRuleSchedule(TypedDict, total=False):
     revision: Required[int]
     consented_at: Required[str]  # date-time as ISO-8601 text
     live: Required[bool]
+
+
+class CopyRuleLastRun(TypedDict, total=False):
+    revision: Required[int]
+    trigger: Required[str]
+    started_at: Required[str]  # date-time as ISO-8601 text
+    finished_at: Required[str]  # date-time as ISO-8601 text
+    outcome: Required[str]
+    reason: NotRequired[Optional[str]]
+    applied: Required[int]
+    failed: Required[int]
+    pending: Required[int]
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):

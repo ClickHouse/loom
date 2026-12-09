@@ -2319,8 +2319,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`PAST_TIME_UNSUPPORTED`), and answers `as_of` on `memory.search` and
      `memory.ask` with a date filter on today's rows and no `coverage`, which every SDK
      raises on. A page N-1 parked for such a date filter is answered by N as an expired
-     page. `past_time_search_across` in the mixed-version gate checks what each build
-     answers.
+     page. A base build older than rule 119 makes no such refusal: sent a time field it
+     has no argument for, on `memory.list` as on the three search ops, it serves the
+     call on today's rows, names the field in `ignored_args` and returns no `coverage`,
+     which every SDK raises on as well. `past_time_search_across` in the mixed-version
+     gate checks what each build answers.
 
 130. **A correction's change plan** (`plan` on `knowledge.corrections.close` with the
      result `awaiting_review`, the plan fields of `knowledge.corrections.get`, a
@@ -2528,6 +2531,34 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_copy_rules_stored.py` checks the row an older build
      writes over a scheduled rule, `tests/unit/test_cli_copy_rule.py` the command's
      answer to ignored fields, and the mixed-version gate does not check this rule.
+
+139. **A copy rule's run record** (`loom.memory_copy_rule_runs`, migration
+     `161_memory_copy_rule_runs.sql`, and `last_run` and `next_due` on a listed rule;
+     no setting): N-1 never reads or writes the table, serves a listed rule without
+     the two fields, and its erasure saga has no step for the table (rule 14). So a
+     writer of the table first checks that every live replica, in every deployment on
+     the store, runs that migration (`COPY_RULE_RUNS_MIGRATION`), and writes no row
+     otherwise: no run row exists while N-1 can run an erasure. `memory.copy_rule.list`
+     is not gated, since it writes nothing. After a rollback the rows stay, counts and
+     codes with no memory value, unread until their namespace is erased on N
+     ([copy rules](copy-rules.md#rolling-upgrades)). `tests/unit/test_copy_rule_ops.py`
+     ties the constant to the migration file, and the mixed-version gate does not
+     check this rule.
+
+140. **The authority mover's tables** (`loom.authority_mover_scopes` and
+     `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
+     `loom.authority_copy`, migration `162_authority_copy.sql`): N-1's erasure saga and
+     redaction do not reach a `loom authority migrate` pre-copy. So `--precopy` refuses
+     while a live process of any deployment sharing the database reports a schema
+     version below 162, every replica runs N with `LOOM_PG_DSN` set to the mover's
+     Postgres before the first pass, and every other CLI command runs from N until the
+     move ends ([authority migration](authority-migration.md)). Apart from any move,
+     N-1's `loom cell` scan refuses a Postgres N migrated, whose
+     `loom.authority_mover_scopes` has an `org` column its classification lacks, so
+     `loom cell` runs from N from then on; the ClickHouse marker has no `org` column,
+     which the scan does not list. N-1 reads neither table.
+     `tests/unit/test_authority_copy.py` checks the erasure step and
+     `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
 
 ## What checks them
 

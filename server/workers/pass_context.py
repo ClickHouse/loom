@@ -68,6 +68,9 @@ class PassContext:
     # reads it here, never from the registry, whose outcome may be an
     # earlier pass's.
     outcome: dict[str, Any] | None = None
+    # Counts the pass declared with `public_counts`. The status row keeps the keys
+    # `status.PUBLIC_COUNTS` names for the worker, a private pass's row included.
+    public_counts: dict[str, int] = field(default_factory=dict)
     # Set when the supervisor stopped this pass (cancelled, or cut at its
     # deadline): code of the pass still running, in a thread or past a
     # swallowed cancel, sees it at its next `check_stop()`.
@@ -211,6 +214,20 @@ def set_namespace(value: str) -> None:
             log.debug("pass_context.set_namespace outside a supervised pass: %r", value)
             return
         ctx.namespace = str(value or "")[:MAX_NAMESPACE]
+    except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
+        pass
+
+
+def public_counts(**counts: int) -> None:
+    """Declare counts for this pass's `loom.worker_status` row; a later call of the same
+    key replaces it. The row keeps only the keys `status.PUBLIC_COUNTS` names for the
+    worker. Never raises; a call outside a supervised pass is a debug line."""
+    try:
+        ctx = _current.get()
+        if ctx is None:
+            log.debug("pass_context.public_counts outside a supervised pass: %r", counts)
+            return
+        ctx.public_counts.update(counts)
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 

@@ -63,6 +63,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
+    KnowledgeSourceCopyCounts,
     KnowledgeSourceDocument,
     KnowledgeSourceEntry,
     KnowledgeSourceInspectInput,
@@ -541,15 +542,34 @@ def _assigned_sync(src: KnowledgeSource, state: dict[str, str] | None) -> Knowle
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return KnowledgeSourceSync()
-    shown = schedule.shown(
-        domain.json_object((state or {}).get("detail", "")),
-        version=src.version,
-        interval=assigned_interval(config),
-        now=utc_now(),
-    )
+    detail = domain.json_object((state or {}).get("detail", ""))
+    now = utc_now()
+    shown = schedule.shown(detail, version=src.version, interval=assigned_interval(config), now=now)
     if config.paused:
         shown["next_due_at"] = ""
+    # The retirement pass's own predicate, so the list and the pass count the same sources.
+    shown["silent"] = schedule.silent(
+        schedule.turn_state(detail),
+        created_at=as_aware_utc(src.created_at) or now,
+        paused=config.paused,
+        now=now,
+        max_age=int(settings.knowledge_source_worker_copy_max_age_seconds),
+    )
     return KnowledgeSourceSync(**shown)
+
+
+def _copy_counts(
+    found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+) -> KnowledgeSourceCopyCounts:
+    """The list's counts over its assigned sources, from the sync blocks it built."""
+    now = utc_now()
+    assigned = [e.sync for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
+    return KnowledgeSourceCopyCounts(
+        expired_sources_week=sum(
+            schedule.expired_within(sync.copies_expired_at, now=now) for sync in assigned
+        ),
+        silent_sources=sum(sync.silent for sync in assigned),
+    )
 
 
 class _Caller:
@@ -719,6 +739,7 @@ async def handle_knowledge_source_list(
     return KnowledgeSourceListOutput(
         accepts_sources=await _source_refusal(input.org, input.namespace) is None,
         sources=entries,
+        copy_counts=_copy_counts(found, entries),
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )

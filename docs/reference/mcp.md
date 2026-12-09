@@ -323,14 +323,25 @@ What a client gets with and without a plugin is in
   namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
   that ends in such a word or number is matched the same way. Any other unknown name
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
-  told of (`did_you_mean`). A token whose claim covers every namespace is not
-  refused on the name it gives, so its call runs on that name and nothing is
-  resolved. A call acting in no org, or in one the token may not act in (a plane's org,
-  when the call names none), resolves nothing and suggests nothing: every name it gives
-  is refused on the name as given. Over HTTP a namespace is taken as given,
-  but for a branch spelled `<repository or namespace>@<branch>`, which a code call
-  resolves on both transports (`UNKNOWN_BRANCH` for a branch the caller cannot read,
-  with the branches it can).
+  told of (`did_you_mean`). Where none is near, the checkout's code scope comes first
+  among them when it is one the caller may be told of. A restricted namespace the
+  caller cannot read counts as no name unless its directory row is active and either
+  it is a repository whose rule resolves to approval or the caller holds a grant or a
+  request there, so a grant holder on one with no active directory row is told of no
+  name. Named, or reached by a near name or a branch spelling, it answers as if it
+  were not configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
+  resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
+  That is the answer a name that does not exist gets, except for a token whose claim
+  covers every namespace or names it: such a token is not refused on a name that does
+  not exist, so its call runs on that name and nothing is resolved. While a read that
+  decides whether the caller is told of it fails, a name or branch spelling that
+  another configured repository could take, readable or not, is refused as the
+  server's failure instead of answered as it would be without it.
+  A call acting in no org, or in one the token may not act in (a plane's org, when the
+  call names none), resolves nothing and suggests nothing: every name it gives is
+  refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
+  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which

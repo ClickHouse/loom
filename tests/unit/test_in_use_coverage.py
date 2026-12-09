@@ -89,9 +89,13 @@ EXEMPT: dict[str, str] = {
     "loom.memory_schema_fields": _CONFIG,
     "loom.profile_schemas": _CONFIG,
     "loom.memory_copy_rules": (
-        "a rule a later owner of the name finds is inert: only its owner runs it, with the "
-        "roles a copy by hand needs, it writes proposals the namespace's administrators "
-        "decide, and any administrator deletes it"
+        "a rule a later owner of the name finds is inert: it runs only on its owner's "
+        "authority, with the roles a copy by hand needs, it writes proposals the "
+        "namespace's administrators decide, and any administrator deletes it"
+    ),
+    "loom.memory_copy_rule_runs": (
+        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index
     **{
@@ -116,6 +120,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
+    "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
 }
 
 

@@ -262,10 +262,15 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.corrections.apply": "a person accepts a plan with `loom corrections accept`",
         "run.revision_runs": (
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"
+        ),
+        "knowledge.schema_checks.get": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
+        ),
+        "knowledge.schema_checks.list": (
+            "Experimental schema checks; the dashboard has no schema check list yet"
         ),
         "knowledge.schema_checks.set": (
             "an admin attaches a check through the API or the CLI; the dashboard has no "

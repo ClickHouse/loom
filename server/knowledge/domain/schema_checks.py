@@ -17,12 +17,19 @@ import json
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from server.core.errors import ValidationError
+from server.memory.domain.stewardship import Head
 from server.tracker.domain.contract import unwrap
 
 TargetKind = Literal["memory", "document"]
+# What a read says of an attached check. `missing`: the target holds no content a check
+# can bind. `out_of_date`: the definition was written for other content than the
+# target holds. `never_run`: neither.
+State = Literal["missing", "out_of_date", "never_run"]
+
+TARGET_KINDS: tuple[TargetKind, ...] = get_args(TargetKind)
 
 DEFINE = "define"
 REMOVE = "remove"
@@ -104,3 +111,16 @@ def encode(objects: Sequence[DeclaredObject]) -> str:
         separators=(",", ":"),
         ensure_ascii=False,
     )
+
+
+def state_of(head: Head, definition_sha256: str) -> State:
+    """The state of an attached check from its target's live head and the content hash
+    its definition was written for. A head with no hash to bind is `missing`: the
+    target was deleted or superseded, it is one user's, it is a document stored without
+    a content hash, or it is a memory whose hash is withheld. Derived on every read and
+    stored nowhere."""
+    if head.unavailable is not None:
+        return "missing"
+    if head.content_sha256 != definition_sha256:
+        return "out_of_date"
+    return "never_run"

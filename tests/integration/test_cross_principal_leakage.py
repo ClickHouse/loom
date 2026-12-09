@@ -343,6 +343,8 @@ class _Seed:
         self.ns_c = ""  # the throwaway namespace the erasure canary targets
         # Canaries in the conversation, run, working-memory and policy planes.
         self.thread_id = ""
+        # The declared column and the source name of the canary schema check.
+        self.schema_check_nonces: tuple[str, str] = ("", "")
         self.run_id = ""
         # A correction opened on a run whose id holds a nonce, and that run.
         self.correction_run = ""
@@ -608,7 +610,7 @@ _SEED_CACHE: dict[str, _Seed] = {}
 
 
 @pytest.fixture
-def seed(control_plane_url: str, mint_test_token) -> _Seed:
+def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     # mint_test_token is function-scoped; seed once per server and reuse.
     if control_plane_url in _SEED_CACHE:
         return _SEED_CACHE[control_plane_url]
@@ -772,6 +774,54 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
         },
     )
     assert r.status_code == 200, r.text
+    # Schema checks plane: the first canary memory holds a check whose declared column
+    # and whose source name are nonces. The row is inserted, because attaching a check
+    # needs a registered source and this server dials none. knowledge.schema_checks.get
+    # and knowledge.schema_checks.list as B on namespace A must show neither.
+    n_column, n_source = _canary(), _canary()
+    s.nonces.extend([n_column, n_source])
+    definition_id = str(uuid.uuid4())
+    ch_client.insert(
+        "loom.knowledge_schema_checks",
+        [
+            [
+                org,
+                s.ns_a,
+                "a",
+                "memory",
+                s.keys[0],
+                datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+                "define",
+                definition_id,
+                definition_id,
+                "a" * 64,
+                n_source,
+                json.dumps(
+                    [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
+                    separators=(",", ":"),
+                ),
+                "process:alice",
+                "asserted",
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "target_kind",
+            "target_key",
+            "at",
+            "event",
+            "event_id",
+            "definition_id",
+            "target_sha256",
+            "source_name",
+            "objects",
+            "actor",
+            "source_class",
+        ],
+    )
+    s.schema_check_nonces = (n_column, n_source)
     # The worklist names an item whose review needs a person by its key: a second
     # memory, whose key holds a nonce, is put under stewardship and never reviewed.
     n_rv = _canary()
@@ -1396,6 +1446,21 @@ def test_positive_control_tenant_a_finds_its_own_canary(control_plane_url, seed,
         )
         assert r.status_code == 200, r.text
         assert seed.leaked(r.text), f"tenant A cannot see its own steward through {op}"
+    # The schema check reads serve tenant A its declared column through get and its
+    # source name through list, which carries no declared object.
+    n_column, n_source = seed.schema_check_nonces
+    for op, body, nonce in (
+        ("knowledge.schema_checks.get", target, n_column),
+        ("knowledge.schema_checks.list", {}, n_source),
+    ):
+        r = _past_own_pace(
+            control_plane_url,
+            tokens["a_writer"],
+            op,
+            {"org": seed.org, "namespace": seed.ns_a, **body},
+        )
+        assert r.status_code == 200, r.text
+        assert nonce in r.text.lower(), f"tenant A cannot see its own schema check through {op}"
 
 
 @pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org"])
@@ -5593,3 +5658,67 @@ def test_findings_history_of_namespace_a_is_refused_to_other_principals(
         assert r.status_code in _OK_STATUSES, (who, r.status_code, r.text)
         assert not r.json().get("days"), (who, r.text)
         assert not r.json().get("codes"), (who, r.text)
+
+
+def test_an_indexed_namespace_answers_no_other_principal(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a namespace searched through its document vector index tells another
+    principal anything: its reader finds the canary through the index; a caller with no
+    role on it gets the answer a namespace that does not exist gives; and a caller of
+    another org that holds a namespace of the same name gets none of its rows and no
+    word of its index."""
+    import asyncio
+
+    from tests.integration import _vector_index
+
+    org, other_org = unique_org("leak-idx"), unique_org("leak-idx-other")
+    ns = f"indexed-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} {nonce} {nonce} ledger of the north vault"
+    at = {"org": org, "namespace": ns}
+    search = {"query": text, "search_mode": "semantic", "namespace_scope": "this", "top_k": 5}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    asyncio.run(_vector_index.set_method(org, ns))
+    put = _post(
+        control_plane_url, owner, "knowledge.add", {**at, "source_uri": "doc://v", "content": text}
+    )
+    assert put.status_code == 200, put.text[:300]
+    asyncio.run(_vector_index.build_until_ready(org, ns, model=put.json()["embedding_model"]))
+
+    # Positive control: the namespace's own reader finds the canary through the index.
+    found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
+    assert found.status_code == 200, found.text[:300]
+    assert found.json()["vector_methods"] == ["hnsw"], found.text[:300]
+    assert [hit["content"] for hit in found.json()["results"]] == [text]
+
+    # No role on the namespace: the answer of a namespace that does not exist.
+    outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["writer"], subject="bob")
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for body in ({**at, **search}, {**at, **search, "brute_force": True}):
+        refused = _post(control_plane_url, outsider, "knowledge.search", body)
+        absent = _post(control_plane_url, outsider, "knowledge.search", {**body, **missing})
+        assert refused.status_code == absent.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
+        assert "hnsw" not in refused.text and "vector_index" not in refused.text
+        assert nonce not in refused.text.replace(text, "")
+
+    # Another org with a namespace of the same name: its own rows, by its own method.
+    there = {"org": other_org, "namespace": ns}
+    stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["writer"], subject="mallory")
+    own = "minutes of the allotment society"
+    put = _post(
+        control_plane_url,
+        stranger,
+        "knowledge.add",
+        {**there, "source_uri": "doc://v", "content": own},
+    )
+    assert put.status_code == 200, put.text[:300]
+    theirs = _post(control_plane_url, stranger, "knowledge.search", {**there, **search})
+    assert theirs.status_code == 200, theirs.text[:300]
+    assert [hit["content"] for hit in theirs.json()["results"]] == [own]
+    assert theirs.json()["vector_methods"] == ["brute_force"]
+    assert theirs.json()["vector_index_skipped"] == []
+    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
+    assert crossed.status_code == 403, crossed.text[:300]
+    assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text

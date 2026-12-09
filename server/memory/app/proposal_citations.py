@@ -70,13 +70,16 @@ async def _refuse_unshared(input: MemorySetInput) -> None:
 async def checked(
     org: str,
     namespace: str,
-    cited: Sequence[Sequence[Mapping[str, Any]]],
+    cited: Sequence[Sequence[Mapping[str, Any]] | None],
     *,
     op: str,
     shape: str = "",
 ) -> list[ProposalCitationCheck | None]:
     """The citation check of each row, in order, from one quote check under the
     caller's token. `cited` holds each row's references; a row with none answers None.
+    A row whose references were not read (None) answers `unavailable`, never as a row
+    that cites nothing, and the rows so answered record the degradation
+    `citations_unread` for `op`.
 
     One check takes `citation_pointer.MAX_TOKENS` tokens: rows are taken in order
     while their tokens fit, and the first that does not fit and every citing row after
@@ -85,10 +88,13 @@ async def checked(
     `citations_unread` for `op`; it fails nothing. `shape` is the budget shape noted
     after a check ran."""
     out: list[ProposalCitationCheck | None] = [None] * len(cited)
-    taken: list[int] = []
-    tokens = 0
+    taken: list[tuple[int, Sequence[Mapping[str, Any]]]] = []
+    tokens = unread = 0
     full = False
     for n, references in enumerate(cited):
+        if references is None:
+            out[n] = _UNAVAILABLE
+            unread += 1
         if not references:
             continue
         held = sum(len(r["recheck"]) for r in references)
@@ -97,25 +103,34 @@ async def checked(
             out[n] = _OVER_BUDGET
         else:
             tokens += held
-            taken.append(n)
+            taken.append((n, references))
+    if unread:
+        _note_unread(op, namespace, unread)
     answers: list[Any] = []
     if tokens:
         try:
             answers = await citations.recheck_pointers(
-                org, namespace, [r for n in taken for r in cited[n]]
+                org, namespace, [r for _, references in taken for r in references]
             )
         except Exception as e:  # noqa: BLE001 — the counts are advice: the listing and the decision stand
             degradations.partial(op, "citations_unread", e)
             log.warning("%s: citations not checked for %s: %s", op, namespace, type(e).__name__)
-            for n in taken:
+            for n, _ in taken:
                 out[n] = _UNAVAILABLE
             return out
         if shape:
             note_budget_shape(shape)
     at = 0
-    for n in taken:
-        held = sum(len(r["recheck"]) for r in cited[n])
-        summary = citation_pointer.summarize(cited[n], answers[at : at + held])
+    for n, references in taken:
+        held = sum(len(r["recheck"]) for r in references)
+        summary = citation_pointer.summarize(references, answers[at : at + held])
         at += held
         out[n] = ProposalCitationCheck(checked=True, note=citations.NOTE, **summary)
     return out
+
+
+def _note_unread(op: str, namespace: str, rows: int) -> None:
+    """Record `citations_unread` for `rows` listed proposals whose text was not read."""
+    which = "1 listed proposal's" if rows == 1 else f"{rows} listed proposals'"
+    degradations.partial(op, "citations_unread", f"{which} text was not read")
+    log.warning("%s: %s text was not read in %s", op, which, namespace)

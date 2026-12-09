@@ -60,7 +60,6 @@ ASSIGNED_PAGE = 500  # not a setting: knowledge.bulk_delete's own bound, one com
 REQUEST_SECONDS = 20.0  # not a setting: what a remove spends retiring before it answers
 CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync turn's
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
-SILENT_SECONDS = 86_400  # not a setting: a day, past which a healthy source counts as silent
 _SCAN_START = ("", "", "")
 
 
@@ -69,8 +68,10 @@ class Expired:
     """What one pass of the copy age scan counted: sources whose copies it queued for
     retirement, `silent` when their last turn ended ok, importing or failed (the worker
     stopped asking) and `waiting` when they wait for a person (needs_reconnect, blocked,
-    revoked) or are paused; and `silent_over_day`, sources inside the bound whose last
-    turn ended ok or importing and that nobody has verified for SILENT_SECONDS."""
+    revoked) or are paused; and `silent_over_day`, the sources `schedule.silent` holds
+    for: inside the bound and not paused, their last turn ended ok or importing, and
+    nobody has verified them for more than a day. Each is one page of the scan, so on a
+    deployment with more assigned sources than a page it is not a total."""
 
     silent: int = 0
     waiting: int = 0
@@ -122,8 +123,15 @@ async def run_once() -> None:
         with private_sync.scope():
             await _run_once(found)
     finally:
-        # Outside the private scope, whose pass row holds a code only: these count
-        # assigned sources, whose copies live in their own namespace, never a mirror's.
+        # Outside the private scope, whose pass row holds a code and these counts only:
+        # they count assigned sources, whose copies live in their own namespace, never a
+        # mirror's. Declared on every pass, a failed one's and zeros included, so a
+        # count of 0 says a pass ran and saw none.
+        pass_context.public_counts(
+            expired_silent=found.silent,
+            expired_waiting=found.waiting,
+            silent_over_day=found.silent_over_day,
+        )
         if found.silent or found.waiting or found.silent_over_day:
             log.info(
                 "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
@@ -211,9 +219,11 @@ async def _judge(row: store.AssignedRow, stored: dict[str, str], found: Expired)
     nobody verified it within the bound, it holds a copy and no turn of it is running. A
     source inside the bound, one with no copy and one whose turn runs are left."""
     state = schedule.turn_state(json_object(stored.get("detail", "")))
-    age = schedule.unverified_seconds(state, created_at=row.created_at, now=utc_now())
-    if age <= _max_age():
-        if age > SILENT_SECONDS and state.status in (schedule.OK, schedule.IMPORTING):
+    now, bound = utc_now(), _max_age()
+    if schedule.unverified_seconds(state, created_at=row.created_at, now=now) <= bound:
+        if schedule.silent(
+            state, created_at=row.created_at, paused=row.paused, now=now, max_age=bound
+        ):
             found.silent_over_day += 1
         return
     with sequential_reads():  # a replica behind the retirement would say a copy is held
