@@ -95,7 +95,8 @@ bench-matrix:
 # Binds LOOM_BIND_HOST (loopback by default); forwarded headers are honoured
 # only from LOOM_TRUSTED_PROXIES, read as the server reads it (environment, env
 # file, then settings file; server/settings/launch.py) so uvicorn trusts the
-# peers the settings name.
+# peers the settings name. `python` and `uvicorn` both come from PATH (the active
+# venv), so the resolver runs in the interpreter that serves.
 # A dev server is outside any deployment, where `auto` runs no workers: it runs its
 # own (`on`) unless LOOM_BACKGROUND_WORKERS says otherwise.
 server:
