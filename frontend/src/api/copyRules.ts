@@ -21,6 +21,37 @@ export type CopyRuleConditions = {
   agent?: string;
 };
 
+/** The schedule a rule's owner consented to. */
+export interface CopyRuleSchedule {
+  /** Hours between unattended runs, 1 to 720. */
+  every_hours: number;
+  /** The revision the owner previewed and consented to. */
+  revision: number;
+  consented_at: string;
+  /** True while the rule is enabled and at `revision`: a paused rule keeps its schedule,
+   *  not live. */
+  live: boolean;
+}
+
+/** A rule's newest unattended run. */
+export interface CopyRuleLastRun {
+  revision: number;
+  /** What started it: `schedule`, or `request` for a run a service account asked for. */
+  trigger: string;
+  started_at: string;
+  finished_at: string;
+  /** `ran`, `waiting`, `refused` or `failed`, and the code that says why: `runWords` in
+   *  `lib/copyRules.ts` words the two. The reason is null for a caller who neither owns
+   *  the rule nor reads its source. */
+  outcome: string;
+  reason: string | null;
+  /** Proposals the run wrote, and memories whose write failed. */
+  applied: number;
+  failed: number;
+  /** The rule's undecided proposals when the run ended. */
+  pending: number;
+}
+
 export interface CopyRule {
   rule_id: string;
   /** The namespace the rule reads; fixed for the rule's life. */
@@ -38,15 +69,29 @@ export interface CopyRule {
   updated_at: string;
   /** False when the server cannot read the stored conditions: the rule selects nothing. */
   readable: boolean;
+  /** Null, or left out by a server that stores no schedule, for a rule with none. */
+  schedule?: CopyRuleSchedule | null;
+  /** The trace every proposal of the rule at this revision carries. */
+  executed_as?: string;
+  /** Null for a rule that never ran unattended. The list answers it and the due time; a
+   *  save's answer leaves both null. */
+  last_run?: CopyRuleLastRun | null;
+  /** When the rule is next due, a time in the past meaning it is due; null unless its
+   *  schedule is live. */
+  next_due?: string | null;
+}
+
+export interface CopyRuleList {
+  rules: CopyRule[];
+  /** False while the deployment makes no scheduled or requested run; a consent is stored
+   *  either way. A server that leaves it out makes them. */
+  unattended_runs_enabled?: boolean;
 }
 
 /** POST /v1/memory.copy_rule.list: the namespace's live rules, ordered by id, or the one
  *  `ruleId` names, an empty list when the namespace does not hold it. */
-export async function listCopyRules(
-  id: Scope,
-  opts: { ruleId?: string } & RequestOpts = {},
-): Promise<{ rules: CopyRule[] }> {
-  return post<{ rules: CopyRule[] }>(
+export async function listCopyRules(id: Scope, opts: { ruleId?: string } & RequestOpts = {}): Promise<CopyRuleList> {
+  return post<CopyRuleList>(
     "/v1/memory.copy_rule.list",
     { org: id.org, namespace: id.namespace, ...(opts.ruleId && { rule_id: opts.ruleId }) },
     opts.signal,
@@ -59,6 +104,11 @@ export interface CopyRuleBody {
   from_namespace: string;
   conditions: Record<string, unknown>;
   enabled: boolean;
+  /** Hours between unattended runs, sent with `schedule_revision`; 0 turns the schedule
+   *  off. Left out, the save keeps the stored schedule. */
+  schedule_hours?: number;
+  /** The revision the caller previewed and consents to run unattended. */
+  schedule_revision?: number;
 }
 
 export interface CopyRuleSaved {
@@ -66,10 +116,13 @@ export interface CopyRuleSaved {
   rule: CopyRule;
   /** True when the call stored a new revision: a new rule, or changed conditions. */
   revised: boolean;
+  /** The fields of the body the answering server does not know: a replica of the build
+   *  before schedules names `schedule_hours` here and stores none. */
+  ignored_args?: string[];
 }
 
 /** POST /v1/memory.copy_rule.set: store `rule`, or replace the caller's own rule of that
- *  id. The revision stays when only `enabled` differs from the stored rule. */
+ *  id. The revision stays when only `enabled` or the schedule differs from the stored rule. */
 export async function setCopyRule(id: Scope, rule: CopyRuleBody): Promise<CopyRuleSaved> {
   return post<CopyRuleSaved>("/v1/memory.copy_rule.set", { org: id.org, namespace: id.namespace, ...rule });
 }
