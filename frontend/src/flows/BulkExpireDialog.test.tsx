@@ -147,9 +147,13 @@ describe("BulkExpireDialog", () => {
     ]);
   });
 
-  // Fails when the date is sent as local time or the prefix under another name.
+  // Fails when the date is sent as local time, the field does not say which day's start it
+  // cuts at, or the prefix goes under another name.
   it("a key prefix and a date are sent, the date as the start of that day in UTC", async () => {
     open();
+    expect(screen.getByLabelText("Created before")).toHaveAccessibleDescription(
+      "Selects memories created before the start of this day in UTC.",
+    );
     type("Key prefix", "notes/");
     type("Created before", "2026-03-01");
     type("Reason", "old notes");
@@ -193,6 +197,25 @@ describe("BulkExpireDialog", () => {
     expect(screen.getByText("5 match: 1 pinned, 1 verified, 1 with file rules")).toBeInTheDocument();
     expect(screen.getByText("Verified memories are left out and not counted.")).toBeInTheDocument();
     expect(writeButton()).toHaveTextContent("Expire 3 memories");
+  });
+
+  // Fails when a box can change the request while its preview is read: a second preview
+  // would be in flight, and the older answer could land last.
+  it("the boxes are not editable while a preview is read", async () => {
+    let answer: (response: Response) => void = () => {};
+    answers = [() => new Promise<Response>((resolve) => (answer = resolve))];
+    open();
+    fill();
+    await userEvent.click(previewButton());
+    const boxes = ["Leave out pinned", "Leave out verified", "Leave out memories with file rules"];
+    await waitFor(() => expect(sent()).toHaveLength(1), WAIT);
+    for (const name of boxes) expect(box(name)).toBeDisabled();
+    await userEvent.click(box("Leave out pinned"));
+    expect(box("Leave out pinned")).toBeChecked();
+    expect(sent()).toHaveLength(1);
+    answer(Response.json(PREVIEW));
+    await screen.findByRole("table", { name: "Memories the filter selects" }, WAIT);
+    for (const name of boxes) expect(box(name)).toBeEnabled();
   });
 
   // Fails when Preview sends a request the server refuses for want of a field.
@@ -374,9 +397,19 @@ describe("BulkExpireDialog", () => {
     expect(onExpired).not.toHaveBeenCalled();
   });
 
-  // Fails when a failed write reads as done, or takes the preview away.
+  // Fails when a failed write reads as done, takes the preview away, or a refusal of the
+  // write loses the input the server named.
   it("a write that fails shows the error and leaves the preview in place", async () => {
-    answers = [ok(PREVIEW), refuse(503, { code: "BACKEND_UNAVAILABLE", message: "the store did not answer" })];
+    answers = [
+      ok(PREVIEW),
+      refuse(503, { code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+      // A server that answers the write and does not know the predicate a ticked box sends.
+      refuse(422, {
+        code: "VALIDATION_FAILED",
+        message: "Input validation failed",
+        errors: [{ loc: ["target", "filter", "pinned"], msg: "Extra inputs are not permitted" }],
+      }),
+    ];
     open();
     fill();
     const table = await preview();
@@ -387,6 +420,15 @@ describe("BulkExpireDialog", () => {
     expect(writeButton()).toHaveTextContent("Expire 2 memories");
     expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Tag")).toHaveValue("old");
+
+    await userEvent.click(writeButton() as HTMLElement);
+    await waitFor(
+      () => expect(screen.getByRole("alert")).toHaveTextContent("target.filter.pinned: Extra inputs are not permitted"),
+      WAIT,
+    );
+    expect(sent().map((body) => body.dry_run)).toEqual([true, false, false]);
+    expect(cellsOf(table, "notes/a").at(-1)).toBe("Will expire");
+    expect(writeButton()).toHaveTextContent("Expire 2 memories");
   });
 
   // Fails when the dialog draws every row of the largest answer the server gives.

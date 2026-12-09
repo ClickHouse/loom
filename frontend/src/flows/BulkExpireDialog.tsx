@@ -76,14 +76,14 @@ interface Refusal {
   text: string;
 }
 
-/** A preview's refusal in the server's words. A validation refusal lists the inputs it
- *  failed on (`server/transport/http.py`): the first one's words are shown on its field, or
- *  with the input's name when the form has no field for it. A preview writes nothing, so
- *  the line is a read's: it never says that work may have been saved. */
-function refusalOf(e: unknown): Refusal {
+/** A refusal in the server's words. A validation refusal lists the inputs it failed on
+ *  (`server/transport/http.py`): the first one's words are shown on its field, or with the
+ *  input's name when the form has no field for it. A preview writes nothing, so with `read`
+ *  the line never says that work may have been saved. */
+function refusalOf(e: unknown, read: boolean): Refusal {
   const first = e instanceof ApiError && Array.isArray(e.detail.errors) ? e.detail.errors[0] : null;
   if (!(e instanceof ApiError) || !isRecord(first) || !Array.isArray(first.loc) || typeof first.msg !== "string")
-    return { field: null, text: humanizeError(e, { read: true }) };
+    return { field: null, text: humanizeError(e, { read }) };
   const input = first.loc.join(".");
   const named = Object.keys(FIELD_OF).find((name) => input === name || input.startsWith(`${name}.`));
   const said = new ApiError({
@@ -95,7 +95,7 @@ function refusalOf(e: unknown): Refusal {
   });
   return {
     field: named ? FIELD_OF[named] : null,
-    text: humanizeError(said, { bare: named !== undefined, read: true }),
+    text: humanizeError(said, { bare: named !== undefined, read }),
   };
 }
 
@@ -297,25 +297,20 @@ export function BulkExpireDialog({
   const [result, setResult] = useState<MemoryApplyResult | null>(null);
   const [busy, setBusy] = useState<"preview" | "write" | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
-  // The newest preview asked for: an answer to an earlier one is dropped.
-  const asked = useRef(0);
 
   const runPreview = async (of: Form) => {
-    if (busy === "write" || missing(of)) return;
+    if (busy !== null || missing(of)) return;
     const request = requestOf(of);
-    asked.current += 1;
-    const mine = asked.current;
     setBusy("preview");
     setRefusal(null);
     try {
       const answer = await applyMemories(identity, request);
-      if (mine === asked.current) setPreview({ request, answer });
+      setPreview({ request, answer });
     } catch (e) {
-      if (mine !== asked.current) return;
       setPreview(null);
-      setRefusal(refusalOf(e));
+      setRefusal(refusalOf(e, true));
     } finally {
-      if (mine === asked.current) setBusy(null);
+      setBusy(null);
     }
   };
 
@@ -325,12 +320,13 @@ export function BulkExpireDialog({
     setPreview(null);
     setRefusal(null);
   };
-  // A box changed under a preview, or while one is read, previews again at once.
+  // A box changed under a preview previews again at once. No box is editable while a call
+  // is out, so one preview is read at a time.
   const leave = (patch: Partial<Form>) => {
     const next = { ...form, ...patch };
     setForm(next);
     setRefusal(null);
-    if (preview !== null || busy === "preview") void runPreview(next);
+    if (preview !== null) void runPreview(next);
   };
 
   const write = async () => {
@@ -340,7 +336,7 @@ export function BulkExpireDialog({
     try {
       setResult(await applyMemories(identity, { ...preview.request, dry_run: false }));
     } catch (e) {
-      setRefusal({ field: null, text: humanizeError(e) });
+      setRefusal(refusalOf(e, false));
     } finally {
       setBusy(null);
       // A write cut short may have expired some rows, so the list reads again either way.
@@ -456,9 +452,12 @@ export function BulkExpireDialog({
                   value={form.before}
                   readOnly={locked}
                   aria-invalid={refused("before") ? true : undefined}
-                  aria-describedby={refused("before") ? `${id}before-error` : undefined}
+                  aria-describedby={refused("before") ? `${id}before-hint ${id}before-error` : `${id}before-hint`}
                   onChange={(e) => edit({ before: e.target.value })}
                 />
+                <p id={`${id}before-hint`} className="mt-1 text-xs text-text-muted">
+                  Selects memories created before the start of this day in UTC.
+                </p>
                 {refused("before") && (
                   <p id={`${id}before-error`} className="mt-1 text-xs text-danger">
                     {refused("before")}
@@ -499,19 +498,19 @@ export function BulkExpireDialog({
               <Checkbox
                 label="Leave out pinned"
                 checked={form.leavePinned}
-                disabled={busy === "write"}
+                disabled={locked}
                 onCheckedChange={(c) => leave({ leavePinned: c === true })}
               />
               <Checkbox
                 label="Leave out verified"
                 checked={form.leaveVerified}
-                disabled={busy === "write"}
+                disabled={locked}
                 onCheckedChange={(c) => leave({ leaveVerified: c === true })}
               />
               <Checkbox
                 label="Leave out memories with file rules"
                 checked={form.leaveFiles}
-                disabled={busy === "write"}
+                disabled={locked}
                 onCheckedChange={(c) => leave({ leaveFiles: c === true })}
               />
             </div>

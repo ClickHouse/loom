@@ -143,9 +143,10 @@ expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-fa
 
 On the dashboard, **Expire by filter** on the Memories page sends the same request for one
 agent's memories that are filed under no user and no session. A tag, a type, a key prefix
-or a creation date selects; **Preview** shows the totals and each row with its marks, and
-pinned and verified rows are left out unless their boxes are unticked. The write is
-offered only for the request that was previewed, and not when more than 1,000 rows match.
+or a creation date (before the start of that day in UTC) selects; **Preview** shows the
+totals and each row with its marks, and pinned and verified rows are left out unless their
+boxes are unticked. The write is offered only for the request that was previewed, and not
+when more than 1,000 rows match.
 
 ### Configured retention
 
