@@ -11,7 +11,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
-import { CONTENT_CHANGED, detachConfirm, NO_HASH, rowOfRefusal } from "../lib/schemaChecks";
+import { CONTENT_CHANGED, detachConfirm, KEEP_REFUSED, NO_HASH, rowOfRefusal } from "../lib/schemaChecks";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { SchemaCheckPanel } from "./SchemaCheckPanel";
@@ -260,6 +260,40 @@ describe("the schema check controls and dialog", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  // Fails when a row's refusal is read by its place in the rows as they are when the answer
+  // comes: a row removed while the save was out moves it to another row, or hides it.
+  it("a row's refusal stays with the row that was sent", async () => {
+    const user = userEvent.setup();
+    attached = item("never_run");
+    await show();
+    await open(user, "Change check");
+    let refuse: (e: Error) => void = () => undefined;
+    const held = () => new Promise((_, reject) => (refuse = reject));
+    const words = "objects[1].column: sales.orders.placed_at is declared twice";
+    saves = [held];
+    await user.click(button("Save changes"));
+    await user.click(button("Remove row 1"));
+    await act(async () => {
+      refuse(refusal(422, "VALIDATION_FAILED", words));
+    });
+    // The row sent second is the first row now.
+    await waitFor(() => expect(field(1, "Database")).toHaveAccessibleDescription(expect.stringContaining(words)));
+    expect(typed(1)).toEqual(["sales", "orders", "placed_at", ""]);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // The row the server names is gone when the answer comes: its words show over the rows.
+    const gone = "objects[0].column: sales.orders.placed_at is not a column name";
+    saves = [held];
+    await user.click(button("Save changes"));
+    await user.click(button("Add a column"));
+    await user.click(button("Remove row 1"));
+    await act(async () => {
+      refuse(refusal(422, "VALIDATION_FAILED", gone));
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(gone);
+    expect(field(1, "Database")).not.toHaveAttribute("aria-invalid");
+  });
+
   // Fails when a refusal about the whole check is dropped or pinned on a row.
   it("a 422 that names no row shows over the rows", async () => {
     const user = userEvent.setup();
@@ -411,9 +445,43 @@ describe("the schema check controls and dialog", () => {
     await show();
     saves = [refusal(409, "PRECONDITION_FAILED", "the content changed")];
     await user.click(button("Keep these objects for the current content"));
-    expect(await screen.findByRole("alert")).toHaveTextContent(CONTENT_CHANGED);
+    // The panel has no dialog to close: its line names none.
+    expect(await screen.findByRole("alert")).toHaveTextContent(KEEP_REFUSED);
+    expect(KEEP_REFUSED).toBe(
+      "This content changed after you opened it, so nothing was saved. Reload the item and attach the check to what it says now.",
+    );
     expect(toast).not.toHaveBeenCalled();
     expect(bodies(GET)).toHaveLength(1);
+  });
+
+  // Fails when two presses on Keep send two writes, or Detach is sent over a Keep that is out.
+  it("one write of the check is out at a time", async () => {
+    const user = userEvent.setup();
+    attached = item("out_of_date", { of_current_content: false });
+    await show();
+    let answer: (v: unknown) => void = () => undefined;
+    saves = [() => new Promise((resolve) => (answer = resolve))];
+    const keep = button("Keep these objects for the current content");
+    // Two presses in one turn: the second lands before the first one's render.
+    act(() => {
+      fireEvent.click(keep);
+      fireEvent.click(keep);
+    });
+    expect(bodies(SET)).toHaveLength(1);
+    await user.click(button("Detach"));
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(bodies(SET)).toHaveLength(1);
+
+    attached = item("never_run");
+    await act(async () => {
+      answer({ changed: true, item: attached });
+    });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Check attached to the current content", "ok"));
+    // Detach is taken again once the write answered.
+    await waitFor(() => expect(bodies(GET)).toHaveLength(2));
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await user.click(button("Detach"));
+    expect(confirmAction).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a check whose target is gone can be changed or kept.

@@ -25,10 +25,10 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
-  CONTENT_CHANGED,
   detachConfirm,
   FINDING_LABEL,
   judged,
+  KEEP_REFUSED,
   NO_CHECK,
   NO_HASH,
   okLine,
@@ -182,9 +182,13 @@ function CheckControls({
   // What a refused Keep said, and the content it was said of: other content does not show it.
   const [keepLine, setKeepLine] = useState<{ text: string; state: "warning" | "danger"; sha: string } | null>(null);
   const mounted = useMounted();
+  // One write of the check is out at a time: a second press, or the other control, would
+  // send over it, and the later answer would stand for both.
+  const writing = useRef(false);
 
   const onKeep = async () => {
-    if (!item || sha === null) return;
+    if (!item || sha === null || writing.current) return;
+    writing.current = true;
     setKeeping(true);
     setKeepLine(null);
     try {
@@ -203,14 +207,16 @@ function CheckControls({
     } catch (e) {
       if (!mounted.current) return;
       const changed = e instanceof ApiError && e.status === 409;
-      setKeepLine({ text: changed ? CONTENT_CHANGED : errorLine(e), state: changed ? "warning" : "danger", sha });
+      setKeepLine({ text: changed ? KEEP_REFUSED : errorLine(e), state: changed ? "warning" : "danger", sha });
     } finally {
+      writing.current = false;
       if (mounted.current) setKeeping(false);
     }
   };
 
   const onDetach = async () => {
-    if (!(await confirmAction(detachConfirm(name)))) return;
+    if (writing.current || !(await confirmAction(detachConfirm(name))) || writing.current) return;
+    writing.current = true;
     setDetaching(true);
     try {
       await detachSchemaCheck(place, target);
@@ -219,6 +225,7 @@ function CheckControls({
     } catch (e) {
       toastError("Couldn't detach the check", e);
     } finally {
+      writing.current = false;
       if (mounted.current) setDetaching(false);
     }
   };
@@ -236,7 +243,7 @@ function CheckControls({
         {children}
         {item?.state === "out_of_date" && (
           <Unavailable reason={bindReason}>
-            <BusyButton type="secondary" htmlType="button" busy={keeping} onClick={() => void onKeep()}>
+            <BusyButton type="secondary" htmlType="button" busy={keeping || detaching} onClick={() => void onKeep()}>
               Keep these objects for the current content
             </BusyButton>
           </Unavailable>
@@ -244,7 +251,7 @@ function CheckControls({
         {item?.state !== "missing" && openDialog}
         {item && (
           <Unavailable reason={roleReason}>
-            <BusyButton type="secondary" htmlType="button" busy={detaching} onClick={() => void onDetach()}>
+            <BusyButton type="secondary" htmlType="button" busy={detaching || keeping} onClick={() => void onDetach()}>
               Detach
             </BusyButton>
           </Unavailable>

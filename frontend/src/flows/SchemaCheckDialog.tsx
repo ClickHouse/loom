@@ -27,6 +27,13 @@ interface Row {
   type: string;
 }
 
+interface Refusal {
+  /** The id of the row the server named; null when it named none. */
+  rowId: number | null;
+  text: string;
+  state: "warning" | "danger";
+}
+
 type Sources = { kind: "loading" } | { kind: "error"; line: string } | { kind: "ready"; sources: QueryHistorySource[] };
 
 const NOT_LIVE: Record<ItemTarget["kind"], string> = {
@@ -85,10 +92,9 @@ export function SchemaCheckDialog({
   const [busy, setBusy] = useState(false);
   // A second click lands before the first one's render: the ref refuses it.
   const sending = useRef(false);
-  // What the last refused save said: beside the row the server named, else over the rows.
-  const [refusal, setRefusal] = useState<{ row: number | null; text: string; state: "warning" | "danger" } | null>(
-    null,
-  );
+  // What the last refused save said, and the row the server named, by the row's id: the rows
+  // may have changed while the save was out.
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -136,11 +142,13 @@ export function SchemaCheckDialog({
     sending.current = true;
     setBusy(true);
     setRefusal(null);
+    // The rows as sent: a refusal names a row by its place among these.
+    const sent = rows;
     try {
       const saved = await setSchemaCheck(place, target, {
         ifMatchSha256: sha,
         source,
-        objects: rows.map((r) => ({
+        objects: sent.map((r) => ({
           database: r.database,
           table: r.table.trim(),
           column: r.column.trim(),
@@ -157,14 +165,16 @@ export function SchemaCheckDialog({
       if (mounted.current) onClose();
     } catch (e) {
       if (!mounted.current) return;
-      setRefusal(refused(e, target.kind, rows.length));
+      setRefusal(refused(e, target.kind, sent));
     } finally {
       sending.current = false;
       if (mounted.current) setBusy(false);
     }
   };
 
-  const over = refusal && refusal.row === null ? refusal : null;
+  // Beside its row while the form holds that row; over the rows otherwise.
+  const beside = refusal !== null && rows.some((r) => r.id === refusal.rowId);
+  const over = refusal && !beside ? refusal : null;
   return (
     <Modal
       open
@@ -239,7 +249,7 @@ export function SchemaCheckDialog({
           {over && <Alert role="alert" state={over.state} size="small" text={over.text} />}
           <div className="space-y-3">
             {rows.map((r, i) => {
-              const said = refusal && refusal.row === i ? refusal.text : null;
+              const said = refusal && refusal.rowId === r.id ? refusal.text : null;
               const errorId = `${id}row-${r.id}-error`;
               // The chosen registration's databases, and the row's own when it is not one of them.
               const offered = chosen?.databases ?? [];
@@ -327,17 +337,12 @@ export function SchemaCheckDialog({
   );
 }
 
-/** A refused save in words, and the row it belongs beside when the server named one. */
-function refused(
-  e: unknown,
-  kind: ItemTarget["kind"],
-  rows: number,
-): { row: number | null; text: string; state: "warning" | "danger" } {
-  if (e instanceof ApiError && e.status === 409) return { row: null, text: CONTENT_CHANGED, state: "warning" };
+/** A refused save in words, and the row of `sent` it belongs beside when the server named one. */
+function refused(e: unknown, kind: ItemTarget["kind"], sent: Row[]): Refusal {
+  if (e instanceof ApiError && e.status === 409) return { rowId: null, text: CONTENT_CHANGED, state: "warning" };
   if (e instanceof ApiError && e.status === 404 && e.code === "RESOURCE_NOT_FOUND")
-    return { row: null, text: NOT_LIVE[kind], state: "danger" };
-  if (isOpAbsent(e)) return { row: null, text: ABSENT, state: "danger" };
+    return { rowId: null, text: NOT_LIVE[kind], state: "danger" };
+  if (isOpAbsent(e)) return { rowId: null, text: ABSENT, state: "danger" };
   const row = e instanceof ApiError && e.status === 422 ? rowOfRefusal(e.serverMessage) : null;
-  // A row the form does not hold is said over the rows.
-  return { row: row !== null && row < rows ? row : null, text: errorLine(e), state: "danger" };
+  return { rowId: row === null ? null : (sent[row]?.id ?? null), text: errorLine(e), state: "danger" };
 }

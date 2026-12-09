@@ -80,9 +80,11 @@ export const runAgainIn = (seconds: number) => `Run again in ${seconds} ${second
  *  of the content its admin read. */
 export const NO_HASH = "This content takes no check here: the server sent no content hash with it.";
 
-/** A 409 on a save: the hash on screen is not the content's any more. */
-export const CONTENT_CHANGED =
-  "This content changed after you opened it, so nothing was saved. Close this dialog, reload the item and attach the check to what it says now.";
+// A 409 on a save: the hash on screen is not the content's any more. The dialog's line says
+// to close it first; Keep's is shown in the section, where no dialog is open.
+const NOT_SAVED = "This content changed after you opened it, so nothing was saved.";
+export const CONTENT_CHANGED = `${NOT_SAVED} Close this dialog, reload the item and attach the check to what it says now.`;
+export const KEEP_REFUSED = `${NOT_SAVED} Reload the item and attach the check to what it says now.`;
 
 /** The zero-based row a refused save names, or null when it names none. The server words a
  *  row's refusal `objects[1].column: …`; a request-validation error names it `objects.1.column`. */
