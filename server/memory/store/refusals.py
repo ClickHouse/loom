@@ -602,7 +602,7 @@ async def lock_postgres(
     for name, exclusive in [*sorted(org_locks.items()), *sorted(namespaces.items())]:
         if erasure is not None:
             await _advisory_lock(conn, name, exclusive=exclusive)
-        elif not await conn.fetchval(_TRY_SHARED_LOCK, name):
+        elif not await _try_shared_lock(conn, name):
             raise RefusalLocked("an erasure holds this scope's writes; retry")
     if erasure is None:
         await pg.bound_lock_waits(conn)
@@ -610,12 +610,14 @@ async def lock_postgres(
         await _advisory_lock(conn, name, exclusive=exclusive)
 
 
-_TRY_SHARED_LOCK = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
-
-
 async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
     fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+
+
+async def _try_shared_lock(conn: Any, name: str) -> bool:
+    sql = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    return bool(await conn.fetchval(sql, name))
 
 
 async def _matches_postgres(
