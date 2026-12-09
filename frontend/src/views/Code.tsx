@@ -950,7 +950,9 @@ function JoinDialog({
 // Choose branches: one checklist for a whole repository. Each row is a branch with where
 // you stand; the checkbox means "I read this". Ticking a branch you do not read joins it
 // (or requests it, said inline); unticking one you read leaves it; unticking a request
-// withdraws it. The footer counts what Apply will do, so nothing happens by surprise.
+// withdraws it. A grant of your own the gate does not read with (a delegated token's own,
+// off its creator's) starts ticked too, and unticking it leaves it. The footer counts what
+// Apply will do, so nothing happens by surprise.
 // ---------------------------------------------------------------------------
 
 function BranchesDialog({
@@ -969,7 +971,7 @@ function BranchesDialog({
       setWant(
         new Set(
           group.branches
-            .filter((b) => branchState(b) === "member" || branchState(b) === "pending")
+            .filter((b) => branchState(b) === "member" || branchState(b) === "pending" || leavable(b))
             .map((b) => b.namespace),
         ),
       );
@@ -980,18 +982,21 @@ function BranchesDialog({
   // creator's): ticked, and not one a leave could end.
   const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
   const plan = {
-    join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
+    join: rows.filter(
+      (b) => want.has(b.namespace) && !leavable(b) && (branchState(b) === "open" || branchState(b) === "approval"),
+    ),
     leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
     withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
   };
   const requests = plan.join.filter((b) => branchState(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed" && !inherited.includes(b));
+  const selectable = rows.filter((b) => (branchState(b) !== "closed" || leavable(b)) && !inherited.includes(b));
   const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
     const st = branchState(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
+    if (leavable(b)) return on ? "joined · not readable" : "will leave";
     if (st === "pending") return on ? "requested" : "will withdraw";
     if (st === "open") return on ? "will join" : "not joined";
     if (st === "approval") return on ? "will request" : "not joined · needs approval";
@@ -1029,13 +1034,14 @@ function BranchesDialog({
             const st = branchState(b);
             const on = want.has(b.namespace);
             const changed =
-              (st === "member" && !on) || (st === "pending" && !on) || ((st === "open" || st === "approval") && on);
+              ((st === "member" || st === "pending" || leavable(b)) && !on) ||
+              ((st === "open" || st === "approval") && on && !leavable(b));
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">
                   <Checkbox
                     checked={on}
-                    disabled={st === "closed" || inherited.includes(b)}
+                    disabled={(st === "closed" && !leavable(b)) || inherited.includes(b)}
                     onCheckedChange={(x) =>
                       setWant((prev) => {
                         const n = new Set(prev);

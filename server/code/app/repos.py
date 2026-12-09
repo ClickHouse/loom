@@ -269,7 +269,7 @@ async def _bound_trackers() -> Any:
 def _my_status(auth: Any, state: _DirectoryState, key: tuple[str, str]) -> str:
     """`my_status`: the caller's own grant or request on the entry, which Leave or Withdraw
     ends; a delegated token's own, not its creator's."""
-    delegated = getattr(auth, "creator", "") if auth is not None else ""
+    delegated = getattr(auth, "creator", "")
     return ((state.own_standing or {}) if delegated else state.standing).get(key, "none")
 
 
@@ -279,7 +279,7 @@ def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str], restricted
     from server.auth.authz import delegated_role, grant_role
 
     role = state.roles.get(key, "")
-    if auth is None or not getattr(auth, "creator", ""):
+    if not getattr(auth, "creator", ""):
         return role
     held = delegated_role(
         auth,

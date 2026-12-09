@@ -578,9 +578,9 @@ class TrackerSourceListInput(BaseModel):
     its contract verdict, breaker and freshness, and the tracker namespaces reading
     it — each with the directory row's effective join rule and the caller's
     own grant and request there (`member_role`, `pending_role`) and the role it reads
-    the namespace with (`held_role`), so a card can
-    offer Join / Request / Open without another call. Org-level: any signed-in
-    principal of the org may read it; no user or password is ever returned."""
+    the namespace with (`held_role`), so a card can offer Join / Request / Open without
+    another call. Org-level: any signed-in principal of the org may read it; no user or
+    password is ever returned."""
 
     org: str = Field(..., description="The org whose tracker sources to list.")
     # Right after the caller's own add — re-read the registry

@@ -34,7 +34,8 @@ export interface TrackerSourceNamespace {
   pending_role: TrackerPendingRole;
   /** The role the caller reads the namespace with, as its gate admits it: its own
    *  grant's, else an inheriting service account's creator's off a restricted namespace;
-   *  a delegated token's, its creator's within the token's claim, whatever its own grant.
+   *  a delegated token's, its creator's within the token's claim (on a restricted namespace,
+   *  also at most its own grant, and none without one; `authz.delegated_role`).
    *  Absent from a server that predates it, which reads as `member_role`. */
   held_role?: TrackerMemberRole;
 }

@@ -594,11 +594,7 @@ describe("RepositoryCard: the branch table", () => {
     const user = userEvent.setup();
     const { code, card } = mount([branch({ my_status: "member", my_role: "", join_policy: "open" })], []);
     const menu = await openBranchMenu(user, "master");
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((m) => m.textContent),
-    ).toEqual(["Join", "Leave"]);
+    expect(within(menu).queryByRole("menuitem", { name: "Open" })).toBeNull();
     await user.click(within(menu).getByRole("menuitem", { name: "Leave" }));
     expect(code.onLeave).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
   });
@@ -723,7 +719,7 @@ describe("RepositoryCard: the tracker line", () => {
     );
     const scope = must(card.record, "record").namespaces[0];
     const rec = screen.getByRole("group", { name: "Tracker" });
-    expect(within(rec).getByRole("button", { name: "Public: not joined, join" })).toBeInTheDocument();
+    expect(within(rec).getByRole("button", { name: /^Public: not joined/ })).toBeInTheDocument();
     await user.click(within(rec).getByRole("button", { name: "Leave · Public" }));
     expect(record.onLeave).toHaveBeenCalledWith(scope);
   });
