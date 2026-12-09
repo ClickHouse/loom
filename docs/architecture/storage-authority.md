@@ -474,16 +474,16 @@ handler, and statements on connections held at the same time each add their own 
 `/v1/{op}` call sends `Server-Timing` only on success, so a wait that ended in a 503
 `POSTGRES_UNAVAILABLE` shows only in its ledger row.
 
-A searchable `memory.set` with no `Idempotency-Key` runs 19 statements on pooled
-connections, from four checkouts one after another: the head, the policy generations, the
-watermark and the commit. A key, which the SDKs send, adds the claim of its row and makes 25
-(`tests/integration/test_pg_authority.py::test_a_set_runs_19_postgres_statements_25_with_a_key`).
-A definition, a non-searchable type or a high-sensitivity row skips the watermark read. A
-connection's first run of a statement can add the driver's type lookups, whose time the
-statement's own time also includes, so `pg` and `out_pg_elapsed_ms` count it twice. The
-namespace's first write, a catch-up of a watermark far behind, a commit that lands in its
-gap and a restart after the head moved add their reads, and the publication flush runs its
-own statements outside the request.
+A searchable `memory.set` with no `Idempotency-Key` runs its statements on pooled
+connections from four checkouts one after another: the head, the policy generations, the
+watermark and the commit. A key, which the SDKs send, adds the claim of its row.
+`tests/integration/test_pg_authority.py` pins both counts. A definition, a non-searchable
+type or a high-sensitivity row skips the watermark read. A connection's first run of a
+statement can add the driver's type lookups, whose time the statement's own time also
+includes, so `pg` and `out_pg_elapsed_ms` count it twice. The namespace's first write, a
+catch-up of a watermark far behind, a commit that lands in its gap and a restart after the
+head moved add their reads, and the publication flush runs its own statements outside the
+request.
 
 ### Publication
 

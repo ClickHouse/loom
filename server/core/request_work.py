@@ -319,7 +319,7 @@ def note_pg_wait(ms: float) -> None:
 
 def next_query_seq() -> tuple[int, str] | None:
     """The request's next statement number and its nonce, or None when no bag is
-    bound (a worker pass keeps the driver's own query ids)."""
+    bound (the publication flush, a test)."""
     bag = current()
     if bag is None:
         return None

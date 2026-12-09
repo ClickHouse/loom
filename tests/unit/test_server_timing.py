@@ -32,9 +32,9 @@ def test_postgres_statements_ride_with_their_time() -> None:
     request_work.note_pg_statement(2.04)
     request_work.note_pg_statement(1.0)
     assert server_timing_header(5) == 'app;dur=5, pg;dur=3.0;desc="2 statements"'
+    request_work.begin()
     request_work.note_pg_statement(0.5)
-    request_work.current().pg_statements = 1
-    assert 'pg;dur=3.5;desc="1 statement"' in server_timing_header(5)
+    assert 'pg;dur=0.5;desc="1 statement"' in server_timing_header(5)
     request_work._current.set(None)
 
 

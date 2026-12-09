@@ -357,9 +357,7 @@ async def test_releasing_a_pooled_connection_sends_nothing(
 
 
 @pytest.mark.usefixtures("pg_authority")
-async def test_a_set_runs_19_postgres_statements_25_with_a_key(
-    call: Any, org: str, pg_conn: Any
-) -> None:
+async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
     then commits; an Idempotency-Key adds its claim. Each counted write waits for the last
     one's publication, so its commit finds no gap to read. A connection's first run of a
