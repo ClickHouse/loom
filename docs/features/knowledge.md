@@ -475,6 +475,13 @@ collection only that person read its documents stay until the collection is eras
 `collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
 it or an org admin requests.
 
+The sources of a collection left with no reader keep syncing: Loom retires none of them.
+The status of any user erasure in the org (`erasure.status`, and the details of an erasure
+on the dashboard's Erasures page) names them, as the org stands when it is read
+([sources left without a reader](./memory/retention-and-erasure.md#sources-left-without-a-reader)).
+An org admin then erases the collection with a `namespace` erasure, or asks a platform
+admin to grant it a reader.
+
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps
 syncing into its namespace, and the documents it writes from then on carry no

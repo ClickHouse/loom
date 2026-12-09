@@ -621,6 +621,21 @@ export interface ErasureStatus {
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
+  /** For a user erasure: the organization's sources in collections no one can read now
+   *  (its present state, no part of the receipt). `null` could not be read; absent from a
+   *  server a release behind. */
+  sources_without_reader?: SourceWithoutReader[] | null;
+  /** The list above is cut: more sources exist than it names. */
+  sources_without_reader_truncated?: boolean;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */
+export interface SourceWithoutReader {
+  /** The collection that holds the source. */
+  namespace: string;
+  name: string;
+  /** As `knowledge.source.list` answers it. */
+  kind: string;
 }
 
 export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}): Promise<ErasureStatus> {

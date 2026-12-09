@@ -345,6 +345,24 @@ async def member_count(
     return (int(row["people"]), int(row["shared"])) if row else (0, 0)
 
 
+async def reader_counts(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """For each of `namespaces` that holds one, its live, active grants whose subject is not
+    a service account: a person, everyone, a group or an agent. A namespace with none has
+    no entry. The sum over a lineage is zero exactly when `member_count` answers (0, 0)."""
+    if not namespaces:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, count() AS readers FROM loom.namespace_grants FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
+        f"AND {LIVE_GRANT} AND NOT startsWith(lowerUTF8(subject), {{sa:String}}) "
+        "GROUP BY namespace",
+        params={"org": org, "names": namespaces, "sa": SERVICE_ACCOUNT},
+    )
+    return {str(r["namespace"]): int(r["readers"]) for r in rows}
+
+
 async def find_active_grant(
     org: str,
     namespace: str,

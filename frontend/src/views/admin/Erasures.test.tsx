@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
-import type { ErasureListRow, WhoAmI } from "../../api";
+import type { ErasureListRow, ErasureStatus, WhoAmI } from "../../api";
 import { useStore } from "../../lib/state";
 import { ErasuresPanel } from "./Erasures";
 
@@ -19,6 +19,7 @@ vi.mock("../../api", async (importOriginal) => {
       failure_reason: "",
     })),
     getErasureStatus: vi.fn(),
+    listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
     exportErasureScope: vi.fn(async () => exportOf()),
   };
 });
@@ -28,6 +29,7 @@ import { toast } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
 import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
+import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 
 function exportOf(...cut: string[]) {
   const section = (name: string) => ({ rows: [], count: 0, truncated: cut.includes(name) });
@@ -55,6 +57,41 @@ const ROW: ErasureListRow = {
   steps_completed_count: 9,
   reversals_count: 0,
 };
+
+const USER_ROW: ErasureListRow = { ...ROW, scope_type: "user_id", scope_value: "dana" };
+const UNREAD_HEADING = "Collections no one can read now, in this organization";
+
+/** A user erasure's status with `left` over it: its sources-without-reader fields. */
+function userStatus(left: Partial<ErasureStatus> = {}): ErasureStatus {
+  return {
+    found: true,
+    erasure_id: "e1",
+    scope_type: "user_id",
+    scope_value: "dana",
+    requester: "alice",
+    status: "completed",
+    current_step: 99,
+    requested_at: "2000-01-01 00:00:00",
+    completed_at: "2000-01-01 00:00:05",
+    failure_reason: null,
+    residue_count: 0,
+    residue: {},
+    verified_at: "2000-01-01 00:00:09",
+    ...left,
+  };
+}
+
+/** The details dialog of the one listed erasure, once its status is drawn. */
+async function openDetails(row: ErasureListRow, status: ErasureStatus) {
+  invalidateSharedCollections();
+  vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+  vi.mocked(api.getErasureStatus).mockResolvedValueOnce(status);
+  render(<ErasuresPanel />);
+  fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
+  await within(dialog).findByText("Left behind");
+  return dialog;
+}
 
 function signIn(roles: string[], grant: "admin" | "writer" = "writer") {
   const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles };
@@ -562,4 +599,85 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).queryByText("Not checked yet")).toBeNull();
     },
   );
+
+  it("names each source under the present-state heading", async () => {
+    const dialog = await openDetails(
+      USER_ROW,
+      userStatus({
+        sources_without_reader: [
+          { namespace: "col-plans", name: "design-decks", kind: "gdrive" },
+          { namespace: "col-plans", name: "tickets", kind: "mcp" },
+        ],
+        sources_without_reader_truncated: true,
+      }),
+    );
+    const section = within(dialog).getByRole("region", { name: UNREAD_HEADING });
+    const lines = within(section)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(lines).toEqual(["col-plans: design-decks (Google Drive)", "col-plans: tickets (worker source)"]);
+    expect(within(section).getByText("More sources than are listed here.")).toBeInTheDocument();
+    expect(
+      within(section).getByText(
+        "Nothing was retired: each source keeps syncing. Erase the collection, or ask a platform administrator to grant a reader.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("links a collection only for a viewer who reaches it", async () => {
+    vi.mocked(api.listCollections).mockResolvedValueOnce({
+      collections: [{ namespace: "col-plans", parent: "", personal: false, role: "viewer", title: "Plans" }],
+      next_cursor: null,
+    });
+    const navigate = vi.fn();
+    const real = useStore.getState().navigate;
+    useStore.setState({ navigate });
+    try {
+      const dialog = await openDetails(
+        USER_ROW,
+        userStatus({
+          sources_without_reader: [
+            { namespace: "col-plans", name: "design-decks", kind: "gdrive" },
+            { namespace: "col-hidden", name: "wiki", kind: "notion" },
+          ],
+        }),
+      );
+      const section = within(dialog).getByRole("region", { name: UNREAD_HEADING });
+      await userEvent.click(await within(section).findByRole("button", { name: "Plans" }));
+      expect(navigate).toHaveBeenCalledWith("knowledge", { query: { collection: "col-plans" } });
+      // The other is a name the viewer cannot open: text, never a link.
+      expect(within(section).getByText(/col-hidden/)).toBeInTheDocument();
+      expect(within(section).getAllByRole("button")).toHaveLength(1);
+      expect(within(section).queryByText("More sources than are listed here.")).toBeNull();
+    } finally {
+      useStore.setState({ navigate: real });
+    }
+  });
+
+  it("says the list could not be read", async () => {
+    const dialog = await openDetails(USER_ROW, userStatus({ sources_without_reader: null }));
+    const section = within(dialog).getByRole("region", { name: UNREAD_HEADING });
+    expect(within(section).getByText("Could not be read. Open the details again in a moment.")).toBeInTheDocument();
+    expect(within(section).queryByText(/Nothing was retired/)).toBeNull();
+    expect(api.listCollections).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an empty list", USER_ROW, userStatus({ sources_without_reader: [], sources_without_reader_truncated: false })],
+    ["an older server", USER_ROW, userStatus()],
+    [
+      "another scope",
+      ROW,
+      userStatus({
+        scope_type: "namespace",
+        scope_value: "ns1",
+        sources_without_reader: [{ namespace: "col-plans", name: "design-decks", kind: "gdrive" }],
+      }),
+    ],
+  ])("shows no section for %s", async (_case, row, status) => {
+    const dialog = await openDetails(row, status);
+    expect(within(dialog).queryByText(UNREAD_HEADING)).toBeNull();
+    expect(within(dialog).queryByText(/Nothing was retired/)).toBeNull();
+    expect(api.listCollections).not.toHaveBeenCalled();
+  });
 });
