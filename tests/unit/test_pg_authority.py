@@ -1376,7 +1376,7 @@ def test_a_restatement_of_a_pinned_row_is_held_to_its_value_and_pin() -> None:
     """A restatement writes the bytes it read and keeps the pin: another restatement since
     lets it commit, while an update that kept the pin or an unpin sends it back."""
     read = _version_row(version=7, pinned=1)
-    recheck = pg_memory.write_recheck(_hydrate(read), {**read, "version": 8})
+    recheck = pg_memory.write_recheck(_hydrate(read), {**read, "version": 8}, restates=True)
     recheck({**read, "version": 9, "reinforcement_count": 2})
     for moved in ({"value": "Mondays only."}, {"pinned": 0}):
         with pytest.raises(pg_memory.HeadMoved):
@@ -1389,7 +1389,8 @@ async def test_a_set_holds_a_pin_exactly_a_pinned_restatement_to_its_value(
 ) -> None:
     """memory.set's commit: a pin is held to the very head it read, a restatement of a
     pinned row (which keeps the pin) only to its value and pin, and any write to the
-    tombstone it read."""
+    tombstone it read. The restatement is the one memory.set's guard found, a row stored
+    without content_sha256 included."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import set_commit
 
@@ -1400,7 +1401,7 @@ async def test_a_set_holds_a_pin_exactly_a_pinned_restatement_to_its_value(
 
     monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
 
-    async def recheck(read: Any, *, pinned: bool) -> Any:
+    async def recheck(read: Any, *, pinned: bool, restated: bool = False) -> Any:
         row = _version_row(version=8, pinned=int(pinned))
         w = set_commit._SetWrite(
             input=MemorySetInput(
@@ -1417,6 +1418,7 @@ async def test_a_set_holds_a_pin_exactly_a_pinned_restatement_to_its_value(
             expires_at=None,
             head=read,
             memory_row=row,
+            restated=restated,
         )
         await set_commit.commit_set_rows(w, [row], 0)
         return lambda head: admissions[-1].recheck(identity_key(row), head)
@@ -1425,8 +1427,8 @@ async def test_a_set_holds_a_pin_exactly_a_pinned_restatement_to_its_value(
     pins = await recheck(_hydrate(plain), pinned=True)
     with pytest.raises(pg_memory.HeadMoved):  # same value, newer, unpinned
         pins({**plain, "version": 9})
-    pinned = {**plain, "pinned": 1}
-    restates = await recheck(_hydrate(pinned), pinned=True)
+    pinned = {**plain, "pinned": 1, "content_sha256": ""}
+    restates = await recheck(_hydrate(pinned), pinned=True, restated=True)
     restates({**pinned, "version": 9, "reinforcement_count": 2})
     gone = _version_row(version=9, tombstoned_at=datetime(2026, 1, 1))
     for read in (None, _hydrate(_version_row(version=5, tombstoned_at=datetime(2026, 1, 1)))):
@@ -1445,6 +1447,7 @@ def test_a_batch_holds_each_key_as_memory_set_does() -> None:
         state = _BulkWriteState(memory_rows=[row])
         if read.get("tombstoned_at") is None:
             state.existing_rows = {"deploy_window": _hydrate(read)}
+            state.existing_sha = {"deploy_window": read["content_sha256"]}
         else:
             state.deleted_heads = {"deploy_window": _hydrate(read)}
         return lambda head: _batch_recheck(state)(identity_key(row), head)
@@ -7742,6 +7745,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
         "user_id": "-",
         "session_id": "-",
         "pinned": 0,
+        "content_sha256": "a",
     }
     first, last = key | {"memory_key": "k", "version": 1}, key | {"memory_key": "k", "version": 2}
     state = SimpleNamespace(
@@ -7751,6 +7755,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
             r | {"embedding": [0.1]} for r in ([first, last] if both_embedded else [last])
         ],
         existing_rows={},
+        existing_sha={},
         deleted_heads={},
         generations={},
         retry=SimpleNamespace(start=lambda: None),

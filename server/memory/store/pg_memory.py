@@ -234,20 +234,18 @@ def heads_unchanged(
 
 
 def write_recheck(
-    read: Any, row: Mapping[str, Any], *, compare: bool = False
+    read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
 ) -> Callable[[dict[str, Any] | None], None]:
     """The commit's check of a `memory.set` or `memory.bulk_set` row against the head it
-    read, a tombstone included (None: no row). A compare-and-set, and a pin that changes the
-    value or adds the pin, need that very head when one was read. A pin restating a pinned
-    row needs its value and protection, so restatements do not refuse each other; any other
-    write needs its protection. A tombstone other than `read` refuses each one. Raises
+    read, a tombstone included (None: no row). `restates`: the caller found the row's
+    value the same as the one read. A compare-and-set, and a pin that changes the value or
+    adds the pin, need that very head when one was read. A pin restating a pinned row needs
+    its value and protection, so restatements do not refuse each other; any other write
+    needs its protection. A tombstone other than `read` refuses each one. Raises
     HeadMoved."""
     pins = bool(row["pinned"])
     restates_pin = (
-        pins
-        and protection(read) is not None
-        and bool(_field(read, "pinned"))
-        and _field(read, "content_sha256") == row["content_sha256"]
+        restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
     )
     exact = read is not None and (compare or (pins and not restates_pin))
 
@@ -1210,7 +1208,8 @@ async def claim_due(
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
-    journal order, and of `seqs` alone when given."""
+    journal order, and of `seqs` alone when given (`seqs` needs a `scope`)."""
+    assert scope is not None or seqs is None, "seqs are only read within a scope"
     started = time.monotonic()
     args: list[Any] = [
         limit,

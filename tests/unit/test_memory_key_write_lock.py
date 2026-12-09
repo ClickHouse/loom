@@ -367,7 +367,7 @@ async def test_under_postgres_delete_version_and_its_owed_check_still_take_the_l
         seen.append(len(locks))
         return "deleted"
 
-    async def rerun(check: Any) -> None:
+    async def rerun(check: Any, **kw: Any) -> None:
         seen.append(len(locks))
 
     async def owed(**kw: Any) -> list[dict[str, Any]]:
@@ -391,6 +391,39 @@ async def test_under_postgres_delete_version_and_its_owed_check_still_take_the_l
     assert await handlers.handle_memory_delete_version(delete) == "deleted"
     assert await delete_version_check.run_pass() == 1
     assert seen == [1, 1] and ch.sql
+
+
+async def test_the_owed_checks_of_one_pass_share_one_wait_for_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While ClickHouse lags, each check would wait out the whole budget under its key's
+    lock, one after another: the pass hands every check the same deadline instead."""
+    from server.memory.app import handlers
+    from server.memory.workers import delete_version_check
+
+    _locks(FakeKeeper(), monkeypatch)
+    deadlines: list[float] = []
+
+    async def rerun(check: Any, *, deadline: float) -> None:
+        deadlines.append(deadline)
+
+    async def owed(**kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": "org",
+                "namespace": "ns",
+                "agent": "agent",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": key,
+            }
+            for key in ("a", "b")
+        ]
+
+    monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
+    monkeypatch.setattr(memory_repo, "pending_delete_checks", owed)
+    assert await delete_version_check.run_pass() == 2
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
 
 
 @pytest.mark.parametrize(

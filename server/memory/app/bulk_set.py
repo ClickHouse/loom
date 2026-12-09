@@ -1373,7 +1373,8 @@ def _batch_recheck(state: _BulkWriteState) -> Callable[[Any, dict[str, Any] | No
     for row in state.memory_rows:
         memory_key = str(row["memory_key"])
         read = state.existing_rows.get(memory_key) or state.deleted_heads.get(memory_key)
-        held.setdefault(identity_key(row), []).append(write_recheck(read, row))
+        restates = state.existing_sha.get(memory_key) == row["content_sha256"]
+        held.setdefault(identity_key(row), []).append(write_recheck(read, row, restates=restates))
 
     def recheck(key: Any, head: dict[str, Any] | None) -> None:
         for check in held[key]:

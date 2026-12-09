@@ -984,21 +984,26 @@ def _check_deferred(e: Exception) -> _DeleteDeferred:
 
 
 async def finish_delete_check(
-    existing: Any, check: dict[str, Any], *, tombstone: int | None = None
+    existing: Any,
+    check: dict[str, Any],
+    *,
+    tombstone: int | None = None,
+    deadline: float | None = None,
 ) -> MemoryDeleteVersionOutput:
     """The check memory.delete_version owes after its tombstone (the recorded one, or
     `tombstone` when recovery wrote it again), and its answer: when the key moved on
     (`_key_moved_on`) nothing derived is retired; otherwise the delete stands and what
     `existing` (the removed version) derived retires. The recorded check is then marked
     done. Safe to run again: a retry and the delete_version_check worker run it for a
-    delete whose own run failed."""
+    delete whose own run failed. `deadline` bounds the wait for ClickHouse
+    (`_history_in_clickhouse`)."""
     import server.memory.store as memory_repo
 
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
     # flush went unanswered stays owed under its writer's lease past this wait's budget.
-    await _history_in_clickhouse(existing, except_version=tombstone)
+    await _history_in_clickhouse(existing, except_version=tombstone, deadline=deadline)
     moved_on = await _key_moved_on(existing, checked=checked, tombstone=tombstone)
     if moved_on is not None:
         answer = moved_on
@@ -1023,21 +1028,24 @@ async def finish_delete_check(
     return answer
 
 
-async def rerun_delete_check(check: dict[str, Any]) -> MemoryDeleteVersionOutput | None:
+async def rerun_delete_check(
+    check: dict[str, Any], *, deadline: float | None = None
+) -> MemoryDeleteVersionOutput | None:
     """Run an owed check (the caller holds the key lock) and answer as its delete would
     have, or close it and answer None when the removed version was erased since. When the
     tombstone is missing from the key's history (its insert failed), the check runs against
     another tombstone of this same delete (a retry's), or writes one when nothing came
     after the removed version, at a new version so the namespace's watermark moves, or
     otherwise answers how the key moved on. An insert that timed out can still commit: it
-    lands aimed at the same version and counts as this same delete (`_key_moved_on`)."""
+    lands aimed at the same version and counts as this same delete (`_key_moved_on`).
+    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`)."""
     import server.memory.store as memory_repo
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
     ident = (check["agent"], check["user_id"], check["session_id"])
     # Before the first history read: the removed version or the tombstone may still be
     # unpublished, and either one missing would close the check or misread it.
-    await _history_in_clickhouse(check)
+    await _history_in_clickhouse(check, deadline=deadline)
     rows = await memory_repo.fetch_version_rows(
         check["org"],
         check["namespace"],
@@ -1070,21 +1078,24 @@ async def rerun_delete_check(check: dict[str, Any]) -> MemoryDeleteVersionOutput
             ):
                 raise BackendUnavailableError("the recovered tombstone no longer matches its check")
             removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    return await finish_delete_check(removed, check, tombstone=tombstone)
+    return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
 
 
-async def _history_in_clickhouse(row: Any, *, except_version: int | None = None) -> None:
+async def _history_in_clickhouse(
+    row: Any, *, except_version: int | None = None, deadline: float | None = None
+) -> None:
     """Under Postgres, wait until ClickHouse holds every memory row of the key of `row`
     committed so far, so a check reads the key's whole history (`_after_checked`): a write
     answers at its commit, before its flush. Other keys' rows, and the key's rows at
-    `except_version`, are not waited for. A wait that runs out raises, and the check stays
-    owed."""
+    `except_version`, are not waited for. A wait that runs out (LOOM_PG_PROJECTION_WAIT_MS,
+    or at `deadline`, monotonic) raises, and the check stays owed."""
     if pg.enabled():
         await pg_admission.wait_key_published(
             row_field(row, "org"),
             row_field(row, "namespace"),
             key_in_namespace(row),
             except_version=except_version,
+            deadline=deadline,
         )
 
 
@@ -1336,9 +1347,7 @@ async def _write_above(row: Any, *, tombstone: int, source_trace: str | None = N
     """`row` written again above `tombstone` (`_above_lift_band`), `source_trace` replacing
     its own when given. Under Postgres a write below the head never becomes the head, so
     `row` is copied only when the head is the tombstone itself, and only over that very
-    head: a write landing since refuses the copy (`ADMISSION_CONTENDED`). The delete's own
-    call runs its check again and answers 503 only after a second refusal; a retry or the
-    worker leaves the check owed."""
+    head: a write landing since refuses the copy (`ADMISSION_CONTENDED`)."""
     import server.memory.store as memory_repo
 
     if not pg.enabled():

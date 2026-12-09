@@ -321,7 +321,9 @@ async def commit_set_rows(
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`."""
-    held = write_recheck(w.head, rows[0], compare=bool(w.input.if_match_sha256))
+    held = write_recheck(
+        w.head, rows[0], compare=bool(w.input.if_match_sha256), restates=w.restated
+    )
     admission = Admission(
         generations=dict(w.generations),
         # One key: the memory.set's own.

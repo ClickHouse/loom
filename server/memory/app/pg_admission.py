@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.core.errors import LoomServerError
@@ -98,7 +98,7 @@ async def wait_searchable(
     *,
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
-    seqs: list[int] | None = None,
+    seqs: Sequence[int] | None = None,
 ) -> None:
     """Return once every revision at or below `through` (of `seqs` alone when given) has
     the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
@@ -127,11 +127,16 @@ async def wait_searchable(
 
 
 async def wait_key_published(
-    org: str, namespace: str, key: KeyInNamespace, *, except_version: int | None = None
+    org: str,
+    namespace: str,
+    key: KeyInNamespace,
+    *,
+    except_version: int | None = None,
+    deadline: float | None = None,
 ) -> None:
     """Return once ClickHouse holds the memory row of every revision of `key` committed
     so far, other keys' revisions and its revisions at `except_version` aside
-    (`wait_searchable`)."""
+    (`wait_searchable`, `deadline` as there)."""
     owed = pg_memory.MEMORY_ROW
     behind = await pg_memory.unsearchable_through(org, [namespace], owed)
     if namespace not in behind:
@@ -141,7 +146,7 @@ async def wait_key_published(
         org, namespace, through, owed, key, except_version=except_version
     )
     if seqs:
-        await wait_searchable(org, namespace, through, owed=owed, seqs=seqs)
+        await wait_searchable(org, namespace, through, owed=owed, seqs=seqs, deadline=deadline)
 
 
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:

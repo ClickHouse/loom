@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -474,7 +474,7 @@ def _ns(c: Claimed) -> tuple[str, str]:
     return (c.org, c.namespace)
 
 
-async def deliver_namespace(org: str, namespace: str, seqs: list[int] | None = None) -> int:
+async def deliver_namespace(org: str, namespace: str, seqs: Sequence[int] | None = None) -> int:
     """Publish a few of the namespace's deliveries whose lease ran out (of `seqs` alone when
     given), now (LOOM_PG_ADMISSION_HELP_ROWS, oldest first): what an admission waiting on
     them does instead of waiting for the next pass. Never raises: another writer's revision
