@@ -252,8 +252,10 @@ class NamespaceListInput(BaseModel):
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
     tags: list[str] = Field(default_factory=list)  # ANY-match filter
-    # At most this many rows, in namespace-name order; 1 to 2,000.
+    # Rows per page, in namespace-name order; 1 to 2,000.
     limit: int = Field(default=200, ge=1, le=2000)
+    # Resume after the previous page with the same filters; unset for the first page.
+    cursor: str | None = None
 
 
 class _NamespaceEntry(BaseModel):
@@ -283,6 +285,10 @@ class _NamespaceEntry(BaseModel):
 class NamespaceListOutput(BaseModel):
     # The org's registry rows matching the filters, in namespace-name order.
     rows: list[_NamespaceEntry]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more rows follow this page (`next_cursor` is set).
+    truncated: bool = False
 
 
 class NamespaceGetInput(BaseModel):

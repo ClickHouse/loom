@@ -12,7 +12,7 @@ module ClickHouse
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
-        "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit].freeze, %w[org].freeze),
+        "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[org namespace question history].freeze, %w[org namespace question].freeze),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[org namespace event_type since limit cursor fields].freeze, %w[org].freeze),
@@ -117,7 +117,7 @@ module ClickHouse
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only].freeze, %w[org namespace query].freeze),
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by tags valid_at files source_class source_resource_id].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
-        "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[org limit status].freeze, %w[org].freeze),
+        "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[org limit status cursor].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.status" => OpSpec.new("erasure.status", "erasure", "status", true, true, "viewer", "experimental", %w[erasure_id].freeze, %w[erasure_id].freeze),
         "extraction_policy.clear" => OpSpec.new("extraction_policy.clear", "extraction_policy", "clear", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
@@ -134,7 +134,7 @@ module ClickHouse
         "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace].freeze, %w[org namespace subject role].freeze),
         "grants.invite" => OpSpec.new("grants.invite", "grants", "invite", false, false, "admin", "experimental", %w[org namespace to role].freeze, %w[org namespace to role].freeze),
         "grants.list" => OpSpec.new("grants.list", "grants", "list", true, true, "viewer", "stable", %w[org namespace limit cursor fields].freeze, %w[org namespace].freeze),
-        "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
+        "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace limit cursor].freeze, %w[org namespace].freeze),
         "grants.pending_for_me" => OpSpec.new("grants.pending_for_me", "grants", "pending_for_me", true, true, "viewer", "experimental", %w[org limit].freeze, %w[org].freeze),
         "grants.revoke" => OpSpec.new("grants.revoke", "grants", "revoke", true, false, "admin", "experimental", %w[org namespace subject].freeze, %w[org namespace subject].freeze),
         "grants.share_agent" => OpSpec.new("grants.share_agent", "grants", "share_agent", true, false, "writer", "experimental", %w[org namespace grantee role].freeze, %w[org namespace grantee].freeze),
@@ -345,7 +345,7 @@ module ClickHouse
         "namespace.inventory" => OpSpec.new("namespace.inventory", "namespace", "inventory", true, true, "viewer", "experimental", %w[org namespace read_scope user_id session_id population_limit].freeze, %w[org namespace].freeze),
         "namespace.join" => OpSpec.new("namespace.join", "namespace", "join", true, false, "viewer", "experimental", %w[org namespace role subject].freeze, %w[org namespace].freeze),
         "namespace.leave" => OpSpec.new("namespace.leave", "namespace", "leave", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
-        "namespace.list" => OpSpec.new("namespace.list", "namespace", "list", true, false, "org_admin", "experimental", %w[org active_only tags limit].freeze, %w[org].freeze),
+        "namespace.list" => OpSpec.new("namespace.list", "namespace", "list", true, false, "org_admin", "experimental", %w[org active_only tags limit cursor].freeze, %w[org].freeze),
         "namespace.list_categories" => OpSpec.new("namespace.list_categories", "namespace", "list_categories", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "namespace.list_mine" => OpSpec.new("namespace.list_mine", "namespace", "list_mine", true, true, "viewer", "stable", %w[org subject].freeze, %w[org].freeze),
         "namespace.list_ontology" => OpSpec.new("namespace.list_ontology", "namespace", "list_ontology", true, true, "viewer", "experimental", %w[org namespace kind status].freeze, %w[org namespace].freeze),

@@ -334,6 +334,10 @@ to `max_pages`.
   and scans the org's account directory for their ties, so a late page costs what the first
   does.
 
+`grants.list_invites` (newest first) and `admin.users` (the org's users in subject order)
+page the same way: send `next_cursor` back as `cursor` with the same filters until it is
+null. A cursor issued under other filters is refused with 422.
+
 ## One token for every use
 
 ![Settings → Tokens → New token: what it reads, where it saves, its name and expiry](../images/dashboard-new-token.png)

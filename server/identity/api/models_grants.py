@@ -254,6 +254,10 @@ class GrantsListInvitesInput(BaseModel):
 
     org: str
     namespace: str
+    # Links per page, newest first; 1 to 200.
+    limit: int = Field(default=200, ge=1, le=200)
+    # Resume the previous page on the same namespace; unset for the first page.
+    cursor: str | None = None
 
 
 class _InviteEntry(BaseModel):
@@ -272,10 +276,11 @@ class _InviteEntry(BaseModel):
 
 
 class GrantsListInvitesOutput(BaseModel):
-    # The namespace's open links (not accepted, cancelled or expired), newest first, from
-    # the newest 200 read.
+    # The namespace's open links (not accepted, cancelled or expired), newest first.
     rows: list[_InviteEntry]
-    # True when more than 200 links are open: the older ones were not read.
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more open links follow this page (`next_cursor` is set).
     truncated: bool = False
 
 

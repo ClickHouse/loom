@@ -11,6 +11,7 @@ type AdminUsersInput struct {
 	Namespace              Optional[string] `json:"namespace,omitempty"`
 	IncludeServiceAccounts *bool            `json:"include_service_accounts,omitempty"`
 	Limit                  *int64           `json:"limit,omitempty"`
+	Cursor                 Optional[string] `json:"cursor,omitempty"`
 }
 
 // AdminUsersOutput is the response from admin.users.
@@ -21,6 +22,8 @@ type AdminUsersOutput struct {
 	Degraded                 *[]string          `json:"degraded,omitempty"`
 	Users                    []UserSummary      `json:"users"`
 	Total                    int64              `json:"total"`
+	NextCursor               Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated                *bool              `json:"truncated,omitempty"`
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
 	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
@@ -4800,6 +4803,7 @@ type ErasureListInput struct {
 	Org    string           `json:"org"`
 	Limit  *int64           `json:"limit,omitempty"`
 	Status Optional[string] `json:"status,omitempty"`
+	Cursor Optional[string] `json:"cursor,omitempty"`
 }
 
 // ErasureListOutput is the response from erasure.list.
@@ -4809,6 +4813,8 @@ type ErasureListOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        []ErasureListRow   `json:"rows"`
+	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // ErasureListRow is a model used by Loom operations.
@@ -5324,8 +5330,10 @@ type GrantsListInput struct {
 
 // GrantsListInvitesInput is the request to grants.list_invites.
 type GrantsListInvitesInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Limit     *int64           `json:"limit,omitempty"`
+	Cursor    Optional[string] `json:"cursor,omitempty"`
 }
 
 // GrantsListInvitesOutput is the response from grants.list_invites.
@@ -5335,6 +5343,7 @@ type GrantsListInvitesOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        []InviteEntry      `json:"rows"`
+	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
 	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
@@ -11777,10 +11786,11 @@ type NamespaceListCategoriesOutput struct {
 
 // NamespaceListInput is the request to namespace.list.
 type NamespaceListInput struct {
-	Org        string    `json:"org"`
-	ActiveOnly *bool     `json:"active_only,omitempty"`
-	Tags       *[]string `json:"tags,omitempty"`
-	Limit      *int64    `json:"limit,omitempty"`
+	Org        string           `json:"org"`
+	ActiveOnly *bool            `json:"active_only,omitempty"`
+	Tags       *[]string        `json:"tags,omitempty"`
+	Limit      *int64           `json:"limit,omitempty"`
+	Cursor     Optional[string] `json:"cursor,omitempty"`
 }
 
 // NamespaceListMineInput is the request to namespace.list_mine.
@@ -11824,6 +11834,8 @@ type NamespaceListOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        []NamespaceEntry   `json:"rows"`
+	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // NamespaceMarkSeenInput is the request to namespace.mark_seen.
